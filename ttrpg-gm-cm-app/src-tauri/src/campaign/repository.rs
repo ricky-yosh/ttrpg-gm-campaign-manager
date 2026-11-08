@@ -31,6 +31,12 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
     for item in &mut campaign.items {
         items::transform_item_image(item, folder, true)?;
     }
+    for definition in &mut campaign.creature_definitions {
+        transform_statblock_image(&mut definition.statblock, folder, true)?;
+    }
+    for instance in &mut campaign.creature_instances {
+        transform_statblock_image(&mut instance.statblock, folder, true)?;
+    }
     for thread in &mut campaign.threads {
         for node in thread
             .current_situation
@@ -122,6 +128,13 @@ fn write_transaction(transaction: &Transaction<'_>, campaign: &Campaign) -> Resu
          ON CONFLICT(campaign_id) DO UPDATE SET items_json=excluded.items_json,fields_json=excluded.fields_json",
         params![campaign.id, serde_json::to_string(&campaign.items).map_err(|e| e.to_string())?,
             serde_json::to_string(&campaign.item_fields).map_err(|e| e.to_string())?],
+    ).map_err(|e| e.to_string())?;
+    transaction.execute(
+        "INSERT INTO creature_catalog (campaign_id,definitions_json,instances_json) VALUES (?1,?2,?3)
+         ON CONFLICT(campaign_id) DO UPDATE SET definitions_json=excluded.definitions_json,instances_json=excluded.instances_json",
+        params![campaign.id,
+            serde_json::to_string(&campaign.creature_definitions).map_err(|e| e.to_string())?,
+            serde_json::to_string(&campaign.creature_instances).map_err(|e| e.to_string())?],
     ).map_err(|e| e.to_string())?;
     transaction
         .execute("DELETE FROM npc WHERE campaign_id = ?1", [&campaign.id])
@@ -247,7 +260,7 @@ pub(super) fn read_campaign(folder: &Path) -> Result<Campaign, String> {
     let version: i32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(|e| e.to_string())?;
-    if !(1..=8).contains(&version) {
+    if !(1..=9).contains(&version) {
         return Err(format!("Unsupported campaign database version {version}."));
     }
     let mut statement = connection.prepare("SELECT id,name,schema_version,created_at,updated_at,section,sidebar_width,sidebar_open FROM campaign").map_err(|e| e.to_string())?;
@@ -479,6 +492,26 @@ pub(super) fn read_campaign(folder: &Path) -> Result<Campaign, String> {
     } else {
         (Vec::new(), Vec::new())
     };
+    let (creature_definitions, creature_instances) =
+        if table_exists(&connection, "creature_catalog")? {
+            let row: Option<(String, String)> = connection
+            .query_row(
+                "SELECT definitions_json,instances_json FROM creature_catalog WHERE campaign_id=?1",
+                [&id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+            match row {
+                Some((definitions, instances)) => (
+                    serde_json::from_str(&definitions).map_err(|e| e.to_string())?,
+                    serde_json::from_str(&instances).map_err(|e| e.to_string())?,
+                ),
+                None => (Vec::new(), Vec::new()),
+            }
+        } else {
+            (Vec::new(), Vec::new())
+        };
     let mut campaign = Campaign {
         format: "ttrpg-campaign".into(),
         schema_version,
@@ -493,6 +526,8 @@ pub(super) fn read_campaign(folder: &Path) -> Result<Campaign, String> {
         factions,
         threads,
         sessions,
+        creature_definitions,
+        creature_instances,
         inventory,
         items,
         item_fields,
@@ -503,6 +538,12 @@ pub(super) fn read_campaign(folder: &Path) -> Result<Campaign, String> {
     campaign.validate()?;
     for item in &mut campaign.items {
         items::transform_item_image(item, folder, false)?;
+    }
+    for definition in &mut campaign.creature_definitions {
+        transform_statblock_image(&mut definition.statblock, folder, false)?;
+    }
+    for instance in &mut campaign.creature_instances {
+        transform_statblock_image(&mut instance.statblock, folder, false)?;
     }
     for npc in &mut campaign.npcs {
         for node in &mut npc.notes {

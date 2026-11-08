@@ -55,6 +55,18 @@ pub(super) fn transform_presentation_images(
     Ok(())
 }
 
+#[cfg(feature = "legacy-sqlite")]
+pub(super) fn transform_statblock_image(
+    statblock: &mut NpcStatblock,
+    folder: &Path,
+    saving: bool,
+) -> Result<(), String> {
+    let mut value = serde_json::to_value(&*statblock).map_err(|e| e.to_string())?;
+    transform_images(&mut value, folder, saving)?;
+    *statblock = serde_json::from_value(value).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 fn image_type(mime: &str) -> Result<&'static str, String> {
     match mime {
         "image/png" => Ok("png"),

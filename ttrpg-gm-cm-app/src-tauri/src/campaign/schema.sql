@@ -69,4 +69,9 @@ CREATE TABLE IF NOT EXISTS session_record (
     sort_order INTEGER NOT NULL,
     record_json TEXT NOT NULL
 );
-PRAGMA user_version = 8;
+CREATE TABLE IF NOT EXISTS creature_catalog (
+    campaign_id TEXT PRIMARY KEY NOT NULL REFERENCES campaign(id) ON DELETE CASCADE,
+    definitions_json TEXT NOT NULL,
+    instances_json TEXT NOT NULL
+);
+PRAGMA user_version = 9;

@@ -2372,6 +2372,161 @@ fn session_references_and_backlinks_resolve_through_the_cli() {
 }
 
 #[test]
+fn map_geometry_numeric_failures_are_structured_and_read_only() {
+    let mut client = Client::new();
+    client.ok(
+        "campaign.new",
+        json!({"name":"Numeric limits","expectedRevision":0}),
+    );
+    let created = client.ok(
+        "map.create",
+        json!({
+            "name":"Map","kind":"Battle","width":1000,"height":1000,
+            "image":{"type":"img","url":"data:image/png;base64,bWFw"},
+            "expectedRevision":1
+        }),
+    );
+    let id = &created["map"]["id"];
+    client.ok(
+        "map.calibrate",
+        json!({
+            "mapId":id,"pointA":{"x":0,"y":0},"pointB":{"x":1,"y":0},
+            "knownDistance":1.7e308,"units":"feet","expectedRevision":2
+        }),
+    );
+    let before = client.ok("campaign.inspect", json!({}));
+    let history = client.ok("history.status", json!({}));
+    for points in [
+        json!([{"x":0,"y":0},{"x":1,"y":1}]),
+        json!([{"x":0,"y":0},{"x":1,"y":0},{"x":0,"y":0}]),
+    ] {
+        let response = client.request("map.measure", json!({"mapId":id,"points":points}));
+        assert_eq!(error_code(&response), "validation");
+        assert!(response.get("result").is_none(), "{response}");
+        assert!(response["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("numeric range"));
+    }
+    assert_eq!(client.ok("campaign.inspect", json!({})), before);
+    assert_eq!(client.ok("history.status", json!({})), history);
+
+    let rejected = client.request(
+        "map.configure",
+        json!({
+            "mapId":id,"expectedRevision":3,
+            "grid":{"mode":"hex","visible":true,"size":1.7e308,
+                "offsetX":0.0,"offsetY":0.0,"orientation":"pointy"}
+        }),
+    );
+    assert_eq!(error_code(&rejected), "validation");
+    assert_eq!(client.ok("campaign.inspect", json!({})), before);
+    assert_eq!(client.ok("history.status", json!({})), history);
+
+    client.ok(
+        "map.configure",
+        json!({
+            "mapId":id,"expectedRevision":3,"snap":true,
+            "grid":{"mode":"hex","visible":true,"size":1e-6,
+                "offsetX":500.0,"offsetY":500.0,"orientation":"pointy"}
+        }),
+    );
+    let before = client.ok("campaign.inspect", json!({}));
+    let history = client.ok("history.status", json!({}));
+    let snapped = client.ok("map.snap", json!({"mapId":id,"point":{"x":0.5,"y":0.5}}));
+    assert_eq!(snapped["cell"], json!({"q":0,"r":0}));
+    let repeated = client.ok("map.snap", json!({"mapId":id,"point":snapped["effective"]}));
+    assert_eq!(snapped, repeated);
+    assert_eq!(client.ok("campaign.inspect", json!({})), before);
+    assert_eq!(client.ok("history.status", json!({})), history);
+
+    client.ok(
+        "map.configure",
+        json!({
+            "mapId":id,"expectedRevision":4,
+            "grid":{"mode":"hex","visible":true,"size":1e-20,
+                "offsetX":0.0,"offsetY":0.0,"orientation":"pointy"}
+        }),
+    );
+    let before = client.ok("campaign.inspect", json!({}));
+    let history = client.ok("history.status", json!({}));
+    let response = client.request("map.snap", json!({"mapId":id,"point":{"x":0.5,"y":0.5}}));
+    assert_eq!(error_code(&response), "validation");
+    assert_eq!(client.ok("campaign.inspect", json!({})), before);
+    assert_eq!(client.ok("history.status", json!({})), history);
+    client.close();
+}
+
+#[test]
+fn map_alternating_diagonal_measurement_is_bounded_for_large_cell_counts() {
+    let mut client = Client::new();
+    client.ok(
+        "campaign.new",
+        json!({"name":"Large grid","expectedRevision":0}),
+    );
+    let created = client.ok(
+        "map.create",
+        json!({
+            "name":"Map","kind":"Battle","width":1000,"height":1000,
+            "image":{"type":"img","url":"data:image/png;base64,bWFw"},
+            "expectedRevision":1
+        }),
+    );
+    let id = &created["map"]["id"];
+    client.ok(
+        "map.configure",
+        json!({
+            "mapId":id,"expectedRevision":2,"snap":true,
+            "grid":{"mode":"square","visible":true,"size":1e-9,
+                "offsetX":0.0,"offsetY":0.0,"orientation":"pointy"}
+        }),
+    );
+    let before = client.ok("campaign.inspect", json!({}));
+    let history = client.ok("history.status", json!({}));
+    client.raw(
+        &json!({
+            "jsonrpc":"2.0","id":99,"method":"map.measure",
+            "params":{"mapId":id,"metric":"square-alternating-diagonals",
+                "points":[{"x":0.1,"y":0.1},{"x":0.9,"y":0.9}]}
+        })
+        .to_string(),
+    );
+    // Keep the host killable if a regression iterates over hundreds of
+    // billions of cells. The deadline is a hang guard, not a timing benchmark.
+    let response = std::thread::scope(|scope| {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let output = &mut client.output;
+        scope.spawn(move || {
+            let mut line = String::new();
+            let result = output.read_line(&mut line).map(|_| line);
+            let _ = sender.send(result);
+        });
+        match receiver.recv_timeout(std::time::Duration::from_secs(5)) {
+            Ok(result) => result.map_err(|error| error.to_string()),
+            Err(error) => {
+                client.child.kill().unwrap();
+                client.child.wait().unwrap();
+                Err(format!(
+                    "measurement did not complete within its deadline: {error}"
+                ))
+            }
+        }
+    })
+    .expect("large-cell measurement must complete without iterating across cells");
+    let response: Value = serde_json::from_str(&response).unwrap();
+    assert_eq!(response["id"], 99);
+    assert!(response.get("error").is_none(), "{response}");
+    assert_eq!(response["result"]["total"], 1_200_000_000_000.0);
+    assert_eq!(
+        response["result"]["segments"][0]["diagonalSteps"],
+        800_000_000_000_u64
+    );
+    assert_eq!(client.ok("campaign.inspect", json!({})), before);
+    assert_eq!(client.ok("history.status", json!({})), history);
+    client.close();
+}
+
+#[test]
 fn map_calibration_grid_snap_and_measurement_resolve_through_the_cli() {
     fn close(value: &Value, expected: f64) {
         let actual = value
@@ -3013,6 +3168,1098 @@ fn map_calibration_grid_snap_and_measurement_resolve_through_the_cli() {
             "map.measure",
             json!({"mapId":map_id,"points":[{"x":0.1,"y":0.5},{"x":0.2,"y":0.5}]}),
         )),
+        "not_found"
+    );
+    reopened.close();
+}
+
+#[test]
+fn creature_tokens_and_movement_resolve_through_the_cli() {
+    fn close(value: &Value, expected: f64) {
+        let actual = value
+            .as_f64()
+            .unwrap_or_else(|| panic!("missing number: {value}"));
+        assert!(
+            (actual - expected).abs() < 1e-9,
+            "expected {expected}, got {actual}"
+        );
+    }
+
+    let folder = tempfile::tempdir().unwrap();
+    let first_path = folder.path().join("tokens.campaign");
+    let moved_path = folder.path().join("moved-tokens.campaign");
+    let mut client = Client::new();
+
+    let description = client.ok("system.describe", json!({}));
+    for query in [
+        "creature.definition.list",
+        "creature.definition.get",
+        "creature.instance.list",
+        "creature.instance.get",
+        "token.list",
+        "token.get",
+        "token.previewMove",
+    ] {
+        assert!(
+            description["queries"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(query)),
+            "missing query {query}"
+        );
+    }
+    for mutation in [
+        "creature.definition.create",
+        "creature.instance.create",
+        "creature.instance.update",
+        "token.create",
+        "token.move",
+        "token.remove",
+    ] {
+        assert!(
+            description["mutations"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(mutation)),
+            "missing mutation {mutation}"
+        );
+    }
+    assert_eq!(
+        description["methods"]["creature.definition.create"]["properties"]["sourceVersion"]["type"],
+        "string"
+    );
+    assert_eq!(
+        description["methods"]["token.create"]["properties"]["anchor"]["type"],
+        json!(["string", "null"])
+    );
+    for (method, params) in [
+        ("creature.definition.list", json!({})),
+        ("creature.instance.list", json!({})),
+        ("token.list", json!({"mapId":"missing"})),
+        (
+            "token.previewMove",
+            json!({"mapId":"missing","tokenId":"missing",
+                "points":[{"x":0.1,"y":0.1},{"x":0.2,"y":0.2}]}),
+        ),
+    ] {
+        assert_eq!(error_code(&client.request(method, params)), "no_campaign");
+    }
+
+    let created = client.ok(
+        "campaign.new",
+        json!({"name":"Token journey","expectedRevision":0}),
+    );
+    let mut revision = self::revision(&created);
+    let npc = client.ok(
+        "npc.create",
+        json!({"name":"Niya","expectedRevision":revision}),
+    );
+    revision = self::revision(&npc);
+    let npc_id = npc["npc"]["id"].as_str().unwrap().to_owned();
+    let mut presentation = npc["npc"]["presentation"].clone();
+    presentation["statblock"]["tokenImage"] =
+        json!({"type":"img","url":"data:image/png;base64,bml5YS10b2tlbg=="});
+    presentation["statblock"]["data"] = json!({"armorClass":12});
+    let npc = client.ok(
+        "npc.update",
+        json!({"npcId":npc_id,"presentation":presentation,"expectedRevision":revision}),
+    );
+    revision = self::revision(&npc);
+
+    let definition = client.ok(
+        "creature.definition.create",
+        json!({
+            "sourceId":"goblin", "sourceVersion":"2024", "name":"Goblin",
+            "statblock":{"fieldSetId":"dnd-5.5e","fieldSetVersion":1,
+                "tokenImage":{"type":"img","url":"data:image/png;base64,Z29ibGluLXRva2Vu"},
+                "data":{"armorClass":15,"hitPoints":7}},
+            "expectedRevision":revision
+        }),
+    );
+    revision = self::revision(&definition);
+    let definition_id = definition["definition"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(definition["definition"]["name"], "Goblin");
+    assert_eq!(
+        definition["definition"]["statblock"]["data"]["hitPoints"],
+        7
+    );
+    let before_duplicate = client.ok("campaign.inspect", json!({}));
+    let history_before_duplicate = client.ok("history.status", json!({}));
+    let duplicate = client.request(
+        "creature.definition.create",
+        json!({
+            "sourceId":"goblin", "sourceVersion":"2024", "name":"Other Goblin",
+            "statblock":{"fieldSetId":"dnd-5.5e","fieldSetVersion":1,
+                "tokenImage":null,"data":{}},
+            "expectedRevision":revision
+        }),
+    );
+    assert_eq!(error_code(&duplicate), "validation");
+    assert_eq!(client.ok("campaign.inspect", json!({})), before_duplicate);
+    assert_eq!(
+        client.ok("history.status", json!({})),
+        history_before_duplicate
+    );
+    let definitions = client.ok("creature.definition.list", json!({}));
+    assert_eq!(definitions["definitions"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        client.ok(
+            "creature.definition.get",
+            json!({"definitionId":definition_id}),
+        )["definition"]["sourceId"],
+        "goblin"
+    );
+
+    let mut instance_ids = Vec::new();
+    for name in ["Goblin A", "Goblin B", "Goblin C"] {
+        let instance = client.ok(
+            "creature.instance.create",
+            json!({"definitionId":definition_id,"name":name,"expectedRevision":revision}),
+        );
+        revision = self::revision(&instance);
+        assert_eq!(instance["instance"]["sourceVersion"], "2024");
+        assert_eq!(instance["instance"]["statblock"]["data"]["hitPoints"], 7);
+        instance_ids.push(instance["instance"]["id"].as_str().unwrap().to_owned());
+    }
+    assert_ne!(instance_ids[0], instance_ids[1]);
+    assert_ne!(instance_ids[1], instance_ids[2]);
+    let updated_a = client.ok(
+        "creature.instance.update",
+        json!({"instanceId":instance_ids[0],"name":"Goblin Alpha",
+            "notes":"Carries a net.","expectedRevision":revision}),
+    );
+    revision = self::revision(&updated_a);
+    assert_eq!(updated_a["instance"]["name"], "Goblin Alpha");
+    assert_eq!(updated_a["instance"]["notes"], "Carries a net.");
+    assert_eq!(
+        client.ok(
+            "creature.instance.get",
+            json!({"instanceId":instance_ids[1]}),
+        )["instance"]["name"],
+        "Goblin B"
+    );
+    assert_eq!(
+        client.ok(
+            "creature.definition.get",
+            json!({"definitionId":definition_id}),
+        )["definition"]["name"],
+        "Goblin"
+    );
+
+    // A pin without a location is rejected before any map/placement mutation.
+    let rejected_map = client.request(
+        "map.create",
+        json!({
+            "name":"Cave", "kind":"Battle",
+            "image":{"type":"img","url":"data:image/png;base64,bWFw"},
+            "width":1000, "height":500,
+            "pins":[{"id":"pin-1","x":0.56,"y":0.65,"locationId":"missing","label":"Dock","destinationMapId":null}],
+            "party":{"x":0.2,"y":0.8},
+            "expectedRevision":revision
+        }),
+    );
+    assert_eq!(error_code(&rejected_map), "validation");
+    let map = client.ok(
+        "map.create",
+        json!({
+            "name":"Cave", "kind":"Battle",
+            "image":{"type":"img","url":"data:image/png;base64,bWFw"},
+            "width":1000, "height":500,
+            "party":{"x":0.2,"y":0.8},
+            "expectedRevision":revision
+        }),
+    );
+    revision = self::revision(&map);
+    let map_id = map["map"]["id"].as_str().unwrap().to_owned();
+    let grid = client.ok(
+        "map.configure",
+        json!({"mapId":map_id,"snap":true,
+            "grid":{"mode":"square","visible":true,"size":100.0,
+                "offsetX":150.0,"offsetY":100.0,"orientation":"pointy"},
+            "expectedRevision":revision}),
+    );
+    revision = self::revision(&grid);
+    let calibrated = client.ok(
+        "map.calibrate",
+        json!({"mapId":map_id,"pointA":{"x":0.1,"y":0.5},
+            "pointB":{"x":0.2,"y":0.5},"knownDistance":10,"units":"feet",
+            "expectedRevision":revision}),
+    );
+    revision = self::revision(&calibrated);
+    assert_eq!(calibrated["map"]["calibration"]["pixelsPerUnit"], 10.0);
+
+    let mut token_ids = Vec::new();
+    for (kind, source, x, y) in [
+        ("npc", npc_id.as_str(), 0.24, 0.21),
+        ("creature", instance_ids[0].as_str(), 0.36, 0.29),
+        ("creature", instance_ids[1].as_str(), 0.44, 0.29),
+        ("creature", instance_ids[2].as_str(), 0.54, 0.29),
+    ] {
+        let token = client.ok(
+            "token.create",
+            json!({"mapId":map_id,"sourceKind":kind,"sourceId":source,
+                "x":x,"y":y,"expectedRevision":revision}),
+        );
+        revision = self::revision(&token);
+        assert_eq!(token["token"]["available"], true);
+        assert_eq!(token["token"]["hasArtwork"], true);
+        assert_eq!(token["token"]["anchor"], "center");
+        assert_eq!(token["token"]["footprint"], 1);
+        token_ids.push(token["token"]["id"].as_str().unwrap().to_owned());
+    }
+    let tokens = client.ok("token.list", json!({"mapId":map_id}));
+    assert_eq!(tokens["tokens"].as_array().unwrap().len(), 4);
+    assert_eq!(tokens["tokens"][0]["name"], "Niya");
+    assert_eq!(tokens["tokens"][0]["x"], 0.25);
+    assert_eq!(tokens["tokens"][0]["y"], 0.2);
+    assert_eq!(tokens["tokens"][1]["name"], "Goblin Alpha");
+    assert_eq!(tokens["tokens"][1]["definitionName"], "Goblin");
+    assert_eq!(tokens["tokens"][1]["sourceVersion"], "2024");
+    assert_eq!(tokens["tokens"][2]["name"], "Goblin B");
+    assert_eq!(tokens["tokens"][3]["name"], "Goblin C");
+
+    // Missing/invalid sources, anchors, footprints, tokens, and paths are rejected.
+    let before_invalid_source = client.ok("campaign.inspect", json!({}));
+    let history_before_invalid_source = client.ok("history.status", json!({}));
+    for (method, params, expected) in [
+        (
+            "creature.definition.get",
+            json!({"definitionId":"missing"}),
+            "not_found",
+        ),
+        (
+            "creature.instance.create",
+            json!({"definitionId":"missing","expectedRevision":revision}),
+            "not_found",
+        ),
+        (
+            "token.create",
+            json!({"mapId":map_id,"sourceKind":"monster","sourceId":instance_ids[0],
+                "x":0.5,"y":0.5,"expectedRevision":revision}),
+            "validation",
+        ),
+        (
+            "token.create",
+            json!({"mapId":map_id,"sourceKind":"npc","sourceId":"missing",
+                "x":0.5,"y":0.5,"expectedRevision":revision}),
+            "not_found",
+        ),
+        (
+            "token.create",
+            json!({"mapId":map_id,"sourceKind":"npc","sourceId":npc_id,
+                "x":0.5,"y":0.5,"anchor":"corner","expectedRevision":revision}),
+            "validation",
+        ),
+        (
+            "token.create",
+            json!({"mapId":map_id,"sourceKind":"npc","sourceId":npc_id,
+                "x":0.5,"y":0.5,"footprint":2,"expectedRevision":revision}),
+            "validation",
+        ),
+        (
+            "token.get",
+            json!({"mapId":map_id,"tokenId":"missing"}),
+            "not_found",
+        ),
+        (
+            "token.previewMove",
+            json!({"mapId":map_id,"tokenId":"missing",
+                "points":[{"x":0.25,"y":0.2},{"x":0.35,"y":0.2}]}),
+            "not_found",
+        ),
+    ] {
+        assert_eq!(error_code(&client.request(method, params)), expected);
+    }
+    let too_many_points = (0..257)
+        .map(|_| json!({"x":0.25,"y":0.2}))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        error_code(&client.request(
+            "token.previewMove",
+            json!({"mapId":map_id,"tokenId":tokens["tokens"][0]["id"],
+                "points":too_many_points}),
+        )),
+        "validation"
+    );
+    assert_eq!(
+        error_code(&client.request(
+            "token.previewMove",
+            json!({"mapId":map_id,"tokenId":tokens["tokens"][0]["id"],
+                "points":[{"x":0.25,"y":0.2},{"x":1.5,"y":0.2}]}),
+        )),
+        "validation"
+    );
+    assert_eq!(
+        client.ok("campaign.inspect", json!({})),
+        before_invalid_source
+    );
+    assert_eq!(
+        client.ok("history.status", json!({})),
+        history_before_invalid_source
+    );
+
+    // Re-placing an existing creature creates another placement, not another creature.
+    let duplicate_placement = client.ok(
+        "token.create",
+        json!({"mapId":map_id,"sourceKind":"creature","sourceId":instance_ids[1],
+            "x":0.64,"y":0.29,"expectedRevision":revision}),
+    );
+    revision = self::revision(&duplicate_placement);
+    assert_ne!(
+        duplicate_placement["token"]["id"],
+        tokens["tokens"][2]["id"]
+    );
+    assert_eq!(duplicate_placement["token"]["sourceId"], instance_ids[1]);
+    assert_eq!(
+        client.ok("creature.instance.list", json!({}))["instances"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    let removed_duplicate = client.ok(
+        "token.remove",
+        json!({"mapId":map_id,"tokenId":duplicate_placement["token"]["id"],
+            "expectedRevision":revision}),
+    );
+    revision = self::revision(&removed_duplicate);
+
+    // Identity is resolved live.
+    let rename = client.ok(
+        "npc.update",
+        json!({"npcId":npc_id,"name":"Niya Jade","expectedRevision":revision}),
+    );
+    revision = self::revision(&rename);
+    assert_eq!(
+        client.ok(
+            "token.get",
+            json!({"mapId":map_id,"tokenId":tokens["tokens"][0]["id"]})
+        )["token"]["name"],
+        "Niya Jade"
+    );
+
+    // Establish a saved package, then prove a dirty-campaign preview does not
+    // touch the database/WAL and that a creature-instance move changes only its
+    // own placement.
+    let saved_before_dirty = client.ok(
+        "campaign.save",
+        json!({"path":first_path,"expectedRevision":revision}),
+    );
+    revision = self::revision(&saved_before_dirty);
+    assert_eq!(saved_before_dirty["dirty"], false);
+    let goblin_update = client.ok(
+        "creature.instance.update",
+        json!({"instanceId":instance_ids[0],"name":"Goblin Alpha",
+            "notes":"Moving through the cave.","expectedRevision":revision}),
+    );
+    revision = self::revision(&goblin_update);
+    assert_eq!(client.ok("campaign.inspect", json!({}))["dirty"], true);
+    let goblin_a_token_id = tokens["tokens"][1]["id"].as_str().unwrap().to_owned();
+    let goblin_b_before = client.ok(
+        "creature.instance.get",
+        json!({"instanceId":instance_ids[1]}),
+    )["instance"]
+        .clone();
+    let goblin_c_before = client.ok(
+        "creature.instance.get",
+        json!({"instanceId":instance_ids[2]}),
+    )["instance"]
+        .clone();
+    let definition_before_move = client.ok(
+        "creature.definition.get",
+        json!({"definitionId":definition_id}),
+    )["definition"]
+        .clone();
+    let npc_before_move = client.ok("npc.get", json!({"npcId":npc_id}))["npc"].clone();
+    let other_placements_before = client.ok("token.list", json!({"mapId":map_id}))["tokens"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|token| token["id"] != goblin_a_token_id)
+        .cloned()
+        .collect::<Vec<_>>();
+    let map_before_move = client.ok("map.get", json!({"mapId":map_id}))["map"].clone();
+    let mut map_metadata_before = map_before_move.clone();
+    map_metadata_before
+        .as_object_mut()
+        .unwrap()
+        .remove("tokens");
+    let other_raw_tokens_before = map_before_move["tokens"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|token| token["id"] != goblin_a_token_id)
+        .cloned()
+        .collect::<Vec<_>>();
+    let database_before_dirty_preview = std::fs::read(first_path.join("campaign.sqlite")).unwrap();
+    let wal_before_dirty_preview = std::fs::read(first_path.join("campaign.sqlite-wal")).ok();
+    let goblin_preview = client.ok(
+        "token.previewMove",
+        json!({"mapId":map_id,"tokenId":goblin_a_token_id,
+            "points":[{"x":0.35,"y":0.2},{"x":0.45,"y":0.2}],
+            "snap":true,"metric":"straight"}),
+    );
+    assert_eq!(
+        goblin_preview["movement"]["original"],
+        json!({"x":0.35,"y":0.2})
+    );
+    assert_eq!(
+        goblin_preview["movement"]["ghost"],
+        json!({"x":0.45,"y":0.2})
+    );
+    close(&goblin_preview["movement"]["total"], 10.0);
+    assert_eq!(goblin_preview["token"]["x"], 0.35);
+    assert_eq!(
+        std::fs::read(first_path.join("campaign.sqlite")).unwrap(),
+        database_before_dirty_preview,
+        "dirty-campaign preview must not rewrite the saved database"
+    );
+    assert_eq!(
+        std::fs::read(first_path.join("campaign.sqlite-wal")).ok(),
+        wal_before_dirty_preview,
+        "dirty-campaign preview must not add or change a WAL sidecar"
+    );
+
+    let goblin_moved = client.ok(
+        "token.move",
+        json!({"mapId":map_id,"tokenId":goblin_a_token_id,
+            "points":[{"x":0.35,"y":0.2},{"x":0.45,"y":0.2}],
+            "snap":true,"metric":"straight","expectedRevision":revision}),
+    );
+    revision = self::revision(&goblin_moved);
+    assert_eq!(goblin_moved["moved"], true);
+    assert_eq!(goblin_moved["token"]["x"], 0.45);
+    assert_eq!(goblin_moved["token"]["y"], 0.2);
+    assert_eq!(
+        client.ok(
+            "creature.instance.get",
+            json!({"instanceId":instance_ids[1]}),
+        )["instance"],
+        goblin_b_before
+    );
+    assert_eq!(
+        client.ok(
+            "creature.instance.get",
+            json!({"instanceId":instance_ids[2]}),
+        )["instance"],
+        goblin_c_before
+    );
+    assert_eq!(
+        client.ok(
+            "creature.definition.get",
+            json!({"definitionId":definition_id}),
+        )["definition"],
+        definition_before_move
+    );
+    assert_eq!(
+        client.ok("npc.get", json!({"npcId":npc_id}))["npc"],
+        npc_before_move
+    );
+    assert_eq!(
+        client.ok("token.list", json!({"mapId":map_id}))["tokens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|token| token["id"] != goblin_a_token_id)
+            .cloned()
+            .collect::<Vec<_>>(),
+        other_placements_before
+    );
+    let map_after_move = client.ok("map.get", json!({"mapId":map_id}))["map"].clone();
+    let mut map_metadata_after = map_after_move.clone();
+    map_metadata_after.as_object_mut().unwrap().remove("tokens");
+    assert_eq!(map_metadata_after, map_metadata_before);
+    assert_eq!(
+        map_after_move["tokens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|token| token["id"] != goblin_a_token_id)
+            .cloned()
+            .collect::<Vec<_>>(),
+        other_raw_tokens_before
+    );
+
+    let undo_goblin = client.ok("history.undo", json!({"expectedRevision":revision}));
+    revision = self::revision(&undo_goblin);
+    assert_eq!(undo_goblin["label"], "Move token");
+    assert_eq!(
+        client.ok(
+            "token.get",
+            json!({"mapId":map_id,"tokenId":goblin_a_token_id}),
+        )["token"]["x"],
+        0.35
+    );
+    let redo_goblin = client.ok("history.redo", json!({"expectedRevision":revision}));
+    revision = self::revision(&redo_goblin);
+    assert_eq!(
+        client.ok(
+            "token.get",
+            json!({"mapId":map_id,"tokenId":goblin_a_token_id}),
+        )["token"]["x"],
+        0.45
+    );
+    let undo_goblin_again = client.ok("history.undo", json!({"expectedRevision":revision}));
+    revision = self::revision(&undo_goblin_again);
+    assert_eq!(
+        client.ok(
+            "token.get",
+            json!({"mapId":map_id,"tokenId":goblin_a_token_id}),
+        )["token"]["x"],
+        0.35
+    );
+
+    // Preview is read-only and reports the ghost separately from the placement.
+    let before_preview = client.ok("campaign.inspect", json!({}));
+    let history_before_preview = client.ok("history.status", json!({}));
+    let preview = client.ok(
+        "token.previewMove",
+        json!({"mapId":map_id,"tokenId":tokens["tokens"][0]["id"],
+            "points":[{"x":0.25,"y":0.2},{"x":0.45,"y":0.2},{"x":0.45,"y":0.4}],
+            "snap":true,"metric":"straight"}),
+    );
+    assert_eq!(preview["revision"], revision);
+    assert_eq!(preview["token"]["x"], 0.25);
+    assert_eq!(preview["token"]["y"], 0.2);
+    assert_eq!(preview["movement"]["original"], json!({"x":0.25,"y":0.2}));
+    assert_eq!(preview["movement"]["ghost"], json!({"x":0.45,"y":0.4}));
+    close(&preview["movement"]["total"], 30.0);
+    close(&preview["movement"]["imageTotal"], 300.0);
+    assert_eq!(preview["movement"]["units"], "feet");
+    assert_eq!(preview["movement"]["segments"].as_array().unwrap().len(), 2);
+    assert_eq!(preview["movement"]["snapped"], true);
+    assert_eq!(client.ok("campaign.inspect", json!({})), before_preview);
+    assert_eq!(
+        client.ok("history.status", json!({})),
+        history_before_preview
+    );
+
+    // Alternating-diagonal state continues across preview segments.
+    let alternating = client.ok(
+        "token.previewMove",
+        json!({"mapId":map_id,"tokenId":tokens["tokens"][1]["id"],
+            "points":[{"x":0.35,"y":0.2},{"x":0.45,"y":0.4},{"x":0.55,"y":0.6}],
+            "snap":true,"metric":"square-alternating-diagonals"}),
+    );
+    close(&alternating["movement"]["total"], 3.0);
+    assert_eq!(alternating["movement"]["units"], "cells");
+    assert_eq!(
+        alternating["movement"]["segments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|segment| segment["nextDiagonalCost"].clone())
+            .collect::<Vec<_>>(),
+        vec![json!(2), json!(1)]
+    );
+
+    // Snap off preserves an off-centre start and destination.
+    let off_centre = client.ok(
+        "token.create",
+        json!({"mapId":map_id,"sourceKind":"creature","sourceId":instance_ids[1],
+            "x":0.33,"y":0.22,"snap":false,"expectedRevision":revision}),
+    );
+    revision = self::revision(&off_centre);
+    assert_eq!(off_centre["token"]["x"], 0.33);
+    assert_eq!(off_centre["token"]["y"], 0.22);
+    let off_preview = client.ok(
+        "token.previewMove",
+        json!({"mapId":map_id,"tokenId":off_centre["token"]["id"],
+            "points":[{"x":0.33,"y":0.22},{"x":0.43,"y":0.22}],
+            "snap":false,"metric":"straight"}),
+    );
+    assert_eq!(off_preview["movement"]["snapped"], false);
+    close(&off_preview["movement"]["total"], 10.0);
+    client.ok(
+        "token.remove",
+        json!({"mapId":map_id,"tokenId":off_centre["token"]["id"],
+            "expectedRevision":revision}),
+    );
+    revision += 1;
+
+    // The stored source and siblings remain unchanged by instance edits.
+    assert_eq!(
+        client.ok(
+            "creature.definition.get",
+            json!({"definitionId":definition_id}),
+        )["definition"]["statblock"]["data"]["hitPoints"],
+        7
+    );
+    assert_eq!(
+        client.ok(
+            "creature.instance.get",
+            json!({"instanceId":instance_ids[1]}),
+        )["instance"]["name"],
+        "Goblin B"
+    );
+
+    let moved = client.ok(
+        "token.move",
+        json!({"mapId":map_id,"tokenId":tokens["tokens"][0]["id"],
+            "points":[{"x":0.25,"y":0.2},{"x":0.45,"y":0.2},{"x":0.45,"y":0.4}],
+            "snap":true,"metric":"straight","expectedRevision":revision}),
+    );
+    revision = self::revision(&moved);
+    assert_eq!(moved["moved"], true);
+    assert_eq!(moved["token"]["x"], 0.45);
+    assert_eq!(moved["token"]["y"], 0.4);
+    assert_eq!(moved["movement"]["ghost"], json!({"x":0.45,"y":0.4}));
+    close(&moved["movement"]["total"], 30.0);
+    let undo = client.ok("history.undo", json!({"expectedRevision":revision}));
+    revision = self::revision(&undo);
+    assert_eq!(undo["label"], "Move token");
+    assert_eq!(
+        client.ok(
+            "token.get",
+            json!({"mapId":map_id,"tokenId":tokens["tokens"][0]["id"]})
+        )["token"]["x"],
+        0.25
+    );
+    let redo = client.ok("history.redo", json!({"expectedRevision":revision}));
+    revision = self::revision(&redo);
+    assert_eq!(
+        client.ok(
+            "token.get",
+            json!({"mapId":map_id,"tokenId":tokens["tokens"][0]["id"]})
+        )["token"]["y"],
+        0.4
+    );
+
+    // No-op move, start mismatch, and stale commits do not change accepted state.
+    let before_noop = client.ok("campaign.inspect", json!({}));
+    let history_before_noop = client.ok("history.status", json!({}));
+    let noop = client.ok(
+        "token.move",
+        json!({"mapId":map_id,"tokenId":tokens["tokens"][0]["id"],
+            "points":[{"x":0.45,"y":0.4},{"x":0.45,"y":0.4}],
+            "snap":true,"expectedRevision":revision}),
+    );
+    assert_eq!(noop["moved"], false);
+    assert_eq!(noop["revision"], revision);
+    assert_eq!(client.ok("campaign.inspect", json!({})), before_noop);
+    assert_eq!(client.ok("history.status", json!({})), history_before_noop);
+    assert_eq!(
+        error_code(&client.request(
+            "token.previewMove",
+            json!({"mapId":map_id,"tokenId":tokens["tokens"][0]["id"],
+                "points":[{"x":0.15,"y":0.2},{"x":0.35,"y":0.2}],"snap":true}),
+        )),
+        "validation"
+    );
+    assert_eq!(
+        error_code(&client.request(
+            "token.move",
+            json!({"mapId":map_id,"tokenId":tokens["tokens"][0]["id"],
+                "points":[{"x":0.45,"y":0.4},{"x":0.35,"y":0.2}],
+                "snap":true,"expectedRevision":revision - 1}),
+        )),
+        "conflict"
+    );
+    assert_eq!(client.ok("campaign.inspect", json!({})), before_noop);
+    assert_eq!(client.ok("history.status", json!({})), history_before_noop);
+
+    // Grid changes make earlier proposals stale.
+    let visibility = client.ok(
+        "map.configure",
+        json!({"mapId":map_id,"grid":{"mode":"square","visible":false,
+            "size":100.0,"offsetX":150.0,"offsetY":100.0,"orientation":"pointy"},
+            "expectedRevision":revision}),
+    );
+    revision = self::revision(&visibility);
+    assert_eq!(
+        error_code(&client.request(
+            "token.move",
+            json!({"mapId":map_id,"tokenId":tokens["tokens"][0]["id"],
+                "points":[{"x":0.45,"y":0.4},{"x":0.35,"y":0.2}],
+                "snap":true,"expectedRevision":revision - 1}),
+        )),
+        "conflict"
+    );
+
+    // None-grid preview is continuous and cell metrics are rejected.
+    let none = client.ok(
+        "map.configure",
+        json!({"mapId":map_id,"grid":{"mode":"none","visible":false,"size":64.0,
+            "offsetX":0.0,"offsetY":0.0,"orientation":"pointy"},
+            "expectedRevision":revision}),
+    );
+    revision = self::revision(&none);
+    let none_preview = client.ok(
+        "token.previewMove",
+        json!({"mapId":map_id,"tokenId":tokens["tokens"][0]["id"],
+            "points":[{"x":0.45,"y":0.4},{"x":0.55,"y":0.4}],
+            "snap":true,"metric":"straight"}),
+    );
+    assert_eq!(none_preview["movement"]["snapped"], false);
+    assert_eq!(none_preview["movement"]["ghost"], json!({"x":0.55,"y":0.4}));
+    assert_eq!(
+        error_code(&client.request(
+            "token.previewMove",
+            json!({"mapId":map_id,"tokenId":tokens["tokens"][0]["id"],
+                "points":[{"x":0.45,"y":0.4},{"x":0.55,"y":0.4}],
+                "metric":"square-equal-diagonals","snap":true}),
+        )),
+        "validation"
+    );
+
+    // Both hex orientations resolve centres and path steps.
+    let pointy = client.ok(
+        "map.configure",
+        json!({"mapId":map_id,"grid":{"mode":"hex","visible":true,"size":50.0,
+            "offsetX":150.0,"offsetY":100.0,"orientation":"pointy"},"snap":true,
+            "expectedRevision":revision}),
+    );
+    revision = self::revision(&pointy);
+    let pointy_unsnapped = client.ok(
+        "token.previewMove",
+        json!({"mapId":map_id,"tokenId":tokens["tokens"][0]["id"],
+            "points":[{"x":0.45,"y":0.4},{"x":0.55,"y":0.4}],
+            "snap":false,"metric":"straight"}),
+    );
+    assert_eq!(pointy_unsnapped["movement"]["snapped"], false);
+    close(&pointy_unsnapped["movement"]["total"], 10.0);
+    let pointy_token = client.ok(
+        "token.create",
+        json!({"mapId":map_id,"sourceKind":"creature","sourceId":instance_ids[2],
+            "x":0.23660254037844385,"y":0.2,"snap":true,"expectedRevision":revision}),
+    );
+    revision = self::revision(&pointy_token);
+    let pointy_preview = client.ok(
+        "token.previewMove",
+        json!({"mapId":map_id,"tokenId":pointy_token["token"]["id"],
+            "points":[{"x":0.23660254037844385,"y":0.2},
+                {"x":0.1933012701892219,"y":0.35}],
+            "snap":true,"metric":"hex-steps"}),
+    );
+    close(&pointy_preview["movement"]["total"], 1.0);
+    assert_eq!(pointy_preview["movement"]["units"], "cells");
+    assert_eq!(pointy_preview["movement"]["grid"]["orientation"], "pointy");
+    client.ok(
+        "token.remove",
+        json!({"mapId":map_id,"tokenId":pointy_token["token"]["id"],
+            "expectedRevision":revision}),
+    );
+    revision += 1;
+
+    let flat = client.ok(
+        "map.configure",
+        json!({"mapId":map_id,"grid":{"mode":"hex","visible":true,"size":50.0,
+            "offsetX":150.0,"offsetY":100.0,"orientation":"flat"},"snap":true,
+            "expectedRevision":revision}),
+    );
+    revision = self::revision(&flat);
+    let flat_unsnapped = client.ok(
+        "token.previewMove",
+        json!({"mapId":map_id,"tokenId":tokens["tokens"][0]["id"],
+            "points":[{"x":0.45,"y":0.4},{"x":0.55,"y":0.4}],
+            "snap":false,"metric":"straight"}),
+    );
+    assert_eq!(flat_unsnapped["movement"]["snapped"], false);
+    close(&flat_unsnapped["movement"]["total"], 10.0);
+    let flat_token = client.ok(
+        "token.create",
+        json!({"mapId":map_id,"sourceKind":"creature","sourceId":instance_ids[2],
+            "x":0.225,"y":0.28660254037844385,"snap":true,"expectedRevision":revision}),
+    );
+    revision = self::revision(&flat_token);
+    let flat_preview = client.ok(
+        "token.previewMove",
+        json!({"mapId":map_id,"tokenId":flat_token["token"]["id"],
+            "points":[{"x":0.225,"y":0.28660254037844385},
+                {"x":0.15,"y":0.3732050807568877}],
+            "snap":true,"metric":"hex-steps"}),
+    );
+    close(&flat_preview["movement"]["total"], 1.0);
+    assert_eq!(flat_preview["movement"]["grid"]["orientation"], "flat");
+    client.ok(
+        "token.remove",
+        json!({"mapId":map_id,"tokenId":flat_token["token"]["id"],
+            "expectedRevision":revision}),
+    );
+    revision += 1;
+
+    // Removal and map deletion leave creature identity intact; undo restores placements.
+    let removed_token_id = tokens["tokens"][1]["id"].as_str().unwrap().to_owned();
+    let removed = client.ok(
+        "token.remove",
+        json!({"mapId":map_id,"tokenId":removed_token_id,"expectedRevision":revision}),
+    );
+    revision = self::revision(&removed);
+    assert_eq!(removed["removed"], true);
+    assert_eq!(
+        error_code(&client.request(
+            "token.move",
+            json!({"mapId":map_id,"tokenId":removed_token_id,
+                "points":[{"x":0.35,"y":0.2},{"x":0.45,"y":0.2}],
+                "expectedRevision":revision - 1}),
+        )),
+        "conflict"
+    );
+    assert_eq!(
+        client.ok("creature.instance.list", json!({}))["instances"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(
+        client.ok(
+            "creature.definition.get",
+            json!({"definitionId":definition_id})
+        )["definition"]["name"],
+        "Goblin"
+    );
+    let undo_remove = client.ok("history.undo", json!({"expectedRevision":revision}));
+    revision = self::revision(&undo_remove);
+    assert_eq!(
+        client.ok(
+            "token.get",
+            json!({"mapId":map_id,"tokenId":removed_token_id})
+        )["token"]["id"],
+        removed_token_id
+    );
+
+    // Delete/undo a map restores placements but never deletes creature identity.
+    let deleted_map = client.ok(
+        "map.delete",
+        json!({"mapId":map_id,"expectedRevision":revision}),
+    );
+    revision = self::revision(&deleted_map);
+    assert_eq!(
+        error_code(&client.request("token.list", json!({"mapId":map_id}))),
+        "not_found"
+    );
+    assert_eq!(
+        client.ok("creature.instance.list", json!({}))["instances"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    let undo_map_delete = client.ok("history.undo", json!({"expectedRevision":revision}));
+    revision = self::revision(&undo_map_delete);
+    assert_eq!(
+        client.ok("token.list", json!({"mapId":map_id}))["tokens"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+
+    // Uncalibrated maps still preview image-space movement.
+    let map_two = client.ok(
+        "map.create",
+        json!({"name":"Open field","kind":"Battle",
+            "image":{"type":"img","url":"data:image/png;base64,bWFwMg=="},
+            "width":1000,"height":500,"expectedRevision":revision}),
+    );
+    revision = self::revision(&map_two);
+    let map_two_id = map_two["map"]["id"].as_str().unwrap().to_owned();
+    let open_token = client.ok(
+        "token.create",
+        json!({"mapId":map_two_id,"sourceKind":"npc","sourceId":npc_id,
+            "x":0.2,"y":0.2,"snap":false,"expectedRevision":revision}),
+    );
+    revision = self::revision(&open_token);
+    let open_preview = client.ok(
+        "token.previewMove",
+        json!({"mapId":map_two_id,"tokenId":open_token["token"]["id"],
+            "points":[{"x":0.2,"y":0.2},{"x":0.4,"y":0.2}],
+            "snap":false,"metric":"straight"}),
+    );
+    assert_eq!(open_preview["movement"]["units"], "imagePixels");
+    close(&open_preview["movement"]["total"], 200.0);
+    let before_map_two_calibration = revision;
+    let map_two_calibration = client.ok(
+        "map.calibrate",
+        json!({"mapId":map_two_id,"pointA":{"x":0.1,"y":0.5},
+            "pointB":{"x":0.2,"y":0.5},"knownDistance":10,"units":"feet",
+            "expectedRevision":revision}),
+    );
+    revision = self::revision(&map_two_calibration);
+    assert_eq!(
+        error_code(&client.request(
+            "token.move",
+            json!({"mapId":map_two_id,"tokenId":open_token["token"]["id"],
+                "points":[{"x":0.2,"y":0.2},{"x":0.4,"y":0.2}],
+                "snap":false,"expectedRevision":before_map_two_calibration}),
+        )),
+        "conflict"
+    );
+    let physical_open_preview = client.ok(
+        "token.previewMove",
+        json!({"mapId":map_two_id,"tokenId":open_token["token"]["id"],
+            "points":[{"x":0.2,"y":0.2},{"x":0.4,"y":0.2}],
+            "snap":false,"metric":"straight"}),
+    );
+    assert_eq!(physical_open_preview["movement"]["units"], "feet");
+    close(&physical_open_preview["movement"]["total"], 20.0);
+    let overflow_calibration = client.ok(
+        "map.calibrate",
+        json!({"mapId":map_two_id,"pointA":{"x":0.1,"y":0.5},
+            "pointB":{"x":0.2,"y":0.5},"knownDistance":1e308,"units":"feet",
+            "expectedRevision":revision}),
+    );
+    revision = self::revision(&overflow_calibration);
+    let overflow_preview = client.request(
+        "token.previewMove",
+        json!({"mapId":map_two_id,"tokenId":open_token["token"]["id"],
+            "points":[{"x":0.2,"y":0.2},{"x":0.4,"y":0.2}],
+            "snap":false,"metric":"straight"}),
+    );
+    assert_eq!(error_code(&overflow_preview), "validation");
+    assert!(
+        overflow_preview["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("numeric range"),
+        "{overflow_preview}"
+    );
+
+    // Missing token artwork is reported without mutating the source record.
+    let artless = client.ok(
+        "npc.create",
+        json!({"name":"Artless","expectedRevision":revision}),
+    );
+    revision = self::revision(&artless);
+    let artless_id = artless["npc"]["id"].as_str().unwrap().to_owned();
+    let artless_token = client.ok(
+        "token.create",
+        json!({"mapId":map_two_id,"sourceKind":"npc","sourceId":artless_id,
+            "x":0.6,"y":0.2,"snap":false,"expectedRevision":revision}),
+    );
+    revision = self::revision(&artless_token);
+    assert_eq!(artless_token["token"]["available"], true);
+    assert_eq!(artless_token["token"]["hasArtwork"], false);
+
+    // Read-only previews do not alter clean or dirty state.
+    let before_final_queries = client.ok("campaign.inspect", json!({}));
+    let history_before_final_queries = client.ok("history.status", json!({}));
+    client.ok(
+        "token.previewMove",
+        json!({"mapId":map_id,"tokenId":tokens["tokens"][2]["id"],
+            "points":[{"x":0.45,"y":0.2},{"x":0.55,"y":0.2}],
+            "snap":false,"metric":"straight"}),
+    );
+    assert_eq!(
+        client.ok("campaign.inspect", json!({})),
+        before_final_queries
+    );
+    assert_eq!(
+        client.ok("history.status", json!({})),
+        history_before_final_queries
+    );
+
+    let saved = client.ok(
+        "campaign.save",
+        json!({"path":first_path,"expectedRevision":revision}),
+    );
+    assert_eq!(saved["dirty"], false);
+    assert_eq!(self::revision(&saved), revision + 1);
+    let saved_campaign = saved["campaign"].clone();
+    let database_before_queries = std::fs::read(first_path.join("campaign.sqlite")).unwrap();
+    let wal_before_queries = std::fs::read(first_path.join("campaign.sqlite-wal")).ok();
+    client.close();
+    std::fs::rename(&first_path, &moved_path).unwrap();
+
+    let mut reopened = Client::new();
+    let loaded = reopened.ok(
+        "campaign.open",
+        json!({"path":moved_path,"expectedRevision":0}),
+    );
+    let loaded_revision = self::revision(&loaded);
+    assert_eq!(loaded["dirty"], false);
+    assert_eq!(
+        loaded["campaign"]["creatureDefinitions"],
+        saved_campaign["creatureDefinitions"]
+    );
+    assert_eq!(
+        loaded["campaign"]["creatureInstances"],
+        saved_campaign["creatureInstances"]
+    );
+    assert_eq!(loaded["campaign"]["maps"], saved_campaign["maps"]);
+    assert_eq!(
+        loaded["campaign"]["maps"][0]["tokens"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    let reopened_tokens = reopened.ok("token.list", json!({"mapId":map_id}));
+    assert_eq!(reopened_tokens["tokens"][0]["name"], "Niya Jade");
+    assert_eq!(reopened_tokens["tokens"][1]["name"], "Goblin Alpha");
+    assert_eq!(reopened_tokens["tokens"][1]["hasArtwork"], true);
+    assert_eq!(
+        reopened.ok(
+            "creature.definition.get",
+            json!({"definitionId":definition_id})
+        )["definition"]["statblock"]["data"]["hitPoints"],
+        7
+    );
+    assert_eq!(
+        reopened.ok("creature.instance.list", json!({}))["instances"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    let before_reopen_queries = reopened.ok("campaign.inspect", json!({}));
+    let history_before_reopen_queries = reopened.ok("history.status", json!({}));
+    let reopened_preview = reopened.ok(
+        "token.previewMove",
+        json!({"mapId":map_id,"tokenId":tokens["tokens"][0]["id"],
+            "points":[{"x":0.45,"y":0.4},{"x":0.55,"y":0.4}],
+            "snap":false,"metric":"straight"}),
+    );
+    assert_eq!(reopened_preview["revision"], loaded_revision);
+    assert_eq!(
+        reopened_preview["movement"]["ghost"],
+        json!({"x":0.55,"y":0.4})
+    );
+    assert_eq!(
+        reopened.ok("campaign.inspect", json!({})),
+        before_reopen_queries
+    );
+    assert_eq!(
+        reopened.ok("history.status", json!({})),
+        history_before_reopen_queries
+    );
+    assert_eq!(
+        reopened.ok("history.status", json!({}))["history"]["canUndo"],
+        false
+    );
+    assert_eq!(
+        std::fs::read(moved_path.join("campaign.sqlite")).unwrap(),
+        database_before_queries,
+        "previews must not rewrite the saved database"
+    );
+    assert_eq!(
+        std::fs::read(moved_path.join("campaign.sqlite-wal")).ok(),
+        wal_before_queries,
+        "previews must not add or change a WAL sidecar"
+    );
+
+    // Another campaign cannot see the first campaign's identities.
+    reopened.ok(
+        "campaign.new",
+        json!({"name":"Other campaign","expectedRevision":loaded_revision}),
+    );
+    assert_eq!(
+        reopened.ok("creature.definition.list", json!({}))["definitions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(
+        error_code(&reopened.request(
+            "creature.instance.get",
+            json!({"instanceId":instance_ids[0]}),
+        )),
+        "not_found"
+    );
+    assert_eq!(
+        error_code(&reopened.request("token.list", json!({"mapId":map_id}),)),
         "not_found"
     );
     reopened.close();

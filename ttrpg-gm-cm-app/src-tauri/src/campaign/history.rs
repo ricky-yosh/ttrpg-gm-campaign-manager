@@ -40,6 +40,8 @@ pub enum RecordKind {
     ItemFields,
     Thread,
     Session,
+    CreatureDefinition,
+    CreatureInstance,
     Map,
     Inventory,
 }
@@ -69,6 +71,8 @@ impl RecordTarget {
                 RecordKind::ItemFields => "item-fields",
                 RecordKind::Thread => "thread",
                 RecordKind::Session => "session",
+                RecordKind::CreatureDefinition => "creature-definition",
+                RecordKind::CreatureInstance => "creature-instance",
                 RecordKind::Map => "map",
                 RecordKind::Inventory => "inventory",
             },
@@ -727,6 +731,8 @@ fn list_key(kind: RecordKind) -> &'static str {
         RecordKind::Item => "items",
         RecordKind::Thread => "threads",
         RecordKind::Session => "sessions",
+        RecordKind::CreatureDefinition => "creatureDefinitions",
+        RecordKind::CreatureInstance => "creatureInstances",
         RecordKind::Map => "maps",
         RecordKind::ItemFields | RecordKind::Inventory => "",
     }
@@ -1085,7 +1091,8 @@ mod tests {
             "calibration": null,
             "grid": {"mode": "none", "visible": false, "size": 64.0,
                 "offsetX": 0.0, "offsetY": 0.0, "orientation": "pointy"},
-            "snap": false
+            "snap": false,
+            "tokens": []
         });
         let mut map_before = json!({"id": "map-1", "name": "City", "kind": "City",
             "image": {"type": "img", "url": "data:image/png;base64,bWFw"},

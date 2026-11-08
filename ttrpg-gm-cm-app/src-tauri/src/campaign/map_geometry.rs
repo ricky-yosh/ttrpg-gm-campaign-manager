@@ -10,8 +10,11 @@ use super::{
 use serde_json::{json, Value};
 
 const MAX_MEASURE_POINTS: usize = 256;
-const CENTER_EPSILON_PIXELS: f64 = 1e-6;
-const TIE_EPSILON_SQUARED_PIXELS: f64 = 1e-9;
+// Limit grid coordinates to 2^40, keeping at least twelve fractional bits in
+// f64 rather than silently saturating a float-to-integer cell-index cast.
+const MAX_GRID_COORDINATE: f64 = 1_099_511_627_776.0;
+// Account for coordinate conversion/cancellation in cell-relative units.
+const GRID_ERROR_FACTOR: f64 = 16.0;
 
 type CellPair = ((i64, i64), (i64, i64));
 
@@ -126,6 +129,9 @@ pub(super) fn validate_grid(grid: &MapGrid) -> Result<(), String> {
     }
     if !grid.offset_x.is_finite() || !grid.offset_y.is_finite() {
         return Err("Map grid alignment offsets must be finite image pixels.".into());
+    }
+    if grid.mode == "hex" && !(SQRT_3 * grid.size).is_finite() {
+        return Err("Hex grid centre spacing exceeds the supported numeric range.".into());
     }
     Ok(())
 }
@@ -254,8 +260,8 @@ pub(super) fn snap_point(
     }
     let (requested_x, requested_y) = image_point(map, requested);
     let (center_x, center_y, cell) = match map.grid.mode.as_str() {
-        "square" => square_snap(&map.grid, requested_x, requested_y),
-        "hex" => hex_snap(&map.grid, requested_x, requested_y),
+        "square" => square_snap(&map.grid, requested_x, requested_y)?,
+        "hex" => hex_snap(&map.grid, requested_x, requested_y)?,
         _ => return Err("Map grid mode is not supported.".into()),
     };
     let effective = normalized_center(map, center_x, center_y)?;
@@ -348,10 +354,11 @@ pub(super) fn measure(
                 let delta_row = (i128::from(to.1) - i128::from(from.1)).abs();
                 let diagonals = delta_col.min(delta_row);
                 let orthogonals = delta_col.max(delta_row) - diagonals;
-                let mut diagonal_cost = 0i128;
-                for _ in 0..diagonals {
-                    diagonal_cost += i128::from(next_diagonal_cost);
-                    next_diagonal_cost = if next_diagonal_cost == 1 { 2 } else { 1 };
+                // Each pair costs 1 + 2 regardless of the starting parity.
+                let diagonal_cost =
+                    (diagonals / 2) * 3 + (diagonals % 2) * i128::from(next_diagonal_cost);
+                if diagonals % 2 != 0 {
+                    next_diagonal_cost = 3 - next_diagonal_cost;
                 }
                 diagonal_steps = Some(diagonals as u64);
                 next_cost = Some(next_diagonal_cost);
@@ -364,8 +371,14 @@ pub(super) fn measure(
                 ((delta_q.abs() + delta_r.abs() + (delta_q + delta_r).abs()) / 2) as f64
             }
         };
+        if !image_length.is_finite() || !distance.is_finite() {
+            return Err("Measurement segment exceeds the supported numeric range.".into());
+        }
         image_total += image_length;
         total += distance;
+        if !image_total.is_finite() || !total.is_finite() {
+            return Err("Measurement total exceeds the supported numeric range.".into());
+        }
         segments.push(MeasuredSegment {
             from,
             to,
@@ -403,51 +416,87 @@ pub(super) fn image_point(map: &CampaignMap, point: &MapPoint) -> (f64, f64) {
     )
 }
 
-fn square_snap(grid: &MapGrid, x: f64, y: f64) -> (f64, f64, GridCell) {
+struct GridPosition {
+    x: f64,
+    y: f64,
+    tolerance: f64,
+}
+
+fn grid_position(grid: &MapGrid, x: f64, y: f64) -> Result<GridPosition, String> {
     let relative_x = (x - grid.offset_x) / grid.size;
     let relative_y = (y - grid.offset_y) / grid.size;
-    let col = (relative_x + 0.5).floor() as i64;
-    let row = (relative_y + 0.5).floor() as i64;
-    (
+    // Include the untranslated coordinates in the bound: a huge offset can
+    // otherwise hide loss of precision when subtracting nearly equal values.
+    let coordinates = [
+        x / grid.size,
+        y / grid.size,
+        grid.offset_x / grid.size,
+        grid.offset_y / grid.size,
+        relative_x,
+        relative_y,
+    ];
+    if coordinates
+        .iter()
+        .any(|value| !value.is_finite() || value.abs() > MAX_GRID_COORDINATE)
+    {
+        return Err(
+            "Grid coordinates exceed the supported numeric range; increase the grid size or reduce its offset."
+                .into(),
+        );
+    }
+    let scale = coordinates
+        .iter()
+        .fold(0.0_f64, |scale, value| scale.max(value.abs()));
+    Ok(GridPosition {
+        x: relative_x,
+        y: relative_y,
+        tolerance: GRID_ERROR_FACTOR * f64::EPSILON * scale,
+    })
+}
+
+fn square_snap(grid: &MapGrid, x: f64, y: f64) -> Result<(f64, f64, GridCell), String> {
+    let position = grid_position(grid, x, y)?;
+    let col = (position.x + 0.5).floor() as i64;
+    let row = (position.y + 0.5).floor() as i64;
+    Ok((
         grid.offset_x + col as f64 * grid.size,
         grid.offset_y + row as f64 * grid.size,
         GridCell::Square { col, row },
-    )
+    ))
 }
 
-fn hex_snap(grid: &MapGrid, x: f64, y: f64) -> (f64, f64, GridCell) {
-    let relative_x = x - grid.offset_x;
-    let relative_y = y - grid.offset_y;
-    let (base_q, base_r) = match grid.orientation.as_str() {
-        "flat" => (
-            relative_x / (1.5 * grid.size),
-            relative_y / (SQRT_3 * grid.size) - relative_x / (3.0 * grid.size),
-        ),
-        _ => (
-            relative_x / (SQRT_3 * grid.size) - relative_y / (3.0 * grid.size),
-            relative_y / (1.5 * grid.size),
-        ),
+fn hex_snap(grid: &MapGrid, x: f64, y: f64) -> Result<(f64, f64, GridCell), String> {
+    let position = grid_position(grid, x, y)?;
+    let (fractional_q, fractional_r) = match grid.orientation.as_str() {
+        "flat" => (position.x / 1.5, position.y / SQRT_3 - position.x / 3.0),
+        _ => (position.x / SQRT_3 - position.y / 3.0, position.y / 1.5),
     };
-    let base_q = base_q.floor() as i64;
-    let base_r = base_r.floor() as i64;
+    let base_q = fractional_q.floor() as i64;
+    let base_r = fractional_r.floor() as i64;
+    let tie_tolerance = 2.0 * position.tolerance;
     let mut best: Option<(i64, i64, f64)> = None;
     for delta_q in -2i64..=2 {
         for delta_r in -2i64..=2 {
-            let q = base_q.saturating_add(delta_q);
-            let r = base_r.saturating_add(delta_r);
-            let (center_x, center_y) = hex_center(grid, q, r);
-            let distance_squared = (center_x - x).powi(2) + (center_y - y).powi(2);
+            let q = base_q + delta_q;
+            let r = base_r + delta_r;
+            // Compare local differences in cell units, not absolute image
+            // coordinates or a fixed squared-pixel epsilon.
+            let (dx, dy) = hex_unit_center(
+                &grid.orientation,
+                q as f64 - fractional_q,
+                r as f64 - fractional_r,
+            );
+            let distance = dx.hypot(dy);
             let better = match best {
                 None => true,
-                Some((best_q, best_r, best_distance_squared)) => {
-                    distance_squared < best_distance_squared - TIE_EPSILON_SQUARED_PIXELS
-                        || ((distance_squared - best_distance_squared).abs()
-                            <= TIE_EPSILON_SQUARED_PIXELS
+                Some((best_q, best_r, best_distance)) => {
+                    distance < best_distance - tie_tolerance
+                        || ((distance - best_distance).abs() <= tie_tolerance
                             && (q < best_q || (q == best_q && r < best_r)))
                 }
             };
             if better {
-                best = Some((q, r, distance_squared));
+                best = Some((q, r, distance));
             }
         }
     }
@@ -455,21 +504,18 @@ fn hex_snap(grid: &MapGrid, x: f64, y: f64) -> (f64, f64, GridCell) {
         unreachable!("the local hex search always evaluates candidate cells");
     };
     let (center_x, center_y) = hex_center(grid, q, r);
-    (center_x, center_y, GridCell::Hex { q, r })
+    Ok((center_x, center_y, GridCell::Hex { q, r }))
 }
 
 fn hex_center(grid: &MapGrid, q: i64, r: i64) -> (f64, f64) {
-    let q = q as f64;
-    let r = r as f64;
-    match grid.orientation.as_str() {
-        "flat" => (
-            grid.offset_x + 1.5 * grid.size * q,
-            grid.offset_y + SQRT_3 * grid.size * (r + q / 2.0),
-        ),
-        _ => (
-            grid.offset_x + SQRT_3 * grid.size * (q + r / 2.0),
-            grid.offset_y + 1.5 * grid.size * r,
-        ),
+    let (x, y) = hex_unit_center(&grid.orientation, q as f64, r as f64);
+    (grid.offset_x + grid.size * x, grid.offset_y + grid.size * y)
+}
+
+fn hex_unit_center(orientation: &str, q: f64, r: f64) -> (f64, f64) {
+    match orientation {
+        "flat" => (1.5 * q, SQRT_3 * (r + q / 2.0)),
+        _ => (SQRT_3 * (q + r / 2.0), 1.5 * r),
     }
 }
 
@@ -491,15 +537,20 @@ fn normalized_center(map: &CampaignMap, x: f64, y: f64) -> Result<MapPoint, Stri
 fn center_cell(map: &CampaignMap, point: &MapPoint, role: &str) -> Result<GridCell, String> {
     let outcome = snap_point(map, point, true, role)?;
     let (requested_x, requested_y) = image_point(map, point);
-    let (effective_x, effective_y) = image_point(map, &outcome.effective);
-    if (effective_x - requested_x).hypot(effective_y - requested_y) > CENTER_EPSILON_PIXELS {
+    let position = grid_position(&map.grid, requested_x, requested_y)?;
+    let cell = outcome
+        .cell
+        .ok_or_else(|| format!("{role} is not on a grid cell centre."))?;
+    let (center_x, center_y) = match &cell {
+        GridCell::Square { col, row } => (*col as f64, *row as f64),
+        GridCell::Hex { q, r } => hex_unit_center(&map.grid.orientation, *q as f64, *r as f64),
+    };
+    if (center_x - position.x).hypot(center_y - position.y) > position.tolerance {
         return Err(format!(
             "{role} must be at a grid cell centre for a cell-based metric, or snapping must be enabled."
         ));
     }
-    outcome
-        .cell
-        .ok_or_else(|| format!("{role} is not on a grid cell centre."))
+    Ok(cell)
 }
 
 fn square_cells(from: Option<&GridCell>, to: Option<&GridCell>) -> Result<CellPair, String> {
@@ -565,6 +616,121 @@ mod tests {
         assert!(
             (actual - expected).abs() < 1e-9,
             "expected {expected}, got {actual}"
+        );
+    }
+
+    #[test]
+    fn regression_hex_snapping_is_scale_independent_and_idempotent() {
+        for orientation in ["pointy", "flat"] {
+            for size in [1e-6, 1e-3, 1.0, 100.0] {
+                let map = test_map(
+                    1000,
+                    1000,
+                    json!({"mode":"hex","size":size,"offsetX":500.0,
+                        "offsetY":500.0,"orientation":orientation}),
+                    Value::Null,
+                );
+                let origin = hex_point(&map, 0, 0);
+                let east = hex_point(&map, 1, 0);
+                for (requested, expected_cell) in [
+                    (origin.clone(), GridCell::Hex { q: 0, r: 0 }),
+                    (east.clone(), GridCell::Hex { q: 1, r: 0 }),
+                ] {
+                    let snapped = snap_point(&map, &requested, true, "Point").unwrap();
+                    assert_eq!(
+                        snapped.cell,
+                        Some(expected_cell),
+                        "{orientation} hex size {size}"
+                    );
+                    let again = snap_point(&map, &snapped.effective, true, "Point").unwrap();
+                    assert_eq!(again.cell, snapped.cell, "repeated snap drifted at {size}");
+                    assert_eq!(again.effective.x, snapped.effective.x);
+                    assert_eq!(again.effective.y, snapped.effective.y);
+                }
+                let midpoint = point((origin.x + east.x) / 2.0, (origin.y + east.y) / 2.0);
+                let tie = snap_point(&map, &midpoint, true, "Point").unwrap();
+                assert_eq!(
+                    tie.cell,
+                    Some(GridCell::Hex { q: 0, r: 0 }),
+                    "tie rule changed for {orientation}, size {size}"
+                );
+                let nearer_east = point(
+                    midpoint.x + (east.x - origin.x) * 1e-4,
+                    midpoint.y + (east.y - origin.y) * 1e-4,
+                );
+                assert_eq!(
+                    snap_point(&map, &nearer_east, true, "Point").unwrap().cell,
+                    Some(GridCell::Hex { q: 1, r: 0 }),
+                    "a non-tie must choose the nearer centre at size {size}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn regression_small_grid_cell_metrics_reject_off_centre_points() {
+        for mode in ["square", "hex"] {
+            let map = test_map(
+                1000,
+                1000,
+                json!({"mode":mode,"size":1e-6,"offsetX":500.0,"offsetY":500.0}),
+                Value::Null,
+            );
+            let metric = if mode == "square" {
+                MeasurementMetric::SquareEqualDiagonals
+            } else {
+                MeasurementMetric::HexSteps
+            };
+            assert!(
+                measure(
+                    &map,
+                    &[point(0.5, 0.5), point(0.5 + 0.25e-9, 0.5)],
+                    metric,
+                    false,
+                )
+                .is_err(),
+                "a quarter-cell offset was treated as a cell centre for {mode}"
+            );
+        }
+    }
+
+    #[test]
+    fn regression_unrepresentable_grid_coordinates_are_rejected() {
+        for mode in ["square", "hex"] {
+            let map = test_map(1000, 1000, json!({"mode":mode,"size":1e-20}), Value::Null);
+            assert!(
+                snap_point(&map, &point(0.5, 0.5), true, "Point").is_err(),
+                "{mode} must not saturate cell indices and return an unrelated position"
+            );
+        }
+    }
+
+    #[test]
+    fn regression_measurement_rejects_segment_and_total_overflow() {
+        let map = test_map(
+            1000,
+            1000,
+            json!({"mode":"none"}),
+            json!({"units":"feet","pixelsPerUnit":1000.0 / 1.7e308}),
+        );
+        let a = point(0.0, 0.0);
+        let b = point(1.0, 1.0);
+        assert!(
+            measure(&map, &[a.clone(), b], MeasurementMetric::Straight, false).is_err(),
+            "a nonfinite segment must not be returned as a successful measurement"
+        );
+        let b = point(1.0, 0.0);
+        let segment = measure(
+            &map,
+            &[a.clone(), b.clone()],
+            MeasurementMetric::Straight,
+            false,
+        )
+        .unwrap();
+        assert!(segment.total.is_finite());
+        assert!(
+            measure(&map, &[a.clone(), b, a], MeasurementMetric::Straight, false).is_err(),
+            "finite segments whose sum overflows must be rejected"
         );
     }
 

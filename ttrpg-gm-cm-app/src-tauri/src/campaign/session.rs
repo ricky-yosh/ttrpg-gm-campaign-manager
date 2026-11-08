@@ -1,7 +1,7 @@
 //! Single-writer in-memory application session. No transport or UI imports.
 use super::history::{CampaignHistory, HistoryStatus, RecordChange, RecordKind, RecordTarget};
 use super::items;
-use super::map_geometry::{self, image_point, GridCell, MeasurementMetric};
+use super::map_geometry::{self, image_point, GridCell, Measurement, MeasurementMetric};
 use super::*;
 use schemars::{schema_for, JsonSchema};
 use serde_json::{json, Value};
@@ -360,6 +360,8 @@ struct MapUpdate {
     grid: Option<MapGridInput>,
     #[serde(default)]
     snap: Option<bool>,
+    #[serde(default)]
+    tokens: Option<Vec<MapToken>>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -441,6 +443,113 @@ struct MeasureMap {
     metric: Option<String>,
     #[serde(default)]
     snap: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateCreatureDefinition {
+    source_id: String,
+    source_version: String,
+    name: String,
+    statblock: NpcStatblock,
+    expected_revision: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GetCreatureDefinition {
+    definition_id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateCreatureInstance {
+    definition_id: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
+    expected_revision: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GetCreatureInstance {
+    instance_id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UpdateCreatureInstance {
+    instance_id: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
+    expected_revision: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateToken {
+    map_id: String,
+    source_kind: String,
+    source_id: String,
+    x: f64,
+    y: f64,
+    #[serde(default)]
+    snap: Option<bool>,
+    #[serde(default)]
+    anchor: Option<String>,
+    #[serde(default)]
+    footprint: Option<u32>,
+    expected_revision: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GetToken {
+    map_id: String,
+    token_id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ListTokens {
+    map_id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RemoveToken {
+    map_id: String,
+    token_id: String,
+    expected_revision: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PreviewTokenMove {
+    map_id: String,
+    token_id: String,
+    points: Vec<MapPoint>,
+    #[serde(default)]
+    metric: Option<String>,
+    #[serde(default)]
+    snap: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MoveToken {
+    map_id: String,
+    token_id: String,
+    points: Vec<MapPoint>,
+    #[serde(default)]
+    metric: Option<String>,
+    #[serde(default)]
+    snap: Option<bool>,
+    expected_revision: u64,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -533,6 +642,19 @@ impl Session {
         method!("map.calibrate" => CalibrateMap);
         method!("map.configure" => ConfigureMap);
         method!("map.delete" => DeleteMap);
+        method!("creature.definition.list" => Empty);
+        method!("creature.definition.get" => GetCreatureDefinition);
+        method!("creature.definition.create" => CreateCreatureDefinition);
+        method!("creature.instance.list" => Empty);
+        method!("creature.instance.get" => GetCreatureInstance);
+        method!("creature.instance.create" => CreateCreatureInstance);
+        method!("creature.instance.update" => UpdateCreatureInstance);
+        method!("token.list" => ListTokens);
+        method!("token.get" => GetToken);
+        method!("token.previewMove" => PreviewTokenMove);
+        method!("token.create" => CreateToken);
+        method!("token.move" => MoveToken);
+        method!("token.remove" => RemoveToken);
         method!("history.status" => Empty);
         method!("history.undo" => HistoryInput);
         method!("history.redo" => HistoryInput);
@@ -544,7 +666,11 @@ impl Session {
                 "location.list", "location.get", "faction.list", "faction.get",
                 "inventory.get", "item.list", "item.get", "thread.list", "thread.get",
                 "session.list", "session.get", "session.references", "session.backlinks",
-                "map.list", "map.get", "map.snap", "map.measure", "history.status"
+                "map.list", "map.get", "map.snap", "map.measure",
+                "creature.definition.list", "creature.definition.get",
+                "creature.instance.list", "creature.instance.get",
+                "token.list", "token.get", "token.previewMove",
+                "history.status"
             ],
             "mutations": [
                 "campaign.new", "campaign.open", "campaign.save", "asset.import",
@@ -555,6 +681,8 @@ impl Session {
                 "thread.create", "thread.update",
                 "session.create", "session.update",
                 "map.create", "map.update", "map.calibrate", "map.configure", "map.delete",
+                "creature.definition.create", "creature.instance.create",
+                "creature.instance.update", "token.create", "token.move", "token.remove",
                 "history.undo", "history.redo"
             ],
             "methods": Value::Object(methods),
@@ -563,7 +691,7 @@ impl Session {
                 "Explicit save, no autosave. EOF discards unsaved work.",
                 "Edit history is one in-memory stream per campaign session, bounded to 100 entries and 16 MiB; it is not persisted.",
                 "campaign.inspect returns complete GM data and is not a player-safe endpoint.",
-                "Map calibration, grids, snapping previews, and measurement are GM inspection/authoring only; no tokens, fog, templates, player projection, or renderer is implemented.",
+                "Map calibration, grids, snapping previews, measurement, creature identities, tokens, and movement previews are GM inspection/authoring only; no fog, templates, combat engine, player projection, or renderer is implemented.",
                 "Game-session preparation and review are persistent; no player presentation, backup/save-copy, Rune, or frontend workspace actions are implemented.",
                 "asset.import is preparation-only, requires an open saved package, and accepts only already-encoded PNG/JPEG/WebP data URLs; it does not require expectedRevision and does not perform WebP conversion.",
                 "Output schemas are not generated; inspect the result of a successful action for its shape."
@@ -742,6 +870,41 @@ impl Session {
             "map.calibrate" => self.map_calibrate(parse::<CalibrateMap>(params)?),
             "map.configure" => self.map_configure(parse::<ConfigureMap>(params)?),
             "map.delete" => self.map_delete(parse::<DeleteMap>(params)?),
+            "creature.definition.list" => {
+                parse::<Empty>(params)?;
+                Ok(json!({
+                    "revision": self.revision,
+                    "definitions": self.campaign()?.creature_definitions,
+                }))
+            }
+            "creature.definition.get" => {
+                self.creature_definition_get(parse::<GetCreatureDefinition>(params)?)
+            }
+            "creature.definition.create" => {
+                self.creature_definition_create(parse::<CreateCreatureDefinition>(params)?)
+            }
+            "creature.instance.list" => {
+                parse::<Empty>(params)?;
+                Ok(json!({
+                    "revision": self.revision,
+                    "instances": self.campaign()?.creature_instances,
+                }))
+            }
+            "creature.instance.get" => {
+                self.creature_instance_get(parse::<GetCreatureInstance>(params)?)
+            }
+            "creature.instance.create" => {
+                self.creature_instance_create(parse::<CreateCreatureInstance>(params)?)
+            }
+            "creature.instance.update" => {
+                self.creature_instance_update(parse::<UpdateCreatureInstance>(params)?)
+            }
+            "token.list" => self.token_list(parse::<ListTokens>(params)?),
+            "token.get" => self.token_get(parse::<GetToken>(params)?),
+            "token.previewMove" => self.token_preview_move(parse::<PreviewTokenMove>(params)?),
+            "token.create" => self.token_create(parse::<CreateToken>(params)?),
+            "token.move" => self.token_move(parse::<MoveToken>(params)?),
+            "token.remove" => self.token_remove(parse::<RemoveToken>(params)?),
             "history.status" => self.history_status(),
             "history.undo" => self.history_step(parse::<HistoryInput>(params)?, false),
             "history.redo" => self.history_step(parse::<HistoryInput>(params)?, true),
@@ -770,6 +933,8 @@ impl Session {
             maps: Vec::new(),
             threads: Vec::new(),
             sessions: Vec::new(),
+            creature_definitions: Vec::new(),
+            creature_instances: Vec::new(),
             inventory: PartyInventory::default(),
             items: Vec::new(),
             item_fields: Vec::new(),
@@ -1453,6 +1618,7 @@ impl Session {
             calibration: None,
             grid: MapGrid::default(),
             snap: false,
+            tokens: Vec::new(),
         };
         let position = current.maps.len();
         let mut next = current.clone();
@@ -1476,6 +1642,16 @@ impl Session {
             .ok_or_else(|| CoreError::new("not_found", "Map not found."))?;
         let input = input.map;
         let before = current.maps[index].clone();
+        if input
+            .tokens
+            .as_ref()
+            .is_some_and(|tokens| tokens != &before.tokens)
+        {
+            return Err(CoreError::new(
+                "validation",
+                "Use token.create, token.move, or token.remove to author map tokens.",
+            ));
+        }
         let mut map = CampaignMap {
             id: input.id,
             name: input.name.trim().into(),
@@ -1495,6 +1671,7 @@ impl Session {
                 .map(|grid| map_geometry::normalize_grid(grid.into_grid()))
                 .unwrap_or_else(|| before.grid.clone()),
             snap: input.snap.unwrap_or(before.snap),
+            tokens: before.tokens.clone(),
         };
         for pin in &mut map.pins {
             if pin.id.trim().is_empty() {
@@ -1678,23 +1855,7 @@ impl Session {
             map_geometry::measure(map, &input.points, metric, input.snap.unwrap_or(map.snap))
                 .map_err(|error| CoreError::new("validation", error))?;
         let units = measurement.units.clone();
-        let segments = measurement
-            .segments
-            .iter()
-            .map(|segment| {
-                json!({
-                    "from": segment.from,
-                    "to": segment.to,
-                    "imageDistance": segment.image_distance,
-                    "distance": segment.distance,
-                    "units": &units,
-                    "fromCell": segment.from_cell.as_ref().map(GridCell::to_json),
-                    "toCell": segment.to_cell.as_ref().map(GridCell::to_json),
-                    "diagonalSteps": segment.diagonal_steps,
-                    "nextDiagonalCost": segment.next_diagonal_cost,
-                })
-            })
-            .collect::<Vec<_>>();
+        let segments = measurement_segments_json(&measurement);
         Ok(json!({
             "revision": self.revision,
             "mapId": map.id,
@@ -1753,6 +1914,415 @@ impl Session {
         Ok(json!({"revision": self.revision, "deleted": true}))
     }
 
+    fn creature_definition_get(&self, input: GetCreatureDefinition) -> Result<Value, CoreError> {
+        let definition = self
+            .campaign()?
+            .creature_definitions
+            .iter()
+            .find(|definition| definition.id == input.definition_id)
+            .cloned()
+            .ok_or_else(|| CoreError::new("not_found", "Creature definition not found."))?;
+        Ok(json!({"revision": self.revision, "definition": definition}))
+    }
+
+    fn creature_definition_create(
+        &mut self,
+        input: CreateCreatureDefinition,
+    ) -> Result<Value, CoreError> {
+        self.check_revision(input.expected_revision)?;
+        let current = self.campaign()?.clone();
+        let source_id = input.source_id.trim().to_owned();
+        let source_version = input.source_version.trim().to_owned();
+        let name = input.name.trim().to_owned();
+        if source_id.is_empty() || source_version.is_empty() || name.is_empty() {
+            return Err(CoreError::new(
+                "validation",
+                "Creature definitions need nonempty source ID, source version, and name.",
+            ));
+        }
+        if current.creature_definitions.iter().any(|definition| {
+            definition.source_id == source_id && definition.source_version == source_version
+        }) {
+            return Err(CoreError::new(
+                "validation",
+                "A creature definition with this source ID and version already exists.",
+            ));
+        }
+        let mut statblock = input.statblock;
+        statblock.field_set_id = statblock.field_set_id.trim().into();
+        let definition = CreatureDefinition {
+            id: self.ids.next_id(),
+            source_id,
+            source_version,
+            name,
+            statblock,
+        };
+        let position = current.creature_definitions.len();
+        let mut next = current.clone();
+        next.creature_definitions.push(definition.clone());
+        let change = RecordChange::create(
+            RecordTarget::new(RecordKind::CreatureDefinition, definition.id.clone()),
+            serde_json::to_value(&definition).map_err(json_error)?,
+            Some(position),
+        );
+        self.commit(current, next, "Create creature definition", vec![change])?;
+        Ok(json!({"revision": self.revision, "definition": definition}))
+    }
+
+    fn creature_instance_get(&self, input: GetCreatureInstance) -> Result<Value, CoreError> {
+        let instance = self
+            .campaign()?
+            .creature_instances
+            .iter()
+            .find(|instance| instance.id == input.instance_id)
+            .cloned()
+            .ok_or_else(|| CoreError::new("not_found", "Creature instance not found."))?;
+        Ok(json!({"revision": self.revision, "instance": instance}))
+    }
+
+    fn creature_instance_create(
+        &mut self,
+        input: CreateCreatureInstance,
+    ) -> Result<Value, CoreError> {
+        self.check_revision(input.expected_revision)?;
+        let current = self.campaign()?.clone();
+        let definition = current
+            .creature_definitions
+            .iter()
+            .find(|definition| definition.id == input.definition_id)
+            .cloned()
+            .ok_or_else(|| CoreError::new("not_found", "Creature definition not found."))?;
+        let name = input
+            .name
+            .map(|name| name.trim().to_owned())
+            .unwrap_or_else(|| definition.name.clone());
+        if name.is_empty() {
+            return Err(CoreError::new(
+                "validation",
+                "Creature instances need a nonempty display name.",
+            ));
+        }
+        let instance = CreatureInstance {
+            id: self.ids.next_id(),
+            definition_id: definition.id,
+            source_id: definition.source_id.clone(),
+            source_version: definition.source_version.clone(),
+            name,
+            notes: input.notes.unwrap_or_default(),
+            statblock: definition.statblock.clone(),
+        };
+        let position = current.creature_instances.len();
+        let mut next = current.clone();
+        next.creature_instances.push(instance.clone());
+        let change = RecordChange::create(
+            RecordTarget::new(RecordKind::CreatureInstance, instance.id.clone()),
+            serde_json::to_value(&instance).map_err(json_error)?,
+            Some(position),
+        );
+        self.commit(current, next, "Create creature instance", vec![change])?;
+        Ok(json!({"revision": self.revision, "instance": instance}))
+    }
+
+    fn creature_instance_update(
+        &mut self,
+        input: UpdateCreatureInstance,
+    ) -> Result<Value, CoreError> {
+        self.check_revision(input.expected_revision)?;
+        let current = self.campaign()?.clone();
+        let index = current
+            .creature_instances
+            .iter()
+            .position(|instance| instance.id == input.instance_id)
+            .ok_or_else(|| CoreError::new("not_found", "Creature instance not found."))?;
+        let before = current.creature_instances[index].clone();
+        let mut updated = before.clone();
+        if let Some(name) = input.name {
+            updated.name = name.trim().into();
+        }
+        if updated.name.is_empty() {
+            return Err(CoreError::new(
+                "validation",
+                "Creature instances need a nonempty display name.",
+            ));
+        }
+        if let Some(notes) = input.notes {
+            updated.notes = notes;
+        }
+        let label = if updated.name != before.name {
+            "Rename creature instance"
+        } else {
+            "Update creature instance"
+        };
+        let mut next = current.clone();
+        next.creature_instances[index] = updated.clone();
+        let Some(change) = update_change(
+            RecordTarget::new(RecordKind::CreatureInstance, updated.id.clone()),
+            &before,
+            &updated,
+        )?
+        else {
+            return Ok(json!({"revision": self.revision, "instance": before}));
+        };
+        self.commit(current, next, label, vec![change])?;
+        Ok(json!({"revision": self.revision, "instance": updated}))
+    }
+
+    fn token_create(&mut self, input: CreateToken) -> Result<Value, CoreError> {
+        self.check_revision(input.expected_revision)?;
+        let current = self.campaign()?.clone();
+        let map_index = current
+            .maps
+            .iter()
+            .position(|map| map.id == input.map_id)
+            .ok_or_else(|| CoreError::new("not_found", "Map not found."))?;
+        let source_kind = input.source_kind.trim().to_owned();
+        let source_id = input.source_id.trim().to_owned();
+        if !TOKEN_SOURCE_KINDS.contains(&source_kind.as_str()) {
+            return Err(CoreError::new(
+                "validation",
+                "Token source kind must be npc or creature.",
+            ));
+        }
+        if source_id.is_empty() {
+            return Err(CoreError::new(
+                "validation",
+                "Token source ID must not be empty.",
+            ));
+        }
+        let source_exists = match source_kind.as_str() {
+            "npc" => current.npcs.iter().any(|npc| npc.id == source_id),
+            "creature" => current
+                .creature_instances
+                .iter()
+                .any(|instance| instance.id == source_id),
+            _ => false,
+        };
+        if !source_exists {
+            return Err(CoreError::new("not_found", "Token source not found."));
+        }
+        let anchor = input.anchor.unwrap_or_else(center_anchor).trim().to_owned();
+        let footprint = input.footprint.unwrap_or_else(single_cell_footprint);
+        if anchor != "center" || footprint != 1 {
+            return Err(CoreError::new(
+                "validation",
+                "Only center-anchored, single-cell token footprints are supported.",
+            ));
+        }
+        let map = current.maps[map_index].clone();
+        let point = MapPoint {
+            x: input.x,
+            y: input.y,
+        };
+        let effective = map_geometry::snap_point(
+            &map,
+            &point,
+            input.snap.unwrap_or(map.snap),
+            "Token position",
+        )
+        .map_err(|error| CoreError::new("validation", error))?
+        .effective;
+        let token = MapToken {
+            id: self.ids.next_id(),
+            source_kind,
+            source_id,
+            x: effective.x,
+            y: effective.y,
+            anchor,
+            footprint,
+        };
+        let before = map.clone();
+        let mut next = current.clone();
+        next.maps[map_index].tokens.push(token.clone());
+        let Some(change) = update_change(
+            RecordTarget::new(RecordKind::Map, map.id.clone()),
+            &before,
+            &next.maps[map_index],
+        )?
+        else {
+            return Err(CoreError::new(
+                "internal",
+                "Token placement did not change the map.",
+            ));
+        };
+        self.commit(current, next, "Place token", vec![change])?;
+        Ok(json!({
+            "revision": self.revision,
+            "token": token_identity_json(self.campaign()?, &map.id, &token),
+        }))
+    }
+
+    fn token_list(&self, input: ListTokens) -> Result<Value, CoreError> {
+        let campaign = self.campaign()?;
+        let map = campaign
+            .maps
+            .iter()
+            .find(|map| map.id == input.map_id)
+            .ok_or_else(|| CoreError::new("not_found", "Map not found."))?;
+        let tokens = map
+            .tokens
+            .iter()
+            .map(|token| token_identity_json(campaign, &map.id, token))
+            .collect::<Vec<_>>();
+        Ok(json!({
+            "revision": self.revision,
+            "mapId": map.id,
+            "tokens": tokens,
+        }))
+    }
+
+    fn token_get(&self, input: GetToken) -> Result<Value, CoreError> {
+        let campaign = self.campaign()?;
+        let map = campaign
+            .maps
+            .iter()
+            .find(|map| map.id == input.map_id)
+            .ok_or_else(|| CoreError::new("not_found", "Map not found."))?;
+        let token = map
+            .tokens
+            .iter()
+            .find(|token| token.id == input.token_id)
+            .ok_or_else(|| CoreError::new("not_found", "Token placement not found."))?;
+        Ok(json!({
+            "revision": self.revision,
+            "token": token_identity_json(campaign, &map.id, token),
+        }))
+    }
+
+    fn token_remove(&mut self, input: RemoveToken) -> Result<Value, CoreError> {
+        self.check_revision(input.expected_revision)?;
+        let current = self.campaign()?.clone();
+        let map_index = current
+            .maps
+            .iter()
+            .position(|map| map.id == input.map_id)
+            .ok_or_else(|| CoreError::new("not_found", "Map not found."))?;
+        let before = current.maps[map_index].clone();
+        let token_index = before
+            .tokens
+            .iter()
+            .position(|token| token.id == input.token_id)
+            .ok_or_else(|| CoreError::new("not_found", "Token placement not found."))?;
+        let token = before.tokens[token_index].clone();
+        let removed = token_identity_json(&current, &before.id, &token);
+        let mut next = current.clone();
+        next.maps[map_index].tokens.remove(token_index);
+        let Some(change) = update_change(
+            RecordTarget::new(RecordKind::Map, before.id.clone()),
+            &before,
+            &next.maps[map_index],
+        )?
+        else {
+            return Ok(json!({
+                "revision": self.revision,
+                "removed": false,
+                "token": removed,
+            }));
+        };
+        self.commit(current, next, "Remove token", vec![change])?;
+        Ok(json!({
+            "revision": self.revision,
+            "removed": true,
+            "token": removed,
+        }))
+    }
+
+    fn token_preview_move(&self, input: PreviewTokenMove) -> Result<Value, CoreError> {
+        let campaign = self.campaign()?;
+        let map = campaign
+            .maps
+            .iter()
+            .find(|map| map.id == input.map_id)
+            .ok_or_else(|| CoreError::new("not_found", "Map not found."))?;
+        let token = map
+            .tokens
+            .iter()
+            .find(|token| token.id == input.token_id)
+            .ok_or_else(|| CoreError::new("not_found", "Token placement not found."))?;
+        let (metric, measurement) = compute_token_movement(
+            map,
+            token,
+            &input.points,
+            input.metric.as_deref(),
+            input.snap,
+        )?;
+        Ok(json!({
+            "revision": self.revision,
+            "token": token_identity_json(campaign, &map.id, token),
+            "movement": movement_json(
+                self.revision,
+                map,
+                token,
+                metric,
+                &input.points,
+                input.snap.unwrap_or(map.snap),
+                &measurement,
+            ),
+        }))
+    }
+
+    fn token_move(&mut self, input: MoveToken) -> Result<Value, CoreError> {
+        self.check_revision(input.expected_revision)?;
+        let current = self.campaign()?.clone();
+        let map_index = current
+            .maps
+            .iter()
+            .position(|map| map.id == input.map_id)
+            .ok_or_else(|| CoreError::new("not_found", "Map not found."))?;
+        let map = current.maps[map_index].clone();
+        let token_index = map
+            .tokens
+            .iter()
+            .position(|token| token.id == input.token_id)
+            .ok_or_else(|| CoreError::new("not_found", "Token placement not found."))?;
+        let before_token = map.tokens[token_index].clone();
+        let (metric, measurement) = compute_token_movement(
+            &map,
+            &before_token,
+            &input.points,
+            input.metric.as_deref(),
+            input.snap,
+        )?;
+        let ghost = measurement
+            .points
+            .last()
+            .cloned()
+            .ok_or_else(|| CoreError::new("internal", "Movement has no endpoint."))?;
+        let mut moved_token = before_token.clone();
+        moved_token.x = ghost.x;
+        moved_token.y = ghost.y;
+        let moved = moved_token != before_token;
+        if moved {
+            let mut next = current.clone();
+            next.maps[map_index].tokens[token_index] = moved_token.clone();
+            let Some(change) = update_change(
+                RecordTarget::new(RecordKind::Map, map.id.clone()),
+                &map,
+                &next.maps[map_index],
+            )?
+            else {
+                return Err(CoreError::new(
+                    "internal",
+                    "Token move did not change the map.",
+                ));
+            };
+            self.commit(current, next, "Move token", vec![change])?;
+        }
+        Ok(json!({
+            "revision": self.revision,
+            "moved": moved,
+            "token": token_identity_json(self.campaign()?, &map.id, &moved_token),
+            "movement": movement_json(
+                self.revision,
+                &map,
+                &before_token,
+                metric,
+                &input.points,
+                input.snap.unwrap_or(map.snap),
+                &measurement,
+            ),
+        }))
+    }
+
     fn history_status(&self) -> Result<Value, CoreError> {
         let status = match &self.campaign {
             Some(campaign) => self.history.status(&campaign.id),
@@ -1786,6 +2356,142 @@ impl Session {
     }
 }
 
+const MOVEMENT_START_EPSILON_PIXELS: f64 = 1e-6;
+
+fn token_identity_json(campaign: &Campaign, map_id: &str, token: &MapToken) -> Value {
+    let (
+        available,
+        name,
+        has_artwork,
+        definition_id,
+        definition_name,
+        definition_available,
+        source_version,
+    ) = match token.source_kind.as_str() {
+        "npc" => {
+            let npc = campaign.npcs.iter().find(|npc| npc.id == token.source_id);
+            (
+                npc.is_some(),
+                npc.map(|npc| npc.name.clone()),
+                npc.and_then(|npc| npc.presentation.statblock.token_image.as_ref())
+                    .is_some(),
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        "creature" => {
+            let instance = campaign
+                .creature_instances
+                .iter()
+                .find(|instance| instance.id == token.source_id);
+            let definition = instance.and_then(|instance| {
+                campaign
+                    .creature_definitions
+                    .iter()
+                    .find(|definition| definition.id == instance.definition_id)
+            });
+            (
+                instance.is_some(),
+                instance.map(|instance| instance.name.clone()),
+                instance
+                    .and_then(|instance| instance.statblock.token_image.as_ref())
+                    .is_some(),
+                instance.map(|instance| instance.definition_id.clone()),
+                definition.map(|definition| definition.name.clone()),
+                instance.map(|_| definition.is_some()),
+                instance.map(|instance| instance.source_version.clone()),
+            )
+        }
+        _ => (false, None, false, None, None, None, None),
+    };
+    json!({
+        "id": token.id,
+        "mapId": map_id,
+        "sourceKind": token.source_kind,
+        "sourceId": token.source_id,
+        "name": name,
+        "available": available,
+        "hasArtwork": has_artwork,
+        "x": token.x,
+        "y": token.y,
+        "anchor": token.anchor,
+        "footprint": token.footprint,
+        "definitionId": definition_id,
+        "definitionName": definition_name,
+        "definitionAvailable": definition_available,
+        "sourceVersion": source_version,
+    })
+}
+
+fn compute_token_movement(
+    map: &CampaignMap,
+    token: &MapToken,
+    points: &[MapPoint],
+    metric_name: Option<&str>,
+    snap: Option<bool>,
+) -> Result<(MeasurementMetric, Measurement), CoreError> {
+    if points.len() < 2 {
+        return Err(CoreError::new(
+            "validation",
+            "Movement path must include the accepted starting position and at least one destination point.",
+        ));
+    }
+    map_geometry::validate_point(&points[0], "Movement start")
+        .map_err(|error| CoreError::new("validation", error))?;
+    let original = MapPoint {
+        x: token.x,
+        y: token.y,
+    };
+    if map_geometry::image_distance(map, &points[0], &original) > MOVEMENT_START_EPSILON_PIXELS {
+        return Err(CoreError::new(
+            "validation",
+            "Movement path must begin at the token's accepted position.",
+        ));
+    }
+    let metric_name = metric_name.unwrap_or("straight").trim();
+    let metric = MeasurementMetric::parse(metric_name).ok_or_else(|| {
+        CoreError::new(
+            "validation",
+            "Map measurement metric must be straight, square-equal-diagonals, square-alternating-diagonals, or hex-steps.",
+        )
+    })?;
+    let measurement = map_geometry::measure(map, points, metric, snap.unwrap_or(map.snap))
+        .map_err(|error| CoreError::new("validation", error))?;
+    Ok((metric, measurement))
+}
+
+fn movement_json(
+    revision: u64,
+    map: &CampaignMap,
+    token: &MapToken,
+    metric: MeasurementMetric,
+    requested_points: &[MapPoint],
+    snap_requested: bool,
+    measurement: &Measurement,
+) -> Value {
+    let ghost = measurement.points.last().cloned();
+    json!({
+        "revision": revision,
+        "mapId": map.id,
+        "tokenId": token.id,
+        "original": {"x": token.x, "y": token.y},
+        "requestedPoints": requested_points,
+        "points": measurement.points,
+        "ghost": ghost,
+        "metric": metric.as_str(),
+        "units": measurement.units,
+        "snapRequested": snap_requested,
+        "snapped": measurement.snapped,
+        "calibration": measurement.calibration,
+        "grid": map_geometry::grid_json(&map.grid),
+        "segments": measurement_segments_json(measurement),
+        "imageTotal": measurement.image_total,
+        "total": measurement.total,
+    })
+}
+
 fn update_change<T: Serialize>(
     target: RecordTarget,
     before: &T,
@@ -1812,6 +2518,26 @@ fn rename_label<T: Serialize>(
     } else {
         Ok(format!("Edit {kind}"))
     }
+}
+
+fn measurement_segments_json(measurement: &Measurement) -> Vec<Value> {
+    measurement
+        .segments
+        .iter()
+        .map(|segment| {
+            json!({
+                "from": segment.from,
+                "to": segment.to,
+                "imageDistance": segment.image_distance,
+                "distance": segment.distance,
+                "units": &measurement.units,
+                "fromCell": segment.from_cell.as_ref().map(GridCell::to_json),
+                "toCell": segment.to_cell.as_ref().map(GridCell::to_json),
+                "diagonalSteps": segment.diagonal_steps,
+                "nextDiagonalCost": segment.next_diagonal_cost,
+            })
+        })
+        .collect()
 }
 
 fn blank_notes() -> Vec<Value> {
@@ -2902,6 +3628,567 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn creature_tokens_and_movement_preview_follow_identity_history_and_ownership() {
+        let mut state = session();
+        for (method, params) in [
+            ("creature.definition.list", json!({})),
+            ("creature.instance.list", json!({})),
+            ("token.list", json!({"mapId":"missing"})),
+            (
+                "token.previewMove",
+                json!({"mapId":"missing","tokenId":"missing","points":[{"x":0.1,"y":0.1},{"x":0.2,"y":0.2}]}),
+            ),
+        ] {
+            assert_eq!(
+                state.execute(method, params).await.unwrap_err().code,
+                "no_campaign"
+            );
+        }
+
+        let mut revision = state
+            .execute(
+                "campaign.new",
+                json!({"name":"Token workflow","expectedRevision":0}),
+            )
+            .await
+            .unwrap()["revision"]
+            .as_u64()
+            .unwrap();
+        let npc = state
+            .execute(
+                "npc.create",
+                json!({"name":"Niya","expectedRevision":revision}),
+            )
+            .await
+            .unwrap();
+        revision = npc["revision"].as_u64().unwrap();
+        let npc_id = npc["npc"]["id"].as_str().unwrap().to_owned();
+        let mut npc_value = npc["npc"].clone();
+        npc_value["presentation"]["statblock"]["tokenImage"] =
+            json!({"type":"img","url":"data:image/png;base64,bml5YQ=="});
+        npc_value["presentation"]["statblock"]["data"] = json!({"armorClass":12});
+        let npc = state
+            .execute(
+                "npc.update",
+                json!({"npcId":npc_id,"presentation":npc_value["presentation"],"expectedRevision":revision}),
+            )
+            .await
+            .unwrap();
+        revision = npc["revision"].as_u64().unwrap();
+
+        let definition = state
+            .execute(
+                "creature.definition.create",
+                json!({
+                    "sourceId":"goblin", "sourceVersion":"2024", "name":"Goblin",
+                    "statblock":{"fieldSetId":"dnd-5.5e","fieldSetVersion":1,
+                        "tokenImage":{"type":"img","url":"data:image/png;base64,Z29ibGlu"},
+                        "data":{"armorClass":15,"hitPoints":7}},
+                    "expectedRevision":revision
+                }),
+            )
+            .await
+            .unwrap();
+        revision = definition["revision"].as_u64().unwrap();
+        let definition_id = definition["definition"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(definition["definition"]["sourceId"], "goblin");
+        let before_duplicate = state.execute("campaign.inspect", json!({})).await.unwrap();
+        let history_before_duplicate = state.execute("history.status", json!({})).await.unwrap();
+        let duplicate = state
+            .execute(
+                "creature.definition.create",
+                json!({
+                    "sourceId":"goblin", "sourceVersion":"2024", "name":"Other Goblin",
+                    "statblock":{"fieldSetId":"dnd-5.5e","fieldSetVersion":1,"tokenImage":null,"data":{}},
+                    "expectedRevision":revision
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(duplicate.code, "validation");
+        assert_eq!(
+            state.execute("campaign.inspect", json!({})).await.unwrap(),
+            before_duplicate
+        );
+        assert_eq!(
+            state.execute("history.status", json!({})).await.unwrap(),
+            history_before_duplicate
+        );
+        let undo_definition = state
+            .execute("history.undo", json!({"expectedRevision":revision}))
+            .await
+            .unwrap();
+        revision = undo_definition["revision"].as_u64().unwrap();
+        assert_eq!(
+            state
+                .execute("creature.definition.list", json!({}))
+                .await
+                .unwrap()["definitions"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+        let redo_definition = state
+            .execute("history.redo", json!({"expectedRevision":revision}))
+            .await
+            .unwrap();
+        revision = redo_definition["revision"].as_u64().unwrap();
+        assert_eq!(
+            state
+                .execute("creature.definition.list", json!({}))
+                .await
+                .unwrap()["definitions"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let mut instances = Vec::new();
+        for name in ["Goblin A", "Goblin B", "Goblin C"] {
+            let instance = state
+                .execute(
+                    "creature.instance.create",
+                    json!({"definitionId":definition_id,"name":name,"expectedRevision":revision}),
+                )
+                .await
+                .unwrap();
+            revision = instance["revision"].as_u64().unwrap();
+            instances.push(instance["instance"].clone());
+        }
+        assert_ne!(instances[0]["id"], instances[1]["id"]);
+        assert_ne!(instances[1]["id"], instances[2]["id"]);
+        let instance_a = instances[0]["id"].as_str().unwrap().to_owned();
+        let instance_b = instances[1]["id"].as_str().unwrap().to_owned();
+        let instance_c = instances[2]["id"].as_str().unwrap().to_owned();
+        let updated_a = state
+            .execute(
+                "creature.instance.update",
+                json!({"instanceId":instance_a,"name":"Goblin Alpha","notes":"Carries a net.","expectedRevision":revision}),
+            )
+            .await
+            .unwrap();
+        revision = updated_a["revision"].as_u64().unwrap();
+        assert_eq!(updated_a["instance"]["name"], "Goblin Alpha");
+        let before_instance_noop = state.execute("campaign.inspect", json!({})).await.unwrap();
+        let history_before_instance_noop =
+            state.execute("history.status", json!({})).await.unwrap();
+        let instance_noop = state
+            .execute(
+                "creature.instance.update",
+                json!({"instanceId":instance_a,"name":"Goblin Alpha","notes":"Carries a net.","expectedRevision":revision}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(instance_noop["revision"], revision);
+        assert_eq!(
+            state.execute("campaign.inspect", json!({})).await.unwrap(),
+            before_instance_noop
+        );
+        assert_eq!(
+            state.execute("history.status", json!({})).await.unwrap(),
+            history_before_instance_noop
+        );
+        assert_eq!(
+            state
+                .execute(
+                    "creature.definition.get",
+                    json!({"definitionId":definition_id})
+                )
+                .await
+                .unwrap()["definition"]["name"],
+            "Goblin"
+        );
+        assert_eq!(
+            state
+                .execute("creature.instance.get", json!({"instanceId":instance_b}))
+                .await
+                .unwrap()["instance"]["name"],
+            "Goblin B"
+        );
+
+        let map = state
+            .execute(
+                "map.create",
+                json!({
+                    "name":"Cave", "kind":"Battle",
+                    "image":{"type":"img","url":"data:image/png;base64,bWFw"},
+                    "width":1000, "height":500,
+                    "expectedRevision":revision
+                }),
+            )
+            .await
+            .unwrap();
+        revision = map["revision"].as_u64().unwrap();
+        let map_id = map["map"]["id"].as_str().unwrap().to_owned();
+        let grid = state
+            .execute(
+                "map.configure",
+                json!({"mapId":map_id,"snap":true,
+                    "grid":{"mode":"square","visible":true,"size":100.0,
+                        "offsetX":150.0,"offsetY":100.0,"orientation":"pointy"},
+                    "expectedRevision":revision}),
+            )
+            .await
+            .unwrap();
+        revision = grid["revision"].as_u64().unwrap();
+        let calibrated = state
+            .execute(
+                "map.calibrate",
+                json!({"mapId":map_id,"pointA":{"x":0.1,"y":0.5},"pointB":{"x":0.2,"y":0.5},
+                    "knownDistance":10,"units":"feet","expectedRevision":revision}),
+            )
+            .await
+            .unwrap();
+        revision = calibrated["revision"].as_u64().unwrap();
+
+        for (kind, source, x, y) in [
+            ("npc", npc_id.as_str(), 0.24, 0.21),
+            ("creature", instance_a.as_str(), 0.36, 0.29),
+            ("creature", instance_b.as_str(), 0.44, 0.29),
+            ("creature", instance_c.as_str(), 0.54, 0.29),
+        ] {
+            let token = state
+                .execute(
+                    "token.create",
+                    json!({"mapId":map_id,"sourceKind":kind,"sourceId":source,
+                        "x":x,"y":y,"expectedRevision":revision}),
+                )
+                .await
+                .unwrap();
+            revision = token["revision"].as_u64().unwrap();
+            assert_eq!(token["token"]["available"], true);
+            assert_eq!(token["token"]["anchor"], "center");
+            assert_eq!(token["token"]["footprint"], 1);
+            assert_eq!(token["token"]["hasArtwork"], true);
+        }
+        let tokens = state
+            .execute("token.list", json!({"mapId":map_id}))
+            .await
+            .unwrap();
+        assert_eq!(tokens["tokens"][0]["name"], "Niya");
+        assert_eq!(tokens["tokens"][1]["name"], "Goblin Alpha");
+        assert_eq!(tokens["tokens"][2]["name"], "Goblin B");
+        assert_eq!(tokens["tokens"][3]["name"], "Goblin C");
+        assert_eq!(tokens["tokens"][1]["definitionName"], "Goblin");
+        assert_eq!(tokens["tokens"][1]["sourceVersion"], "2024");
+        let npc_token_id = tokens["tokens"][0]["id"].as_str().unwrap().to_owned();
+        let creature_token_id = tokens["tokens"][1]["id"].as_str().unwrap().to_owned();
+        assert_eq!(tokens["tokens"][0]["x"], 0.25);
+        assert_eq!(tokens["tokens"][0]["y"], 0.2);
+
+        // Whole-map updates preserve placements when older payloads omit them,
+        // but cannot author placement changes behind token.* validation.
+        let mut legacy_map = state
+            .execute("map.get", json!({"mapId":map_id}))
+            .await
+            .unwrap()["map"]
+            .clone();
+        legacy_map.as_object_mut().unwrap().remove("tokens");
+        legacy_map["name"] = json!("Cave Renamed");
+        let legacy_updated = state
+            .execute(
+                "map.update",
+                json!({"map":legacy_map,"expectedRevision":revision}),
+            )
+            .await
+            .unwrap();
+        revision = legacy_updated["revision"].as_u64().unwrap();
+        assert_eq!(legacy_updated["map"]["tokens"].as_array().unwrap().len(), 4);
+        let before_map_tamper = state.execute("campaign.inspect", json!({})).await.unwrap();
+        let history_before_map_tamper = state.execute("history.status", json!({})).await.unwrap();
+        let mut tampered_map = state
+            .execute("map.get", json!({"mapId":map_id}))
+            .await
+            .unwrap()["map"]
+            .clone();
+        tampered_map["tokens"] = json!([]);
+        let tampered = state
+            .execute(
+                "map.update",
+                json!({"map":tampered_map,"expectedRevision":revision}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(tampered.code, "validation");
+        assert_eq!(
+            state.execute("campaign.inspect", json!({})).await.unwrap(),
+            before_map_tamper
+        );
+        assert_eq!(
+            state.execute("history.status", json!({})).await.unwrap(),
+            history_before_map_tamper
+        );
+
+        // Identity is resolved live, not copied into the placement.
+        let renamed = state
+            .execute(
+                "npc.update",
+                json!({"npcId":npc_id,"name":"Niya Jade","expectedRevision":revision}),
+            )
+            .await
+            .unwrap();
+        revision = renamed["revision"].as_u64().unwrap();
+        assert_eq!(
+            state
+                .execute("token.get", json!({"mapId":map_id,"tokenId":npc_token_id}))
+                .await
+                .unwrap()["token"]["name"],
+            "Niya Jade"
+        );
+
+        // Source records remain untouched by placement and instance edits.
+        assert_eq!(
+            state
+                .execute(
+                    "creature.definition.get",
+                    json!({"definitionId":definition_id})
+                )
+                .await
+                .unwrap()["definition"]["statblock"]["data"]["hitPoints"],
+            7
+        );
+        assert_eq!(
+            state
+                .execute("creature.definition.list", json!({}))
+                .await
+                .unwrap()["definitions"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            state
+                .execute("creature.instance.list", json!({}))
+                .await
+                .unwrap()["instances"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+
+        let before_preview = state.execute("campaign.inspect", json!({})).await.unwrap();
+        let history_before_preview = state.execute("history.status", json!({})).await.unwrap();
+        let preview = state
+            .execute(
+                "token.previewMove",
+                json!({"mapId":map_id,"tokenId":creature_token_id,
+                    "points":[{"x":0.35,"y":0.2},{"x":0.45,"y":0.2},{"x":0.45,"y":0.4}],
+                    "snap":true,"metric":"straight"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(preview["revision"], revision);
+        assert_eq!(preview["token"]["x"], 0.35);
+        assert_eq!(preview["movement"]["original"], json!({"x":0.35,"y":0.2}));
+        assert_eq!(preview["movement"]["ghost"], json!({"x":0.45,"y":0.4}));
+        assert_eq!(preview["movement"]["total"], 20.0);
+        assert_eq!(preview["movement"]["segments"].as_array().unwrap().len(), 2);
+        assert_eq!(preview["movement"]["snapped"], true);
+        assert_eq!(
+            state.execute("campaign.inspect", json!({})).await.unwrap(),
+            before_preview
+        );
+        assert_eq!(
+            state.execute("history.status", json!({})).await.unwrap(),
+            history_before_preview
+        );
+
+        let moved = state
+            .execute(
+                "token.move",
+                json!({"mapId":map_id,"tokenId":creature_token_id,
+                    "points":[{"x":0.35,"y":0.2},{"x":0.45,"y":0.2},{"x":0.45,"y":0.4}],
+                    "snap":true,"metric":"straight","expectedRevision":revision}),
+            )
+            .await
+            .unwrap();
+        revision = moved["revision"].as_u64().unwrap();
+        assert_eq!(moved["moved"], true);
+        assert_eq!(moved["token"]["x"], 0.45);
+        assert_eq!(moved["token"]["y"], 0.4);
+        assert_eq!(moved["movement"]["ghost"], json!({"x":0.45,"y":0.4}));
+        let undo = state
+            .execute("history.undo", json!({"expectedRevision":revision}))
+            .await
+            .unwrap();
+        revision = undo["revision"].as_u64().unwrap();
+        assert_eq!(undo["label"], "Move token");
+        assert_eq!(
+            state
+                .execute(
+                    "token.get",
+                    json!({"mapId":map_id,"tokenId":creature_token_id})
+                )
+                .await
+                .unwrap()["token"]["x"],
+            0.35
+        );
+        let redo = state
+            .execute("history.redo", json!({"expectedRevision":revision}))
+            .await
+            .unwrap();
+        revision = redo["revision"].as_u64().unwrap();
+        assert_eq!(
+            state
+                .execute(
+                    "token.get",
+                    json!({"mapId":map_id,"tokenId":creature_token_id})
+                )
+                .await
+                .unwrap()["token"]["y"],
+            0.4
+        );
+
+        // Repeating a proposal at the accepted endpoint is a no-op.
+        let before_noop = state.execute("campaign.inspect", json!({})).await.unwrap();
+        let history_before_noop = state.execute("history.status", json!({})).await.unwrap();
+        let noop = state
+            .execute(
+                "token.move",
+                json!({"mapId":map_id,"tokenId":creature_token_id,
+                    "points":[{"x":0.45,"y":0.4},{"x":0.45,"y":0.4}],
+                    "snap":true,"expectedRevision":revision}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(noop["moved"], false);
+        assert_eq!(noop["revision"], revision);
+        assert_eq!(
+            state.execute("campaign.inspect", json!({})).await.unwrap(),
+            before_noop
+        );
+        assert_eq!(
+            state.execute("history.status", json!({})).await.unwrap(),
+            history_before_noop
+        );
+
+        // Start mismatch and stale writes preserve accepted state/history.
+        let mismatch = state
+            .execute(
+                "token.previewMove",
+                json!({"mapId":map_id,"tokenId":creature_token_id,
+                    "points":[{"x":0.15,"y":0.2},{"x":0.35,"y":0.2}],"snap":true}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(mismatch.code, "validation");
+        let stale = state
+            .execute(
+                "token.move",
+                json!({"mapId":map_id,"tokenId":creature_token_id,
+                    "points":[{"x":0.45,"y":0.4},{"x":0.35,"y":0.2}],
+                    "snap":true,"expectedRevision":revision - 1}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(stale.code, "conflict");
+        assert_eq!(
+            state.execute("campaign.inspect", json!({})).await.unwrap(),
+            before_noop
+        );
+        assert_eq!(
+            state.execute("history.status", json!({})).await.unwrap(),
+            history_before_noop
+        );
+
+        // Removing a placement leaves its instance and definition intact.
+        let removed = state
+            .execute(
+                "token.remove",
+                json!({"mapId":map_id,"tokenId":npc_token_id,"expectedRevision":revision}),
+            )
+            .await
+            .unwrap();
+        revision = removed["revision"].as_u64().unwrap();
+        assert_eq!(removed["removed"], true);
+        assert!(state
+            .execute("token.list", json!({"mapId":map_id}))
+            .await
+            .unwrap()["tokens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|token| token["id"] != npc_token_id));
+        assert!(state
+            .execute("npc.get", json!({"npcId":npc_id}))
+            .await
+            .is_ok());
+        let undo_remove = state
+            .execute("history.undo", json!({"expectedRevision":revision}))
+            .await
+            .unwrap();
+        revision = undo_remove["revision"].as_u64().unwrap();
+        assert_eq!(
+            state
+                .execute("token.get", json!({"mapId":map_id,"tokenId":npc_token_id}))
+                .await
+                .unwrap()["token"]["id"],
+            npc_token_id
+        );
+
+        let deleted = state
+            .execute(
+                "map.delete",
+                json!({"mapId":map_id,"expectedRevision":revision}),
+            )
+            .await
+            .unwrap();
+        revision = deleted["revision"].as_u64().unwrap();
+        assert_eq!(
+            state
+                .execute("creature.instance.list", json!({}))
+                .await
+                .unwrap()["instances"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+        let undo_delete = state
+            .execute("history.undo", json!({"expectedRevision":revision}))
+            .await
+            .unwrap();
+        revision = undo_delete["revision"].as_u64().unwrap();
+        assert_eq!(
+            state
+                .execute("token.list", json!({"mapId":map_id}))
+                .await
+                .unwrap()["tokens"]
+                .as_array()
+                .unwrap()
+                .len(),
+            4
+        );
+
+        // A stored dangling source remains inspectable rather than disappearing.
+        state
+            .campaign
+            .as_mut()
+            .unwrap()
+            .npcs
+            .retain(|npc| npc.id != npc_id);
+        let dangling = state
+            .execute("token.list", json!({"mapId":map_id}))
+            .await
+            .unwrap();
+        let dangling = dangling["tokens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|token| token["id"] == npc_token_id)
+            .unwrap();
+        assert_eq!(dangling["available"], false);
+        assert_eq!(dangling["name"], Value::Null);
+        assert_eq!(dangling["sourceId"], npc_id);
+        assert_eq!(dangling["x"], 0.25);
+        assert_eq!(revision, state.inspect()["revision"]);
+    }
+
+    #[tokio::test]
     async fn failed_open_preserves_active_campaign_and_history() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("missing.campaign");
@@ -2960,6 +4247,6 @@ mod discovery_tests {
         }
         let schema_methods: HashSet<_> = methods.keys().cloned().collect();
         assert_eq!(listed, schema_methods);
-        assert!(methods.len() >= 49);
+        assert!(methods.len() >= 62);
     }
 }

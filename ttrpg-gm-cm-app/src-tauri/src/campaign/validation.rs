@@ -5,6 +5,20 @@ fn valid_image(image: &NpcImage) -> bool {
     image.kind == "img" && !image.url.trim().is_empty()
 }
 
+fn validate_statblock(statblock: &NpcStatblock) -> Result<(), String> {
+    if statblock.field_set_id.trim().is_empty() || statblock.field_set_version == 0 {
+        return Err("Creature statblock field set is invalid.".into());
+    }
+    if statblock
+        .token_image
+        .as_ref()
+        .is_some_and(|image| !valid_image(image))
+    {
+        return Err("Creature token artwork must use type 'img' and an imported URL.".into());
+    }
+    Ok(())
+}
+
 pub(super) fn validate_layout(layout: &Value, components: &[&str]) -> Result<(), String> {
     let grid = layout.get("grid").ok_or("Workspace has no grid.")?;
     if !grid["width"].is_number()
@@ -169,6 +183,42 @@ impl Campaign {
                 parent_id = parent.parent_id.as_deref();
             }
         }
+        let mut definition_ids = HashSet::new();
+        let mut source_pairs = HashSet::new();
+        for definition in &self.creature_definitions {
+            if definition.id.trim().is_empty()
+                || definition.source_id.trim().is_empty()
+                || definition.source_version.trim().is_empty()
+                || definition.name.trim().is_empty()
+                || !definition_ids.insert(definition.id.as_str())
+                || !source_pairs.insert((
+                    definition.source_id.as_str(),
+                    definition.source_version.as_str(),
+                ))
+            {
+                return Err(
+                    "Creature definitions need unique IDs and unique nonempty source ID/version pairs."
+                        .into(),
+                );
+            }
+            validate_statblock(&definition.statblock)?;
+        }
+        let mut instance_ids = HashSet::new();
+        for instance in &self.creature_instances {
+            if instance.id.trim().is_empty()
+                || instance.definition_id.trim().is_empty()
+                || instance.source_id.trim().is_empty()
+                || instance.source_version.trim().is_empty()
+                || instance.name.trim().is_empty()
+                || !instance_ids.insert(instance.id.as_str())
+            {
+                return Err(
+                    "Creature instances need unique IDs and nonempty identity and source fields."
+                        .into(),
+                );
+            }
+            validate_statblock(&instance.statblock)?;
+        }
         let map_ids: HashSet<_> = self.maps.iter().map(|map| map.id.as_str()).collect();
         if map_ids.len() != self.maps.len() {
             return Err("Map IDs must be unique.".into());
@@ -219,6 +269,22 @@ impl Campaign {
             map_geometry::validate_grid(&map.grid)?;
             if let Some(calibration) = &map.calibration {
                 map_geometry::validate_calibration(calibration)?;
+            }
+            let mut tokens = HashSet::new();
+            for token in &map.tokens {
+                if token.id.trim().is_empty()
+                    || !tokens.insert(token.id.as_str())
+                    || !TOKEN_SOURCE_KINDS.contains(&token.source_kind.as_str())
+                    || token.source_id.trim().is_empty()
+                    || !valid_point(token.x, token.y)
+                    || token.anchor != "center"
+                    || token.footprint != 1
+                {
+                    return Err(
+                        "Map tokens need unique IDs, supported sources, normalized positions, and the supported center/one-cell anchor."
+                            .into(),
+                    );
+                }
             }
         }
         let mut thread_ids = HashSet::new();

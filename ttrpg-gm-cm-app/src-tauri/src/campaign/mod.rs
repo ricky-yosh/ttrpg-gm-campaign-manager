@@ -18,7 +18,10 @@ mod validation;
 
 use assets::transform_images;
 #[cfg(feature = "legacy-sqlite")]
-use assets::{transform_faction_image, transform_location_image, transform_presentation_images};
+use assets::{
+    transform_faction_image, transform_location_image, transform_presentation_images,
+    transform_statblock_image,
+};
 pub use history::CampaignHistory;
 #[cfg(feature = "legacy-sqlite")]
 use migrations::ensure_schema;
@@ -52,6 +55,10 @@ pub struct Campaign {
     threads: Vec<StoryThread>,
     #[serde(default)]
     sessions: Vec<CampaignSession>,
+    #[serde(default)]
+    creature_definitions: Vec<CreatureDefinition>,
+    #[serde(default)]
+    creature_instances: Vec<CreatureInstance>,
     #[serde(default)]
     inventory: PartyInventory,
     #[serde(default)]
@@ -113,7 +120,7 @@ struct NpcRelationship {
     label: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct NpcImage {
     #[serde(rename = "type")]
@@ -140,7 +147,7 @@ struct NpcGmReference {
     other: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct NpcStatblock {
     field_set_id: String,
@@ -189,6 +196,7 @@ struct Location {
 const MAP_UNITS: [&str; 3] = ["feet", "metres", "miles"];
 const MAP_GRID_MODES: [&str; 3] = ["none", "square", "hex"];
 const HEX_ORIENTATIONS: [&str; 2] = ["pointy", "flat"];
+const TOKEN_SOURCE_KINDS: [&str; 2] = ["npc", "creature"];
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -208,6 +216,8 @@ struct CampaignMap {
     grid: MapGrid,
     #[serde(default)]
     snap: bool,
+    #[serde(default)]
+    tokens: Vec<MapToken>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -263,6 +273,51 @@ fn default_grid_size() -> f64 {
 
 fn default_hex_orientation() -> String {
     "pointy".into()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MapToken {
+    id: String,
+    source_kind: String,
+    source_id: String,
+    x: f64,
+    y: f64,
+    #[serde(default = "center_anchor")]
+    anchor: String,
+    #[serde(default = "single_cell_footprint")]
+    footprint: u32,
+}
+
+fn center_anchor() -> String {
+    "center".into()
+}
+
+fn single_cell_footprint() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreatureDefinition {
+    id: String,
+    source_id: String,
+    source_version: String,
+    name: String,
+    statblock: NpcStatblock,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreatureInstance {
+    id: String,
+    definition_id: String,
+    source_id: String,
+    source_version: String,
+    name: String,
+    #[serde(default)]
+    notes: String,
+    statblock: NpcStatblock,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
@@ -619,7 +674,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            8
+            9
         );
         assert!(table_exists(&db, "item_catalog").unwrap());
     }
@@ -718,7 +773,7 @@ mod tests {
             database
                 .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            8
+            9
         );
     }
 
@@ -815,7 +870,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            8
+            9
         );
     }
 
@@ -1050,7 +1105,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            8
+            9
         );
         assert!(table_exists(&db, "location").unwrap());
     }
@@ -1227,7 +1282,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            8
+            9
         );
         assert!(table_exists(&db, "faction").unwrap());
     }
@@ -1382,7 +1437,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            8
+            9
         );
     }
 }

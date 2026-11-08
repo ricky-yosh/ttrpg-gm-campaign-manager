@@ -68,7 +68,7 @@ impl Storage {
             folder,
         };
         let version = storage.version().await?;
-        if (create && version != 0) || (!create && !(1..=8).contains(&version)) {
+        if (create && version != 0) || (!create && !(1..=9).contains(&version)) {
             return Err(format!("Unsupported campaign database version {version}."));
         }
         // Existing packages are only migrated on explicit Save.
@@ -114,7 +114,7 @@ impl Storage {
         transform_images(&mut document, &self.folder, true)?;
         let campaign: Campaign = serde_json::from_value(document).map_err(|e| e.to_string())?;
         let version = self.version().await?;
-        if !(1..=8).contains(&version) {
+        if !(1..=9).contains(&version) {
             return Err(format!("Unsupported campaign database version {version}."));
         }
         let tx = self
@@ -151,6 +151,7 @@ impl Storage {
         let row = &rows[0];
         let id = row.get::<String>(0).map_err(|e| e.to_string())?;
         let (items, item_fields) = self.item_catalog(&id).await?;
+        let (creature_definitions, creature_instances) = self.creature_catalog(&id).await?;
         let mut campaign = Campaign {
             format: "ttrpg-campaign".into(),
             schema_version: row
@@ -179,6 +180,8 @@ impl Storage {
             item_fields,
             threads: self.records("story_thread", &id).await?,
             sessions: self.records("session_record", &id).await?,
+            creature_definitions,
+            creature_instances,
             npcs: Vec::new(),
             locations: self.records("location", &id).await?,
             factions: self.records("faction", &id).await?,
@@ -251,6 +254,25 @@ impl Storage {
             )
             .await?;
         rows.first().map(|row| decode(row, 0)).transpose()
+    }
+
+    async fn creature_catalog(
+        &self,
+        id: &str,
+    ) -> Result<(Vec<CreatureDefinition>, Vec<CreatureInstance>)> {
+        if !self.table_exists("creature_catalog").await? {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let rows = self
+            .rows(
+                "SELECT definitions_json,instances_json FROM creature_catalog WHERE campaign_id=?1",
+                [id.to_owned()],
+            )
+            .await?;
+        match rows.first() {
+            Some(row) => Ok((decode(row, 0)?, decode(row, 1)?)),
+            None => Ok((Vec::new(), Vec::new())),
+        }
     }
 
     async fn item_catalog(
@@ -352,6 +374,18 @@ async fn write(connection: &Connection, campaign: &Campaign) -> Result<()> {
                 campaign.id.clone(),
                 serde_json::to_string(&campaign.items).map_err(|e| e.to_string())?,
                 serde_json::to_string(&campaign.item_fields).map_err(|e| e.to_string())?
+            ],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    connection
+        .execute(
+            "INSERT INTO creature_catalog (campaign_id,definitions_json,instances_json) VALUES (?1,?2,?3)
+             ON CONFLICT(campaign_id) DO UPDATE SET definitions_json=excluded.definitions_json,instances_json=excluded.instances_json",
+            params![
+                campaign.id.clone(),
+                serde_json::to_string(&campaign.creature_definitions).map_err(|e| e.to_string())?,
+                serde_json::to_string(&campaign.creature_instances).map_err(|e| e.to_string())?
             ],
         )
         .await
@@ -661,7 +695,7 @@ mod tests {
         let original = session_campaign();
         let mut storage = Storage::open(&path, true).await.unwrap();
         storage.save(&original).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 8);
+        assert_eq!(storage.version().await.unwrap(), 9);
         // Thread, item, and session summary images.
         assert_eq!(fs::read_dir(path.join("assets")).unwrap().count(), 3);
         let loaded = storage.load().await.unwrap();
@@ -681,7 +715,7 @@ mod tests {
         let mut storage = Storage::open(&moved, false).await.unwrap();
         let loaded = storage.load().await.unwrap();
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 8);
+        assert_eq!(storage.version().await.unwrap(), 9);
 
         // A v7 package has no session table and loads with an empty collection.
         let v7_path = temp.path().join("v7-no-sessions.campaign");
@@ -699,7 +733,7 @@ mod tests {
         let mut v7 = Storage::open(&v7_path, false).await.unwrap();
         assert!(v7.load().await.unwrap().sessions.is_empty());
         v7.save(&version_seven_campaign()).await.unwrap();
-        assert_eq!(v7.version().await.unwrap(), 8);
+        assert_eq!(v7.version().await.unwrap(), 9);
         assert!(v7.table_exists("session_record").await.unwrap());
     }
 
@@ -732,7 +766,7 @@ mod tests {
         assert!(loaded.sessions.is_empty());
         assert_eq!(loaded.threads.len(), 1);
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 8);
+        assert_eq!(storage.version().await.unwrap(), 9);
         assert!(storage.table_exists("item_catalog").await.unwrap());
         assert!(storage.table_exists("session_record").await.unwrap());
     }
@@ -758,7 +792,7 @@ mod tests {
         assert!(loaded.items.is_empty());
         assert!(loaded.sessions.is_empty());
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 8);
+        assert_eq!(storage.version().await.unwrap(), 9);
     }
 
     #[cfg(feature = "legacy-sqlite")]
@@ -1046,6 +1080,162 @@ mod compatibility_fixture {
         assert_eq!(legacy.npcs[0].notes[2]["type"], "custom-block");
         assert_eq!(legacy.workspace.as_ref().unwrap().history.index, 0);
     }
+
+    #[tokio::test]
+    async fn creature_catalog_instances_tokens_and_assets_round_trip_with_legacy_parity() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("tokens.campaign");
+        let mut session = Session::default();
+        let mut revision = session
+            .execute(
+                "campaign.new",
+                json!({"name":"Token storage","expectedRevision":0}),
+            )
+            .await
+            .unwrap()["revision"]
+            .as_u64()
+            .unwrap();
+        let npc = session
+            .execute(
+                "npc.create",
+                json!({"name":"Niya","expectedRevision":revision}),
+            )
+            .await
+            .unwrap();
+        revision = npc["revision"].as_u64().unwrap();
+        let npc_id = npc["npc"]["id"].as_str().unwrap().to_owned();
+        let mut presentation = npc["npc"]["presentation"].clone();
+        presentation["statblock"]["tokenImage"] =
+            json!({"type":"img","url":"data:image/png;base64,bml5YS10b2tlbg=="});
+        session
+            .execute(
+                "npc.update",
+                json!({"npcId":npc_id,"presentation":presentation,"expectedRevision":revision}),
+            )
+            .await
+            .unwrap();
+        revision += 1;
+        let map = session
+            .execute(
+                "map.create",
+                json!({
+                    "name":"Cave", "kind":"Battle",
+                    "image":{"type":"img","url":"data:image/png;base64,bWFw"},
+                    "width":1000, "height":500, "expectedRevision":revision
+                }),
+            )
+            .await
+            .unwrap();
+        revision = map["revision"].as_u64().unwrap();
+        let map_id = map["map"]["id"].as_str().unwrap().to_owned();
+        let definition = session
+            .execute(
+                "creature.definition.create",
+                json!({
+                    "sourceId":"goblin", "sourceVersion":"2024", "name":"Goblin",
+                    "statblock":{"fieldSetId":"dnd-5.5e","fieldSetVersion":1,
+                        "tokenImage":{"type":"img","url":"data:image/png;base64,Z29ibGluLXRva2Vu"},
+                        "data":{"armorClass":15,"hitPoints":7}},
+                    "expectedRevision":revision
+                }),
+            )
+            .await
+            .unwrap();
+        revision = definition["revision"].as_u64().unwrap();
+        let definition_id = definition["definition"]["id"].as_str().unwrap().to_owned();
+        let mut instance_ids = Vec::new();
+        for name in ["Goblin A", "Goblin B", "Goblin C"] {
+            let instance = session
+                .execute(
+                    "creature.instance.create",
+                    json!({"definitionId":definition_id,"name":name,"expectedRevision":revision}),
+                )
+                .await
+                .unwrap();
+            revision = instance["revision"].as_u64().unwrap();
+            instance_ids.push(instance["instance"]["id"].as_str().unwrap().to_owned());
+        }
+        for (kind, source, x) in [
+            ("npc", npc_id.as_str(), 0.25),
+            ("creature", instance_ids[0].as_str(), 0.35),
+            ("creature", instance_ids[1].as_str(), 0.45),
+            ("creature", instance_ids[2].as_str(), 0.55),
+        ] {
+            let token = session
+                .execute(
+                    "token.create",
+                    json!({"mapId":map_id,"sourceKind":kind,"sourceId":source,
+                        "x":x,"y":0.2,"expectedRevision":revision}),
+                )
+                .await
+                .unwrap();
+            revision = token["revision"].as_u64().unwrap();
+        }
+        let original: Campaign =
+            serde_json::from_value(session.inspect()["campaign"].clone()).unwrap();
+        let mut storage = Storage::open(&path, true).await.unwrap();
+        storage.save(&original).await.unwrap();
+        assert_eq!(storage.version().await.unwrap(), 9);
+        assert!(storage.table_exists("creature_catalog").await.unwrap());
+        assert!(fs::read_dir(path.join("assets")).unwrap().count() >= 3);
+        drop(storage);
+
+        let moved = temp.path().join("moved-tokens.campaign");
+        fs::rename(&path, &moved).unwrap();
+        let storage = Storage::open(&moved, false).await.unwrap();
+        let loaded = storage.load().await.unwrap();
+        assert_eq!(loaded.creature_definitions.len(), 1);
+        assert_eq!(loaded.creature_instances.len(), 3);
+        assert_eq!(loaded.creature_definitions[0].name, "Goblin");
+        assert_eq!(
+            loaded.creature_definitions[0].statblock.data["hitPoints"],
+            7
+        );
+        assert!(loaded.creature_definitions[0]
+            .statblock
+            .token_image
+            .is_some());
+        assert_eq!(loaded.creature_instances[0].name, "Goblin A");
+        assert_eq!(loaded.creature_instances[1].name, "Goblin B");
+        assert_eq!(loaded.creature_instances[2].name, "Goblin C");
+        assert_ne!(
+            loaded.creature_instances[0].id,
+            loaded.creature_instances[1].id
+        );
+        assert_eq!(
+            loaded.creature_instances[0].source_id,
+            loaded.creature_definitions[0].source_id
+        );
+        assert!(loaded.creature_instances[0].statblock.token_image.is_some());
+        assert_eq!(loaded.maps[0].tokens.len(), 4);
+        assert_eq!(loaded.maps[0].tokens[0].source_id, npc_id);
+        assert_eq!(loaded.maps[0].tokens[1].source_id, instance_ids[0]);
+        assert_eq!(loaded.maps[0].tokens[3].x, 0.55);
+        assert_eq!(loaded.maps[0].tokens[3].y, 0.2);
+
+        #[cfg(feature = "legacy-sqlite")]
+        {
+            let legacy_path = temp.path().join("legacy-tokens.campaign");
+            CampaignRepository::save(&legacy_path, loaded.clone()).unwrap();
+            let legacy = CampaignRepository::load(&legacy_path).unwrap();
+            assert_eq!(legacy.creature_definitions.len(), 1);
+            assert_eq!(legacy.creature_instances.len(), 3);
+            assert_eq!(legacy.maps[0].tokens.len(), 4);
+            assert!(legacy.creature_definitions[0]
+                .statblock
+                .token_image
+                .is_some());
+            assert_eq!(legacy.maps[0].tokens[0].source_id, npc_id);
+            let reopened = Storage::open(&legacy_path, false)
+                .await
+                .unwrap()
+                .load()
+                .await
+                .unwrap();
+            assert_eq!(reopened.creature_instances.len(), 3);
+            assert_eq!(reopened.maps[0].tokens.len(), 4);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1149,11 +1339,15 @@ mod historical_versions {
         } else {
             assert!(loaded.items.is_empty());
         }
+        assert!(loaded.creature_definitions.is_empty());
+        assert!(loaded.creature_instances.is_empty());
+        assert!(loaded.maps.iter().all(|map| map.tokens.is_empty()));
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 8);
+        assert_eq!(storage.version().await.unwrap(), 9);
         assert!(storage.table_exists("item_catalog").await.unwrap());
         assert!(storage.table_exists("story_thread").await.unwrap());
         assert!(storage.table_exists("session_record").await.unwrap());
+        assert!(storage.table_exists("creature_catalog").await.unwrap());
         drop(storage);
 
         let storage = Storage::open(&path, false).await.unwrap();
@@ -1212,5 +1406,6 @@ mod historical_versions {
             ],
         )
         .await;
+        assert_version_round_trip(8, &["creature_catalog"]).await;
     }
 }
