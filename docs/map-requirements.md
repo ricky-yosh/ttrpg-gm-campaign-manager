@@ -58,38 +58,34 @@ JSON-RPC/CLI contract. It does not imply a completed tactical map or authorize
 tokens, templates, fog, or frontend work.
 
 - Public map points are normalized `{x,y}` in `0..1`, matching existing pins and
-  party markers. Grid size/offset are image pixels. Calibration stores physical
-  units (`feet`, `metres`, `miles`) and `pixelsPerUnit`.
-- `map.calibrate` accepts two distinct normalized points and a positive known
-  distance. It rejects coincident points, invalid units/numbers, and stale
-  revisions without changing accepted state/history. `map.configure` changes
-  scale units (converting the same physical scale), grid mode/visibility/size/
-  offset/orientation, and snapping in revision-checked, undoable edits.
-- None, Square, and both Hex orientations are implemented with nonzero
-  alignment offsets. Square cell size is side length; hex size is circumradius.
-  The offset is the centre of cell `(0,0)`. Exact formulas and tie behavior are
-  documented in [Maps](maps.md#headless-map-geometry-implemented-first-slice).
-- `map.snap` previews nearest-cell snapping with optional per-query override and
-  returns requested/effective normalized and image positions, grid identity,
-  cell addressing, and whether snapping applied. Grid visibility and snapping
-  are independent; mode None disables snapping; hidden grids still snap.
-- `map.measure` supports straight-line physical/image measurement plus explicit
-  `square-equal-diagonals`, `square-alternating-diagonals`, and `hex-steps`
-  policies. Alternating diagonal state carries across segments. Cell metrics
-  require cell-centre endpoints or snapping and reject off-centre free-space
-  input. Paths are bounded to 256 points; repeated/zero-length points are valid;
-  out-of-map input is rejected rather than clamped.
-- The API never rounds before summing; it reports `f64` values and leaves display
-  rounding to clients. Straight measurement without calibration reports
+  party markers. Calibration uses two distinct points and a known distance to
+  store physical units (`feet`, `metres`, or `miles`); grid size/offset are
+  image pixels. Calibration, grid visibility/topology, and snapping are
+  independent.
+- None, Square, and both Hex orientations are implemented with nonzero alignment
+  offsets. Square cell size is side length; hex size is circumradius. Changing
+  calibration or grid settings never moves existing pins or the party marker.
+- Snapping previews nearest-cell positions with an optional per-query override.
+  Measurement supports straight-line physical/image distance plus explicit
+  square-diagonal and hex-step cell policies. Cell metrics require cell-centre
+  endpoints or snapping; alternating-diagonal state carries across segments.
+- The API never rounds before summing; it reports `f64` values and leaves
+  display rounding to clients. Straight measurement without calibration reports
   image-space distance/`imagePixels`, not invented physical units.
-- Grid/scale/snap changes never move existing pins or the party marker. Queries
-  read unsaved in-memory state, follow undo/redo, and leave revision, dirty
-  state, history, assets, database, and WAL unchanged.
+- Queries read unsaved in-memory state, follow undo/redo, and leave revision,
+  dirty state, history, assets, database, and WAL unchanged.
 - Settings persist as additive `map_record` JSON fields without a table
-  migration or database-version bump. Older maps load as uncalibrated, gridless,
-  and unsnapped with their pins/party positions intact. Both storage adapters
-  preserve the new fields; the real CLI journey saves, terminates, reopens, and
-  repeats the same measurements.
+  migration or database-version bump. Older maps load uncalibrated, gridless,
+  and unsnapped with their pins/party positions intact, and both storage
+  adapters preserve the new fields.
+
+The exact request/response shapes, grid formulas, edge/tie behavior, path
+limits, and error codes live in [Map calibration, grids, snapping, and
+measurement](headless-development.md#map-calibration-grids-snapping-and-measurement).
+Storage versions live in [Storage and
+compatibility](headless-development.md#storage-and-compatibility), and test
+evidence lives in [Capability ledger and next
+work](headless-development.md#capability-ledger-and-next-work).
 
 The GM inspection/authoring endpoints are not player-safe. Still deferred from
 this area: frontend controls/rendering, tokens and enemy instances, multi-cell
@@ -126,34 +122,32 @@ encounter, bestiary-import, or combat design.
 
 **Actions and inspection**
 
-- Queries: `creature.definition.list/get`, `creature.instance.list/get`,
-  `token.list/get`, and `token.previewMove`.
-- Mutations: `creature.definition.create`, `creature.instance.create/update`,
-  `token.create/move/remove`. All mutations require `expectedRevision`.
-- Token inspection returns placement coordinates, source kind/ID, current
-  display name, source availability, definition provenance for creature
-  instances, and artwork availability without embedding image bytes. Full
-  dossiers are fetched through the definition/instance/NPC queries.
-- Source resolution is by kind + stable ID. Creation rejects missing sources.
-  Stored dangling sources remain inspectable with `available:false` and are not
-  dropped from the map.
+- The slice exposes creature-definition and creature-instance create/list/get,
+  instance name/notes update, token create/list/get/remove, and read-only
+  movement preview. All mutations require an expected revision; queries and
+  previews are read-only.
+- Token inspection returns the resolved identity, placement coordinates, source
+  availability, creature-definition provenance, and artwork availability without
+  embedding image bytes. Full dossiers are fetched through the
+  definition/instance/NPC queries.
+- Creation rejects missing sources. Stored dangling sources remain inspectable
+  as unavailable and are not dropped from the map.
 
 **Movement proposal and commit**
 
-- `token.previewMove` accepts map ID, token ID, an ordered path that **includes
-  the accepted starting position** as its first point, and optional metric/snap
-  overrides. The first point must match the placement within `1e-6` image pixels;
-  a mismatch is rejected rather than prepended or silently replaced.
-- Preview returns the current revision, original placement, requested and
-  effective waypoint paths, ghost endpoint, per-segment/total distances,
-  metric/units, and snapping state. It reuses `map_geometry` measurement,
-  alternating-diagonal state, numeric limits, and overflow rejection.
-- Previewing/cancelling is side-effect free; there is no preview ticket or
-  persistent preview session.
-- `token.move` accepts the same path/rules plus `expectedRevision`, recomputes
-  the proposal, and writes only the ghost endpoint as one labeled map history
-  entry. A destination equal to the accepted position is a no-op. Stale
-  revisions (including after calibration/grid/token changes) fail normally.
+- A movement proposal accepts a map ID, token ID, and an ordered path that
+  **includes the accepted starting position** as its first point, plus optional
+  metric/snap overrides. The first point must match the placement; a mismatch is
+  rejected rather than prepended or silently replaced.
+- Preview returns the original placement, requested and effective waypoint
+  paths, ghost endpoint, per-segment/total distances, metric/units, and snapping
+  state. It reuses the shared measurement, alternating-diagonal, and numeric
+  rules. Previewing or canceling is side-effect free; there is no preview ticket
+  or persistent preview session.
+- A commit takes the same path and an expected revision, recomputes the
+  proposal, and writes only the ghost endpoint as one labeled map history entry.
+  A destination equal to the accepted position is a no-op. Stale revisions
+  (including after calibration/grid/token changes) fail as normal conflicts.
 - Movement never enforces speed/budgets, finds paths, consumes resources,
   records visits, publishes anything, or claims player visibility. Cross-map
   transfer, re-snapping committed tokens, templates, fog, and initiative remain
@@ -162,14 +156,19 @@ encounter, bestiary-import, or combat design.
 **Persistence and compatibility**
 
 - Definitions and instances persist in a new campaign-local catalog table;
-  placements persist inside the existing map record. A database-version bump is
-  required for the catalog table. Older supported packages load with empty
-  catalogs/placements, and save upgrades without losing maps, pins, party
-  markers, geometry, sessions, references, assets, or workspace data.
-- Both Turso and the legacy adapter round-trip the new records/assets. Markdown
-  or JSON import, provider adapters, library synchronization, conflict merging,
+  placements persist inside the existing map record. Older supported packages
+  load with empty catalogs/placements, and save upgrades without losing maps,
+  pins, party markers, geometry, sessions, references, assets, or workspace
+  data.
+- Both storage adapters round-trip the new records/assets. Markdown or JSON
+  import, provider adapters, library synchronization, conflict merging,
   NPC-from-creature conversion, deletion of definitions/instances, encounters,
   initiative, HP rules, and player-safe projections are not implemented here.
+
+The exact requests, responses, method names, field names, error behavior, and
+storage versions live in [Creature identities, map tokens, and movement
+previews](headless-development.md#creature-identities-map-tokens-and-movement-previews)
+and [Storage and compatibility](headless-development.md#storage-and-compatibility).
 
 **Implementation checklist for this run**
 

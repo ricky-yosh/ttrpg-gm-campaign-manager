@@ -1,6 +1,6 @@
 # Headless core, CLI, and Rune: discussion and migration plan
 
-**Status: initial headless foundation implemented; broader migration remains a plan.** The direction is a JSON-RPC headless application core, a CLI that drives it, and a lightweight Rune frontend. See [Headless development](headless-development.md) for the working slice, checks, limitations, and capability ledger. This document proposes the remaining boundaries and migration gates; it does not authorize a full UI rewrite.
+**Status: reference architecture from the earlier Rune proposal.** The JSON-RPC headless core and CLI are implemented in part. See [Headless development](headless-development.md) for the working slice, checks, limitations, and capability ledger. Read Rune-specific tooling and migration steps below as proposals for that earlier target. Use the [Blood rewrite handoff](blood-rewrite-swarm.md) for the planned target, start gate, and acceptance process.
 
 The current implementation is described in [Backend Architecture](backend-architecture.md). Existing feature documents remain the source of product requirements, including private GM content, portable campaigns, maps, notes, and player presentation. Replacing the renderer must not silently reduce those requirements.
 

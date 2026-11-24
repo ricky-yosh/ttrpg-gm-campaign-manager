@@ -183,6 +183,11 @@ operation was rolled back; do not blindly retry a mutation.
 
 ### Map calibration, grids, snapping, and measurement
 
+Product rules, recommendations, and open choices live in [Coordinates, scale,
+grids, and snapping](map-requirements.md#3-coordinates-scale-grids-and-snapping)
+and [Measurement and movement preview](map-requirements.md#4-measurement-and-movement-preview).
+This section is the exact implemented contract.
+
 All public map points are **normalized map positions**: `{x,y}` on `0..1` over
 the image width and height, with the origin at the top-left. They use the same
 convention as saved pins and party markers. A point converts to image pixels as
@@ -205,6 +210,8 @@ segment, so the accepted map record contains
 `metres`, or `miles`; it is a physical unit, never a cell count. Changing units through `map.configure` requires an existing calibration
 and converts `pixelsPerUnit` so the same physical scale remains; calibration
 itself sets the units, and recalibrating is what changes the intended scale.
+Coincident points, invalid units or numbers, and stale revisions are rejected
+without changing accepted state or history.
 
 Configure the grid and snapping independently:
 
@@ -216,7 +223,9 @@ Configure the grid and snapping independently:
   "snap":true,"expectedRevision":4}}
 ```
 
-`grid`, when supplied, is a complete replacement object: include `mode`,
+`map.configure` replaces the complete grid object when supplied; omitting
+`grid`, `snap`, or `units` preserves the current value. A supplied grid is a
+complete replacement object: include `mode`,
 `visible`, `size`, `offsetX`, `offsetY`, and `orientation`. `mode` is `none`,
 `square`, or `hex`; `orientation` is `pointy` or `flat` for hex and is stored
 even for other modes. `size` means square side length in image
@@ -227,8 +236,10 @@ grids, cell `(col,row)` has centre
 pointy-top hex axial `(q,r)`, the centre is
 `(offsetX + sqrt(3)*size*(q + r/2), offsetY + 1.5*size*r)`; for flat-top it is
 `(offsetX + 1.5*size*q, offsetY + sqrt(3)*size*(r + q/2))`. Query results return
-grid identity plus `centerSpacing` so clients do not infer radius versus
-diameter. `visible` affects overlay display only: hidden grids still snap and
+grid identity plus `centerSpacing`; hex `centerSpacing` reports the axial basis
+spacing (`sqrt(3)*size` by `1.5*size`, or the transpose for flat-top), and
+`sizeMeaning` identifies the size as a circumradius. Clients do not infer radius
+versus diameter. `visible` affects overlay display only: hidden grids still snap and
 measure. `mode:"none"` makes snapping and cell metrics inactive regardless of
 the stored snap preference.
 
@@ -288,7 +299,8 @@ scale. Explicit cell metrics are:
 - `square-equal-diagonals`: each square step, including a diagonal, costs 1
   (`max(|dcol|,|drow|)`).
 - `square-alternating-diagonals`: diagonals alternate cost 1, 2, 1, 2…;
-  orthogonals cost 1. The diagonal state carries across waypoint segments.
+  orthogonals cost 1. Each pair of diagonals costs 3, and the diagonal state
+  carries across waypoint segments.
 - `hex-steps`: axial hex distance
   `(|dq| + |dr| + |dq+dr|) / 2` per segment.
 
@@ -331,6 +343,11 @@ placement changes so callers use `token.*`. Use `map.calibrate` and
 `map.configure` for explicit configuration changes.
 
 ### Creature identities, map tokens, and movement previews
+
+Product requirements and open decisions live in [Tokens, NPCs, bestiary, and
+enemies](map-requirements.md#5-tokens-npcs-bestiary-and-enemies) and
+[Token/movement core slice (this run)](map-requirements.md#tokenmovement-core-slice-this-run).
+This section is the exact implemented contract.
 
 This slice keeps four identities separate:
 

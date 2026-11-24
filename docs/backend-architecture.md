@@ -4,13 +4,13 @@ Working outline for the technical design. See [Brainstorm](brainstorm-doc.md) fo
 
 ## Proposed architecture transition
 
-The new direction is a **JSON-RPC headless Rust core, CLI, and lightweight Rune frontend**. See [Headless core, CLI, and Rune](headless-core-plan.md) for the proposed boundaries, migration gates, and decisions still to make. An initial core/CLI/Turso slice is implemented; see [Headless development](headless-development.md) for its actual capabilities and limitations. Rune is not yet implemented.
+The current reference implementations are the **React/Tauri desktop** and the **Rust headless core and CLI over JSON-RPC**. See [Headless development](headless-development.md) for the working contract and its limits. The [earlier Rune plan](headless-core-plan.md) records architecture boundaries and migration gates. The [Blood rewrite handoff](blood-rewrite-swarm.md) describes the future target and its start gate.
 
-The selected target storage engine is **embedded Turso Database**, the Rust SQLite-compatible engine. The new headless host uses it; the desktop still uses a temporary `rusqlite` adapter, with shared types, validation, assets, history, and schema. Build the headless CLI/core/storage workflow before the Rune frontend. Existing SQLite-specific implementation details below describe the desktop backend; comprehensive target backup and historic-package compatibility remain to be verified.
+The headless host uses **embedded Turso Database**, the Rust SQLite-compatible engine. The desktop uses a temporary `rusqlite` adapter, with shared types, validation, assets, history, and schema. The [storage and compatibility notes](headless-development.md#storage-and-compatibility) describe current schema support. Comprehensive backup and historic-package compatibility still need verification before a rewrite cutover.
 
-The current persistence description below remains an implementation reference. Later React/Tauri tooling choices and frontend state-ownership proposals describe the existing architecture or earlier plans, not constraints on the proposed Rune target. During migration, keep the existing app usable and preserve campaign compatibility; do not expand superseded UI-specific proposals without reviewing the new plan.
+The persistence description below documents the desktop implementation, and the React/Tauri tooling and frontend state-ownership proposals retain their original scope. During migration, keep the existing app usable and preserve campaign compatibility.
 
-See [Locations](locations.md), [Factions](factions.md), [Inventory](inventory.md), and [Maps](maps.md) for record editors and database migrations. See [Story threads](story-threads.md) for saved thread dossiers and contextual record links. See [Items](items.md) for the extensible catalog. See [Sessions](sessions.md#headless-persistence) for persistent game-session prep, beats, notes, recaps, and record links through the shared core and CLI. The current database version is 8. Saved map artwork and placements use the same campaign transaction and asset directory; map gestures have bounded frontend undo history for the current campaign.
+See [Locations](locations.md), [Factions](factions.md), [Inventory](inventory.md), and [Maps](maps.md) for record editors and database migrations. See [Story threads](story-threads.md) for saved thread dossiers and contextual record links. See [Items](items.md) for the extensible catalog. See [Sessions](sessions.md#headless-persistence) for persistent game-session prep, beats, notes, recaps, and record links through the shared core and CLI. Saved map artwork and placements use the same campaign transaction and asset directory; map gestures have bounded frontend undo history for the current campaign.
 
 ## Current persistence prototype
 
@@ -40,7 +40,7 @@ For a backup, click Save, wait for **Saved**, then ZIP or copy the **entire `.ca
 
 ## Known requirements
 
-- The app is a Tauri desktop application with separate GM and player windows. The player window exists only during an active presentation; closing it ends that presentation.
+- The desktop app has separate GM and player windows. The player window exists only during an active presentation; closing it ends that presentation.
 - Campaign data needs local saves, multiple campaigns or save versions, and backups. V1 keeps each campaign's SQLite database and imported images together in a portable campaign folder.
 - Changes should support undo and redo.
 - V1 has one statblock input field set, D&D 5.5e, for NPCs and enemies. It stores entered values without automated mechanics. Other field sets and custom fields are later features; changing the setting later must preserve existing values.
@@ -74,6 +74,8 @@ Chest opening plays a video. Loot owns the chest's contents and reveal progress,
 Simple UI motion, including token movement tweening and fades, belongs in the React components with shared motion helpers where useful. It does not need a separate application module or a custom SVG animation system. Save the resulting token position or other meaningful state; intermediate tween frames are rendering details. Motion on the player screen must respect presentation Pause.
 
 ## Implementation tooling
+
+This section records React/Tauri tooling and the proposals for that desktop stack. For the Blood pilot’s tooling and acceptance, use the [rewrite handoff](blood-rewrite-swarm.md#first-milestone).
 
 See [Image import and WebP conversion](image-import.md) for the planned Rust conversion flow and frontend/storage responsibilities.
 
@@ -167,17 +169,9 @@ Sources: [SQLite application file format](https://www.sqlite.org/appfileformat.h
 
 ### Player-facing state
 
-An active presentation is a runtime session bound to the player window. Top-right controls are **Play** (triangle) when stopped, **Stop** (square) plus **Pause** while running, and **Stop** plus **Resume** (triangle) while paused. The `Cmd+K` search control stays centered in the top bar. A separate active-status control and `Cmd+Option+P` switch between GM and Presenter modes without stopping output. A player-window close event runs the same idempotent `StopPresentation` path as the Stop button, including when the system close control is used. `Cmd+Shift+T` does not reopen the player window.
+An active presentation is a runtime session bound to the player window. The player-safe projection is enforced before publishing: private fields are excluded from the state sent to that window, not merely hidden by styling. The presentation checkpoint is persisted in SQLite with the campaign. Closing the player window, including through its system close control, runs the same idempotent `StopPresentation` path as the Stop button; `Cmd+Shift+T` does not reopen the player window.
 
-Persist a **presentation checkpoint** with the campaign after every presentation change, not only on Stop: the last player-safe Live image/frame, staged Next view, overlays, open and active tabs, per-tab scroll positions, map pan/zoom and framing, paused/running state, and accumulated elapsed time. Stop saves the final checkpoint, closes the player window, and stops the timer; it does not erase this state. `PlayPresentation` reopens the player window from that checkpoint, displays the saved Live frame, restores the paused state if applicable, and resumes the elapsed timer without counting time while stopped. If there is no checkpoint, Play starts a fresh presentation. `StartNewPresentation` deliberately resets the output checkpoint and elapsed time while retaining GM and Presenter workspace tabs. A crash or accidental close should recover from the most recent committed checkpoint; the user should not have to rebuild the view.
-
-The GM window owns two presentation states: **Live**, the exact output currently on the projector, and **Next**, the private state being staged during Pause. Persistent player knowledge determines which records appear in player-facing directories. Changing ordinary GM workspaces never publishes content. `ActivatePresenterTab` publishes that tab's player-safe content immediately while running; while paused, it selects Next only. An explicit Open in Presenter action on a campaign record follows the same rule. `PausePresentation` freezes the Live snapshot even if source records change. `ResumePresentation` validates and publishes Next atomically if staged, then resumes output; `DiscardStagedChanges` makes Next match Live before resuming. The player-safe available views hint appears on a live base-view change and after Resume, and may be shown manually with `ShowPlayerViewHint`; speaker and card changes do not retrigger it. Pause defers the hint so the frozen frame stays intact.
-
-Publish only a player-safe Live projection to the second window: active view, known records' public details, selected visual, visible map content, public item details, NPC presence portraits, and current speaker. Do not send private campaign records there and rely on styling to hide sensitive fields. The GM's single preview can switch between player-safe Live and Next projections, with a clear label for the state being shown. See [Player Presentation](player-presentation.md).
-
-Saved "frames" are presentation state details, not a screenshot or video storage requirement. Store the selected view/record IDs, image asset references, overlay state, positions, and other checkpoint fields, with enough player-safe display data to preserve a paused view across recovery.
-
-After a successful record save, refresh any public content from that record already shown in the running Live view and persist the resulting checkpoint. Preserve view selection, scroll position, and map framing where possible. Unsaved edits and private fields are excluded; saving an unrelated record must not switch the active view. During Pause, relevant saved public changes refresh Next only, leaving Live frozen until Resume. A content refresh within the same base view does not retrigger the available-views hint. This refresh behavior also applies when the GM is working outside Presenter mode.
+Detailed Live/Next, Pause, checkpoint, and publishing behavior is authoritative in [Player Presentation](player-presentation.md): [Live, Next, and Pause](player-presentation.md#live-next-and-pause), [Presentation session](player-presentation.md#presentation-session), and [Updates to displayed records](player-presentation.md#updates-to-displayed-records).
 
 ### Undo and redo
 

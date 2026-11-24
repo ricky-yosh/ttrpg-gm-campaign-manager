@@ -26,166 +26,60 @@ SQLite version 5 adds `map_record`; versions 1–4 load with an empty map collec
 
 ## Headless map geometry (implemented first slice)
 
-The shared Rust core and CLI now support the non-rendering foundation of the
+The shared Rust core and CLI implement the non-rendering foundation of the
 tactical map: per-map scale/units, None/Square/Hex grid configuration, snap
 previews, and straight or waypoint measurement. The desktop canvas does not yet
 expose these controls, and there is no player-safe map projection.
 
-### Coordinates and units
+Public map points are normalized `{x,y}` in `0..1` with the origin top-left,
+matching saved pins and party markers; grid size and offset are image pixels;
+and calibration stores a physical unit and `pixelsPerUnit` independent of camera
+zoom, viewport size, and display DPI. Calibration, grid visibility/topology, and
+snapping are independent settings, and none of them moves existing pins or the
+party marker. Measurement defaults to calibrated straight-line distance and
+offers explicit square-diagonal and hex-step cell metrics. The core keeps full
+`f64` precision and leaves display rounding to clients.
 
-- Public map points are normalized `{x,y}` values in `0..1`, origin top-left,
-  using the same convention as saved pins and the party marker. Convert to image
-  pixels with `(x * width, y * height)`. Non-square images therefore produce
-  different image/ground distances for equal normalized x and y offsets.
-- Grid `size` and `offsetX`/`offsetY` are **image pixels**. `size` means square
-  side length for Square, and hex circumradius (centre-to-vertex) for Hex. The
-  offset is the image-space centre of cell `(0,0)`: square `(col,row)=(0,0)` or
-  hex axial `(q,r)=(0,0)`.
-- Calibration stores a physical unit (`feet`, `metres`, or `miles`) and
-  `pixelsPerUnit`, computed as the Euclidean image-pixel distance between the
-  two calibration points divided by the known distance. Physical distance is
-  image-pixel distance divided by `pixelsPerUnit`. It never depends on camera zoom, viewport size, display DPI,
-  or a statblock ruleset.
-- Changing units requires an existing calibration and converts its scale to
-  preserve the same physical distance. Calibration from two points is the action
-  that sets units and changes the intended physical scale. Calibration and grid
-  changes never move pins or the party marker.
-- The API retains full `f64` precision and never rounds before summing path
-  segments. Display rounding belongs to a client. Tests compare with numeric
-  tolerance rather than implying rounded storage.
-
-### Grid geometry and snapping
-
-- **None:** no grid snapping and no cell-based measurement; calibrated
-  straight-line measurement still works. A stored snap preference is inactive.
-- **Square:** cell `(col,row)` centre is
-  `(offsetX + col*size, offsetY + row*size)` and its cell spans half a `size`
-  around that centre. Snapping picks the nearest centre; an exact shared-edge
-  tie goes to the larger column or row (east/south).
-- **Hex, pointy-top:** axial `(q,r)` centre is
-  `(offsetX + sqrt(3)*size*(q + r/2), offsetY + 1.5*size*r)`.
-- **Hex, flat-top:** axial `(q,r)` centre is
-  `(offsetX + 1.5*size*q, offsetY + sqrt(3)*size*(r + q/2))`.
-- Hex `centerSpacing` reports the axial basis spacing (`sqrt(3)*size` by
-  `1.5*size`, or the transpose for flat-top); `sizeMeaning` identifies the size
-  as a circumradius. Clients do not infer radius versus diameter.
-- Hex snapping chooses the nearest cell centre. An exact tie chooses the
-  smallest `q`, then the smallest `r`. Snapped centres outside the image are
-  rejected rather than clamped.
-- Hex comparisons and cell-centre checks use grid-relative distances and a
-  tolerance for coordinate-conversion precision, not a fixed pixel epsilon.
-  Snapping/cell queries reject grid-size-normalized image positions, offsets,
-  or relative coordinates beyond `2^40` in magnitude, instead of saturating
-  cell indices. Hex settings with nonfinite centre spacing are rejected.
-- Grid visibility, grid topology, calibration, and snapping are independent.
-  Hiding the grid does not change snapping or cell measurement. Toggling
-  snapping never moves saved objects. Old maps load with mode None, visibility
-  off, snapping off, and no calibration.
-- `map.configure` replaces the complete grid object when supplied; omitting
-  `grid`, `snap`, or `units` preserves the current value. Calibration units are
-  changed only through `map.configure`, with recalibration available through
-  `map.calibrate`.
-
-### Measurement policies
-
-`map.measure` accepts an ordered path of 2–256 normalized points and returns the
-effective points, per-segment image distance, per-segment metric distance,
-`imageTotal`, `total`, units, metric, and whether snapping was applied. Repeated
-points and zero-length segments are valid and add zero. A path totals its
-segments, not just endpoint separation.
-
-- `straight` (default): Euclidean image distance, converted to calibrated
-  physical units. Without calibration, `units` is `imagePixels` and no physical
-  scale is invented.
-- `square-equal-diagonals`: requires Square; every orthogonal or diagonal cell
-  step costs 1 (`max(|dcol|,|drow|)`).
-- `square-alternating-diagonals`: requires Square; diagonals alternate cost
-  1, 2, 1, 2…, orthogonals cost 1. The diagonal state continues across waypoint
-  segments, so splitting an equivalent diagonal route does not reset the count.
-  Each pair costs 3; arithmetic computes the cost without iterating across cells.
-- `hex-steps`: requires Hex; one segment costs
-  `(|dq| + |dr| + |dq+dr|) / 2` cell steps.
-
-Cell metrics require endpoints at cell centres. With snapping enabled, endpoints
-are snapped first. With snapping disabled, off-centre free-space endpoints are
-rejected instead of being silently rounded. `units` is `cells` for cell
-policies; image distances remain available separately. Cell measures do not
-enforce movement allowances, terrain cost, elevation, attacks, or resource use.
-
-Calculated segment distances and accumulated totals must remain finite. Numeric
-overflow returns a structured validation error rather than a successful response
-with `null` distances.
-
-The geometry settings and token placements are additive fields in the existing
-`map_record` JSON. The later creature-identity slice bumps the database to
-version 9 for a campaign-local `creature_catalog`, but maps themselves require no
-per-map table migration. Compatibility tests open older map records with
-pins/party markers and complex unrelated records, apply the new settings through
-Turso, and read them back through the temporary desktop `rusqlite` adapter; both
-adapters preserve the same map record and token placements.
-
-Both read-only queries read the current in-memory campaign, including unsaved edits
-and undo/redo state, and leave revision, dirty state, history, assets, database,
-and WAL unchanged. All of this is GM inspection/authoring; nothing here is a
-player-safe map projection. See [Headless development](headless-development.md)
-for the exact JSON-RPC requests, responses, and error behavior.
+These settings are additive `map_record` JSON fields, so older maps load
+uncalibrated, gridless, and unsnapped without a per-map table migration. The
+exact coordinates, formulas, grid/snap tie rules, measurement policies, and
+error behavior live in [Map calibration, grids, snapping, and
+measurement](headless-development.md#map-calibration-grids-snapping-and-measurement);
+storage detail lives in [Storage and
+compatibility](headless-development.md#storage-and-compatibility).
+The confirmed requirements and open choices live in [Coordinates, scale, grids,
+and snapping](map-requirements.md#3-coordinates-scale-grids-and-snapping) and
+[Measurement and movement preview](map-requirements.md#4-measurement-and-movement-preview).
 
 ## Headless creature tokens and movement (implemented)
 
-The core now separates four identities:
+The core keeps four identities separate: an existing **NPC** dossier; an
+immutable, campaign-local **creature definition**; an independent **creature
+instance** copied from a definition; and a **map token placement** that
+references an NPC or creature instance by stable ID. Three instances from one
+definition are distinct IDs; editing one instance or moving its placement does
+not change siblings, the definition, or the NPC, and removing a placement
+leaves the underlying character intact. Duplicate placements of one source are
+explicit distinct placements, not new creatures. Map deletion removes its
+placements atomically with the map, and undo restores them without deleting
+characters.
 
-- an existing **NPC** dossier;
-- an immutable campaign-local **creature definition** (unique source ID/version,
-  name, tagged statblock, optional `statblock.tokenImage`);
-- an independent **creature instance** copied from that definition (own ID,
-  copied source/statblock/artwork, display name, instance notes);
-- a **map token placement** that references an NPC or creature instance by stable
-  ID and stores normalized `x`/`y` on one map.
+The implemented slice covers creature-definition and instance authoring, token
+create/list/get/remove, read-only movement preview, and revision-checked
+movement commit. Preview and commit reuse the map measurement and snapping
+rules; previews are side-effect free and a commit stores only the ghost endpoint
+as one history entry. The first slice supports only centre anchors and one-cell
+footprints; multi-cell footprints, resize/rotate, cross-map transfer,
+encounters/initiative/HP, movement budgets, terrain/elevation, pathfinding, fog,
+and player visibility remain future work. All token/creature methods are
+GM-only, with no player-safe map projection or renderer.
 
-Three instances from one Goblin definition are three distinct IDs. Editing one
-instance's name/notes or moving its placement does not change siblings, the
-definition, or the NPC dossier. Duplicate placements of one source are explicit
-distinct placements, not new creatures. Removing a placement leaves the
-NPC/instance/definition intact. Map deletion removes its placements atomically
-with the map and undo restores them without deleting characters.
-
-The first slice supports only `anchor:"center"` and `footprint:1`: one
-square/hex cell with a centre anchor. Multi-cell footprints, resize/rotate,
-cross-map transfer, re-snapping committed placements, encounters, initiative,
-HP rules, movement budgets, terrain/elevation, pathfinding, fog, and player
-visibility remain future work.
-
-Public methods are `creature.definition.list/get/create`,
-`creature.instance.list/get/create/update`, `token.list/get/previewMove`, and
-`token.create/move/remove`. Every mutation requires `expectedRevision`; queries
-are read-only; previews never create a preview ticket or persistent session.
-
-Token inspection returns the placement ID, map ID, source kind/ID, current
-display name, availability, artwork presence, normalized coordinates,
-anchor/footprint, and creature-definition provenance. It never embeds image
-bytes. A stored dangling source is retained and reported as `available:false`
-rather than dropped. Full dossiers come from `npc.get`,
-`creature.definition.get`, or `creature.instance.get`.
-
-Movement proposals require an ordered path whose first point equals the accepted
-placement position within `1e-6` image pixels. The start is validated before
-snapping, and the returned `original` position remains authoritative even if the
-effective path snaps the first point. Preview returns the original position,
-requested/effective path, ghost endpoint, per-segment/total distance,
-metric/units, snapping state, and grid/calibration identity. It reuses the
-existing map measurement rules, including non-square conversion,
-alternating-diagonal continuity across segments, point limits, and numeric
-overflow rejection. Preview/cancel is side-effect free.
-
-`token.move` recomputes the same proposal under `expectedRevision` and stores only
-the ghost endpoint as one labeled history entry. A destination equal to the
-accepted position is a no-op. Stale proposals after movement, calibration, grid,
-token, or map changes fail with normal revision conflicts. No speed, terrain,
-pathfinding, attack, resource, visit, or publication rule is applied.
-
-All token/creature methods are GM-only. There is no player-safe map projection or
-renderer. See [Headless development](headless-development.md) for exact JSON-RPC
-requests, results, and errors.
+The exact method names, request/response examples, identity rules, and error
+behavior live in [Creature identities, map tokens, and movement
+previews](headless-development.md#creature-identities-map-tokens-and-movement-previews).
+The confirmed requirements, open decisions, and remaining core work live in
+[Tokens, NPCs, bestiary, and enemies](map-requirements.md#5-tokens-npcs-bestiary-and-enemies)
+and [Token/movement core slice (this run)](map-requirements.md#tokenmovement-core-slice-this-run).
 
 ## Core idea: linked maps
 
