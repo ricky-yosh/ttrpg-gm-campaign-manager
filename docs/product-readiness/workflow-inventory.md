@@ -6,8 +6,9 @@
 > `session.backlinks` for live reference resolution and computed session
 > backlinks. This is session-scoped, not a universal relationship graph. The
 > core/CLI also implements map calibration, None/Square/Hex grids, snapping
-> previews, and straight/cell measurement; the desktop map canvas and player
-> projection do not expose those controls. The desktop Sessions UI is still the
+> previews, straight/cell measurement, campaign-local creature definitions and
+> instances, token placements, and movement preview/commit; the desktop map
+> canvas and player projection do not expose those controls. The desktop Sessions UI is still the
 > memory-only frontend prototype. The body below records the pre-implementation
 > assessment; use [Sessions](../sessions.md#headless-persistence) and
 > [Maps](../maps.md#headless-map-geometry-implemented-first-slice) for the
@@ -390,12 +391,15 @@ deletion clears incoming destination links while preserving locations
 1102–1218; [`validation.rs`](../../ttrpg-gm-cm-app/src-tauri/src/campaign/validation.rs)
 lines 172–219). A later core/CLI slice adds `map.calibrate`, `map.configure`,
 `map.snap`, and `map.measure` for GM-only scale/grid/snapping/measurement
-geometry; no desktop controls, tokens, fog, initiative, or runtime gameplay
-actions exist.
+geometry, then `creature.definition.*`, `creature.instance.*`, and `token.*` for
+map tokens and movement preview/commit. The desktop map still has no token, fog,
+initiative, or runtime gameplay controls.
 
 **What persists.** Map metadata, image, dimensions, location attachments, pins,
-party marker, destination-map links, and the map record survive save/reopen.
-Fog/token/initiative/visit/camera presentation state does not exist. Map camera
+party marker, destination-map links, geometry settings, token placements, and
+the map record survive save/reopen; the core also persists campaign-local
+creature definitions/instances. Fog/initiative/visit/camera presentation state
+does not exist. Map camera
 and inspector state are saved in workspace panel parameters
 ([`map-panel.tsx`](../../ttrpg-gm-cm-app/src/components/campaign/map-panel.tsx)
 lines 36–80), but the player projection has no map view.
@@ -847,9 +851,9 @@ pin IDs, kinds, image type, dimensions, location existence, unique attachments,
 pins/placements, deletion link clearing, history, and v4 upgrade tests; CLI map
 journeys. No map runtime.
 
-**Gaps.** No tokens/fog/grid/measure/initiative/visits/player map, no session
-links, no map deletion of locations (correct), no player-visible pin state. See
-§2.2, D6.
+**Gaps.** Core/CLI grid/measure/token/movement exists, but there are no desktop
+controls, fog/initiative/visits/player map, session links, map deletion of
+locations (correct), or player-visible pin state. See §2.2, D6.
 
 **Candidate journey (PROPOSED):** J7; current authoring is covered by existing
 desktop/CLI tests.
@@ -1029,9 +1033,9 @@ These are recorded so they are not lost and not mistaken for requirements.
 | Area | Status | Current evidence |
 | --- | --- | --- |
 | Puzzles | Brainstorm; sample-only UI | `sample-section-page.tsx` and sample session references show three illustrative puzzles; no saved puzzle type, CLI action, or table in `schema.sql` ([`sample-section-page.tsx`](../../ttrpg-gm-cm-app/src/components/campaign/sample-section-page.tsx) lines 25–53; [`sample-sessions.ts`](../../ttrpg-gm-cm-app/src/lib/sample-sessions.ts) lines 6–8) |
-| Bestiary | Proposed in data model; no implementation | No bestiary type, import flow, source/version tracking, or UI; only [data-model](../data-model.md) lines 20–22, 45–53 |
+| Bestiary | Campaign-local core slice implemented; full import/shared library deferred | `creature.definition.*`/`creature.instance.*` implement source/version records and independent instances; no provider import or UI |
 | Encounters/initiative | Proposed/future | No encounter/token/initiative types or tables; maps docs lines 60–72 and data-model lines 20–27 |
-| Fog, tokens, grid/measurement UI | Deferred in the desktop app; core/CLI geometry implemented | Map panel only renders image/pins/party; `map.calibrate`/`configure`/`snap`/`measure` exist in the headless core |
+| Fog, tokens, grid/measurement UI | Deferred in the desktop app; core/CLI geometry/tokens implemented | Map panel only renders image/pins/party; map geometry plus `token.*` and creature identity methods exist in the headless core |
 | Session visits and session-to-place links | Deferred | [maps](../maps.md) lines 50–58 and [story-threads](../story-threads.md) lines 19–23; no persisted session |
 | Crafting | Brainstorm | No code; [brainstorm-doc](../brainstorm-doc.md) lines 33–42 and backend-architecture module table lines 49–68 |
 | Loot/chest video | Brainstorm | No code; backend-architecture lines 61–72 |

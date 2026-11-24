@@ -97,18 +97,112 @@ token anchors, ghost movement commits, attack templates, movement budgets,
 terrain/elevation/pathfinding, fog/visibility, player projection, visits,
 artwork remapping, and renderer performance claims.
 
+### Token/movement core slice (this run)
+
+This run implements a bounded, GM-only token and movement workflow. It is an
+implementation contract layered on the confirmed requirements above, not a full
+encounter, bestiary-import, or combat design.
+
+**Identity model**
+
+- A campaign-local **creature definition** is an immutable reusable source:
+  generated ID, nonempty source ID/version, name, and an `NpcStatblock`-shaped
+  tagged statblock including optional token artwork. Source pairs are unique;
+  duplicate/conflicting source versions are rejected rather than overwritten.
+- A **creature instance** is an independent individual with its own generated
+  ID, copied source ID/version, copied statblock/artwork for offline use, a
+  current display name, and plain instance notes. Multiple instances from one
+  definition are distinct identities. Instance edits cannot modify the source.
+- An **NPC** remains the existing dossier. A token may reference either an NPC
+  ID or a creature-instance ID; it never copies the NPC dossier.
+- A **token placement** belongs to one map and stores a placement ID, source
+  kind (`npc` or `creature`), stable source ID, normalized x/y, anchor, and
+  footprint. The first slice supports only `anchor:"center"` and
+  `footprint:1` (one square/hex cell, centre-anchored). Other values are
+  rejected; multi-cell footprints remain future work.
+- Duplicate placements of one source on a map are allowed with distinct
+  placement IDs and intentionally reference the same identity. Removal deletes
+  only the placement.
+
+**Actions and inspection**
+
+- Queries: `creature.definition.list/get`, `creature.instance.list/get`,
+  `token.list/get`, and `token.previewMove`.
+- Mutations: `creature.definition.create`, `creature.instance.create/update`,
+  `token.create/move/remove`. All mutations require `expectedRevision`.
+- Token inspection returns placement coordinates, source kind/ID, current
+  display name, source availability, definition provenance for creature
+  instances, and artwork availability without embedding image bytes. Full
+  dossiers are fetched through the definition/instance/NPC queries.
+- Source resolution is by kind + stable ID. Creation rejects missing sources.
+  Stored dangling sources remain inspectable with `available:false` and are not
+  dropped from the map.
+
+**Movement proposal and commit**
+
+- `token.previewMove` accepts map ID, token ID, an ordered path that **includes
+  the accepted starting position** as its first point, and optional metric/snap
+  overrides. The first point must match the placement within `1e-6` image pixels;
+  a mismatch is rejected rather than prepended or silently replaced.
+- Preview returns the current revision, original placement, requested and
+  effective waypoint paths, ghost endpoint, per-segment/total distances,
+  metric/units, and snapping state. It reuses `map_geometry` measurement,
+  alternating-diagonal state, numeric limits, and overflow rejection.
+- Previewing/cancelling is side-effect free; there is no preview ticket or
+  persistent preview session.
+- `token.move` accepts the same path/rules plus `expectedRevision`, recomputes
+  the proposal, and writes only the ghost endpoint as one labeled map history
+  entry. A destination equal to the accepted position is a no-op. Stale
+  revisions (including after calibration/grid/token changes) fail normally.
+- Movement never enforces speed/budgets, finds paths, consumes resources,
+  records visits, publishes anything, or claims player visibility. Cross-map
+  transfer, re-snapping committed tokens, templates, fog, and initiative remain
+  future work.
+
+**Persistence and compatibility**
+
+- Definitions and instances persist in a new campaign-local catalog table;
+  placements persist inside the existing map record. A database-version bump is
+  required for the catalog table. Older supported packages load with empty
+  catalogs/placements, and save upgrades without losing maps, pins, party
+  markers, geometry, sessions, references, assets, or workspace data.
+- Both Turso and the legacy adapter round-trip the new records/assets. Markdown
+  or JSON import, provider adapters, library synchronization, conflict merging,
+  NPC-from-creature conversion, deletion of definitions/instances, encounters,
+  initiative, HP rules, and player-safe projections are not implemented here.
+
+**Implementation checklist for this run**
+
+- [x] Campaign-local immutable creature definitions with source ID/version and
+      tagged statblock/token art.
+- [x] Three-plus independent creature instances; live name/notes updates without
+      changing the source or siblings.
+- [x] NPC and creature-instance token placements with resolved identity,
+      availability, artwork presence, normalized positions, and one-cell center
+      anchors.
+- [x] Placement create/list/get/remove and map-delete/undo lifecycle without
+      deleting characters.
+- [x] Read-only movement preview and one-entry commit on None/Square/both Hex,
+      snap on/off, physical/cell metrics, alternating-diagonal continuity.
+- [x] Stale/no-op/rejected request behavior, undo/redo, save/move/reopen, both
+      persistence adapters, assets, and active-campaign isolation.
+- [ ] Multi-cell footprints/anchors, resize/rotate, cross-map transfer,
+      encounters/initiative/HP, templates, fog/visibility, player projection,
+      renderer controls, and full bestiary import/synchronization.
+
 ### Current baseline, not the target
 
 The current core supports map records with artwork/dimensions/kind, location
 attachments, location pins, optional linked-map destinations, a party marker,
-and the first-slice scale/grid/snap/measurement fields above, plus validation,
-edit history, and persistence. See the
-[implemented atlas](maps.md#implemented-atlas) and current
-[headless contract](headless-development.md#implemented-contract).
+scale/grid/snap/measurement fields, campaign-local creature definitions and
+instances, token placements, and preview/commit movement, plus validation, edit
+history, and persistence. See the [implemented atlas](maps.md#implemented-atlas)
+and current [headless contract](headless-development.md#implemented-contract).
 
-Tactical tokens, attack templates, ghost paths, fog, and map presentation are
-not established by that baseline. The existing NPC token-image field is artwork,
-not a placed creature or enemy.
+Attack templates, multi-cell token footprints, resize/rotate, cross-map transfer,
+fog, encounters/initiative/HP rules, and player-safe map presentation are not
+established by that baseline. The existing NPC token-image field is artwork,
+now used as token artwork but not as a placed creature by itself.
 
 ## 2. Core and frontend boundary
 
@@ -390,8 +484,9 @@ needs success, rejection, history, and real-storage evidence.
 ## 11. Suggested bounded implementation sequence
 
 This is a recommendation, not authorization to start all phases. The non-rendering
-part of steps 1–2 is now implemented as the headless first slice above; token
-commit rules and renderer integration remain future work.
+geometry and token-preview/commit parts of steps 1–3 are implemented; multi-cell
+tokens, full bestiary import, templates, fog, visibility, and renderer integration
+remain future work.
 
 1. Settle coordinate/calibration and measurement policies; implement scale,
    units, ruler/path queries, and migration tests.
@@ -438,3 +533,26 @@ The user wants to explore puzzles as plugin-like experiences. React versus Rune,
 plugin execution, storage/package format, and AI generation remain undecided.
 Do not implement the earlier suggested declarative puzzle model, choose a plugin
 runtime, or make puzzles a prerequisite for this map work.
+
+## 14. Remaining core work after this slice
+
+The token/movement slice does not finish the larger map or campaign-core vision.
+Still unresolved or explicitly deferred:
+
+- **Map:** multi-cell footprints and anchors, token resize/rotate/hide/show,
+  cross-map transfer, movement budgets/terrain/elevation, pathfinding/walls,
+  cones/circles/templates, fog and per-object visibility, player-safe map
+  projection/presentation, artwork remapping, and renderer/input/performance
+  gates.
+- **Bestiary:** shared/global library scope, provider/PDF import, preview and
+  conflict merge, update propagation, full creature-instance combat state,
+  initiative/encounters/HP rules, and explicit NPC-from-creature preservation.
+- **Faction/location relationships:** generic cross-record backlinks, faction
+  hierarchy, placement references beyond NPCs/creature instances, and deletion
+  lifecycle policies.
+- **Session:** visit events, per-beat/map-pin references, campaign presentation
+  publication, and player knowledge/reveal workflows.
+- **Presentation:** player-safe projections, publication/pause semantics, and
+  separation between hidden GM data and player-visible content.
+- **Recovery/operations:** Save Copy, backup/restore, crash recovery, asset
+  garbage collection, and durable history policy.

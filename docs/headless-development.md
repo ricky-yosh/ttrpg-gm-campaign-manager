@@ -158,6 +158,10 @@ inspection queries, not player-safe projections.
 | `map.list` / `map.get` / `map.create` / `map.update` / `map.delete` | Saved map authoring data: kind, image, dimensions, location attachments, pins, party marker, optional calibration, grid, and snap preference; deletion clears incoming map shortcuts |
 | `map.calibrate` / `map.configure` | Revision-checked GM authoring for two-point scale calibration, scale units, grid mode/visibility/size/offset/orientation, and snapping; changes are undoable and never move pins or the party marker |
 | `map.snap` / `map.measure` | GM-only read-only geometry: preview nearest square/hex cell centre snapping, or measure a straight/waypoint path with explicit physical or cell policies |
+| `creature.definition.list` / `get` / `create` | Campaign-local, immutable reusable creature definitions with unique source ID/version, name, tagged statblock, and optional token artwork |
+| `creature.instance.list` / `get` / `create` / `update` | Independent creature individuals copied from a definition for offline use; update display name/notes without editing the source or siblings |
+| `token.list` / `get` / `previewMove` | GM-only placement inspection and read-only movement proposal: resolved identity/availability/artwork presence plus ghost endpoint and measured waypoint path |
+| `token.create` / `move` / `remove` | Revision-checked placement lifecycle and one-entry movement commit using the shared geometry/snapping rules |
 | `history.status` / `history.undo` / `history.redo` | One chronological in-memory campaign-edit stream with labels |
 
 Application failures use JSON-RPC code `-32000` with a stable `error.data.code`
@@ -290,15 +294,26 @@ scale. Explicit cell metrics are:
 
 Cell metrics require a matching grid. With snapping enabled, endpoints are
 snapped first. With snapping disabled, both endpoints must already be cell
-centres (within `1e-6` image pixels); off-centre free-space endpoints are
+centres (within a floating-point tolerance scaled to grid-relative coordinates
+and coordinate-conversion precision); off-centre free-space endpoints are
 rejected instead of being silently rounded. Per-segment `distance` and `total`
 use the selected metric's units (`cells` for cell policies); `imageDistance` and
 `imageTotal` remain image pixels. Repeated waypoints and zero-length segments are
 valid and contribute zero. A path reports the sum of its segments, not endpoint
 separation. Requests are limited to 256 ordered points.
 
+Alternating-diagonal costs are computed arithmetically per segment, without
+iterating across cells. Hex nearest-centre comparisons use cell-relative
+distances, not a fixed pixel tolerance. Snapping/cell queries reject image
+coordinates, alignment offsets, or relative coordinates whose magnitudes after
+division by grid size exceed `2^40`, preserving fractional precision and avoiding
+saturated cell indices. Increase the grid size or reduce its offset if this
+limit is reached. Hex settings whose centre spacing overflows are rejected.
+
 All public geometry values retain full `f64` precision. The API does not round
-before summing; display rounding is a client concern. Inputs must be finite and
+before summing; display rounding is a client concern. Nonfinite calculated
+segment distances or totals return `validation`, not successful `null` values.
+Inputs must be finite and
 within `0..1`; out-of-map requests and snapped centres outside the image are
 structured `validation` errors. Missing maps return `not_found`, and no active
 campaign returns `no_campaign`. Read-only `map.snap` and `map.measure` read the
@@ -307,12 +322,105 @@ not change revision, dirty state, history, assets, database, or WAL. All map
 geometry methods are GM inspection/authoring endpoints, not player-safe
 projections.
 
-Map settings are additive fields inside the existing `map_record` JSON, so the
-database schema stays version 8 and no table migration is required. Maps saved
-before this slice load with no calibration, grid mode `none`, grid visibility
-off, snapping off, and unchanged pins/party positions. `map.update` preserves
-calibration/grid/snap when an older update payload omits those fields; use
-`map.calibrate` and `map.configure` for explicit configuration changes.
+Map settings and token placements are additive fields inside the existing
+`map_record` JSON; maps saved before these slices load with no calibration, grid
+mode `none`, grid visibility off, snapping off, no tokens, and unchanged
+pins/party positions. `map.update` preserves calibration/grid/snap and existing
+token placements when an older update payload omits those fields; it rejects
+placement changes so callers use `token.*`. Use `map.calibrate` and
+`map.configure` for explicit configuration changes.
+
+### Creature identities, map tokens, and movement previews
+
+This slice keeps four identities separate:
+
+- **NPC**: the existing editable dossier.
+- **Creature definition**: an immutable, campaign-local reusable source with a
+  generated `id`, unique nonempty `sourceId` + `sourceVersion`, `name`, and an
+  `NpcStatblock`-shaped tagged statblock. Token artwork, when present, is
+  `statblock.tokenImage`.
+- **Creature instance**: an individual with its own generated `id`, copied
+  `definitionId`, source ID/version, statblock/artwork, display `name`, and
+  plain `notes`. Three instances from one definition have distinct IDs.
+- **Token placement**: a map-owned `id`, `sourceKind` (`npc` or `creature`),
+  stable `sourceId`, normalized `x`/`y`, `anchor` (`center` only), and
+  `footprint` (`1` only). NPC placements reference the existing NPC ID and never
+  copy its dossier.
+
+Create a reusable source:
+
+```json
+{"method":"creature.definition.create","params":{
+  "sourceId":"goblin","sourceVersion":"2024","name":"Goblin",
+  "statblock":{"fieldSetId":"dnd-5.5e","fieldSetVersion":1,
+    "tokenImage":{"type":"img","url":"data:image/png;base64,..."},
+    "data":{"armorClass":15,"hitPoints":7}},
+  "expectedRevision":3}}
+```
+
+Definition source pairs are unique; a duplicate/conflicting pair is rejected
+rather than overwriting the source. There is no definition update/delete in this
+slice. Create independent individuals with `creature.instance.create` and
+inspect or update only their name/notes through `creature.instance.get/update`.
+Each instance keeps a copy of the source statblock/artwork so it remains usable
+without a later library import.
+
+Place a token with an explicit source and optional snap override:
+
+```json
+{"method":"token.create","params":{
+  "mapId":"map-1","sourceKind":"creature","sourceId":"instance-a",
+  "x":0.36,"y":0.29,"snap":true,"expectedRevision":8}}
+```
+
+The response is a lightweight identity, not a dossier or image payload:
+
+```json
+{"revision":9,"token":{
+  "id":"token-a","mapId":"map-1","sourceKind":"creature",
+  "sourceId":"instance-a","name":"Goblin Alpha","available":true,
+  "hasArtwork":true,"x":0.35,"y":0.2,
+  "anchor":"center","footprint":1,
+  "definitionId":"definition-goblin","definitionName":"Goblin",
+  "definitionAvailable":true,"sourceVersion":"2024"}}
+```
+
+`token.list` and `token.get` resolve names live by stable ID. If the NPC or
+creature instance is unavailable, the placement is preserved with
+`available:false`, `name:null`, its ID/source/coordinates, and whatever
+definition provenance remains. Missing token artwork reports
+`hasArtwork:false` without mutating the NPC or definition. Duplicate placements
+of one source are allowed with distinct placement IDs and the same source
+identity. `token.remove` deletes only the placement.
+
+Preview movement with a path that includes the accepted start:
+
+```json
+{"method":"token.previewMove","params":{
+  "mapId":"map-1","tokenId":"token-a",
+  "points":[{"x":0.35,"y":0.2},{"x":0.45,"y":0.2},{"x":0.45,"y":0.4}],
+  "snap":true,"metric":"straight"}}
+```
+
+The first point must match the placement within `1e-6` image pixels; otherwise
+the request is rejected rather than prepended or replaced. The accepted start is
+validated before snapping; `original` remains authoritative even if the effective
+path snaps that first point. The response includes the current revision, resolved
+`token`, and `movement` with `original`,
+`requestedPoints`, effective `points`, `ghost`, `metric`, `units`, `segments`,
+`imageTotal`, `total`, `snapped`, `snapRequested`, grid/calibration identity.
+It reuses `map.measure` geometry, including all physical/cell metrics,
+alternating-diagonal continuity, point limits, and numeric overflow rejection.
+Previewing or discarding a proposal changes nothing; there is no preview ticket.
+
+Commit the same proposal with `token.move` and `expectedRevision`. The core
+recomputes the path and writes only the ghost endpoint in one labeled map-history
+entry (`Move token`). A destination equal to the accepted position is a no-op.
+Stale revisions after movement, calibration/grid changes, token removal, or map
+changes fail normally. Undo/redo restores the exact placement in one step.
+Cross-map transfer, speed/terrain/pathfinding, encounter/initiative/HP rules,
+fog/visibility, player publication, and NPC-from-creature conversion remain
+outside this slice. All token/creature endpoints are GM-only.
 
 ### History policy
 
@@ -323,7 +431,8 @@ There is one core-owned, chronological edit history per campaign session:
 - updates store field diffs, so unchanged image payloads are not copied into
   every entry; creation/deletion store the record plus its list position;
 - covers NPCs, locations, factions, inventory, items, item fields, story threads,
-  game sessions, and maps;
+  game sessions, creature definitions/instances, and maps (including token
+  placements and movement);
 - no-op and rejected actions add nothing; a new edit after undo discards the
   redo branch; undo/redo conflicts if a record changed outside its history;
 - cleared on New/Open and **not persisted**. A fresh process starts with no
@@ -340,12 +449,13 @@ whole stream.
 - Campaign packages are folders containing `campaign.sqlite` and `assets/`.
   Turso may leave a `campaign.sqlite-wal` sidecar; keep the entire package
   together. Save Copy/backup is not implemented.
-- The Turso adapter reads database versions 1–8 and writes version 8. Missing
-  v2–v8 collections default to empty; older packages upgrade on Save. Unknown or
-  future versions are rejected without replacing the active campaign. Map
-  calibration/grid/snap preference are additive `map_record` JSON fields, so
-  this slice adds no table migration; maps without them load as uncalibrated,
-  gridless, and unsnapped with their pins and party marker unchanged.
+- The Turso adapter reads database versions 1–9 and writes version 9. Missing
+  collections default to empty; older packages upgrade on Save. Unknown or
+  future versions are rejected without replacing the active campaign. Version 9
+  adds `creature_catalog` for local definitions/instances; v1–v8 packages open
+  with empty catalogs. Map calibration/grid/snap preference and token placements
+  are additive `map_record` JSON fields; older maps load uncalibrated, gridless,
+  unsnapped, and token-free with pins/party unchanged.
 - The shared schema, domain types, validation, asset transformation, and history
   are used by the headless host and the temporary desktop `rusqlite` adapter.
   `commands.rs` stays in the desktop host; `migrations.rs`/`repository.rs` are
@@ -386,13 +496,21 @@ attach to the desktop app.
   kinds, including duplicate display names, kind + ID isolation, live rename and
   undo/redo, missing targets, item deletion/undo, read-only state preservation,
   save/reopen, and active-campaign isolation;
+- NPC/creature definitions and independent instances, token placements with
+  resolved identity/artwork availability, duplicate-placement semantics,
+  None/Square/both Hex movement proposals, snap on/off, physical/cell/alternating
+  metrics, one-step commit/undo/redo, no-ops, stale/rejected writes, a
+  creature-instance move leaving siblings/source/other placements/unrelated
+  records unchanged, dangling source inspection, dirty-campaign database/WAL
+  preservation, map deletion/undo, save/move/reopen, asset persistence,
+  legacy-adapter parity, and active-campaign isolation;
 - map two-point calibration with feet/metres/miles conversion, non-square image
   conversion, straight horizontal/vertical/diagonal/fractional/zero/waypoint
   measurement, None/Square/both Hex grids, deterministic snapping and tie cases,
   equal/alternating square-diagonal and hex-step metrics, visibility/snap
   independence, unchanged pins/party markers, read-only state/file preservation,
   undo/redo, save/reopen, and active-campaign isolation;
-- v1–v8 database reads, v8 writes, v5/v6/v7 upgrades, a complex legacy package
+- v1–v9 database reads, v9 writes, v5/v6/v7/v8 upgrades, a complex legacy package
   round trip through both adapters after moving the package, FK enforcement,
   transaction rollback, asset hashing/verification, and future-version rejection;
 - JSON-RPC parse/request/method/parameter errors, notifications, CLI exit status,
@@ -403,10 +521,12 @@ attach to the desktop app.
 1. No player-safe projection or presentation playback. `campaign.inspect`,
    `map.snap`, and `map.measure` are GM-only; no endpoint in this contract may be
    described as player-safe.
-2. Session visits, puzzles, bestiary, crafting, loot, and other brainstorm-only
-   features are not implemented. Game-session records persist through the core
-   and CLI; the desktop Sessions UI remains a separate frontend prototype and
-   does not yet edit those saved records.
+2. Session visits, puzzles, full bestiary import/provider synchronization,
+   crafting, loot, and other brainstorm-only features are not implemented.
+   Campaign-local creature definitions/instances now exist, but there is no
+   shared/global library, import UI, conflict merge, update propagation, or
+   NPC-from-creature conversion. The desktop Sessions UI remains a separate
+   frontend prototype.
 3. Rune, workspace/navigation actions, rich-editor replacement, and desktop
    cutover are future work. The core preserves existing workspace JSON but does
    not author it.
@@ -416,11 +536,11 @@ attach to the desktop app.
    `asset.import` (or data URLs in record payloads); PNG/JPEG→WebP conversion,
    animation/pixel-limit decoding, EXIF orientation, and native pickers remain
    desktop/platform work.
-6. Fog, tokens, initiative, attack templates, player-visible map state, map
-   presentation, and session visits are not implemented. Map calibration, grid,
-   snapping-preview, and measurement geometry are core/CLI-only and do not
-   include renderer controls, token footprints, movement budgets, terrain cost,
-   elevation, or pathfinding.
+6. Fog, initiative, attack templates, player-visible map state, map
+   presentation, and session visits are not implemented. Core/CLI tokens support
+   only one-cell center anchors; multi-cell footprints, token resize/rotate,
+   renderer controls, movement budgets, terrain cost, elevation, pathfinding,
+   cross-map transfer, and player-safe projection remain future work.
 7. NPC/location/faction/story-thread deletion is not implemented. Item and map
    deletion are implemented and undoable.
 8. Reference lookup is session-scoped: `session.backlinks` covers session-owned

@@ -1,229 +1,253 @@
-# Goal: Build headless map calibration, grids, snapping, and measurement
+# Goal: Build headless map tokens, creature identities, and movement previews
 
-Implement the first tactical-map foundation through the shared Rust core and
-public JSON-RPC/CLI contract. No frontend implementation is required or
-authorized. This is a bounded slice of the complete map requirements, not the
-whole map system.
+Build the next bounded tactical-map workflow in the shared Rust core and public
+JSON-RPC/CLI contract. No Rune or React frontend work is included.
+
+The user wants the complete GM toolkit implemented deeply in the core before
+moving on to a frontend. This run delivers one substantial workflow, not the
+whole map system, a complete bestiary, or a combat engine.
 
 ## GM outcome
 
-A GM or agent can configure an existing map's scale and grid, preview snapped
-positions, and measure lines and waypoint paths without launching a window:
+Through the CLI, a GM or agent can:
 
-Configure map → calibrate scale → select grid and snapping → inspect preview
-positions and distances → save → terminate → reopen → obtain the same results.
+1. Place an existing NPC on a map as a token.
+2. Create multiple independent enemies from one reusable creature definition
+   and place them on a map.
+3. Inspect each placement and resolve the character/creature it represents.
+4. Preview movement as a ghost endpoint and measured waypoint path while the
+   accepted token stays at its original position.
+5. Cancel without side effects or commit one undoable move.
+6. Remove a placement without deleting its character or creature.
+7. Save, terminate, reopen, and recover identities, placements, and accepted
+   positions without duplicating records.
 
-Example: 100 image pixels represent 10 feet. A straight horizontal 250-pixel
-measurement reports 25 feet. Changing camera zoom would not change that answer.
-An unsnapped query preserves its supplied position; a snapped query reports the
-deterministic grid anchor without moving any saved pin or marker.
+Example: Niya and three goblins appear on a calibrated hex map. Moving Goblin A
+does not move Goblin B or change the reusable Goblin definition. A movement
+preview reports a path and ghost destination but moves nothing until committed.
+Undo restores the prior placement in one step.
 
-## Approved first-slice choices
-
-The user accepted these defaults:
-
-- Units are per map: feet, metres, or miles.
-- Calibration uses two distinct map points and a positive known distance.
-- Grids are None, Square, or Hex; support pointy-top and flat-top hexes.
-- Snapping can be enabled/disabled; toggling it never moves existing objects.
-- Straight-line distance is the default. Grid distance uses an explicitly
-  selected, documented rule; there is no universal implicit TTRPG diagonal rule.
-- Tools display distances. They do not enforce movement allowances, resolve
-  attacks, or consume character resources.
-
-Implement within this scope without seeking approval for routine technical
-details. Do not interpret approval as including every recommendation in the full
-map specification.
-
-## Read and inspect first
+## Start by establishing the contract
 
 Read `AGENTS.md` and applicable nested instructions, then:
 
-- `docs/map-requirements.md`, especially coordinates, grids, snapping,
-  measurement, core/UI ownership, persistence, and acceptance journeys M1/M2.
-- `docs/maps.md`
-- `docs/headless-development.md`
-- `docs/headless-core-plan.md`
-- `docs/data-model.md`
-- Relevant current status notes in `docs/product-readiness/`.
+- `docs/map-requirements.md`, especially movement previews, tokens/bestiary/
+  enemies, lifecycle, and acceptance journeys M3/M4/M9.
+- `docs/maps.md` and `docs/headless-development.md`.
+- `docs/data-model.md`, especially bestiary definitions, individual creatures,
+  map placements, and creating NPCs from creatures.
+- `docs/npc-presentation-design.md` for NPC identity, token artwork, and
+  statblock boundaries.
+- `docs/headless-core-plan.md` and relevant readiness findings.
 
-Inspect current map domain types, validation, map create/update/get actions,
-history, asset handling, discovery, both storage adapters, and CLI journeys.
-Existing map pins/party positions are normalized coordinates; do not silently
-reinterpret them as pixels or cell coordinates.
+Inspect actual domain types, map geometry, validation, history, both persistence
+adapters, discovery, and public-contract tests. Record the starting revision and
+dirty worktree; preserve unrelated work, including pending regression fixes.
 
-Game sessions and session reference queries are implemented. Preserve them and
-other existing campaign behavior. Record the actual starting revision and dirty
-worktree; do not redo prior goals.
+Calibration, units, None/Square/Hex grids, snapping, measured paths, persistent
+game sessions, and session reference queries already exist. Do not rebuild them.
+The numeric-hardening regressions must remain passing.
 
-## Required behavior
+Before broad implementation, add a concise "token/movement core slice" section
+to `docs/map-requirements.md` describing the concrete identity, placement,
+footprint/anchor, lifecycle, and preview/commit contracts for this run.
+Distinguish existing requirements, implementation details, and product choices.
+Do not silently settle an unresolved combat or encounter policy.
 
-### 1. Coordinate and measurement contract
+This goal authorizes implementation within its boundaries. Continue routine
+work autonomously. Ask only when a meaningful product conflict or unanswered
+rule prevents a coherent slice; do not ask the user to choose Rust types or
+crate layouts.
 
-- Document the coordinate convention for every public input/output. Reuse
-  existing normalized positions where coherent; keep image/map coordinates,
-  physical units, and grid cells explicitly distinguishable.
-- Convert normalized x/y using the respective image width/height. Test
-  non-square maps; identical normalized offsets on different axes need not
-  represent identical distances.
-- Geometry and distances are independent of camera pan/zoom, viewport size,
-  display DPI, and frontend framework.
-- Preserve numeric precision internally. Specify reported/display rounding
-  separately; never round before summing path lengths or snapping.
-- Physical measurement requires calibration. An uncalibrated map must be
-  explicitly inspectable as uncalibrated; either return clearly identified
-  image-space distances or a structured error for a physical-distance request.
-  Never invent a default feet-per-cell conversion.
+## 1. Separate definitions, individuals, and placements
 
-### 2. Calibration and units
+Keep these concepts distinct, without requiring a generic entity framework:
 
-- Configure scale from two distinct points and a positive known distance with
-  explicit units; expose the accepted calibration/scale for inspection.
-- Support feet, metres, and miles without conflating them with cell counts.
-  Changing a unit converts the same physical scale; recalibration is the action
-  that changes the intended physical scale.
-- Persist the scale and unit per map. Changing them does not reposition existing
-  pins or the party marker, rewrite artwork, or reset grid alignment.
-- Reject invalid/degenerate calibration, nonfinite values, nonpositive distance,
-  invalid units, and missing maps without accepted-state/history changes.
+| Concept | Purpose |
+| --- | --- |
+| NPC | Existing editable campaign character, including notes/statblock/artwork |
+| Creature definition | Protected reusable bestiary-like source with stable ID and version/provenance |
+| Enemy/creature instance | An individual creature created from a definition, with stable identity and independent instance information |
+| Token placement | A map-specific position referring to an NPC or creature instance |
 
-### 3. Grid configuration
+- Resolve references by kind + stable ID, never display name.
+- Three creatures from one definition must have distinct instance IDs.
+- NPC placements reference the existing NPC; placing one must not create a
+  second dossier or duplicate the whole NPC in the map JSON.
+- Creature instances retain source ID/version and the starting data needed to
+  remain usable offline. Do not rely on a future external library being present.
+- Changing one instance's label/notes or moving its placement must not change
+  sibling creatures or the protected source.
+- Keep identity independent of the current map. Do not decide that an encounter
+  owns the creature merely because the old design calls it a participant.
+- Do not interpret affiliation as current location or token placement as
+  permanent player knowledge.
 
-- Support None, Square, and Hex, with pointy-top/flat-top hex orientation.
-- Configure alignment origin/offset and positive cell size in a documented
-  map/image-space convention. Define exactly what hex size measures, including
-  conversion to cell-centre spacing; clients must not guess radius vs diameter.
-- Keep grid topology, overlay visibility, cell geometry, physical calibration,
-  and snapping policy distinct. Hiding a grid is not the same as removing it.
-- Grid changes and snap toggles must never implicitly move existing placements.
-  Bulk resnapping and artwork replacement/remapping are outside this goal.
-- Old maps default to no grid and no calibration, without moving their pins or
-  marker. Define how a stored snap preference behaves when mode is None:
-  grid snapping is inactive, not an invisible square grid.
+### Minimal creature-definition support, not a full bestiary project
 
-### 4. Snap previews
+Provide the smallest public, typed way to create/ingest, list, and get a
+campaign-local creature definition so the enemy journey works without raw SQL,
+test-only private mutation, or a hardcoded sample library.
 
-- Expose a read-only position-preview query using saved grid settings and an
-  optional explicit snapping override.
-- For this point-geometry foundation, snap to nearest square/hex cell centres;
-  document the square/hex cell addressing and exact boundary/tie behavior.
-  Multi-cell token anchors and template edge/corner anchors are later work.
-- Off means continuous positioning; None has no grid snapping. Return both the
-  requested and effective positions and enough grid identity to inspect results.
-- Preview and future commit paths must be able to reuse the same pure geometry.
-  Do not implement a second rule in CLI argument handling.
+Use a deliberately narrow schema for source identity/version, name, token
+artwork, and the existing tagged statblock representation. Validate before
+acceptance and expose it in discovery. Duplicate/conflicting source versions
+must be rejected by default rather than silently overwriting definitions or
+existing individuals. Ordinary instance edits cannot edit a source definition.
 
-### 5. Measured lines and waypoint paths
+This local support is not a decision about the eventual shared/global bestiary.
+Defer provider adapters, PDF extraction, bulk library synchronization, conflict
+merging, and update propagation. Record those as unfinished requirements.
 
-- Add a read-only query for a straight segment or ordered waypoint path.
-  Return effective points, per-segment lengths, total, units, selected metric,
-  and whether snapping was applied, plus current campaign revision.
-- Use saved map settings unless the request explicitly overrides a supported
-  policy. All returned values must be unambiguous about physical vs cell units.
-- Provide straight-line measurement as the default. For explicit square-grid
-  measurement, support equal-cost diagonals and alternating diagonal costs as
-  named policies. For hexes, support cell-step distance as an explicit policy.
-  These geometric policies do not infer a ruleset from NPC statblock settings.
-- Specify valid endpoints for cell-based metrics and how off-centre input is
-  handled. Do not silently round unsnapped free-space requests into cell steps.
-  Reject incompatible combinations with actionable structured errors.
-- Alternating diagonal costs carry their state across waypoint segments rather
-  than restarting at each waypoint. Splitting an equivalent route must not
-  reset the diagonal count.
-- Zero-length segments and repeated waypoints are valid and contribute zero.
-  A bent path reports the sum of its segments, not just endpoint separation.
-- Preserve existing map boundary conventions; define behavior at edges and
-  document rejected out-of-map requests. Do not silently clamp input.
-- Reject malformed paths and unreasonable input sizes with bounded diagnostics.
-  Use analytic distance/cell calculations; do not enumerate an entire map grid.
+Creating an NPC from a creature while preserving its state remains a documented
+future workflow, not something to remove from the vision. It is outside this
+run unless essential to its approved identity contract.
 
-### 6. Actions, history, and storage
+## 2. Place, inspect, and remove tokens
 
-- Keep authoritative configuration and geometry in the UI-independent core.
-  JSON-RPC/CLI adapters only decode, dispatch, and present machine-readable data.
-- Make new operations discoverable with generated input schemas and explicit
-  query/mutation classification. Prefer additive methods; preserve existing
-  map methods and response contracts.
-- Read-only geometry queries must not alter revision, dirty state, campaign
-  data, history, assets, database, or WAL. Read accepted unsaved map changes,
-  not just the last saved database state.
-- Accepted configuration changes require expectedRevision and enter labeled
-  campaign history. Reject stale writes; no-ops do not add edits/revisions.
-- Validate and normalize through a coherent shared rule before applying edits.
-  Ensure ordinary map updates cannot accidentally drop new settings.
-- Save/reopen and undo/redo preserve configuration. Extend both Turso and the
-  temporary legacy adapter so existing desktop saves can preserve the new data
-  even though desktop controls are outside scope.
-- Use the smallest tested, compatible persistence change. If a migration is
-  necessary, it must preserve older packages, their positions, assets, sessions,
-  relationships, and unrelated workspace data. Never test on original campaigns.
-- All endpoints in this slice are GM inspection/authoring. Do not claim a
-  player-safe map or publish geometry to players.
+- Expose discoverable placement create/list/get/update/remove operations, or
+  equivalent coherent actions, targeting an explicit map and source identity.
+- Return enough lightweight identity information to distinguish repeated
+  enemies, including current display name, source kind/ID, and availability.
+  Fetch full dossiers separately; do not embed image bytes in every movement
+  result.
+- Use the existing normalized map coordinates. Artwork/camera transformations
+  must not change saved positions.
+- Reuse the map's saved snapping policy, with an explicit per-action override
+  consistent with the current geometry contract.
+- Specify the first slice's footprint and anchor precisely. A single-cell,
+  centre-anchored token is sufficient for this run; do not claim arbitrary
+  multi-cell footprint support if anchors have not been defined and tested.
+  Keep that limitation explicit and retain the broader footprint requirement.
+- Keep token artwork distinct from portrait art. Use the existing NPC token
+  image when available; define a missing-art fallback without mutating the NPC
+  or silently importing/re-encoding files.
+- Resolve the source on creation. Reject missing sources without partially
+  creating a placement/creature.
+- Document duplicate-placement semantics. Do not silently create a new creature
+  when the caller intended another placement of an existing identity.
+- Removing a placement leaves the NPC, creature instance, and definition intact.
+- Map deletion must handle placements atomically with existing incoming map
+  shortcuts; undo restores them. It must not delete linked creatures/dossiers.
+- If a stored source is unavailable, inspection preserves the placement's ID
+  and context and reports that condition rather than dropping it.
+- Existing whole-map update/save paths must preserve the new placement data,
+  including clients that omit newly introduced optional fields.
 
-## Execution loop
+## 3. Ghost movement is a read-only proposal
 
-1. Inspect the existing map contract and define precise input/output examples.
-2. Add public-contract tests for one small capability, including failure cases.
-3. Implement a complete core/discovery/storage slice where applicable.
-4. Verify no-ops, stale writes, unchanged state after rejection, and read-only
-   previews; test geometry primitives separately where useful.
-5. Prove undo/redo and real save/fresh-process reopen.
-6. Run regressions, review the diff, update docs, and continue within this scope.
+Provide a query accepting a map/placement identity, ordered movement points,
+and the applicable explicit metric/snapping choices.
 
-Do not stop after routine slices to ask what to do next. Favor a few direct,
-reusable geometry functions over a generic rules engine or renderer abstraction.
+- Read the accepted starting position from the placement; do not trust a
+  caller-supplied start to replace it.
+- Document whether the path input includes the start or the core prepends it.
+  Reject mismatches rather than quietly inventing part of the path.
+- Return current revision, original position, requested/effective waypoint
+  path, ghost endpoint, per-segment distances, total, units/metric, and applied
+  snapping. No rendering is required.
+- Reuse existing snapping and measurement functions. Preserve per-path
+  alternating-diagonal state, non-square-image conversions, numeric limits,
+  and structured overflow errors.
+- No mutation, revision increment, history, asset write, database/WAL change,
+  or persistent preview session is needed to inspect or cancel a proposal.
+- Cancel can simply discard the proposal; do not create a mutable preview
+  subsystem just to support an empty cancel command.
+- Previewing does not enforce speed/budgets, find obstacle-free paths, consume
+  resources, reveal records, publish output, or record a session visit.
 
-## Acceptance checklist
+## 4. Commit movement through the same rules
 
-Use temporary campaigns and the actual public CLI/host:
+- Require expectedRevision and explicit map/placement identity.
+- Recompute/validate the effective path and destination using the same core
+  logic as preview. Never accept an unchecked ghost endpoint as authoritative.
+- An unchanged revision plus the same inputs must produce the same preview
+  and committed endpoint.
+- A stale proposal must fail after relevant state changes, including token
+  movement, grid/scale changes, or placement removal. Campaign-wide revision
+  checks are sufficient; no custom preview-ticket system is required.
+- Apply one semantic move and one labeled history entry regardless of waypoint
+  count. Undo/redo restores the exact accepted positions.
+- A no-op move adds neither history nor revision; cancellation and rejection
+  preserve all accepted state.
+- Preserve stable identity if the implementation supports placements on
+  multiple maps. Atomic cross-map transfer is outside this run; do not simulate
+  it with destructive delete/recreate or imply that it is complete.
 
-- Discover the new operations and generated schemas.
-- Create a non-square map; calibrate a known horizontal segment and verify
-  horizontal, vertical, diagonal, fractional, and zero-distance results.
-- Verify physically equivalent calibrations and unit conversions, plus rejected
-  coincident points, invalid numbers, invalid units, and stale revisions.
-- Exercise None, Square, and both Hex orientations with nonzero alignment
-  offsets. Test known cell centres, neighbours, edges, and deterministic ties.
-- Toggle grid visibility and snapping independently. Verify existing pins/
-  marker coordinates remain unchanged and unsnapped preview preserves input.
-- Measure direct and waypoint paths with per-segment/total assertions, repeated
-  points, and each supported metric. Test alternating-diagonal continuity and
-  incompatible/off-centre grid requests explicitly.
-- Verify query output follows accepted configuration edits and undo/redo.
-- Compare campaign state, revision, dirty flag, and history before/after queries,
-  including dirty campaigns. Verify saved database/WAL are unchanged by queries.
-- Verify configuration no-ops and rejected changes preserve state/history/data.
-- Save, terminate, reopen, and remeasure with the same results and settings.
-- Open/save representative older packages with existing pins/party markers and
-  unrelated complex records; verify backward compatibility and adapter parity.
-- Cover missing maps, no active campaign, unsupported settings, bounded large
-  paths, and active-campaign isolation.
+## 5. Persistence, safety, and core boundaries
 
-Property/unit tests for coordinate conversion, snapping idempotence, distance
-symmetry, hex-neighbour steps, and numeric tolerance supplement real CLI
-journeys. They do not replace persistence/contract evidence.
+- Authoritative identity/placement state and validation live in the shared core.
+  The CLI is an adapter, not a second rules implementation.
+- Persist definitions, instances, and placements through real Turso and the
+  active legacy adapter. Keep required assets portable with the campaign.
+- Extend existing compatibility/migration tests. If a version bump is needed,
+  old supported packages must still open and save without losing pins, party
+  markers, grid/calibration, notes, sessions, backlinks, or workspace data.
+- Use explicit typed operations and generated discovery schemas. Do not expose
+  arbitrary SQL or unvalidated JSON writes as the public authoring API.
+- Apply compound create-instance-and-place operations atomically if exposed.
+  A rejected placement must not leave an unintended orphan instance.
+- Accepted edits use expectedRevision and bounded labeled history. Prove
+  creation, edits, removal, compound rollback, redo truncation, and no-ops.
+- Keep operation sizes/geometry work bounded. Do not enumerate grid cells for
+  paths or reintroduce the previous numeric failures.
+- All endpoints are GM-only in this run. A hidden-looking token is not a
+  player-safe projection; do not publish anything or claim visibility safety.
+- Do not introduce networking, a daemon, cloud storage, or a runtime dependency
+  on an AI service or third-party bestiary.
 
-## Explicitly outside this goal
+## Acceptance journeys
 
-- Rune/React controls, canvas rendering, pointer events, camera code, screenshots.
-- Token placements, NPC/bestiary/enemy instances, ghost-token movement commits.
-- Cone/circle/beam templates, attack targeting, hit/damage calculation.
-- Movement budgets, terrain cost, elevation, pathfinding, walls, dynamic lighting.
-- Fog, visibility/reveal state, player-safe projection, presentation.
-- Session visits, per-beat/map-pin references, relationship-model expansion.
-- Artwork replacement/remapping, backup/recovery, map-art generation.
-- Puzzles: plugin-like design is deferred; React/Rune, storage, execution, and
-  AI generation remain undecided.
+Use the real CLI/host and temporary campaigns, supplemented by focused units:
 
-These remain in the broader requirements where applicable. Completing this goal
-does not make the whole map feature or core frontend-ready.
+1. Discover typed source-definition, instance, placement, preview, and movement
+   operations, correctly classified as queries/mutations.
+2. Create an NPC with token art, a local Goblin definition, and three distinct
+   individuals. Place them and resolve identities without duplicating the NPC.
+3. Change one creature's instance information and move its token; siblings,
+   source data, and unrelated records remain unchanged.
+4. Preview/cancel paths on None, Square, and both Hex orientations, with snap
+   on/off and nonzero grid offsets. Verify the original token stays put.
+5. Commit the same proposal and compare endpoints/distances, then undo/redo in
+   one step. Cover repeated waypoints, zero/no-op movement, uncalibrated maps,
+   physical versus cell metrics, and alternating-diagonal continuity.
+6. Attempt stale commits after movement, calibration/grid changes, and removal.
+   Assert structured rejection and unchanged state/history/files.
+7. Exercise malformed IDs/kinds, missing maps/sources/placements, invalid points,
+   excessive paths, numeric precision bounds, and measurement overflow.
+8. Remove/undo a placement; its creature and definition remain. Delete/undo a
+   map; placements and incoming shortcuts restore without deleting characters.
+9. Assert preview/inspection is read-only on both clean and dirty campaigns,
+   including unchanged revision, history, database, and WAL.
+10. Save, terminate, move a disposable campaign package, reopen, and verify
+    identities, artwork, positions, instance independence, and identical
+    preview calculations. A second campaign must not see the first's creatures.
+11. Verify legacy-adapter round trips and representative old campaign upgrades.
+    Do not count only in-memory tests as persistence evidence.
 
-Preserve unrelated dirty work. Do not commit, push, merge, publish, or change
-real campaign data. Stop for a specific user decision only if a conflicting
-product rule, incompatible migration, storage limitation, or scope expansion
-prevents safe progress; report evidence and a recommended resolution.
+## Execution loop and completion
 
-## Required checks and handoff
+Inspect → define precise contract → write public regression/acceptance test →
+implement the smallest full slice → check failure/history/persistence →
+run regressions → update the acceptance notes → continue.
+
+Keep a concise checklist in `docs/map-requirements.md` for this slice. At handoff,
+also retain a short "remaining core work" section naming unresolved larger map,
+bestiary, faction, session, presentation, and recovery requirements. Do not mark
+those finished or drop them merely because they are outside this run.
+
+Do not implement initiative/turns/HP rules, movement budgets, terrain/elevation,
+pathfinding/collision/lighting, cones/circles, fog, player knowledge/presentation,
+session visits, generic relationship graphs, rich-text mentions, full bestiary
+provider imports, Rune/React UI, backups/recovery, or puzzles. Puzzles remain a
+deferred plugin-like direction with no selected runtime or storage model.
+
+Do not commit, push, merge, publish, or overwrite unrelated work. Use only
+temporary campaigns/copies. Ask about incompatible data changes, requirement
+conflicts, or a necessary expansion; state the concrete options and a
+recommendation rather than guessing.
+
+### Required checks
 
 From the repository root:
 
@@ -245,16 +269,15 @@ pnpm test
 pnpm build
 ```
 
-Run a real CLI calibration/grid/measurement journey and fresh-process reopen
-in addition to tests. Record exact commands, failures, checks not run, and
-remaining assumptions. Do not claim renderer performance from geometry tests.
+Run a real CLI identity/placement/preview/commit journey with fresh-process
+reopen in addition to tests. Record commands, outcomes, unavailable checks, and
+remaining assumptions. Do not infer rendering smoothness or player safety from
+headless tests.
 
-Update `docs/headless-development.md`, `docs/maps.md`, and
-`docs/map-requirements.md` with implemented contract/examples, exact geometry/
-unit/rounding conventions, compatibility evidence, and remaining limitations.
-Keep confirmed requirements, proposed later features, and implemented behavior
-distinct.
+Update `docs/maps.md`, `docs/map-requirements.md`, `docs/data-model.md`, and
+`docs/headless-development.md` with implemented method names/examples, precise
+identity/lifecycle/anchor rules, evidence, and remaining limitations.
 
-Finish with the supported workflow, changed files, verification evidence, and
-remaining map work. **Stop when this slice passes; do not start tokens, enemies,
-templates, frontend work, or another goal.**
+Finish with a concise workflow summary, changed files, checks, and unfinished
+requirements. **Stop when this slice is verified. Do not start the next goal or
+frontend implementation.**

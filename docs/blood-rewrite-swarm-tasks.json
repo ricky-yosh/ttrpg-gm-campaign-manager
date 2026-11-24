@@ -1,0 +1,37 @@
+[
+  {
+    "key": "start-rewrite",
+    "text": "Start gate for the Kit Langton Blood rewrite. Do not claim until the owner explicitly starts the rewrite. Read docs/blood-rewrite-swarm.md. From a clean worker environment, verify a pinned Blood compiler can compile and run a program. Record the exact install/build/run commands, a pushed reference commit accessible to workers, and the chosen desktop platform. No application edits. Complete only when workers can reproduce the toolchain and reference checkout.",
+    "labels": { "role": "lead", "phase": "pilot" },
+    "for": "blood-lead",
+    "noSync": true
+  },
+  {
+    "key": "npc-parity-journey",
+    "text": "Create a portable system test for the NPC journey documented in docs/blood-rewrite-swarm.md. Own tests/blood-parity/. Drive a supplied executable over newline-delimited JSON-RPC. Use a disposable .campaign fixture with a rich note and an asset. Assert invalid/stale edits, undo/redo, save and reopen in a fresh process. Build the reference with cargo build --locked -p campaign-cli and include the command and output showing that the new suite passes against its executable. Document the invocation and link the PR.",
+    "labels": { "role": "worker", "phase": "pilot" },
+    "needs": [{ "key": "start-rewrite" }],
+    "noSync": true
+  },
+  {
+    "key": "blood-ui-proof",
+    "text": "Prove the Blood desktop frontend on the platform selected in the start task. Own blood/ui-proof/. Use a fixture or mock RPC transport implementing the already documented actions so this work can run in parallel with the backend. Show a representative map with pan/zoom and a token drag that submits one committed action. Round-trip a representative rich note with an embedded asset, preserving stored content. Attach reproduction steps and record any blockers for docking, separate GM/player windows, and packaging. Link the PR.",
+    "labels": { "role": "worker", "phase": "pilot" },
+    "needs": [{ "key": "start-rewrite" }],
+    "noSync": true
+  },
+  {
+    "key": "blood-npc-backend",
+    "text": "Implement the first Blood headless workflow. Own blood/backend/. Expose the existing stdio JSON-RPC contract needed for the NPC parity journey, including discovery, revisions, structured errors, and save/reopen for the fixture package. Preserve notes and assets, and exercise a single writer. Run the same portable journey against the reference and the Blood executable. Report commands and link the PR. Keep this slice focused on the NPC journey.",
+    "labels": { "role": "worker", "phase": "pilot" },
+    "needs": [{ "key": "npc-parity-journey" }],
+    "noSync": true
+  },
+  {
+    "key": "review-blood-pilot",
+    "text": "Review the parity, backend, and UI proof PRs. From clean checkouts, reproduce the cross-backend NPC journey and the UI proof. Check that a saved campaign copy keeps its notes and assets, failed edits preserve state, and a map drag commits one action. Post review findings on the PRs and summarize which constraints must be resolved before broader feature work. Record the proposed CI command once its pinned toolchain is reproducible on the runner.",
+    "labels": { "role": "reviewer", "phase": "pilot" },
+    "needs": [{ "key": "blood-npc-backend" }, { "key": "blood-ui-proof" }],
+    "noSync": true
+  }
+]

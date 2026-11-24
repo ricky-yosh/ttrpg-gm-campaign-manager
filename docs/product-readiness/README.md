@@ -11,9 +11,11 @@ the tests. It did not implement or fix product behavior.
 > follow-up core/CLI slice adds `session.references` and `session.backlinks` for
 > live name resolution and computed session backlinks; this is not a universal
 > relationship graph and does not add a desktop UI. A separate core/CLI slice
-> adds per-map calibration, None/Square/Hex grids, snapping previews, and
-> straight/cell-policy measurement with no renderer or player-safe projection.
-> The desktop Sessions UI remains memory-only and has not been migrated. The gap
+> adds per-map calibration, None/Square/Hex grids, snapping previews,
+> straight/cell-policy measurement, campaign-local creature definitions and
+> instances, token placements, and movement preview/commit with no renderer or
+> player-safe projection. The desktop Sessions UI remains memory-only and has not
+> been migrated. The gap
 > statements below describe the pre-implementation baseline; see
 > [Sessions](../sessions.md#headless-persistence) and
 > [Maps](../maps.md#headless-map-geometry-implemented-first-slice) for the

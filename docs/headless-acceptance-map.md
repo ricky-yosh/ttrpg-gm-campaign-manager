@@ -896,7 +896,9 @@ prep/running notes, recap, and NPC/location/faction/thread/item references. See
 adds `session.references` and `session.backlinks` for live reference resolution
 and computed session backlinks. A later core/CLI slice adds per-map calibration,
 None/Square/Hex grid configuration, snapping previews, and straight/cell-policy
-measurement; it remains GM-only and adds no renderer, tokens, templates, fog, or
-player-safe map projection. The desktop Sessions UI remains the separate
+measurement; a further core/CLI slice adds campaign-local creature definitions
+and instances, map token placements, and read-only/committed movement previews.
+They remain GM-only and add no renderer, templates, fog, player-safe map
+projection, encounter, initiative, or HP rules. The desktop Sessions UI remains the separate
 memory-only frontend prototype; this note does not retroactively change the
 approved scope or evidence of the original run.

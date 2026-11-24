@@ -22,7 +22,7 @@ The resizable, collapsible right preview shows the selected location's artwork, 
 
 Each saved map opens in its own Dockview tab. Back/Forward returns to linked maps; Locate selects and centers a placement. Camera centers are stored in map coordinates, so restoring a view or resizing a pane preserves framing. Camera, preview selection, and inspector settings are saved with the workspace. Legacy prototype and map-library tabs are removed on restoration. Old library history entries become Maps sidebar routes. A temporary empty component and backend layout recognition allow older campaigns to restore before these obsolete tabs are removed; saved map records are retained.
 
-SQLite version 5 adds `map_record`; versions 1–4 load with an empty map collection when the table is absent and upgrade on save. Map images use the campaign's hashed assets directory. Older app builds reject version 5 packages. Party knowledge and player output do not change when browsing or moving a marker. The headless core/CLI now implement calibration, grid configuration, snapping previews, and measurement without changing the database version; fog, tokens, attack templates, session visits, map presentation, and frontend grid/measurement controls remain future features described below.
+SQLite version 5 adds `map_record`; versions 1–4 load with an empty map collection when the table is absent and upgrade on save. Map images use the campaign's hashed assets directory. Older app builds reject newer package versions. Party knowledge and player output do not change when browsing or moving a marker. The headless core/CLI now implement calibration, grid configuration, snapping previews, measurement, creature identities, token placements, and movement previews/commits. Version 9 adds a campaign-local `creature_catalog`; token placements live inside map records. Fog, attack templates, encounter/initiative rules, session visits, map presentation, and frontend controls remain future features described below.
 
 ## Headless map geometry (implemented first slice)
 
@@ -72,6 +72,11 @@ expose these controls, and there is no player-safe map projection.
 - Hex snapping chooses the nearest cell centre. An exact tie chooses the
   smallest `q`, then the smallest `r`. Snapped centres outside the image are
   rejected rather than clamped.
+- Hex comparisons and cell-centre checks use grid-relative distances and a
+  tolerance for coordinate-conversion precision, not a fixed pixel epsilon.
+  Snapping/cell queries reject grid-size-normalized image positions, offsets,
+  or relative coordinates beyond `2^40` in magnitude, instead of saturating
+  cell indices. Hex settings with nonfinite centre spacing are rejected.
 - Grid visibility, grid topology, calibration, and snapping are independent.
   Hiding the grid does not change snapping or cell measurement. Toggling
   snapping never moves saved objects. Old maps load with mode None, visibility
@@ -97,6 +102,7 @@ segments, not just endpoint separation.
 - `square-alternating-diagonals`: requires Square; diagonals alternate cost
   1, 2, 1, 2…, orthogonals cost 1. The diagonal state continues across waypoint
   segments, so splitting an equivalent diagonal route does not reset the count.
+  Each pair costs 3; arithmetic computes the cost without iterating across cells.
 - `hex-steps`: requires Hex; one segment costs
   `(|dq| + |dr| + |dq+dr|) / 2` cell steps.
 
@@ -106,17 +112,80 @@ rejected instead of being silently rounded. `units` is `cells` for cell
 policies; image distances remain available separately. Cell measures do not
 enforce movement allowances, terrain cost, elevation, attacks, or resource use.
 
-The settings are additive fields in the existing `map_record` JSON, so no table
-migration or database-version bump is required. Compatibility tests open older
-map records with pins/party markers and complex unrelated records, apply the new
-settings through Turso, and read them back through the temporary desktop
-`rusqlite` adapter; both adapters preserve the same map record.
+Calculated segment distances and accumulated totals must remain finite. Numeric
+overflow returns a structured validation error rather than a successful response
+with `null` distances.
+
+The geometry settings and token placements are additive fields in the existing
+`map_record` JSON. The later creature-identity slice bumps the database to
+version 9 for a campaign-local `creature_catalog`, but maps themselves require no
+per-map table migration. Compatibility tests open older map records with
+pins/party markers and complex unrelated records, apply the new settings through
+Turso, and read them back through the temporary desktop `rusqlite` adapter; both
+adapters preserve the same map record and token placements.
 
 Both read-only queries read the current in-memory campaign, including unsaved edits
 and undo/redo state, and leave revision, dirty state, history, assets, database,
 and WAL unchanged. All of this is GM inspection/authoring; nothing here is a
 player-safe map projection. See [Headless development](headless-development.md)
 for the exact JSON-RPC requests, responses, and error behavior.
+
+## Headless creature tokens and movement (implemented)
+
+The core now separates four identities:
+
+- an existing **NPC** dossier;
+- an immutable campaign-local **creature definition** (unique source ID/version,
+  name, tagged statblock, optional `statblock.tokenImage`);
+- an independent **creature instance** copied from that definition (own ID,
+  copied source/statblock/artwork, display name, instance notes);
+- a **map token placement** that references an NPC or creature instance by stable
+  ID and stores normalized `x`/`y` on one map.
+
+Three instances from one Goblin definition are three distinct IDs. Editing one
+instance's name/notes or moving its placement does not change siblings, the
+definition, or the NPC dossier. Duplicate placements of one source are explicit
+distinct placements, not new creatures. Removing a placement leaves the
+NPC/instance/definition intact. Map deletion removes its placements atomically
+with the map and undo restores them without deleting characters.
+
+The first slice supports only `anchor:"center"` and `footprint:1`: one
+square/hex cell with a centre anchor. Multi-cell footprints, resize/rotate,
+cross-map transfer, re-snapping committed placements, encounters, initiative,
+HP rules, movement budgets, terrain/elevation, pathfinding, fog, and player
+visibility remain future work.
+
+Public methods are `creature.definition.list/get/create`,
+`creature.instance.list/get/create/update`, `token.list/get/previewMove`, and
+`token.create/move/remove`. Every mutation requires `expectedRevision`; queries
+are read-only; previews never create a preview ticket or persistent session.
+
+Token inspection returns the placement ID, map ID, source kind/ID, current
+display name, availability, artwork presence, normalized coordinates,
+anchor/footprint, and creature-definition provenance. It never embeds image
+bytes. A stored dangling source is retained and reported as `available:false`
+rather than dropped. Full dossiers come from `npc.get`,
+`creature.definition.get`, or `creature.instance.get`.
+
+Movement proposals require an ordered path whose first point equals the accepted
+placement position within `1e-6` image pixels. The start is validated before
+snapping, and the returned `original` position remains authoritative even if the
+effective path snaps the first point. Preview returns the original position,
+requested/effective path, ghost endpoint, per-segment/total distance,
+metric/units, snapping state, and grid/calibration identity. It reuses the
+existing map measurement rules, including non-square conversion,
+alternating-diagonal continuity across segments, point limits, and numeric
+overflow rejection. Preview/cancel is side-effect free.
+
+`token.move` recomputes the same proposal under `expectedRevision` and stores only
+the ghost endpoint as one labeled history entry. A destination equal to the
+accepted position is a no-op. Stale proposals after movement, calibration, grid,
+token, or map changes fail with normal revision conflicts. No speed, terrain,
+pathfinding, attack, resource, visit, or publication rule is applied.
+
+All token/creature methods are GM-only. There is no player-safe map projection or
+renderer. See [Headless development](headless-development.md) for exact JSON-RPC
+requests, results, and errors.
 
 ## Core idea: linked maps
 

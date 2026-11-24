@@ -42,23 +42,37 @@ Public descriptions and summaries are candidate player-facing fields; private no
 
 The implemented headless map record stores an optional scale derived from a
 two-point calibration (`units` plus `pixelsPerUnit`), a None/Square/Hex grid
-(`mode`, visibility, image-pixel size/offset, and hex orientation), and a
-snapping preference. These
-are GM-only configuration fields; tokens, fog, per-record visibility, and
-player-safe map projections remain unimplemented. See [Maps](maps.md#headless-map-geometry-implemented-first-slice).
+(`mode`, visibility, image-pixel size/offset, and hex orientation), a snapping
+preference, and token placements. A token references an NPC or creature instance
+by stable ID and stores normalized x/y plus the fixed first-slice center/one-cell
+anchor. Fog, per-record visibility, multi-cell footprints, and player-safe map
+projections remain unimplemented. See
+[Maps](maps.md#headless-map-geometry-implemented-first-slice) and
+[Maps](maps.md#headless-creature-tokens-and-movement-implemented).
 
 Player knowledge is persistent: it records what the party knows about campaign records. The live Player Presentation state is separate: it selects the active view, visible NPC portraits, and current speaker. Build the player window's content from known records and explicitly allowed fields rather than passing full NPC, map, or item records to it. See [Player Presentation](player-presentation.md).
 
 ## Bestiary, creature instances, and NPCs
 
 The user has confirmed map tokens linked to NPCs and bestiary creatures,
-including enemies. See [map requirements](map-requirements.md#5-tokens-npcs-bestiary-and-enemies)
-for the identity/placement boundary and open encounter/import choices. These are
-target requirements, not a claim that enemy instances or bestiary storage exist.
+including enemies. The headless core now implements the smallest campaign-local
+identity slice: immutable creature definitions (unique source ID/version, name,
+tagged statblock, optional token art), independent creature instances copied for
+offline use, and map placements that reference NPCs or instances. See
+[map requirements](map-requirements.md#tokenmovement-core-slice-this-run) for the
+bounded contract. Shared/global bestiary synchronization, provider import,
+conflict merge, update propagation, encounter ownership, and NPC-from-creature
+conversion remain open or deferred.
 
 The enemy library is an importable bestiary. Preserve imported reference information by making entries read-only by default; custom variations should be explicit copies. An NPC is an editable campaign character created from that reference or from a particular creature already in play.
 
 Proposed model: retain the bestiary entry's source ID and version alongside a copy of the starting stats used by a participant or NPC. Subsequent library imports must not silently rewrite existing NPCs or active encounters. Whether the library is shared across campaigns or stored per campaign is still open; campaigns must retain the data and assets they use so portable saves remain self-contained.
+
+The implemented local slice follows that boundary: creature definitions are
+immutable campaign records, and each creature instance copies source ID/version,
+statblock, and token artwork so it remains usable offline. Instance edits update
+only that individual; shared-library import, update propagation, and ownership
+across encounters remain future work.
 
 Provide **Create NPC from this creature** on a selected battle-map token or its inspector. Creating the NPC preserves that participant's current encounter state, token placement, map framing, and selection, while associating the existing participant with the new NPC. The original bestiary entry and other creatures using it remain unchanged. Creating an NPC directly from the library uses its default stats. Perform the creation and relinking as one undoable operation.
 
