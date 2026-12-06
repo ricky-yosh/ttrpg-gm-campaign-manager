@@ -8,12 +8,39 @@ use turso::{params, Connection};
 
 type Result<T> = std::result::Result<T, String>;
 
+// All JSON columns defined by the campaign database schema, across supported
+// database versions. Update when a schema migration adds a JSON column. Read
+// every row in each existing table, including legacy fields the current typed
+// model does not deserialize; arbitrary external tables are outside the asset
+// schema and cannot define managed image references.
+const BACKUP_JSON_COLUMNS: &[(&str, &[&str])] = &[
+    ("npc_notes", &["document_json"]),
+    ("campaign_settings", &["statblock_field_set_json"]),
+    ("npc_presentation", &["presentation_json"]),
+    ("workspace_state", &["value_json"]),
+    ("location", &["record_json"]),
+    ("faction", &["record_json"]),
+    ("party_inventory", &["inventory_json"]),
+    ("map_record", &["record_json"]),
+    ("story_thread", &["record_json"]),
+    ("item_catalog", &["items_json", "fields_json"]),
+    ("session_record", &["record_json"]),
+    ("creature_catalog", &["definitions_json", "instances_json"]),
+    ("presentation_checkpoint", &["checkpoint_json"]),
+];
+
 pub(super) struct Storage {
     connection: Connection,
     // Keep the database and advisory package lock alive for the entire session.
     _database: turso::Database,
     _lock: File,
     pub folder: PathBuf,
+}
+
+pub(super) struct CopyReport {
+    pub path: PathBuf,
+    pub asset_count: usize,
+    pub database_version: i64,
 }
 
 pub(super) fn lock_package(folder: &Path) -> Result<File> {
@@ -310,6 +337,64 @@ impl Storage {
         serde_json::from_value(value).map_err(|e| e.to_string())
     }
 
+    /// Copy the last committed database and every referenced immutable asset,
+    /// including images in the persisted Presenter checkpoint. This does not
+    /// save working state or migrate the source package.
+    pub(super) async fn copy_committed(&self, destination: &Path) -> Result<CopyReport> {
+        let copy = backup::CopyDestination::prepare(&self.folder, destination)?;
+        let database_version = self.version().await?;
+        self.connection
+            .execute(copy.database_copy_statement()?, ())
+            .await
+            .map_err(|error| error.to_string())?;
+        let copied = Self::open(copy.staging_package(), false).await?;
+        if copied.version().await? != database_version {
+            return Err("Copied database version differs from the source.".into());
+        }
+        // Extract references from the snapshot's raw JSON columns. A
+        // typed round trip could silently drop tolerated legacy fields,
+        // even though VACUUM INTO preserves them in the copied database.
+        let references = copied.raw_asset_references().await?;
+        let asset_count = references.copy_into(&self.folder, copy.staging_package())?;
+        // Exercise the normal reopen path to verify both typed records and
+        // every copied asset's content hash before publishing the directory.
+        let campaign = copied.load().await?;
+        copied.load_checkpoint(&campaign.id).await?;
+        drop(copied);
+        let path = copy.publish()?;
+        Ok(CopyReport {
+            path,
+            asset_count,
+            database_version,
+        })
+    }
+
+    async fn raw_asset_references(&self) -> Result<backup::AssetReferences> {
+        let mut references = backup::AssetReferences::default();
+        for (table, columns) in BACKUP_JSON_COLUMNS {
+            // Historical versions lack some of the later schema tables.
+            if !self.table_exists(table).await? {
+                continue;
+            }
+            let sql = format!("SELECT {} FROM {table}", columns.join(", "));
+            let mut rows = self
+                .connection
+                .query(sql, ())
+                .await
+                .map_err(|error| error.to_string())?;
+            while let Some(row) = rows.next().await.map_err(|error| error.to_string())? {
+                for (index, column) in columns.iter().enumerate() {
+                    let document: Value = decode(&row, index)
+                        .map_err(|error| format!("Invalid {table}.{column}: {error}"))?;
+                    references.collect(&document).map_err(|error| {
+                        format!("Invalid image reference in {table}.{column}: {error}")
+                    })?;
+                }
+            }
+        }
+        Ok(references)
+    }
+
     async fn rows(&self, sql: &str, params: impl turso::IntoParams) -> Result<Vec<turso::Row>> {
         let mut rows = self
             .connection
@@ -601,6 +686,132 @@ mod tests {
             .await
             .unwrap();
         serde_json::from_value(session.inspect()["campaign"].clone()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn backup_reference_inventory_covers_schema_json_columns() {
+        use std::collections::BTreeSet;
+
+        let temp = tempfile::tempdir().unwrap();
+        let storage = Storage::open(&temp.path().join("schema.campaign"), true)
+            .await
+            .unwrap();
+        let mut actual = BTreeSet::new();
+        for row in storage
+            .rows("SELECT name FROM sqlite_master WHERE type='table'", ())
+            .await
+            .unwrap()
+        {
+            let table: String = row.get(0).unwrap();
+            // Names are from our own freshly created fixture schema.
+            for column in storage
+                .rows(&format!("PRAGMA table_info({table})"), ())
+                .await
+                .unwrap()
+            {
+                let name: String = column.get(1).unwrap();
+                if name.ends_with("_json") {
+                    actual.insert((table.clone(), name));
+                }
+            }
+        }
+        let expected: BTreeSet<_> = BACKUP_JSON_COLUMNS
+            .iter()
+            .flat_map(|(table, columns)| {
+                columns
+                    .iter()
+                    .map(move |column| (table.to_string(), column.to_string()))
+            })
+            .collect();
+        assert_eq!(actual, expected);
+    }
+
+    #[tokio::test]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    async fn verified_copy_preserves_assets_in_raw_tolerated_legacy_workspace_fields() {
+        let temp = tempfile::tempdir().unwrap();
+        let source_path = temp.path().join("source.campaign");
+        let destination = temp.path().join("copy.campaign");
+        let mut source = Storage::open(&source_path, true).await.unwrap();
+        source.save(&example().await).await.unwrap();
+        let mut legacy_image = json!({
+            "type":"img","url":"data:image/png;base64,bGVnYWN5LXByZXZpZXc="
+        });
+        transform_images(&mut legacy_image, &source.folder, true).unwrap();
+        let url = legacy_image["url"].as_str().unwrap().to_owned();
+        let mut extra_state_image = json!({
+            "type":"img","url":"data:image/png;base64,ZXh0cmEtc3RhdGU="
+        });
+        transform_images(&mut extra_state_image, &source.folder, true).unwrap();
+        let extra_url = extra_state_image["url"].as_str().unwrap().to_owned();
+        let workspace_document = json!({
+            "layout": {
+                "grid":{"root":{"type":"branch","data":[]},"height":600,"width":800,"orientation":"HORIZONTAL"},
+                "panels":{}
+            },
+            "panels":{},"nextId":3,"sidebarWidth":192,"collapsed":false,
+            "history":{
+                "entries":[{
+                    "workspaceId":"workspace-1","name":"legacy-character",
+                    "legacyPreview":legacy_image
+                }],
+                "index":0
+            }
+        });
+        source
+            .connection
+            .execute(
+                "INSERT INTO workspace_state (state_key,value_json) VALUES ('workspace',?1),('legacyExtra',?2)",
+                params![workspace_document.to_string(), extra_state_image.to_string()],
+            )
+            .await
+            .unwrap();
+
+        // Normal open tolerates both the extra legacy destination field and
+        // the additional workspace state row; typed serialization omits both.
+        let normalized = serde_json::to_value(source.load().await.unwrap()).unwrap();
+        assert!(normalized["workspace"]["history"]["entries"][0]["legacyPreview"].is_null());
+        assert_eq!(
+            normalized["workspace"]["history"]["entries"][0]["characterId"],
+            "legacy-character"
+        );
+        let report = source.copy_committed(&destination).await.unwrap();
+        assert_eq!(report.asset_count, 2);
+        let copied = Storage::open(&destination, false).await.unwrap();
+        assert_eq!(
+            serde_json::to_value(copied.load().await.unwrap()).unwrap(),
+            normalized
+        );
+        let documents = copied
+            .rows(
+                "SELECT value_json FROM workspace_state ORDER BY state_key",
+                (),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            decode::<Value>(&documents[0], 0).unwrap(),
+            extra_state_image
+        );
+        assert_eq!(
+            decode::<Value>(&documents[1], 0).unwrap(),
+            workspace_document
+        );
+        for image_url in [&url, &extra_url] {
+            assert_eq!(
+                assets::read_image_data_url(image_url, &copied.folder).unwrap(),
+                assets::read_image_data_url(image_url, &source.folder).unwrap()
+            );
+        }
+
+        // A broken reference in an ignored legacy field must still prevent
+        // publication, even if normal typed campaign load continues to work.
+        fs::remove_file(source.folder.join(&url)).unwrap();
+        assert!(source.load().await.is_ok());
+        let failed_destination = temp.path().join("failed.campaign");
+        assert!(source.copy_committed(&failed_destination).await.is_err());
+        assert!(!failed_destination.exists());
+        assert!(assets::read_image_data_url(&url, &copied.folder).is_ok());
     }
 
     #[tokio::test]
@@ -1509,6 +1720,86 @@ mod historical_versions {
             "itemFields": []
         }))
         .unwrap()
+    }
+
+    #[tokio::test]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    async fn verified_copy_preserves_every_database_version_without_migration() {
+        let temp = tempfile::tempdir().unwrap();
+        for version in 1..=10 {
+            let source_path = temp.path().join(format!("source-v{version}.campaign"));
+            let destination = temp.path().join(format!("copy-v{version}.campaign"));
+            let mut source = Storage::open(&source_path, true).await.unwrap();
+            source.save(&historical_campaign()).await.unwrap();
+            for (introduced, tables) in [
+                (
+                    2,
+                    &["location", "npc_presentation", "campaign_settings"][..],
+                ),
+                (3, &["faction"][..]),
+                (4, &["party_inventory"][..]),
+                (5, &["map_record"][..]),
+                (6, &["story_thread"][..]),
+                (7, &["item_catalog"][..]),
+                (8, &["session_record"][..]),
+                (9, &["creature_catalog"][..]),
+                (10, &["presentation_checkpoint"][..]),
+            ] {
+                if version < introduced {
+                    for table in tables {
+                        source
+                            .connection
+                            .execute(format!("DROP TABLE {table}"), ())
+                            .await
+                            .unwrap();
+                    }
+                }
+            }
+            source
+                .connection
+                .execute(format!("PRAGMA user_version = {version}"), ())
+                .await
+                .unwrap();
+            // Copy the actual database snapshot, not a reconstructed campaign.
+            source
+                .connection
+                .execute("CREATE TABLE copy_probe (value TEXT NOT NULL)", ())
+                .await
+                .unwrap();
+            source
+                .connection
+                .execute("INSERT INTO copy_probe VALUES ('committed')", ())
+                .await
+                .unwrap();
+            let saved = serde_json::to_value(source.load().await.unwrap()).unwrap();
+            let report = source.copy_committed(&destination).await.unwrap();
+            assert_eq!(report.path, destination.canonicalize().unwrap());
+            assert_eq!(report.database_version, version);
+            assert_eq!(report.asset_count, usize::from(version >= 5));
+            let copied = Storage::open(&destination, false).await.unwrap();
+            assert_eq!(source.version().await.unwrap(), version);
+            assert_eq!(copied.version().await.unwrap(), version);
+            assert_eq!(
+                serde_json::to_value(copied.load().await.unwrap()).unwrap(),
+                saved
+            );
+            assert_eq!(
+                serde_json::to_value(source.load().await.unwrap()).unwrap(),
+                saved
+            );
+            let rows = copied
+                .rows("SELECT value FROM copy_probe", ())
+                .await
+                .unwrap();
+            assert_eq!(rows[0].get::<String>(0).unwrap(), "committed");
+            assert_eq!(
+                copied
+                    .table_exists("presentation_checkpoint")
+                    .await
+                    .unwrap(),
+                version == 10
+            );
+        }
     }
 
     async fn assert_version_round_trip(version: i64, drops: &[&str]) {

@@ -3,6 +3,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 mod assets;
+mod backup;
 pub mod history;
 mod items;
 mod map_geometry;

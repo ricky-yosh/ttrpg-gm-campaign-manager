@@ -575,6 +575,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "rusqlite",
+ "rustix 1.1.5",
  "schemars 1.2.2",
  "serde",
  "serde_json",
@@ -582,6 +583,7 @@ dependencies = [
  "tempfile",
  "turso",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -4703,6 +4703,294 @@ fn presenter_stage(client: &mut Client, selection: Value) -> Value {
 }
 
 #[test]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn verified_save_copy_preserves_committed_campaign_and_checkpoint_without_touching_source() {
+    let folder = tempfile::tempdir().unwrap();
+    let source = folder.path().join("source.campaign");
+    #[cfg(unix)]
+    let backup_parent = folder.path().join("GM's \"quoted\" backups");
+    #[cfg(not(unix))]
+    let backup_parent = folder.path().join("GM's backups");
+    std::fs::create_dir(&backup_parent).unwrap();
+    let destination = backup_parent.join("copy.campaign");
+    let method = "campaign.saveCopy";
+    let mut client = Client::new();
+    let discovery = client.ok("system.describe", json!({}));
+    assert!(discovery["mutations"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(method)));
+    assert_eq!(
+        discovery["methods"][method]["properties"]["path"]["type"],
+        "string"
+    );
+    assert_eq!(
+        error_code(&client.request(method, json!({"path":destination,"expectedRevision":0}))),
+        "no_campaign"
+    );
+    let created = client.ok(
+        "campaign.new",
+        json!({"name":"Backup fixture","expectedRevision":0}),
+    );
+    assert_eq!(
+        error_code(&client.request(
+            method,
+            json!({"path":destination,"expectedRevision":revision(&created)})
+        )),
+        "no_storage"
+    );
+    assert!(!destination.exists());
+    let saved = client.ok(
+        "campaign.save",
+        json!({"path":source,"expectedRevision":revision(&created)}),
+    );
+    let npc = client.ok(
+        "npc.create",
+        json!({"name":"Courier","expectedRevision":revision(&saved)}),
+    );
+    let npc_id = npc["npc"]["id"].as_str().unwrap();
+
+    let portrait = concat!(
+        "data:image/png;base64,",
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+    );
+    let note_image = "data:image/png;base64,cHJpdmF0ZS1ub3Rl";
+    let portrait_asset = client.ok("asset.import", json!({"data":portrait}));
+    let portrait_url = portrait_asset["url"].as_str().unwrap();
+    let note_asset = client.ok("asset.import", json!({"data":note_image}));
+    let note_url = note_asset["url"].as_str().unwrap();
+    let orphan_asset = client.ok(
+        "asset.import",
+        json!({"data":"data:image/png;base64,ZW1wdHktb3JwaGFu"}),
+    );
+    let orphan_url = orphan_asset["url"].as_str().unwrap();
+    // Unreferenced files are not part of the backup; a corrupt orphan does
+    // not prevent a verified backup of the actual committed records.
+    std::fs::write(source.join(orphan_url), b"corrupt orphan").unwrap();
+
+    let mut dossier = npc["npc"]["presentation"].clone();
+    dossier["playerDescription"] = json!("An old portrait.");
+    dossier["portrait"] = json!({"type":"img","url":portrait_url});
+    // The note image is shared with the banner; copy it exactly once.
+    dossier["banner"] = json!({"type":"img","url":note_url});
+    let edited = client.ok(
+        "npc.update",
+        json!({
+            "npcId":npc_id,
+            "presentation":dossier,
+            "notes":[
+                {"type":"p","children":[{"text":"Private saved note"}]},
+                {"type":"img","url":note_url,"children":[{"text":""}]}
+            ],
+            "expectedRevision":revision(&npc)
+        }),
+    );
+    let saved = client.ok(
+        "campaign.save",
+        json!({"expectedRevision":revision(&edited)}),
+    );
+    presenter_stage(&mut client, json!({"kind":"npc","npcId":npc_id}));
+    presenter_action(&mut client, "presentation.play");
+    presenter_action(&mut client, "presentation.pause");
+    let frozen = json!({
+        "kind":"npc","name":"Courier","description":"An old portrait.","portraitUrl":portrait
+    });
+    assert_eq!(client.ok("presentation.live", json!({})), frozen);
+
+    // After this Save, the old portrait is referenced only by the frozen
+    // checkpoint, not by any campaign record. It must still be copied.
+    dossier["portrait"] = Value::Null;
+    dossier["playerDescription"] = json!("A newer public description.");
+    let edited = client.ok(
+        "npc.update",
+        json!({"npcId":npc_id,"presentation":dossier,"expectedRevision":revision(&saved)}),
+    );
+    let saved = client.ok(
+        "campaign.save",
+        json!({"expectedRevision":revision(&edited)}),
+    );
+    let next = json!({
+        "kind":"npc","name":"Courier","description":"A newer public description.","portraitUrl":null
+    });
+    assert_eq!(client.ok("presentation.status", json!({}))["next"], next);
+    let dirty_asset = client.ok(
+        "asset.import",
+        json!({"data":"data:image/png;base64,ZGlydHktb25seQ=="}),
+    );
+    let dirty_url = dirty_asset["url"].as_str().unwrap();
+    let edited = client.ok(
+        "npc.update",
+        json!({
+            "npcId":npc_id,
+            "name":"Unsaved name",
+            "notes":[{"type":"img","url":dirty_url,"children":[{"text":""}]}],
+            "expectedRevision":revision(&saved)
+        }),
+    );
+    let state = client.ok("campaign.inspect", json!({}));
+    let history = client.ok("history.status", json!({}));
+    let presentation = client.ok("presentation.status", json!({}));
+    assert_eq!(state["dirty"], true);
+    assert_eq!(presentation["status"], "paused");
+    // Paused presentation time continues to accrue; Save Copy cannot reset
+    // or publish a frame, but time naturally advances between observations.
+    let stable_presentation = |mut status: Value| {
+        status.as_object_mut().unwrap().remove("elapsedMs");
+        status
+    };
+
+    let revision = revision(&edited);
+    assert_eq!(
+        error_code(&client.request(
+            method,
+            json!({"path":destination,"expectedRevision":revision - 1})
+        )),
+        "conflict"
+    );
+    assert_eq!(
+        error_code(&client.request(
+            method,
+            json!({"path":destination,"expectedRevision":revision,"includeUnsaved":true})
+        )),
+        "invalid_params"
+    );
+    let occupied = backup_parent.join("occupied.campaign");
+    std::fs::write(&occupied, b"do not overwrite").unwrap();
+    for invalid in [
+        occupied.clone(),
+        source.clone(),
+        source.join("nested.campaign"),
+        backup_parent.join("not-campaign"),
+    ] {
+        assert_eq!(
+            error_code(
+                &client.request(method, json!({"path":invalid,"expectedRevision":revision}))
+            ),
+            "storage"
+        );
+    }
+    assert_eq!(std::fs::read(&occupied).unwrap(), b"do not overwrite");
+    assert!(!source.join("nested.campaign").exists());
+
+    let portrait_file = source.join(portrait_url);
+    let original_bytes = std::fs::read(&portrait_file).unwrap();
+    for corrupt in [false, true] {
+        if corrupt {
+            std::fs::write(&portrait_file, b"bad hash").unwrap();
+        } else {
+            std::fs::remove_file(&portrait_file).unwrap();
+        }
+        let response = client.request(
+            method,
+            json!({"path":destination,"expectedRevision":revision}),
+        );
+        assert_eq!(error_code(&response), "storage", "{response}");
+        assert!(!destination.exists());
+        assert_eq!(std::fs::read_dir(&backup_parent).unwrap().count(), 1);
+        assert_eq!(client.ok("campaign.inspect", json!({})), state);
+        assert_eq!(client.ok("history.status", json!({})), history);
+        assert_eq!(
+            stable_presentation(client.ok("presentation.status", json!({}))),
+            stable_presentation(presentation.clone())
+        );
+        std::fs::write(&portrait_file, &original_bytes).unwrap();
+    }
+
+    let report = client.ok(
+        method,
+        json!({"path":destination,"expectedRevision":revision}),
+    );
+    assert_eq!(
+        report,
+        json!({
+            "revision":revision,
+            "copyPath":destination.canonicalize().unwrap(),
+            "assetCount":2,
+            "databaseVersion":10
+        })
+    );
+    assert_eq!(client.ok("campaign.inspect", json!({})), state);
+    assert_eq!(client.ok("history.status", json!({})), history);
+    assert_eq!(
+        stable_presentation(client.ok("presentation.status", json!({}))),
+        stable_presentation(presentation.clone())
+    );
+    assert_eq!(std::fs::read_dir(&backup_parent).unwrap().count(), 2);
+    assert!(destination.join("campaign.sqlite").is_file());
+    assert_eq!(
+        std::fs::read(destination.join(portrait_url)).unwrap(),
+        original_bytes
+    );
+    assert_eq!(
+        std::fs::read(destination.join(note_url)).unwrap(),
+        std::fs::read(source.join(note_url)).unwrap()
+    );
+    assert!(!destination.join(orphan_url).exists());
+    assert!(!destination.join(dirty_url).exists());
+    assert_eq!(
+        std::fs::read_dir(destination.join("assets"))
+            .unwrap()
+            .count(),
+        2
+    );
+
+    // The source is still locked. The moved copy opens independently.
+    let mut reopened = Client::new();
+    assert_eq!(
+        error_code(&reopened.request("campaign.open", json!({"path":source,"expectedRevision":0}))),
+        "storage"
+    );
+    let moved = folder.path().join("moved-copy.campaign");
+    std::fs::rename(&destination, &moved).unwrap();
+    let opened = reopened.ok("campaign.open", json!({"path":moved,"expectedRevision":0}));
+    assert_eq!(opened["dirty"], false);
+    assert_eq!(opened["campaign"]["id"], state["campaign"]["id"]);
+    let record = reopened.ok("npc.get", json!({"npcId":npc_id}));
+    assert_eq!(record["npc"]["name"], "Courier");
+    assert_eq!(
+        record["npc"]["notes"][0]["children"][0]["text"],
+        "Private saved note"
+    );
+    assert_eq!(record["npc"]["notes"][1]["url"], note_image);
+    assert_eq!(record["npc"]["presentation"]["portrait"], Value::Null);
+    let restored = reopened.ok("presentation.status", json!({}));
+    assert_eq!(restored["status"], "stopped");
+    assert_eq!(restored["checkpointPaused"], true);
+    assert_eq!(restored["live"], frozen);
+    assert_eq!(restored["next"], next);
+    assert!(restored["elapsedMs"].as_u64().unwrap() <= presentation["elapsedMs"].as_u64().unwrap());
+    assert_eq!(
+        presenter_action(&mut reopened, "presentation.play")["live"],
+        frozen
+    );
+    assert_eq!(
+        presenter_action(&mut reopened, "presentation.resume")["live"],
+        next
+    );
+    reopened.close();
+    client.close();
+
+    // Unsaved source work was never saved by the copy; the original package
+    // retains its saved records, hold frame and unreferenced preparation files.
+    let mut original = Client::new();
+    original.ok("campaign.open", json!({"path":source,"expectedRevision":0}));
+    assert_eq!(
+        original.ok("npc.get", json!({"npcId":npc_id}))["npc"],
+        record["npc"]
+    );
+    assert_eq!(
+        original.ok("presentation.status", json!({}))["live"],
+        frozen
+    );
+    assert_eq!(
+        std::fs::read(source.join(orphan_url)).unwrap(),
+        b"corrupt orphan"
+    );
+    assert!(source.join(dirty_url).is_file());
+    original.close();
+}
+
+#[test]
 fn presentation_live_next_checkpoint_restore_is_saved_only_and_player_safe() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("presenter.campaign");

@@ -129,6 +129,22 @@ struct SaveCampaign {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SaveCampaignCopy {
+    expected_revision: u64,
+    path: PathBuf,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CampaignCopyResult {
+    revision: u64,
+    copy_path: PathBuf,
+    asset_count: usize,
+    database_version: i64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AssetImport {
     data: String,
 }
@@ -622,6 +638,7 @@ impl Session {
         method!("campaign.new" => NewCampaign);
         method!("campaign.open" => OpenCampaign);
         method!("campaign.save" => SaveCampaign);
+        method!("campaign.saveCopy" => SaveCampaignCopy);
         method!("asset.import" => AssetImport);
         method!("npc.list" => Empty);
         method!("npc.get" => GetNpc);
@@ -709,7 +726,7 @@ impl Session {
                 "history.status"
             ],
             "mutations": [
-                "campaign.new", "campaign.open", "campaign.save", "asset.import",
+                "campaign.new", "campaign.open", "campaign.save", "campaign.saveCopy", "asset.import",
                 "presentation.stage", "presentation.play", "presentation.pause",
                 "presentation.resume", "presentation.discard", "presentation.stop", "presentation.new",
                 "npc.create", "npc.update", "npc.undo", "npc.redo",
@@ -731,7 +748,8 @@ impl Session {
                 "campaign.inspect returns complete GM data and is not a player-safe endpoint.",
                 "Map calibration, grids, snapping previews, measurement, creature identities, tokens, and movement previews are GM inspection/authoring only; no fog, templates, combat engine, player map projection, or renderer is implemented.",
                 "Stateless presentation cards project explicitly selected NPC, location, and faction cards and party inventory from the working copy; they do not publish or alter party knowledge. Stateful playback publishes saved records only and checkpoints Live/Next, pause, and elapsed time. The host must stay under GM control; forward only presentation.live to the player.",
-                "Game-session preparation and review are persistent. Presenter maps, presence, hints, tabs, framing, native windows, backup/save-copy, Rune, and frontend workspace actions are deferred.",
+                "campaign.saveCopy creates a verified copy of the last committed database and referenced assets, including the committed presentation checkpoint. Unsaved authoring changes are excluded; the source session is unchanged.",
+                "Game-session preparation and review are persistent. Presenter maps, presence, hints, tabs, framing, native windows, crash recovery, Rune, and frontend workspace actions are deferred.",
                 "asset.import is preparation-only, requires an open saved package, and accepts only already-encoded PNG/JPEG/WebP data URLs; it does not require expectedRevision and does not perform WebP conversion.",
                 "Output schemas are not generated; inspect the result of a successful action for its shape."
             ]
@@ -985,6 +1003,10 @@ impl Session {
             "campaign.new" => self.campaign_new(parse::<NewCampaign>(params)?),
             "campaign.open" => self.campaign_open(parse::<OpenCampaign>(params)?).await,
             "campaign.save" => self.campaign_save(parse::<SaveCampaign>(params)?).await,
+            "campaign.saveCopy" => {
+                self.campaign_save_copy(parse::<SaveCampaignCopy>(params)?)
+                    .await
+            }
             "asset.import" => self.asset_import(parse::<AssetImport>(params)?),
             "npc.list" => {
                 parse::<Empty>(params)?;
@@ -1184,7 +1206,7 @@ impl Session {
                 {
                     return Err(CoreError::new(
                         "validation",
-                        "Save Copy is not implemented; omit path when saving an open campaign.",
+                        "Use campaign.saveCopy for a different destination; omit path when saving an open campaign.",
                     ));
                 }
             }
@@ -1217,6 +1239,22 @@ impl Session {
         self.dirty = false;
         self.revision += 1;
         Ok(self.inspect())
+    }
+
+    async fn campaign_save_copy(&self, input: SaveCampaignCopy) -> Result<Value, CoreError> {
+        self.check_revision(input.expected_revision)?;
+        self.campaign()?;
+        let storage = self.storage.as_ref().ok_or_else(|| {
+            CoreError::new("no_storage", "Save the campaign before creating a copy.")
+        })?;
+        let copied = storage.copy_committed(&input.path).await?;
+        serde_json::to_value(CampaignCopyResult {
+            revision: self.revision,
+            copy_path: copied.path,
+            asset_count: copied.asset_count,
+            database_version: copied.database_version,
+        })
+        .map_err(json_error)
     }
 
     fn presenter_status(&self) -> Result<Value, CoreError> {

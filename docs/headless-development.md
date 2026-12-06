@@ -148,7 +148,8 @@ newline-delimited JSON-RPC 2.0:
 
 Use IDs and the revision returned by the preceding action; never assume a
 revision from an example. Revisions increase across campaign switches, saves,
-and successful mutations. No-op updates leave the revision and history unchanged.
+and successful campaign-record mutations. No-op updates and Save Copy leave
+the source revision and history unchanged.
 Parameters are named objects; unknown fields are rejected. Discovery schemas are
 generated from the decoding types.
 
@@ -158,8 +159,10 @@ Campaign-record mutations require `expectedRevision` and return the accepted
 `revision`; `asset.import` is preparation-only and intentionally does not.
 Presentation mutations use a separate `expectedPresentationRevision` and
 `campaignId`. Success means **applied in memory**, except Save and semantic
-presentation mutations, which mean the database transaction committed. There is no autosave: EOF releases the package lock and
-discards unsaved work. `campaign.inspect` returns complete GM data; it is not a
+presentation mutations, which mean the database transaction committed, and
+Save Copy, which means a verified destination package has been published.
+There is no autosave: EOF releases the package lock and discards unsaved work.
+`campaign.inspect` returns complete GM data; it is not a
 player-safe endpoint. `session.references` and `session.backlinks` are also GM
 inspection queries, not player-safe projections.
 
@@ -168,7 +171,8 @@ inspection queries, not player-safe projections.
 | `system.describe` | Protocol version, query/mutation lists, input-schema catalog, limitations |
 | `campaign.new` | Validated unsaved campaign; refuses to discard dirty work without `discardChanges` |
 | `campaign.open` | Loads and validates before replacing state/history; requires explicit dirty-work discard |
-| `campaign.save` | First save requires a new `.campaign` path; subsequent saves use the open package; Save Copy is rejected |
+| `campaign.save` | First save requires a new `.campaign` path; subsequent saves use the open package; use explicit Save Copy for a separate destination |
+| `campaign.saveCopy` | Verify and publish a portable copy of the open package's committed database and all referenced assets, including its saved Presenter checkpoint; leave the source path, revision, dirty state, and history unchanged |
 | `campaign.inspect` | Revision, dirty flag, selected package path, complete GM campaign |
 | `asset.import` | Content-hashes an already-encoded PNG/JPEG/WebP data URL into an open package; preparation only, no revision/history |
 | `npc.list` / `npc.get` / `npc.create` / `npc.update` | Inspect and author the full saved NPC dossier: Plate notes, banner/portrait/token, player description, GM reference, statblock, relationships, location/faction links |
@@ -592,7 +596,7 @@ whole stream.
 
 - Campaign packages are folders containing `campaign.sqlite` and `assets/`.
   Turso may leave a `campaign.sqlite-wal` sidecar; keep the entire package
-  together. Save Copy/backup is not implemented.
+  together. Use the verified Save Copy operation for an open campaign.
 - The Turso adapter reads database versions 1–10 and writes version 10. Missing
   collections default to empty; older packages upgrade on Save or explicit
   presentation checkpoint mutation. Version 10 adds `presentation_checkpoint`;
@@ -620,6 +624,52 @@ whole stream.
   directories, and real Turso; they do not enable replication, cloud, or
   experimental multi-process features.
 
+#### Verified Save Copy
+
+The GM can create a backup without switching campaigns or saving working edits:
+
+```json
+{"method":"campaign.saveCopy","params":{"path":"backup.campaign","expectedRevision":12}}
+```
+
+The destination must be an unused `.campaign` path under an existing folder,
+outside the source package. Save Copy needs a saved campaign and the current
+campaign revision. An example successful result is:
+
+```json
+{"revision":12,"copyPath":"/path/to/backup.campaign","assetCount":3,"databaseVersion":10}
+```
+
+The revision still identifies the unchanged **source** session. Save Copy
+includes the last committed authoring data and Presenter checkpoint (including
+its last persisted elapsed timer and held Live/Next images), not unsaved drafts
+or uncommitted timer updates. To include accepted but unsaved authoring changes,
+Save first. The original remains open and locked; the copy can be opened in a
+separate process, moved, or independently edited. Campaign and record IDs are
+preserved. Save Copy does not create an edit-history entry.
+
+The pinned Turso engine provides `VACUUM INTO` rather than SQLite's online
+backup API. The operation compacts the committed database snapshot, retaining
+its existing database version. It reads every row of the schema-defined raw
+JSON columns, including legacy fields tolerated but not deserialized into the
+current record model. It copies and verifies only those referenced assets
+(deduplicated by path/content hash), then exercises normal typed campaign and
+checkpoint reopen validation before publishing. Custom tables created by
+external SQL tools are not part of the managed asset-reference schema, even
+though the database snapshot preserves their rows. The staging folder is private and on the
+destination filesystem. Publication uses an atomic no-replace directory
+rename on Linux, macOS, and Windows; only Linux has been exercised here.
+Unsupported platforms fail rather than overwrite. Existing destination paths
+are never replaced, including an empty directory created during the copy.
+Missing/corrupt referenced images fail with a storage error, leaving the
+source untouched and the incomplete staging package cleaned up. Unreferenced
+assets, including preparation-only imports, are not copied.
+
+This is a verified committed snapshot, not crash recovery or protection from
+other SQL tools that disregard the package lock. Process/power-loss durability,
+stale staging cleanup after abrupt termination, automatic backups, retention
+policy, ZIP export, and GUI file-picker wiring remain separate work.
+
 The core accepts deterministic clock and ID implementations for tests; the host
 uses the system clock and UUIDs. A CLI process owns its own session and does not
 attach to the desktop app.
@@ -631,6 +681,12 @@ attach to the desktop app.
 - campaign creation, validation, first save, save-in-place, reopen in a fresh
   process, dirty-switch protection, failed-open preservation, stale-revision
   rejection with expected/actual revisions, and busy-package rejection;
+- verified committed Save Copy across database versions 1–10 without migration,
+  no overwrite on a destination race, quoted paths, deduplicated references,
+  retained images in raw tolerated legacy JSON fields,
+  rejected missing/corrupt checkpoint-only images without a destination,
+  ignored unreferenced/dirty-only assets, unchanged source revision/history/
+  working state, retained source lock, and opening a moved copy in a fresh host;
 - a cross-record journey covering factions, a location hierarchy, NPCs with full
   presentation and links, party inventory, item fields/values, story threads,
   persistent game sessions with beats/notes/links, two maps with pins/party/links,
@@ -683,8 +739,10 @@ attach to the desktop app.
 3. Rune, workspace/navigation actions, rich-editor replacement, and desktop
    cutover are future work. The core preserves existing workspace JSON but does
    not author it.
-4. Save Copy, backup/restore, crash recovery, initial-save cleanup, and asset
-   garbage collection are not implemented.
+4. Verified committed Save Copy and opening a copy are implemented. Crash
+   recovery, recovery of unsaved drafts, automatic backup/retention policy,
+   ZIP export, initial-save cleanup, stale staging cleanup after abrupt
+   termination, asset garbage collection, and native GUI wiring remain open.
 5. The core accepts already-encoded PNG/JPEG/WebP images through
    `asset.import` (or data URLs in record payloads); PNG/JPEG→WebP conversion,
    animation/pixel-limit decoding, EXIF orientation, and native pickers remain
@@ -704,8 +762,9 @@ attach to the desktop app.
    deduplication/operation IDs are not implemented.
 10. Historical compatibility uses representative generated fixtures, not an
     exhaustive collection of every real campaign package.
-11. Turso's backup/checkpoint semantics are not claimed to match SQLite's online
-    backup API; keep the whole package and take independent backups.
+11. Turso Save Copy uses the tested `VACUUM INTO` committed-snapshot path, not
+    SQLite's online backup API. Keep complete independent backup packages;
+    production cross-platform and power-loss behavior still require evidence.
 
 For each next capability: write a public-contract journey, implement the smallest
 vertical slice, test rejection without unintended state/history changes, verify
