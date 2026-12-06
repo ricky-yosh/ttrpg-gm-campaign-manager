@@ -1329,10 +1329,16 @@ The first bounded batch covers `campaign.close`, `campaign.saveCopy`,
 `record.archive`, `record.restore`, `record.deletePreview`,
 `record.deletePermanent`, the compatibility `item.delete`/`map.delete`
 acknowledgements, `history.status`, `presentation.heartbeat`, and
-`thread.origin.get`. Unmigrated methods are absent from this map rather than
-advertising permissive placeholder schemas. Full campaign aggregates,
-Presenter status/live frame unions and other results remain subsequent
-typed-DTO work. No database or result wire shape changes are introduced.
+`thread.origin.get`. The second batch advertises `presentation.live`, the
+public-only result: stopped is null; active results are the existing closed
+base-frame variants or a composition with independently typed spotlight,
+presence, hint and optional viewport. A composition always has nullable
+spotlight, presence and hint fields, and omits an unset viewport altogether.
+The schema is generated from the same borrowed serialization DTOs, with no
+GM selectors or checkpoint records. Unmigrated methods are absent rather
+than advertising permissive placeholder schemas. Full campaign aggregates,
+GM Presenter status/actions and other results remain subsequent typed-DTO
+work. No database or result wire shape changes are introduced.
 
 The Cargo registry regression checks exact coverage and required-nullable
 fields. For standards-based consumer validation against a real default CLI
@@ -1347,8 +1353,12 @@ python3 crates/campaign-cli/tests/verify_output_schemas.py
 The verifier validates Draft 2020-12 schemas and successful result instances
 for every advertised method, including empty/nonempty pages, nullable
 recovery source and origin, archived and historical unavailable records, and
-malformed consumer mutations that remove required nullable fields or add
-private data. The discovery map remains a partial contract until the
+actual public Live stopped null, every base-frame variant, all map marker
+kinds, nonempty directory and inventory, both viewport kinds, spotlight,
+anonymous/revealed presence, visible hint and exact paused hold/resume.
+Malformed consumer mutations remove required nullable fields, add private
+data, change closed discriminants, use non-card spotlight or insert a null
+viewport. The discovery map remains a partial contract until the
 remaining actual output DTOs are migrated.
 
 ### Storage and compatibility

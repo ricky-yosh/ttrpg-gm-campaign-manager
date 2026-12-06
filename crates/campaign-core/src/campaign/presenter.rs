@@ -167,7 +167,7 @@ impl FrameImage {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct InventoryEntry {
     id: String,
@@ -204,8 +204,8 @@ struct InventoryEntryBudget<'a> {
     note: &'a str,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PublicDirectoryEntry<'a> {
     name: &'a str,
     description: &'a str,
@@ -225,7 +225,8 @@ impl Serialize for PublicDirectoryEntries<'_> {
         seq.end()
     }
 }
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct PublicInventory<'a> {
     gold: u64,
     entries: &'a [InventoryEntry],
@@ -233,11 +234,12 @@ struct PublicInventory<'a> {
 
 /// Borrowed allowlisted public wire representation. This also lets status
 /// count actual serialized response bytes without materializing large Values.
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
-    rename_all_fields = "camelCase"
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
 )]
 enum PublicFrame<'a> {
     Blank {},
@@ -258,6 +260,7 @@ enum PublicFrame<'a> {
     },
     Directory {
         directory_kind: DirectoryKind,
+        #[schemars(with = "Vec<PublicDirectoryEntry<'static>>")]
         entries: PublicDirectoryEntries<'a>,
     },
     Inventory {
@@ -277,6 +280,13 @@ enum PublicFrame<'a> {
         image_url: &'a str,
     },
 }
+
+/// The player-facing RPC result is null when stopped, otherwise the exact
+/// allowlisted frame (possibly composed). The transparent schema is generated
+/// from the same borrowed DTO used to serialize the successful result.
+#[derive(Serialize, JsonSchema)]
+#[serde(transparent)]
+pub(super) struct LiveResult<'a>(Option<LayerOutput<'a>>);
 
 fn check_card_text(name: &str, description: &str) -> Result<(), String> {
     JsonBudget::new(MAX_BASE_JSON_BYTES - COLLECTION_RESERVE, BASE_BUDGET_ERROR).charge(
@@ -870,11 +880,6 @@ impl SelectedFrame {
         self.layers.retarget_hint(current_view(&self.selection));
     }
 
-    fn output(&self) -> Value {
-        serde_json::to_value(self.layers.public(&self.frame, self.viewport))
-            .expect("player frame serializes")
-    }
-
     fn validate_metadata(&self) -> Result<(), String> {
         self.selection.validate_budget()?;
         Viewport::validate_stored(self.viewport, &self.selection)?;
@@ -1238,11 +1243,12 @@ impl Presenter {
     }
 
     pub(super) fn live(&self) -> Value {
-        if self.active() {
-            self.checkpoint.live.output()
-        } else {
-            Value::Null
-        }
+        let selected = &self.checkpoint.live;
+        serde_json::to_value(LiveResult(
+            self.active()
+                .then(|| selected.layers.public(&selected.frame, selected.viewport)),
+        ))
+        .expect("player frame serializes")
     }
 
     fn stage_base(

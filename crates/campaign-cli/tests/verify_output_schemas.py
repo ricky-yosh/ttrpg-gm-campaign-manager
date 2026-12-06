@@ -28,7 +28,7 @@ EXPECTED = {
     "record.backlinks", "record.lifecycle.get", "record.lifecycle.list",
     "record.archive", "record.restore", "record.deletePreview",
     "record.deletePermanent", "item.delete", "map.delete", "history.status",
-    "presentation.heartbeat", "thread.origin.get",
+    "presentation.heartbeat", "thread.origin.get", "presentation.live",
 }
 
 
@@ -85,7 +85,7 @@ class Client:
         assert set(schemas) <= set(description["methods"])
         assert set(description["methods"]) == set(description["queries"]) | set(description["mutations"])
         for name in ("campaign.inspect", "campaign.save", "recovery.restore",
-                     "presentation.live", "presentation.status"):
+                     "presentation.status",):
             assert name in description["methods"] and name not in schemas
         for name, schema in schemas.items():
             local_refs(schema)
@@ -175,6 +175,40 @@ def main():
             rev = c.call("record.restore", target=target, expectedRevision=rev)["revision"]
             c.call("record.deletePreview", target=target)
 
+            location = c.call("location.create", name="Harbor", expectedRevision=rev)
+            rev = location["revision"]
+            faction = c.call("faction.create", name="Wardens", expectedRevision=rev)
+            rev = faction["revision"]
+            map_record = c.call("map.create", name="Public map", kind="World",
+                                width=image["width"], height=image["height"],
+                                image={"type": "img", "url": image["dataUrl"]},
+                                pins=[{"id": "PRIVATE_PIN", "x": 0.25, "y": 0.25,
+                                       "label": "PRIVATE_PIN_LABEL",
+                                       "locationId": location["location"]["id"],
+                                       "destinationMapId": None}],
+                                party={"x": 0.25, "y": 0.75}, expectedRevision=rev)
+            rev = map_record["revision"]
+            map_id = map_record["map"]["id"]
+            token = c.call("token.create", mapId=map_id, sourceKind="npc", sourceId=npc,
+                           x=0.75, y=0.25, expectedRevision=rev)
+            rev = token["revision"]
+            rev = c.call("map.fog.paint", mapId=map_id, mode="reveal",
+                         rects=[{"min": {"x": 0.0, "y": 0.0}, "max": {"x": 1.0, "y": 1.0}}],
+                         expectedRevision=rev)["revision"]
+            for marker, label in (({"kind": "pin", "pinId": "PRIVATE_PIN"}, "Door"),
+                                  ({"kind": "token", "tokenId": token["token"]["id"]}, None),
+                                  ({"kind": "party"}, None)):
+                rev = c.call("map.visibility.set", mapId=map_id, target=marker,
+                             visible=True, publicLabel=label, expectedRevision=rev)["revision"]
+            inventory_value = {"gold": 7, "entries": [{"id": "rope", "name": "Rope",
+                                "kind": "item", "quantity": 1, "note": "Public"}]}
+            rev = c.call("inventory.update", inventory=inventory_value, expectedRevision=rev)["revision"]
+            scene = c.call("scene.create", gmName="PRIVATE_SCENE_CUE",
+                           imageUrl=image["dataUrl"], expectedRevision=rev)
+            rev = scene["revision"]
+            rev = c.call("knowledge.set", target=target, state="known",
+                         expectedRevision=rev)["revision"]
+
             draft = c.call("recovery.checkpoint", path=draft_path, expectedRevision=rev)
             assert draft["source"] is None
             assert c.call("recovery.inspect", path=draft_path) == draft
@@ -184,15 +218,89 @@ def main():
             rev = c.call("campaign.save", path=source, expectedRevision=rev)["revision"]
             c.call("asset.import", data=image["dataUrl"])
             c.call("campaign.saveCopy", path=copy_path, expectedRevision=rev)
-            presenter = c.call("presentation.status")
-            guard = {"campaignId": presenter["campaignId"],
-                     "expectedPresentationRevision": presenter["presentationRevision"]}
-            assert not c.call("presentation.heartbeat", **guard)["checkpointed"]
-            c.call("presentation.play", **guard)
-            presenter = c.call("presentation.status")
-            guard["expectedPresentationRevision"] = presenter["presentationRevision"]
-            c.call("presentation.heartbeat", **guard)
-            c.call("presentation.stop", **guard)
+            def action(method, **extra):
+                presenter = c.call("presentation.status")
+                return c.call(method, campaignId=presenter["campaignId"],
+                              expectedPresentationRevision=presenter["presentationRevision"], **extra)
+
+            def stage(selection):
+                action("presentation.stage", selection=selection)
+                return c.call("presentation.live")
+
+            assert c.call("presentation.live") is None
+            assert not action("presentation.heartbeat")["checkpointed"]
+            action("presentation.play")
+            assert c.call("presentation.live") == {"kind": "blank"}
+            action("presentation.heartbeat")
+            npc_frame = stage({"kind": "npc", "npcId": npc})
+            assert npc_frame == {"kind": "npc", "name": "Guide A", "description": "", "portraitUrl": None}
+            malformed = copy.deepcopy(npc_frame)
+            del malformed["portraitUrl"]
+            c.reject("presentation.live", malformed)
+            assert stage({"kind": "location", "locationId": location["location"]["id"]}) == {
+                "kind": "location", "name": "Harbor", "description": "", "imageUrl": None}
+            assert stage({"kind": "faction", "factionId": faction["faction"]["id"]}) == {
+                "kind": "faction", "name": "Wardens", "description": "", "imageUrl": None}
+            assert stage({"kind": "directory", "directoryKind": "characters"}) == {
+                "kind": "directory", "directoryKind": "characters",
+                "entries": [{"name": "Guide A", "description": "", "imageUrl": None}]}
+            map_frame = stage({"kind": "map", "mapId": map_record["map"]["id"]})
+            assert map_frame.pop("imageUrl").startswith("data:image/webp;base64,")
+            assert map_frame == {"kind": "map", "title": "Map", "width": 3, "height": 2,
+                                 "markers": [{"kind": "pin", "x": 0.25, "y": 0.25, "label": "Door"},
+                                             {"kind": "token", "x": 0.75, "y": 0.25, "label": None},
+                                             {"kind": "party", "x": 0.25, "y": 0.75}]}
+            framed_map = c.call("presentation.live")
+            action("presentation.tabs.apply", action={"kind": "setViewport",
+                   "viewport": {"kind": "map", "centerX": 0.25, "centerY": 0.75, "zoom": 2.0}})
+            assert c.call("presentation.live") == {
+                "kind": "composition", "base": framed_map, "spotlight": None,
+                "presence": None, "hint": None,
+                "viewport": {"kind": "map", "centerX": 0.25, "centerY": 0.75, "zoom": 2.0}}
+            malformed = copy.deepcopy(framed_map)
+            malformed["markers"][0]["pinId"] = "PRIVATE_PIN"
+            c.reject("presentation.live", malformed)
+            assert stage({"kind": "scene", "sceneId": scene["scene"]["id"]}) == {
+                "kind": "scene", "title": None, "width": 3, "height": 2,
+                "imageUrl": image["dataUrl"]}
+            inventory = stage({"kind": "inventory"})
+            assert inventory == {"kind": "inventory", "inventory": inventory_value}
+            action("presentation.layers.apply", action={"kind": "setSpotlight",
+                   "selection": {"kind": "npc", "npcId": npc}})
+            overlay = c.call("presentation.live")
+            assert overlay == {"kind": "composition", "base": inventory,
+                               "spotlight": npc_frame, "presence": None, "hint": None}
+            action("presentation.layers.apply", action={"kind": "setPresence", "settings": {
+                "visible": True, "placement": "left", "entries": [
+                    {"npcId": second["npc"]["id"], "speaking": True},
+                    {"npcId": npc, "identity": "public"}]}})
+            action("presentation.layers.apply", action={"kind": "configureHint",
+                   "enabledViews": ["inventory", "characters"]})
+            action("presentation.layers.apply", action={"kind": "showHint"})
+            action("presentation.tabs.apply", action={"kind": "setViewport",
+                   "viewport": {"kind": "scroll", "position": 0.25}})
+            held = c.call("presentation.live")
+            assert held["presence"]["entries"][0] == {"identity": "unknown", "label": "Unknown", "speaking": True}
+            assert held["hint"] == {"views": ["inventory", "characters"], "current": "inventory"}
+            assert held["viewport"] == {"kind": "scroll", "position": 0.25}
+            for mutate in (
+                lambda v: v.update(kind="notComposition"),
+                lambda v: v.update(spotlight=inventory),
+                lambda v: v["presence"]["entries"][0].update(npcId="PRIVATE"),
+                lambda v: v["presence"]["entries"][0].update(label="Private name"),
+                lambda v: v.update(viewport={"kind": "unknown"}),
+                lambda v: v.update(viewport=None),
+                lambda v: v.pop("hint"),
+            ):
+                malformed = copy.deepcopy(held)
+                mutate(malformed)
+                c.reject("presentation.live", malformed)
+            action("presentation.pause")
+            assert stage({"kind": "blank"}) == held
+            action("presentation.resume")
+            assert c.call("presentation.live")["base"] == {"kind": "blank"}
+            action("presentation.stop")
+            assert c.call("presentation.live") is None
 
             rev = c.call("npc.update", npcId=npc, name="Guide changed", expectedRevision=rev)["revision"]
             saved_draft = c.call("recovery.checkpoint", path=saved_draft_path, expectedRevision=rev)

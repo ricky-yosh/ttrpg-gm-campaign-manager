@@ -225,7 +225,7 @@ pub(super) enum VisibilityTarget {
 /// A separate allowlist, never a serialization of MapPin, MapToken or a linked
 /// source record. Public labels are independently GM-authored; a private label
 /// or source name is never a fallback. Marker order follows the authored map.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub(super) enum PublicMarker {
     Pin {

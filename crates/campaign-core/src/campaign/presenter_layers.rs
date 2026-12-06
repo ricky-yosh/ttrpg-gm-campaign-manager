@@ -281,15 +281,16 @@ struct PresenceEntry {
 
 /// Closed, output-only DTO. No GM identity, description, asset path, or
 /// raw record may be added through a generic serialized value.
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 #[serde(
     tag = "identity",
     rename_all = "camelCase",
-    rename_all_fields = "camelCase"
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
 )]
 enum PublicPresenceEntry<'a> {
     Unknown {
-        label: &'static str,
+        label: UnknownLabel,
         speaking: bool,
     },
     Public {
@@ -299,8 +300,13 @@ enum PublicPresenceEntry<'a> {
     },
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Serialize, JsonSchema)]
+enum UnknownLabel {
+    Unknown,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct PublicPresence<'a> {
     placement: PresencePlacement,
     entries: Vec<PublicPresenceEntry<'a>>,
@@ -367,7 +373,7 @@ impl PresenceLayer {
                 .iter()
                 .map(|entry| match &entry.snapshot {
                     PresenceSnapshot::Unknown {} => PublicPresenceEntry::Unknown {
-                        label: "Unknown",
+                        label: UnknownLabel::Unknown,
                         speaking: entry.selector.speaking,
                     },
                     PresenceSnapshot::Public { name, portrait } => PublicPresenceEntry::Public {
@@ -454,8 +460,8 @@ struct ViewHint {
     remaining_ms: u64,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct PublicViewHint<'a> {
     views: &'a [AvailableView],
     current: Option<AvailableView>,
@@ -528,19 +534,88 @@ impl Default for Layers {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub(super) enum PublicSpotlight<'a> {
+    Npc {
+        name: &'a str,
+        description: &'a str,
+        portrait_url: Option<&'a str>,
+    },
+    Location {
+        name: &'a str,
+        description: &'a str,
+        image_url: Option<&'a str>,
+    },
+    Faction {
+        name: &'a str,
+        description: &'a str,
+        image_url: Option<&'a str>,
+    },
+}
+impl<'a> PublicSpotlight<'a> {
+    fn from_frame(frame: &'a Frame) -> Option<Self> {
+        match frame.public() {
+            PublicFrame::Npc {
+                name,
+                description,
+                portrait_url,
+            } => Some(Self::Npc {
+                name,
+                description,
+                portrait_url,
+            }),
+            PublicFrame::Location {
+                name,
+                description,
+                image_url,
+            } => Some(Self::Location {
+                name,
+                description,
+                image_url,
+            }),
+            PublicFrame::Faction {
+                name,
+                description,
+                image_url,
+            } => Some(Self::Faction {
+                name,
+                description,
+                image_url,
+            }),
+            _ => None, // Invalid checkpoint spotlight variants are rejected before exposure.
+        }
+    }
+}
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum CompositionKind {
+    Composition,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct PublicComposition<'a> {
+    kind: CompositionKind,
+    base: PublicFrame<'a>,
+    spotlight: Option<PublicSpotlight<'a>>,
+    presence: Option<PublicPresence<'a>>,
+    hint: Option<PublicViewHint<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Viewport")]
+    viewport: Option<Viewport>,
+}
+
+#[derive(Serialize, JsonSchema)]
 #[serde(untagged)]
 pub(super) enum LayerOutput<'a> {
     Base(PublicFrame<'a>),
-    Composition {
-        kind: &'static str,
-        base: PublicFrame<'a>,
-        spotlight: Option<PublicFrame<'a>>,
-        presence: Option<PublicPresence<'a>>,
-        hint: Option<PublicViewHint<'a>>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        viewport: Option<Viewport>,
-    },
+    Composition(PublicComposition<'a>),
 }
 
 impl Layers {
@@ -796,17 +871,17 @@ impl Layers {
         {
             return LayerOutput::Base(base.public());
         }
-        LayerOutput::Composition {
-            kind: "composition",
+        LayerOutput::Composition(PublicComposition {
+            kind: CompositionKind::Composition,
             base: base.public(),
             spotlight: self
                 .spotlight
                 .as_ref()
-                .map(|spotlight| spotlight.frame.public()),
+                .and_then(|spotlight| PublicSpotlight::from_frame(&spotlight.frame)),
             presence,
             hint: self.hint.as_ref().map(ViewHint::output),
             viewport,
-        }
+        })
     }
 
     #[cfg(test)]

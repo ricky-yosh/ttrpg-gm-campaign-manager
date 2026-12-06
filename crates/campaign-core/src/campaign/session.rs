@@ -1119,7 +1119,7 @@ impl Session {
         method!("inventory.get" => Empty);
         method!("presentation.inventory" => Empty);
         method!("presentation.status" => Empty);
-        method!("presentation.live" => Empty);
+        method!("presentation.live" => Empty, presenter::LiveResult<'static>);
         method!("presentation.stage" => StagePresenter);
         method!("presentation.layers.apply" => PresenterLayersInput);
         method!("presentation.tabs.apply" => PresenterTabsInput);
@@ -7014,6 +7014,7 @@ mod discovery_tests {
             "history.status",
             "presentation.heartbeat",
             "thread.origin.get",
+            "presentation.live",
         ];
         assert_eq!(outputs.len(), expected.len());
         for method in expected {
@@ -7022,8 +7023,10 @@ mod discovery_tests {
                 outputs[method]["$schema"],
                 "https://json-schema.org/draft/2020-12/schema"
             );
-            assert_eq!(outputs[method]["type"], "object");
-            assert_eq!(outputs[method]["additionalProperties"], false);
+            if method != "presentation.live" {
+                assert_eq!(outputs[method]["type"], "object");
+                assert_eq!(outputs[method]["additionalProperties"], false);
+            }
         }
         for untyped in [
             "campaign.inspect",
@@ -7032,7 +7035,6 @@ mod discovery_tests {
             "campaign.save",
             "recovery.restore",
             "presentation.status",
-            "presentation.live",
             "presentation.stage",
         ] {
             assert!(methods.contains_key(untyped));
@@ -7050,6 +7052,41 @@ mod discovery_tests {
                 "{field}: {schema}"
             );
         };
+        let live = &outputs["presentation.live"];
+        assert!(live["anyOf"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"type":"null"})));
+        let composition = &live["$defs"]["PublicComposition"];
+        assert_eq!(composition["additionalProperties"], false);
+        for field in ["kind", "base", "spotlight", "presence", "hint"] {
+            assert_required(composition, field);
+        }
+        for field in ["spotlight", "presence", "hint"] {
+            assert!(composition["properties"][field]["anyOf"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({"type":"null"})));
+        }
+        assert!(!composition["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("viewport")));
+        assert_eq!(
+            composition["properties"]["viewport"],
+            json!({"$ref":"#/$defs/Viewport"})
+        );
+        let spotlight = &live["$defs"]["PublicSpotlight"];
+        let kinds = spotlight["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|variant| {
+                assert_eq!(variant["additionalProperties"], false);
+                variant["properties"]["kind"]["const"].as_str().unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(kinds, ["npc", "location", "faction"]);
         let close = &outputs["campaign.close"];
         for field in ["revision", "dirty", "path", "campaign"] {
             assert_required(close, field);
