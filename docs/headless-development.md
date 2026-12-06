@@ -585,7 +585,10 @@ explicit `directory` destination, or `inventory` / `settings`. The existing
 `creature` wire kind still means a campaign-local instance; `creatureDefinition`
 means its separate catalog definition. Search and archive each have their own
 persistent directory destination (`{"kind":"directory","directory":"search"}`
-and `{"kind":"directory","directory":"archive"}`). They are GM-only tabs;
+and `{"kind":"directory","directory":"archive"}`). The explicit scene cue
+library has its own persistent `{"kind":"directory","directory":"scenes"}`
+destination (distinct from a Scene record or Presenter selection). These are
+GM-only tabs;
 queries do not become navigation until the GM opens an exact result. Archived
 records remain available to open read-only, missing records do not. The
 Puzzles directory remains unavailable. Search/directory query drafts are local
@@ -625,7 +628,10 @@ Presenter. Navigating in GM mode never changes the projector.
 Database v11 stores this checkpoint in `native_workspace_state`, separate from
 the existing Dockview JSON in `workspace_state`. Version 19 adds the typed
 Search/Archive directory and CreatureDefinition record destination variants
-to the existing checkpoint JSON; older checkpoints remain valid. A changed
+to the existing checkpoint JSON; version 22 adds the Scenes directory
+variant to that same JSON, with no table changes. Older checkpoints remain
+valid and opening them does not migrate; older readers must reject v22
+rather than misinterpret a new destination. A changed
 workspace action upgrades the database atomically with its new checkpoint,
 without saving dirty authoring records or changing Presenter. When no native row exists,
 opening a package conservatively translates recognized named layouts, pane
@@ -1366,9 +1372,9 @@ remaining actual output DTOs are migrated.
 - Campaign packages are folders containing `campaign.sqlite` and `assets/`.
   Turso may leave a `campaign.sqlite-wal` sidecar; keep the entire package
   together. Use the verified Save Copy operation for an open campaign.
-- The Turso adapter reads database versions 1–21 and writes version 21. Missing
+- The Turso adapter reads database versions 1–22 and writes version 22. Missing
   collections default to empty; older packages upgrade on Save or explicit
-  workspace/presentation checkpoint mutation. Version 21 adds the scene_record table and explicit saved Scene cues. Version 20 adds default-empty private Presenter tabs and optional normalized Live/Next viewport in the existing checkpoint JSON. Version 19 adds typed Search/Archive directory and CreatureDefinition workspace destinations without changing existing destination meanings or record tables. Version 18 adds optional typed session/beat origin references in existing story_thread JSON. Version 17 adds default-empty independent layer composition within the existing presentation checkpoint JSON; Version 16 adds the lifecycle singleton; Version 15 adds the campaign-level party_knowledge table (NPC/faction IDs); existing location classifications are preserved. Version 14 adds default-empty retained geometric overlays in existing map_record JSON. Version 13 adds ordered session visits
+  workspace/presentation checkpoint mutation. Version 22 adds the typed Scenes workspace directory. Version 21 adds the scene_record table and explicit saved Scene cues. Version 20 adds default-empty private Presenter tabs and optional normalized Live/Next viewport in the existing checkpoint JSON. Version 19 adds typed Search/Archive directory and CreatureDefinition workspace destinations without changing existing destination meanings or record tables. Version 18 adds optional typed session/beat origin references in existing story_thread JSON. Version 17 adds default-empty independent layer composition within the existing presentation checkpoint JSON; Version 16 adds the lifecycle singleton; Version 15 adds the campaign-level party_knowledge table (NPC/faction IDs); existing location classifications are preserved. Version 14 adds default-empty retained geometric overlays in existing map_record JSON. Version 13 adds ordered session visits
   and optional planned beat places in existing `session_record` JSON; earlier rows
   default to empty visits/absent plans. Legacy snapshots preserve complete persisted
   native sessions, including omitted records. Version 12 adds map visibility as
@@ -1610,7 +1616,7 @@ attach to the desktop app.
   composite pin provenance, historical location preservation after relink/removal,
   GM-only plan/visit backlinks, old update compatibility and legacy snapshot
   retention, movement/knowledge/Presenter isolation, saved reopen and verified copy;
-- v1–v21 database reads, v21 writes, v5/v6/v7/v8/v9/v10/v11/v12/v13/v14/v15/v16/v17/v18/v19/v20 upgrades, a complex legacy package
+- v1–v22 database reads, v22 writes, v5/v6/v7/v8/v9/v10/v11/v12/v13/v14/v15/v16/v17/v18/v19/v20/v21 upgrades, a complex legacy package
   round trip through both adapters after moving the package, FK enforcement,
   transaction rollback, asset hashing/verification, and future-version rejection;
 - JSON-RPC parse/request/method/parameter errors, notifications, CLI exit status,

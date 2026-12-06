@@ -5265,7 +5265,7 @@ fn verified_save_copy_preserves_committed_campaign_and_checkpoint_without_touchi
             "revision":revision,
             "copyPath":destination.canonicalize().unwrap(),
             "assetCount":2,
-            "databaseVersion":21
+            "databaseVersion":22
         })
     );
     assert_eq!(client.ok("campaign.inspect", json!({})), state);
@@ -6007,7 +6007,7 @@ fn player_map_fog_visibility_and_frozen_checkpoint_are_private_and_persistent() 
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev}),
         );
-        assert_eq!(result["databaseVersion"], 21);
+        assert_eq!(result["databaseVersion"], 22);
         // Shared original PNG plus frozen partial and fully concealed WebPs.
         assert_eq!(result["assetCount"], 3);
         copy
@@ -6666,7 +6666,7 @@ fn session_places_are_explicit_ordered_historical_and_persistent() {
                 "campaign.saveCopy",
                 json!({"path":copy,"expectedRevision":rev})
             )["databaseVersion"],
-            21
+            22
         );
         copy
     };
@@ -6864,7 +6864,7 @@ fn private_geometric_overlays_are_previewable_retained_and_not_projected() {
                 "campaign.saveCopy",
                 json!({"path":dest,"expectedRevision":rev})
             )["databaseVersion"],
-            21
+            22
         );
         dest
     };
@@ -7095,7 +7095,7 @@ fn persistent_knowledge_directories_are_saved_only_and_never_reexpose_revocation
                 "campaign.saveCopy",
                 json!({"path":dest,"expectedRevision":rev})
             )["databaseVersion"],
-            21
+            22
         );
         dest
     };
@@ -7604,7 +7604,7 @@ fn archive_first_lifecycle_preserves_history_and_requires_confirmed_permanent_de
                 "campaign.saveCopy",
                 json!({"path":copy,"expectedRevision":rev})
             )["databaseVersion"],
-            21
+            22
         );
         copy
     };
@@ -7948,7 +7948,7 @@ fn presenter_layers_are_saved_only_frozen_and_private_with_archive_copy_and_rest
         "campaign.saveCopy",
         json!({"path":copy_path,"expectedRevision":rev}),
     );
-    assert_eq!(copy["databaseVersion"], 21);
+    assert_eq!(copy["databaseVersion"], 22);
     assert_eq!(
         copy["assetCount"], 2,
         "checkpoint-only portrait and authored private portrait must be copied"
@@ -8583,7 +8583,7 @@ fn thread_origin_preserves_exact_session_beat_history_and_dossier_atomicity() {
                 "campaign.saveCopy",
                 json!({"path":dest,"expectedRevision":rev})
             )["databaseVersion"],
-            21
+            22
         );
         dest
     };
@@ -8853,7 +8853,7 @@ fn search_archive_and_creature_definition_workspace_destinations_are_exact_and_i
                 "campaign.saveCopy",
                 json!({"path":copy,"expectedRevision":rev})
             )["databaseVersion"],
-            21
+            22
         );
         copy
     };
@@ -9499,7 +9499,7 @@ fn presenter_tabs_viewports_are_saved_only_independent_and_frozen_with_exact_res
         "campaign.saveCopy",
         json!({"path":copy_path,"expectedRevision":rev}),
     );
-    assert_eq!(copy["databaseVersion"], 21);
+    assert_eq!(copy["databaseVersion"], 22);
     let resumed = presenter_action(&mut client, "presentation.resume");
     assert_eq!(resumed["live"]["viewport"], changed_scroll);
     assert_eq!(resumed["live"]["base"]["kind"], "inventory");
@@ -9727,7 +9727,7 @@ fn explicitly_authored_scene_cues_are_saved_only_portable_and_archive_safe() {
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev})
         )["databaseVersion"],
-        21
+        22
     );
     let resumed = presenter_action(&mut client, "presentation.resume");
     assert_eq!(resumed["live"], next);
@@ -10452,4 +10452,117 @@ fn normalized_map_coordinates_roundtrip_exactly_through_cli_and_storage() {
     let record = fresh.ok("map.get", json!({"mapId":id}));
     assert_exact(&record["map"]["party"]);
     fresh.close();
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn scenes_workspace_directory_and_record_persist_independently_of_campaign_and_presenter() {
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAEUlEQVR4nGP4z1D/H4YZkDkAwLMO74j5T2kAAAAASUVORK5CYII=";
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("scenes-workspace.campaign");
+    let copy = folder.path().join("scenes-workspace-copy.campaign");
+    let mut client = Client::new();
+    let created = client.ok(
+        "campaign.new",
+        json!({"name":"Scenes workspace","expectedRevision":0}),
+    );
+    let image = client.ok("asset.prepareImage", json!({"base64":PNG}));
+    let created = client.ok(
+        "scene.create",
+        json!({
+            "gmName":"Private cue","imageUrl":image["dataUrl"],"expectedRevision":revision(&created)
+        }),
+    );
+    let scene_id = created["scene"]["id"].clone();
+    let rev = revision(&client.ok(
+        "campaign.save",
+        json!({"path":path,"expectedRevision":revision(&created)}),
+    ));
+    presenter_stage(&mut client, json!({"kind":"inventory"}));
+    presenter_action(&mut client, "presentation.play");
+    let paused = presenter_action(&mut client, "presentation.pause");
+    let held = client.ok("presentation.live", json!({}));
+    let campaign = client.ok("campaign.inspect", json!({}));
+    let history = client.ok("history.status", json!({}));
+    let initial = client.ok("workspace.status", json!({}));
+    let directory = json!({"kind":"directory","directory":"scenes"});
+    let record = json!({"kind":"record","recordKind":"scene","recordId":scene_id});
+    let opened = workspace_action(&mut client, json!({"kind":"open","destination":directory}));
+    assert_eq!(active_workspace_tab(&opened)["destination"], directory);
+    assert_eq!(opened["persisted"], true);
+    let tab = active_workspace_tab(&opened)["id"].clone();
+    let opened_record = workspace_action(&mut client, json!({"kind":"open","destination":record}));
+    assert_eq!(active_workspace_tab(&opened_record)["destination"], record);
+    assert_ne!(active_workspace_tab(&opened_record)["id"], tab);
+    let back = workspace_action(&mut client, json!({"kind":"navigate","direction":"back"}));
+    assert_eq!(active_workspace_tab(&back)["destination"], directory);
+    let forward = workspace_action(
+        &mut client,
+        json!({"kind":"navigate","direction":"forward"}),
+    );
+    assert_eq!(active_workspace_tab(&forward)["destination"], record);
+    for (status, destination, code) in [
+        (&initial, directory.clone(), "conflict"),
+        (
+            &forward,
+            json!({"kind":"directory","directory":"scene"}),
+            "invalid_params",
+        ),
+        (
+            &forward,
+            json!({"kind":"directory","directory":"scenes","id":"extra"}),
+            "invalid_params",
+        ),
+        (
+            &forward,
+            json!({"kind":"record","recordKind":"scene","recordId":"missing"}),
+            "validation",
+        ),
+    ] {
+        let rejected = client.request(
+            "workspace.apply",
+            workspace_params(status, json!({"kind":"open","destination":destination})),
+        );
+        assert_eq!(error_code(&rejected), code);
+        assert_eq!(client.ok("workspace.status", json!({})), forward);
+    }
+    workspace_action(&mut client, json!({"kind":"close","tabId":tab}));
+    let reopened = workspace_action(&mut client, json!({"kind":"reopen"}));
+    assert_eq!(active_workspace_tab(&reopened)["destination"], directory);
+    assert_eq!(client.ok("campaign.inspect", json!({})), campaign);
+    assert_eq!(client.ok("history.status", json!({})), history);
+    assert_eq!(client.ok("presentation.live", json!({})), held);
+    let status = client.ok("presentation.status", json!({}));
+    assert_eq!(
+        status["presentationRevision"],
+        paused["presentationRevision"]
+    );
+    assert_eq!(status["next"], paused["next"]);
+    assert_eq!(status["status"], "paused");
+    assert_eq!(
+        client.ok(
+            "campaign.saveCopy",
+            json!({"path":copy,"expectedRevision":rev})
+        )["databaseVersion"],
+        22
+    );
+    let expected = reopened["state"].clone();
+    client.close();
+    for package in [path, copy] {
+        let mut fresh = Client::new();
+        fresh.ok(
+            "campaign.open",
+            json!({"path":package,"expectedRevision":0}),
+        );
+        assert_eq!(fresh.ok("workspace.status", json!({}))["state"], expected);
+        assert_eq!(
+            fresh.ok("scene.get", json!({"sceneId":scene_id}))["scene"]["gmName"],
+            "Private cue"
+        );
+        assert_eq!(fresh.ok("presentation.live", json!({})), Value::Null);
+        let status = fresh.ok("presentation.status", json!({}));
+        assert_eq!(status["checkpointPaused"], true);
+        assert_eq!(status["live"], held);
+        fresh.close();
+    }
 }

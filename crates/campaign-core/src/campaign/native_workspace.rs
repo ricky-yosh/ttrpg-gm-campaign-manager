@@ -48,6 +48,7 @@ pub(super) enum DirectoryKind {
     Search,
     Archive,
     Puzzles,
+    Scenes,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
