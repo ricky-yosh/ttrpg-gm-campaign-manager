@@ -503,11 +503,14 @@ native checkpoint; native authoring saves leave all existing raw legacy
 workspace rows untouched. The updated legacy adapter can still edit its own
 legacy Dockview data and preserves the separate native checkpoint independently.
 A retained full legacy snapshot also preserves the new typed workspace tabs.
-The older reference client does not author the native creature catalog; if it
-omits the catalog arrays on a save, the current adapter may remove active
-creature definitions/instances and leave their tabs unavailable. Use the
-native app for campaigns with native catalog records until legacy catalog
-preservation is hardened.
+The older reference client does not author the native creature catalog. The
+legacy adapter preserves the persisted definitions and instances (including
+an empty catalog) on saves to an existing campaign, regardless of omitted
+arrays or stale explicit echoes. Older databases without a catalog load as
+empty; legacy payloads cannot import, overwrite or resurrect native records.
+A new legacy Save As with nonempty native catalog fields is rejected; use
+native Save Copy to retain native data. The existing legacy write restriction
+for campaigns containing archived records still applies.
 Missing records referenced by a persisted native workspace (for example after
 discarding an unsaved new NPC) remain unavailable tabs that can be closed; the
 navigation traversal skips them. Corrupt native checkpoint rows reject Open
@@ -713,8 +716,9 @@ Create a reusable source:
 ```
 
 Definition source pairs are unique; a duplicate/conflicting pair is rejected
-rather than overwriting the source. There is no definition update/delete in this
-slice. Create independent individuals with `creature.instance.create` and
+rather than overwriting the source. There is no in-place definition editing;
+record lifecycle operations archive, restore or explicitly confirm permanent
+deletion. Create independent individuals with `creature.instance.create` and
 inspect or update only their name/notes through `creature.instance.get/update`.
 Each instance keeps a copy of the source statblock/artwork so it remains usable
 without a later library import.

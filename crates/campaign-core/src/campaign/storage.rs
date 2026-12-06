@@ -2670,6 +2670,273 @@ mod compatibility_fixture {
     }
 
     #[tokio::test]
+    async fn legacy_creature_snapshot_omission_and_stale_echo_preserve_native_catalog_and_checkpoint(
+    ) {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("legacy-creatures.campaign");
+        let mut original = complex_campaign();
+        let statblock = json!({"fieldSetId":"dnd-5.5e","fieldSetVersion":1,
+            "tokenImage":{"type":"img","url":"data:image/png;base64,Y3JlYXR1cmUtdG9rZW4="},
+            "data":{"armorClass":12}});
+        original.creature_definitions.push(
+            serde_json::from_value(json!({
+                "id":" shared ","name":"Catalog creature","sourceId":"catalog","sourceVersion":"1",
+                "statblock":statblock
+            }))
+            .unwrap(),
+        );
+        original.creature_instances.push(serde_json::from_value(json!({
+            "id":" shared ","name":"Placed creature","definitionId":" shared ",
+            "sourceId":"catalog","sourceVersion":"1","notes":"Native instance note","statblock":statblock
+        })).unwrap());
+        let map = &mut original.maps[0];
+        map.width = 4;
+        map.height = 4;
+        map.image.url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAFklEQVR4nGOQS9nyH4T/MzCAMQPpAgBxxCGZy1uojAAAAABJRU5ErkJggg==".into();
+        map.tokens.push(MapToken {
+            id: "native-token".into(),
+            source_kind: "creature".into(),
+            source_id: " shared ".into(),
+            x: 0.5,
+            y: 0.5,
+            anchor: "center".into(),
+            footprint: 1,
+        });
+        let rect: map_visibility::FogRect =
+            serde_json::from_value(json!({"min":{"x":0.0,"y":0.0},"max":{"x":1.0,"y":1.0}}))
+                .unwrap();
+        map.visibility
+            .fog
+            .paint(map_visibility::FogMode::Reveal, &[rect])
+            .unwrap();
+        map.visibility
+            .set_marker(
+                &serde_json::from_value(json!({"kind":"token","tokenId":"native-token"})).unwrap(),
+                true,
+                Some("Visible guide".into()),
+                &map.pins,
+                &map.tokens,
+                map.party.as_ref(),
+            )
+            .unwrap();
+
+        let mut storage = Storage::open(&path, true).await.unwrap();
+        storage.save(&original).await.unwrap();
+        let now = std::time::Instant::now();
+        let selected = presenter::Presenter::default()
+            .transition(
+                presenter::Action::Stage,
+                Some(presenter::Selection::Map {
+                    map_id: "map-1".into(),
+                }),
+                &original,
+                &path,
+                now,
+            )
+            .unwrap();
+        assert_eq!(
+            selected.status(now)["live"]["markers"][0]["label"],
+            "Visible guide"
+        );
+        storage
+            .save_checkpoint(&original.id, selected.checkpoint())
+            .await
+            .unwrap();
+        let mut workspace = native_workspace::State::default();
+        for kind in [
+            native_workspace::RecordKind::CreatureDefinition,
+            native_workspace::RecordKind::Creature,
+        ] {
+            workspace
+                .apply(
+                    native_workspace::Action::Open {
+                        destination: native_workspace::Destination::Record {
+                            record_kind: kind,
+                            record_id: " shared ".into(),
+                        },
+                        pane_id: None,
+                    },
+                    |_| true,
+                )
+                .unwrap();
+        }
+        storage
+            .save_workspace(&original.id, &workspace)
+            .await
+            .unwrap();
+        let accepted = storage.load().await.unwrap();
+        let asset_count = fs::read_dir(path.join("assets")).unwrap().count();
+        drop(storage);
+
+        // Simulate a genuinely older JSON client: native keys are absent,
+        // not merely an explicitly empty array supplied by newer Rust.
+        let mut omitted = serde_json::to_value(&accepted).unwrap();
+        omitted
+            .as_object_mut()
+            .unwrap()
+            .remove("creatureDefinitions");
+        omitted.as_object_mut().unwrap().remove("creatureInstances");
+        omitted["maps"][0].as_object_mut().unwrap().remove("tokens");
+        omitted["maps"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("visibility");
+        omitted["npcs"][0]["name"] = json!("Legacy rename");
+        let old_snapshot: Campaign = serde_json::from_value(omitted).unwrap();
+        assert!(
+            old_snapshot.creature_definitions.is_empty()
+                && old_snapshot.creature_instances.is_empty()
+        );
+        CampaignRepository::save(&path, old_snapshot.clone()).unwrap();
+        let preserved = CampaignRepository::load(&path).unwrap();
+        assert_eq!(
+            preserved.creature_definitions,
+            accepted.creature_definitions
+        );
+        assert_eq!(preserved.creature_instances, accepted.creature_instances);
+        assert_eq!(preserved.maps[0].tokens, accepted.maps[0].tokens);
+        assert_eq!(preserved.maps[0].visibility, accepted.maps[0].visibility);
+        assert_eq!(preserved.npcs[0].name, "Legacy rename");
+
+        // A stale full snapshot can echo even invalid/duplicate native-only
+        // fields. These have no authority and must not install stale assets.
+        let mut stale = accepted.clone();
+        stale.npcs[0].name = "Second legacy rename".into();
+        stale.creature_definitions[0].name = String::new();
+        stale
+            .creature_definitions
+            .push(stale.creature_definitions[0].clone());
+        stale.creature_instances[0].notes = "Stale note".into();
+        stale.creature_instances[0].statblock.token_image = Some(NpcImage {
+            kind: "img".into(),
+            url: "data:image/png;base64,c3RhbGUtaW1hZ2U=".into(),
+        });
+        CampaignRepository::save(&path, stale).unwrap();
+        let storage = Storage::open(&path, false).await.unwrap();
+        let latest = storage.load().await.unwrap();
+        assert_eq!(latest.creature_definitions, accepted.creature_definitions);
+        assert_eq!(latest.creature_instances, accepted.creature_instances);
+        assert_eq!(latest.maps[0].tokens, accepted.maps[0].tokens);
+        assert_eq!(latest.maps[0].visibility, accepted.maps[0].visibility);
+        assert_eq!(latest.npcs[0].name, "Second legacy rename");
+        assert_eq!(storage.load_checkpoint(&original.id).await.unwrap(),*selected.checkpoint(),
+            "omitted catalog records are not actual removals and must not invalidate the held public frame");
+        assert_eq!(
+            storage.load_workspace(&original.id).await.unwrap(),
+            Some(workspace.clone())
+        );
+        assert_eq!(
+            fs::read_dir(path.join("assets")).unwrap().count(),
+            asset_count
+        );
+        drop(storage);
+
+        // Existing archive safety remains stronger than legacy reconciliation:
+        // an old snapshot that omits native lifecycle metadata cannot edit
+        // an archived package or erase the archived definition.
+        let definition = json!({"kind":"creatureDefinition","id":" shared "});
+        let instance = json!({"kind":"creatureInstance","id":" shared "});
+        let mut session = Session::default();
+        let opened = session
+            .execute("campaign.open", json!({"path":path,"expectedRevision":0}))
+            .await
+            .unwrap();
+        let archived = session
+            .execute(
+                "record.archive",
+                json!({
+                    "target":definition,"expectedRevision":opened["revision"]
+                }),
+            )
+            .await
+            .unwrap();
+        session
+            .execute(
+                "campaign.save",
+                json!({"expectedRevision":archived["revision"]}),
+            )
+            .await
+            .unwrap();
+        drop(session);
+        assert!(CampaignRepository::save(&path, old_snapshot.clone())
+            .unwrap_err()
+            .contains("archived records"));
+        let storage = Storage::open(&path, false).await.unwrap();
+        let archived = storage.load().await.unwrap();
+        assert_eq!(archived.creature_definitions, accepted.creature_definitions);
+        assert!(archived.record_lifecycle.is_archived(
+            record_connections::RecordKind::CreatureDefinition,
+            " shared "
+        ));
+        drop(storage);
+
+        // A native accepted permanent deletion is authoritative too: stale
+        // snapshots cannot resurrect either records or their old placements.
+        let mut session = Session::default();
+        let opened = session
+            .execute("campaign.open", json!({"path":path,"expectedRevision":0}))
+            .await
+            .unwrap();
+        let restored = session
+            .execute(
+                "record.restore",
+                json!({
+                    "target":definition,"expectedRevision":opened["revision"]
+                }),
+            )
+            .await
+            .unwrap();
+        let mut revision = restored["revision"].clone();
+        for target in [&instance, &definition] {
+            revision = session
+                .execute(
+                    "record.deletePermanent",
+                    json!({
+                        "target":target,"expectedRevision":revision,
+                        "confirmation":{"target":target,"confirmed":true}
+                    }),
+                )
+                .await
+                .unwrap()["revision"]
+                .clone();
+        }
+        session
+            .execute("campaign.save", json!({"expectedRevision":revision}))
+            .await
+            .unwrap();
+        drop(session);
+        let storage = Storage::open(&path, false).await.unwrap();
+        let removed = storage.load().await.unwrap();
+        assert!(removed.creature_definitions.is_empty() && removed.creature_instances.is_empty());
+        assert!(removed.maps[0].tokens.is_empty());
+        let removed_checkpoint = storage.load_checkpoint(&original.id).await.unwrap();
+        drop(storage);
+        CampaignRepository::save(&path, accepted.clone()).unwrap();
+        let storage = Storage::open(&path, false).await.unwrap();
+        let final_campaign = storage.load().await.unwrap();
+        assert!(
+            final_campaign.creature_definitions.is_empty()
+                && final_campaign.creature_instances.is_empty()
+        );
+        assert!(final_campaign.maps[0].tokens.is_empty());
+        assert_eq!(
+            storage.load_workspace(&original.id).await.unwrap(),
+            Some(workspace)
+        );
+        assert_eq!(
+            storage.load_checkpoint(&original.id).await.unwrap(),
+            removed_checkpoint
+        );
+        let mut reopened = presenter::Presenter::default();
+        reopened.restore(removed_checkpoint);
+        let played = reopened
+            .transition(presenter::Action::Play, None, &final_campaign, &path, now)
+            .unwrap();
+        assert_eq!(played.live()["markers"], json!([]));
+        assert!(!played.live().to_string().contains("Visible guide"));
+    }
+
+    #[tokio::test]
     async fn creature_catalog_instances_tokens_and_assets_round_trip_with_legacy_parity() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("tokens.campaign");
@@ -2804,8 +3071,34 @@ mod compatibility_fixture {
         #[cfg(feature = "legacy-sqlite")]
         {
             let legacy_path = temp.path().join("legacy-tokens.campaign");
-            CampaignRepository::save(&legacy_path, loaded.clone()).unwrap();
-            let legacy = CampaignRepository::load(&legacy_path).unwrap();
+            let error = CampaignRepository::save(&legacy_path, loaded.clone()).unwrap_err();
+            assert!(
+                error.contains("campaign.saveCopy") && error.contains("native creature records")
+            );
+            assert!(
+                !legacy_path.exists(),
+                "refuse incompatible legacy Save As before creating a package"
+            );
+            let placeholder = temp.path().join("empty-placeholder.campaign");
+            fs::create_dir(&placeholder).unwrap();
+            let connection =
+                rusqlite::Connection::open(placeholder.join("campaign.sqlite")).unwrap();
+            drop(connection);
+            assert!(CampaignRepository::save(&placeholder, loaded.clone())
+                .unwrap_err()
+                .contains("native creature records"));
+            let connection =
+                rusqlite::Connection::open(placeholder.join("campaign.sqlite")).unwrap();
+            assert!(
+                !table_exists(&connection, "campaign").unwrap(),
+                "empty placeholder must not silently import or discard native catalog data"
+            );
+            drop(connection);
+            // Ordinary edits to the existing package still round-trip; a
+            // new native package must use the verified native copy path.
+            drop(storage);
+            CampaignRepository::save(&moved, loaded.clone()).unwrap();
+            let legacy = CampaignRepository::load(&moved).unwrap();
             assert_eq!(legacy.creature_definitions.len(), 1);
             assert_eq!(legacy.creature_instances.len(), 3);
             assert_eq!(legacy.maps[0].tokens.len(), 4);
@@ -2814,7 +3107,7 @@ mod compatibility_fixture {
                 .token_image
                 .is_some());
             assert_eq!(legacy.maps[0].tokens[0].source_id, npc_id);
-            let reopened = Storage::open(&legacy_path, false)
+            let reopened = Storage::open(&moved, false)
                 .await
                 .unwrap()
                 .load()
@@ -3338,6 +3631,50 @@ mod historical_versions {
         let retained = storage.load().await.unwrap();
         assert_eq!(retained.threads[0].origin_ref, Some(origin));
         assert_eq!(retained.sessions.len(), 1);
+    }
+
+    #[cfg(feature = "legacy-sqlite")]
+    #[tokio::test]
+    async fn legacy_version_8_missing_creature_catalog_upgrades_empty_without_importing_stale_data()
+    {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("legacy-v8.campaign");
+        let mut storage = Storage::open(&path, true).await.unwrap();
+        storage.save(&historical_campaign()).await.unwrap();
+        for table in [
+            "creature_catalog",
+            "presentation_checkpoint",
+            "native_workspace_state",
+            "party_knowledge",
+            "record_lifecycle",
+        ] {
+            storage
+                .connection
+                .execute(format!("DROP TABLE {table}"), ())
+                .await
+                .unwrap();
+        }
+        strip_map_field(&storage, "visibility").await;
+        strip_map_field(&storage, "templates").await;
+        storage
+            .connection
+            .execute("PRAGMA user_version=8", ())
+            .await
+            .unwrap();
+        drop(storage);
+        let mut legacy = CampaignRepository::load(&path).unwrap();
+        assert!(legacy.creature_definitions.is_empty() && legacy.creature_instances.is_empty());
+        // Existing historical package has authoritative empty catalog.
+        // A stale echo cannot turn this into a native import operation.
+        identical_creature_ids_fixture(&mut legacy);
+        legacy.npcs[0].name = "Old dossier edit".into();
+        CampaignRepository::save(&path, legacy).unwrap();
+        let storage = Storage::open(&path, false).await.unwrap();
+        assert_eq!(storage.version().await.unwrap(), 19);
+        assert!(storage.table_exists("creature_catalog").await.unwrap());
+        let reopened = storage.load().await.unwrap();
+        assert!(reopened.creature_definitions.is_empty() && reopened.creature_instances.is_empty());
+        assert_eq!(reopened.npcs[0].name, "Old dossier edit");
     }
 
     fn identical_creature_ids_fixture(campaign: &mut Campaign) {

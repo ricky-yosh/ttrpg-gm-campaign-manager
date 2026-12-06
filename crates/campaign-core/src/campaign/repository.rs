@@ -26,6 +26,13 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
         .collect();
     let supplied_knowledge = std::mem::take(&mut campaign.party_knowledge);
     let supplied_lifecycle = std::mem::take(&mut campaign.record_lifecycle);
+    // The old UI does not author the native creature catalog. Strip both
+    // arrays before ordinary snapshot validation so stale echoed native
+    // values cannot replace (or conflict with) authoritative stored records.
+    let supplied_creature_catalog =
+        !campaign.creature_definitions.is_empty() || !campaign.creature_instances.is_empty();
+    campaign.creature_definitions.clear();
+    campaign.creature_instances.clear();
     // Native thread origin links are not authored by the old snapshot UI.
     let supplied_thread_origins: Vec<_> = campaign
         .threads
@@ -64,6 +71,11 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
             "Use native campaign.saveCopy to copy a campaign with native session places.".into(),
         );
     }
+    if !folder.join("campaign.sqlite").is_file() && supplied_creature_catalog {
+        return Err(
+            "Use native campaign.saveCopy to copy a campaign with native creature records.".into(),
+        );
+    }
     if !folder.join("campaign.sqlite").is_file() && supplied_knowledge != Default::default() {
         return Err("Use native campaign.saveCopy to copy a campaign with party knowledge.".into());
     }
@@ -82,6 +94,7 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
     fs::create_dir_all(folder).map_err(|e| e.to_string())?;
     let _lock = super::storage::lock_package(folder)?;
     reject_legacy_archived_write(folder, &campaign.id)?;
+    reconcile_legacy_creature_catalog(folder, &mut campaign, supplied_creature_catalog)?;
     reconcile_legacy_map_native_state(
         folder,
         &mut campaign,
@@ -308,6 +321,72 @@ fn reconcile_legacy_session_places(folder: &Path, campaign: &mut Campaign) -> Re
         saved.push(session);
     }
     campaign.sessions = saved;
+    Ok(())
+}
+
+/// Load the saved native-only catalog, default-empty on historical
+/// packages before its table was introduced. This works on raw references;
+/// ordinary save validation and immutable asset verification still run.
+fn load_creature_catalog(
+    connection: &Connection,
+    campaign_id: &str,
+) -> Result<(Vec<CreatureDefinition>, Vec<CreatureInstance>), String> {
+    if !table_exists(connection, "creature_catalog")? {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let row: Option<(String, String)> = connection
+        .query_row(
+            "SELECT definitions_json,instances_json FROM creature_catalog WHERE campaign_id=?1",
+            [campaign_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    match row {
+        Some((definitions, instances)) => Ok((
+            serde_json::from_str(&definitions).map_err(|error| error.to_string())?,
+            serde_json::from_str(&instances).map_err(|error| error.to_string())?,
+        )),
+        None => Ok((Vec::new(), Vec::new())),
+    }
+}
+
+/// Old snapshot writes never create, modify, or resurrect native-only
+/// definitions/instances. This includes a persisted empty catalog, which
+/// may reflect accepted native permanent deletion. The package lock is held.
+fn reconcile_legacy_creature_catalog(
+    folder: &Path,
+    campaign: &mut Campaign,
+    supplied_nonempty: bool,
+) -> Result<(), String> {
+    let path = folder.join("campaign.sqlite");
+    if path.is_file() {
+        let connection =
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|error| error.to_string())?;
+        // An empty placeholder database is not an existing authoritative
+        // campaign. Recheck under the lock, not just in the preflight.
+        if table_exists(&connection, "campaign")? {
+            let existing = connection
+                .query_row(
+                    "SELECT id FROM campaign WHERE id=?1",
+                    [&campaign.id],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()
+                .map_err(|error| error.to_string())?;
+            if existing.is_some() {
+                (campaign.creature_definitions, campaign.creature_instances) =
+                    load_creature_catalog(&connection, &campaign.id)?;
+                return Ok(());
+            }
+        }
+    }
+    if supplied_nonempty {
+        return Err(
+            "Use native campaign.saveCopy to copy a campaign with native creature records.".into(),
+        );
+    }
     Ok(())
 }
 
@@ -954,26 +1033,7 @@ pub(super) fn read_campaign(folder: &Path) -> Result<Campaign, String> {
     } else {
         (Vec::new(), Vec::new())
     };
-    let (creature_definitions, creature_instances) =
-        if table_exists(&connection, "creature_catalog")? {
-            let row: Option<(String, String)> = connection
-            .query_row(
-                "SELECT definitions_json,instances_json FROM creature_catalog WHERE campaign_id=?1",
-                [&id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(|e| e.to_string())?;
-            match row {
-                Some((definitions, instances)) => (
-                    serde_json::from_str(&definitions).map_err(|e| e.to_string())?,
-                    serde_json::from_str(&instances).map_err(|e| e.to_string())?,
-                ),
-                None => (Vec::new(), Vec::new()),
-            }
-        } else {
-            (Vec::new(), Vec::new())
-        };
+    let (creature_definitions, creature_instances) = load_creature_catalog(&connection, &id)?;
     let party_knowledge = load_knowledge(&connection, &id)?;
     let record_lifecycle = load_lifecycle(&connection, &id)?;
     let mut campaign = Campaign {
