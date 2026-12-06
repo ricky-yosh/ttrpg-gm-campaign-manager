@@ -43,7 +43,7 @@ The lead’s start task is blocked, and the other pilot tasks wait on it. Once t
 
 > Lead the Blood rewrite on my local Vercel Board at `http://127.0.0.1:4100/api/board`. Use `vercel board` and act as `blood-lead`. Read this handoff and review `docs/` using its index. I’m authorizing the pilot. Unblock and claim the lead’s start task, verify the pinned compiler, and record the reference commit before completing the task. Coordinate up to two OpenCode worker sessions in separate checkouts and a review session once its task is ready.
 
-Give each work session a distinct Board profile, such as `blood-worker-1`, `blood-worker-2`, or `blood-reviewer`. Each session claims a ready task for its role, reads the task thread, and reports its result on Board. In a worker session, use OpenCode’s `implement` subagent for implementation. In the review session, use `code-review` for the independent review. Those two agents are OpenCode subagents, so the primary session invokes them and handles the Board claim and completion. Use a new branch per implementation PR.
+Give each work session a distinct Board profile, such as `blood-worker-1`, `blood-worker-2`, or `blood-reviewer`. Use OpenCode’s built-in `build` agent for each worker and a fresh `build` session with a review-only brief for the independent review. Each session claims a ready task for its role, reads the task thread, and reports its result on Board. Use a new branch per implementation PR.
 
 ### Use Vercel’s hosted Swarm template
 
