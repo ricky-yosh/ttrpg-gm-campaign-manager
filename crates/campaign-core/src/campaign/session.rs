@@ -593,6 +593,14 @@ struct StagePresenter {
     selection: presenter::Selection,
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorkspaceInput {
+    campaign_id: String,
+    expected_workspace_revision: u64,
+    action: native_workspace::Action,
+}
+
 /// One campaign per host. Revision is monotonic across campaign switches.
 pub struct Session {
     campaign: Option<Campaign>,
@@ -600,6 +608,11 @@ pub struct Session {
     // publish data that has not been successfully saved.
     saved_campaign: Option<Campaign>,
     presenter: presenter::Presenter,
+    // GM workspace navigation is checkpointed independently of authoring
+    // revisions/history and must never select or publish a Presenter view.
+    native_workspace: native_workspace::State,
+    workspace_revision: u64,
+    workspace_persisted: bool,
     storage: Option<storage::Storage>,
     history: CampaignHistory,
     revision: u64,
@@ -620,6 +633,9 @@ impl Session {
             campaign: None,
             saved_campaign: None,
             presenter: presenter::Presenter::default(),
+            native_workspace: native_workspace::State::default(),
+            workspace_revision: 0,
+            workspace_persisted: false,
             storage: None,
             history: CampaignHistory::default(),
             revision: 0,
@@ -645,6 +661,8 @@ impl Session {
         method!("campaign.open" => OpenCampaign);
         method!("campaign.save" => SaveCampaign);
         method!("campaign.saveCopy" => SaveCampaignCopy);
+        method!("workspace.status" => Empty);
+        method!("workspace.apply" => WorkspaceInput);
         method!("asset.import" => AssetImport);
         method!("asset.prepareImage" => PrepareImage);
         method!("npc.list" => Empty);
@@ -720,7 +738,7 @@ impl Session {
             "protocolVersion": 1,
             "transport": "json-rpc-2.0-ndjson",
             "queries": [
-                "system.describe", "campaign.inspect", "asset.prepareImage", "npc.list", "npc.get", "presentation.npc",
+                "system.describe", "campaign.inspect", "workspace.status", "asset.prepareImage", "npc.list", "npc.get", "presentation.npc",
                 "location.list", "location.get", "presentation.location",
                 "faction.list", "faction.get", "presentation.faction",
                 "presentation.status", "presentation.live",
@@ -733,7 +751,7 @@ impl Session {
                 "history.status"
             ],
             "mutations": [
-                "campaign.new", "campaign.open", "campaign.save", "campaign.saveCopy", "asset.import",
+                "campaign.new", "campaign.open", "campaign.save", "campaign.saveCopy", "workspace.apply", "asset.import",
                 "presentation.stage", "presentation.play", "presentation.pause",
                 "presentation.resume", "presentation.discard", "presentation.stop", "presentation.new",
                 "npc.create", "npc.update", "npc.undo", "npc.redo",
@@ -750,13 +768,14 @@ impl Session {
             "methods": Value::Object(methods),
             "limitations": [
                 "One independent campaign session per host; no desktop attachment.",
-                "Explicit save, no autosave. EOF discards unsaved work.",
+                "Authoring changes require explicit save; GM workspace and Presenter checkpoints are independent. EOF discards unsaved authoring work.",
                 "Edit history is one in-memory stream per campaign session, bounded to 100 entries and 16 MiB; it is not persisted.",
                 "campaign.inspect returns complete GM data and is not a player-safe endpoint.",
                 "Map calibration, grids, snapping previews, measurement, creature identities, tokens, and movement previews are GM inspection/authoring only; no fog, templates, combat engine, player map projection, or renderer is implemented.",
                 "Stateless presentation cards project explicitly selected NPC, location, and faction cards and party inventory from the working copy; they do not publish or alter party knowledge. Stateful playback publishes saved records only and checkpoints Live/Next, pause, and elapsed time. The host must stay under GM control; forward only presentation.live to the player.",
-                "campaign.saveCopy creates a verified copy of the last committed database and referenced assets, including the committed presentation checkpoint. Unsaved authoring changes are excluded; the source session is unchanged.",
-                "Game-session preparation and review are persistent. Presenter maps, presence, hints, tabs, framing, native windows, crash recovery, Rune, and frontend workspace actions are deferred.",
+                "campaign.saveCopy creates a verified copy of the last committed database and referenced assets, including committed workspace and presentation checkpoints. Unsaved authoring changes are excluded; the source session is unchanged.",
+                "workspace.apply manages typed single-window GM layouts, tabs, view positions, and navigation. Saved-package changes checkpoint immediately without saving authoring edits or publishing to the projector; legacy Dockview state is preserved separately.",
+                "Game-session preparation and review are persistent. Presenter maps, presence, hints, tabs, framing, native windows, crash recovery, and remaining native UI integration are deferred.",
                 "asset.prepareImage validates and converts compact base64 PNG/JPEG/still WebP input, returns a WebP data URL and actual output dimensions, requires no campaign and does not write anything. asset.import installs already-encoded PNG/JPEG/WebP data URLs into an open saved package; no expectedRevision or conversion.",
                 "Output schemas are not generated; inspect the result of a successful action for its shape."
             ]
@@ -970,6 +989,11 @@ impl Session {
                 parse::<Empty>(params)?;
                 Ok(self.inspect())
             }
+            "workspace.status" => {
+                parse::<Empty>(params)?;
+                self.workspace_status()
+            }
+            "workspace.apply" => self.workspace_apply(parse::<WorkspaceInput>(params)?).await,
             "presentation.status" => {
                 parse::<Empty>(params)?;
                 self.presenter_status()
@@ -1188,6 +1212,9 @@ impl Session {
         self.storage = None;
         self.saved_campaign = None;
         self.presenter.restore(presenter::Checkpoint::default());
+        self.native_workspace = native_workspace::State::default();
+        self.workspace_revision += 1;
+        self.workspace_persisted = false;
         self.replace(campaign);
         self.dirty = true;
         Ok(self.inspect())
@@ -1200,8 +1227,22 @@ impl Session {
         let storage = storage::Storage::open(&input.path, false).await?;
         let campaign = storage.load().await?;
         let checkpoint = storage.load_checkpoint(&campaign.id).await?;
+        let native = storage.load_workspace(&campaign.id).await?;
+        let workspace_persisted = native.is_some();
+        let native_workspace = match native {
+            Some(workspace) => workspace,
+            None => native_workspace::State::import_legacy(
+                &serde_json::to_value(&campaign.workspace).map_err(json_error)?,
+                campaign.sidebar.open,
+                campaign.sidebar.width,
+                |destination| workspace_destination_available(&campaign, destination),
+            ),
+        };
         self.saved_campaign = Some(campaign.clone());
         self.presenter.restore(checkpoint);
+        self.native_workspace = native_workspace;
+        self.workspace_revision += 1;
+        self.workspace_persisted = workspace_persisted;
         self.storage = Some(storage);
         self.replace(campaign);
         self.dirty = false;
@@ -1235,9 +1276,10 @@ impl Session {
                     .refresh(previous, &campaign, &storage.folder, Instant::now());
             let checkpoint_changed = candidate.revision != self.presenter.revision;
             storage
-                .save_with_checkpoint(
+                .save_with_state(
                     &campaign,
                     checkpoint_changed.then(|| candidate.checkpoint()),
+                    (!self.workspace_persisted).then_some(&self.native_workspace),
                 )
                 .await?;
             self.presenter = candidate;
@@ -1246,13 +1288,70 @@ impl Session {
                 .path
                 .ok_or_else(|| CoreError::new("invalid_params", "First save requires path."))?;
             let mut storage = storage::Storage::open(&path, true).await?;
-            storage.save(&campaign).await?;
+            storage
+                .save_with_state(&campaign, None, Some(&self.native_workspace))
+                .await?;
             self.storage = Some(storage);
         }
         self.saved_campaign = Some(campaign);
+        self.workspace_persisted = true;
         self.dirty = false;
         self.revision += 1;
         Ok(self.inspect())
+    }
+
+    fn workspace_status(&self) -> Result<Value, CoreError> {
+        let campaign = self.campaign()?;
+        let available = |destination: &native_workspace::Destination| {
+            workspace_destination_available(campaign, destination)
+        };
+        Ok(json!({
+            "campaignId": campaign.id,
+            "workspaceRevision": self.workspace_revision,
+            "persisted": self.workspace_persisted,
+            "layoutDirty": self.native_workspace.layout_dirty(),
+            "canGoBack": self.native_workspace.can_navigate(native_workspace::Direction::Back, &available),
+            "canGoForward": self.native_workspace.can_navigate(native_workspace::Direction::Forward, &available),
+            "state": self.native_workspace,
+        }))
+    }
+
+    async fn workspace_apply(&mut self, input: WorkspaceInput) -> Result<Value, CoreError> {
+        let campaign = self.campaign()?;
+        if campaign.id != input.campaign_id {
+            return Err(CoreError::new(
+                "conflict",
+                "Workspace belongs to a different campaign.",
+            ));
+        }
+        if self.workspace_revision != input.expected_workspace_revision {
+            return Err(CoreError::with_revisions(
+                "conflict",
+                "Workspace revision does not match.",
+                input.expected_workspace_revision,
+                self.workspace_revision,
+            ));
+        }
+        let mut candidate = self.native_workspace.clone();
+        let changed = candidate
+            .apply(input.action, |destination| {
+                workspace_destination_available(campaign, destination)
+            })
+            .map_err(|error| CoreError::new("validation", error))?;
+        if changed {
+            // Never save the dirty authoring snapshot to checkpoint workspace
+            // navigation. The new state becomes visible only after persistence
+            // succeeds (or immediately in an unsaved new campaign).
+            if let Some(storage) = &mut self.storage {
+                storage
+                    .save_workspace(&input.campaign_id, &candidate)
+                    .await?;
+                self.workspace_persisted = true;
+            }
+            self.native_workspace = candidate;
+            self.workspace_revision += 1;
+        }
+        self.workspace_status()
     }
 
     async fn campaign_save_copy(&self, input: SaveCampaignCopy) -> Result<Value, CoreError> {
@@ -2690,6 +2789,49 @@ impl Session {
 }
 
 const MOVEMENT_START_EPSILON_PIXELS: f64 = 1e-6;
+
+fn workspace_destination_available(
+    campaign: &Campaign,
+    destination: &native_workspace::Destination,
+) -> bool {
+    use native_workspace::{Destination, DirectoryKind, RecordKind};
+    match destination {
+        Destination::Record {
+            record_kind,
+            record_id,
+        } => match record_kind {
+            RecordKind::Npc => campaign.npcs.iter().any(|record| &record.id == record_id),
+            RecordKind::Creature => campaign
+                .creature_instances
+                .iter()
+                .any(|record| &record.id == record_id),
+            RecordKind::Location => campaign
+                .locations
+                .iter()
+                .any(|record| &record.id == record_id),
+            RecordKind::Faction => campaign
+                .factions
+                .iter()
+                .any(|record| &record.id == record_id),
+            RecordKind::Map => campaign.maps.iter().any(|record| &record.id == record_id),
+            RecordKind::Item => campaign.items.iter().any(|record| &record.id == record_id),
+            RecordKind::Thread => campaign
+                .threads
+                .iter()
+                .any(|record| &record.id == record_id),
+            RecordKind::Session => campaign
+                .sessions
+                .iter()
+                .any(|record| &record.id == record_id),
+        },
+        Destination::Directory {
+            directory: DirectoryKind::Puzzles,
+        } => false,
+        Destination::Directory { .. } | Destination::Inventory {} | Destination::Settings {} => {
+            true
+        }
+    }
+}
 
 fn token_identity_json(campaign: &Campaign, map_id: &str, token: &MapToken) -> Value {
     let (

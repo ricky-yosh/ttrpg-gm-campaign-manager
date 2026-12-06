@@ -158,10 +158,13 @@ generated from the decoding types.
 Campaign-record mutations require `expectedRevision` and return the accepted
 `revision`; `asset.import` is preparation-only and intentionally does not.
 Presentation mutations use a separate `expectedPresentationRevision` and
+`campaignId`; workspace actions use `expectedWorkspaceRevision` and
 `campaignId`. Success means **applied in memory**, except Save and semantic
-presentation mutations, which mean the database transaction committed, and
-Save Copy, which means a verified destination package has been published.
-There is no autosave: EOF releases the package lock and discards unsaved work.
+presentation mutations, which mean the database transaction committed,
+workspace mutations to a saved package, which commit its workspace checkpoint,
+and Save Copy, which means a verified destination package has been published.
+There is no authoring autosave: EOF releases the package lock and discards
+unsaved authoring work, but keeps independent committed checkpoints.
 `campaign.inspect` returns complete GM data; it is not a
 player-safe endpoint. `session.references` and `session.backlinks` are also GM
 inspection queries, not player-safe projections.
@@ -172,8 +175,9 @@ inspection queries, not player-safe projections.
 | `campaign.new` | Validated unsaved campaign; refuses to discard dirty work without `discardChanges` |
 | `campaign.open` | Loads and validates before replacing state/history; requires explicit dirty-work discard |
 | `campaign.save` | First save requires a new `.campaign` path; subsequent saves use the open package; use explicit Save Copy for a separate destination |
-| `campaign.saveCopy` | Verify and publish a portable copy of the open package's committed database and all referenced assets, including its saved Presenter checkpoint; leave the source path, revision, dirty state, and history unchanged |
+| `campaign.saveCopy` | Verify and publish a portable copy of the open package's committed database and all referenced assets, including its saved Presenter and GM workspace checkpoints; leave the source path, revision, dirty state, and history unchanged |
 | `campaign.inspect` | Revision, dirty flag, selected package path, complete GM campaign |
+| `workspace.status` / `workspace.apply` | Typed GM named layouts, split panes, tabs, focus, positions, recently closed tabs and Back/Forward; independent revision and immediate checkpoint for saved packages |
 | `asset.prepareImage` | Validate and convert raw base64 PNG/JPEG/still WebP to a WebP data URL and actual oriented dimensions; no campaign required, no writes, revision or history |
 | `asset.import` | Content-hashes an already-encoded PNG/JPEG/WebP data URL into an open package; preparation only, no revision/history |
 | `npc.list` / `npc.get` / `npc.create` / `npc.update` | Inspect and author the full saved NPC dossier: Plate notes, banner/portrait/token, player description, GM reference, statblock, relationships, location/faction links |
@@ -325,6 +329,81 @@ This slice has no native player window, map projection/visibility, layered
 spotlight or presence, available-view hint, Presenter tabs/framing, events, or
 known-record navigation. Those remain separate acceptance requirements; a
 passing CLI journey is not GUI or full Presenter parity.
+
+### Native GM workspace checkpoints
+
+The renderer-independent GM workspace is separate from campaign authoring
+history and Presenter state. `workspace.status` has no parameters and returns
+`campaignId`, `workspaceRevision`, `persisted`, `layoutDirty`, `canGoBack`,
+`canGoForward`, and a typed `state`. The state includes the active named layout,
+each layout's saved arrangement, the working arrangement's recursive split or
+pane tree, focused pane, tabs and positions, sidebar, navigation cursor and
+recently closed tabs. Layout, node and tab IDs are numeric, stable within the
+workspace; record destinations use their stable campaign record IDs, not names.
+
+Apply semantic actions against the returned campaign and workspace revision:
+
+```json
+{"method":"workspace.apply","params":{"campaignId":"campaign-id","expectedWorkspaceRevision":1,"action":{"kind":"open","destination":{"kind":"record","recordKind":"npc","recordId":"npc-id"}}}}
+```
+
+The same typed action schema in `system.describe` defines the exact supported
+parameters. Select a record using `recordKind` (`npc`, `creature`, `location`,
+`faction`, `map`, `item`, `thread`, or `session`) and `recordId`, an explicit
+`directory` destination, or `inventory` / `settings`. The Puzzles directory
+is not available until its product architecture is implemented. Actions:
+
+| Action kind | Semantics |
+| --- | --- |
+| `open`, `focus`, `close`, `reopen` | Open or focus a stable destination (optional target pane), select a tab, close it, or reopen the latest available closed tab. Closing an empty leaf collapses its split. |
+| `move`, `split`, `resize` | Move/reorder a tab at a pane's resulting index; move a tab into a new adjacent pane using horizontal/vertical axis and before/after side; resize a split by ratio (0.05–0.95). |
+| `setPosition`, `setSidebar` | Remember per-tab scroll, map camera, selection, inspector, query/filter and item-catalog options; update the workspace sidebar; neither adds a history entry. |
+| `navigate` | `direction` is `back` or `forward`; skip unavailable destinations and deleted layouts, optionally reopen closed tabs at their latest remembered position. Fresh visits truncate the forward branch. |
+| `createLayout`, `saveLayout`, `saveLayoutAs`, `revertLayout` | Create a named empty arrangement, explicitly commit the working arrangement to the named baseline, save a copy under a new name, or restore the named baseline. |
+| `switchLayout`, `renameLayout`, `deleteLayout` | Switch or manage named layouts; names are unique case-insensitively and the active layout cannot be deleted. |
+
+Actions crossing layouts (including navigation/reopen) require an explicit
+`disposition` of `save` or `discard` when the current layout is dirty;
+`keepEditing` cancels without changing anything. Named Save commits the
+arrangement baseline, not the campaign records; package persistence preserves
+both the saved baseline and the unsaved working arrangement. Positions and
+automatic focus changes from closing/moving tabs do not add visits. State is
+bounded to 16 named layouts, 128 distinct destinations per arrangement, 16
+levels of splits, 100 history visits, and 32 recently closed tabs.
+
+The first workspace revision is returned after New/Open and monotonically
+increases for accepted changed workspace actions and campaign switches.
+No-ops, authoring edits, campaign saves, and rejected actions do not change the
+workspace revision. Stale workspace revisions or mismatched campaign IDs
+return `conflict`. Other invalid actions return `validation`; typed unknown
+fields return `invalid_params`. An unsaved new campaign keeps workspace state
+in memory; the first campaign Save commits its records and workspace together.
+For an existing saved package, changed workspace actions persist immediately
+in a separate transaction, without committing dirty record edits. A
+persistence failure preserves the previous workspace, campaign/history, and
+Presenter. Navigating in GM mode never changes the projector.
+
+Database v11 stores this checkpoint in `native_workspace_state`, separate from
+the existing Dockview JSON in `workspace_state`. When no native row exists,
+opening a package conservatively translates recognized named layouts, pane
+order/selection, tabs, positions and bounded history from legacy data, without
+writing or changing the original row. Unknown/unavailable legacy records and
+obsolete prototypes are skipped. Supported detached views become ordinary
+tabs; old floating/popout geometry, window layout, transient editor/drag state
+and unknown renderer-specific fields are retained only in the original
+Dockview document. An explicit workspace change or campaign Save persists the
+native checkpoint; native authoring saves leave all existing raw legacy
+workspace rows untouched. The updated legacy adapter can still edit its own
+legacy Dockview data and preserves the separate native checkpoint independently.
+Missing records referenced by a persisted native workspace (for example after
+discarding an unsaved new NPC) remain unavailable tabs that can be closed; the
+navigation traversal skips them. Corrupt native checkpoint rows reject Open
+rather than silently replacing data.
+
+This contract covers the single-window GM semantic state. Native layout
+switcher/dialogs, actual tab drag-and-drop and split rendering, additional GM
+windows, Presenter workspace restoration, keyboard wiring and screenshot
+interaction evidence remain separate native UI work.
 
 ### Map calibration, grids, snapping, and measurement
 
@@ -599,8 +678,8 @@ There is one core-owned, chronological edit history per campaign session:
   redo branch; undo/redo conflicts if a record changed outside its history;
 - cleared on New/Open and **not persisted**. A fresh process starts with no
   history, while saved campaign data remains;
-- separately named and labeled from local text typing, navigation, and
-  presentation history (which the headless core does not model).
+- separately named and labeled from local text typing, workspace navigation
+  history, and Presenter checkpoint actions.
 
 `npc.undo`/`npc.redo` operate on the same stream and reject when the latest
 campaign edit belongs to another record. `history.undo`/`history.redo` walk the
@@ -611,9 +690,12 @@ whole stream.
 - Campaign packages are folders containing `campaign.sqlite` and `assets/`.
   Turso may leave a `campaign.sqlite-wal` sidecar; keep the entire package
   together. Use the verified Save Copy operation for an open campaign.
-- The Turso adapter reads database versions 1–10 and writes version 10. Missing
+- The Turso adapter reads database versions 1–11 and writes version 11. Missing
   collections default to empty; older packages upgrade on Save or explicit
-  presentation checkpoint mutation. Version 10 adds `presentation_checkpoint`;
+  workspace/presentation checkpoint mutation. Version 11 adds
+  `native_workspace_state`, retaining the original Dockview state separately;
+  older packages import recognized legacy views lazily when no native row
+  exists. Version 10 adds `presentation_checkpoint`;
   v1–v9 packages default to a blank stopped presentation. The updated legacy
   adapter preserves this table on campaign-record saves. Unknown or
   future versions are rejected without replacing the active campaign. Version 9
@@ -651,12 +733,12 @@ outside the source package. Save Copy needs a saved campaign and the current
 campaign revision. An example successful result is:
 
 ```json
-{"revision":12,"copyPath":"/path/to/backup.campaign","assetCount":3,"databaseVersion":10}
+{"revision":12,"copyPath":"/path/to/backup.campaign","assetCount":3,"databaseVersion":11}
 ```
 
 The revision still identifies the unchanged **source** session. Save Copy
-includes the last committed authoring data and Presenter checkpoint (including
-its last persisted elapsed timer and held Live/Next images), not unsaved drafts
+includes the last committed authoring data, GM workspace and Presenter checkpoints
+(including its last persisted elapsed timer and held Live/Next images), not unsaved drafts
 or uncommitted timer updates. To include accepted but unsaved authoring changes,
 Save first. The original remains open and locked; the copy can be opened in a
 separate process, moved, or independently edited. Campaign and record IDs are
@@ -668,7 +750,7 @@ its existing database version. It reads every row of the schema-defined raw
 JSON columns, including legacy fields tolerated but not deserialized into the
 current record model. It copies and verifies only those referenced assets
 (deduplicated by path/content hash), then exercises normal typed campaign and
-checkpoint reopen validation before publishing. Custom tables created by
+workspace/checkpoint reopen validation before publishing. Custom tables created by
 external SQL tools are not part of the managed asset-reference schema, even
 though the database snapshot preserves their rows. The staging folder is private and on the
 destination filesystem. Publication uses an atomic no-replace directory
@@ -695,7 +777,7 @@ attach to the desktop app.
 - campaign creation, validation, first save, save-in-place, reopen in a fresh
   process, dirty-switch protection, failed-open preservation, stale-revision
   rejection with expected/actual revisions, and busy-package rejection;
-- verified committed Save Copy across database versions 1–10 without migration,
+- verified committed Save Copy across database versions 1–11 without migration,
   no overwrite on a destination race, quoted paths, deduplicated references,
   retained images in raw tolerated legacy JSON fields,
   rejected missing/corrupt checkpoint-only images without a destination,
@@ -731,7 +813,11 @@ attach to the desktop app.
   stopping and restarting a moved package with frozen old portrait, revision
   and campaign ownership, timer semantics, checkpoint asset rejection and
   transactional rollback, and legacy checkpoint preservation;
-- v1–v10 database reads, v10 writes, v5/v6/v7/v8/v9 upgrades, a complex legacy package
+- independent GM workspace actions, named layout save/discard/revert, typed
+  tab/split/position/history, closed-tab restoration, stale request rejection,
+  lazy Dockview migration, failed workspace transaction preservation, first
+  save atomicity and restore without saving dirty records or changing Live;
+- v1–v11 database reads, v11 writes, v5/v6/v7/v8/v9/v10 upgrades, a complex legacy package
   round trip through both adapters after moving the package, FK enforcement,
   transaction rollback, asset hashing/verification, and future-version rejection;
 - JSON-RPC parse/request/method/parameter errors, notifications, CLI exit status,
@@ -750,9 +836,10 @@ attach to the desktop app.
    shared/global library, import UI, conflict merge, update propagation, or
    NPC-from-creature conversion. The desktop Sessions UI remains a separate
    frontend prototype.
-3. Rune, workspace/navigation actions, rich-editor replacement, and desktop
-   cutover are future work. The core preserves existing workspace JSON but does
-   not author it.
+3. The headless core implements GM workspace/navigation actions and preserves
+   the original Dockview JSON. Remaining Rune integration, actual tab docking,
+   additional GM windows, Presenter workspace navigation, rich-editor
+   replacement, and desktop cutover are future work.
 4. Verified committed Save Copy and opening a copy are implemented. Crash
    recovery, recovery of unsaved drafts, automatic backup/retention policy,
    ZIP export, initial-save cleanup, stale staging cleanup after abrupt

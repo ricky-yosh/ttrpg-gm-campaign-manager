@@ -4702,6 +4702,368 @@ fn presenter_stage(client: &mut Client, selection: Value) -> Value {
     client.ok("presentation.stage", params)
 }
 
+fn workspace_params(status: &Value, action: Value) -> Value {
+    json!({
+        "campaignId":status["campaignId"],
+        "expectedWorkspaceRevision":status["workspaceRevision"],
+        "action":action,
+    })
+}
+
+fn workspace_action(client: &mut Client, action: Value) -> Value {
+    let status = client.ok("workspace.status", json!({}));
+    client.ok("workspace.apply", workspace_params(&status, action))
+}
+
+fn active_workspace_tab(status: &Value) -> &Value {
+    fn find(node: &Value, pane_id: u64) -> Option<&Value> {
+        if node["kind"] == "pane" {
+            return (node["id"].as_u64() == Some(pane_id))
+                .then(|| {
+                    node["tabs"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|tab| tab["id"] == node["activeTab"])
+                })
+                .flatten();
+        }
+        find(&node["first"], pane_id).or_else(|| find(&node["second"], pane_id))
+    }
+    let working = &status["state"]["working"];
+    find(&working["tree"], working["focusedPane"].as_u64().unwrap()).expect("active tab")
+}
+
+#[test]
+fn typed_gm_workspace_is_independently_checkpointed_and_restored() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("workspace.campaign");
+    let mut client = Client::new();
+    let discovery = client.ok("system.describe", json!({}));
+    assert!(discovery["queries"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("workspace.status")));
+    assert!(discovery["mutations"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("workspace.apply")));
+    assert!(discovery["methods"]["workspace.apply"]["properties"]["action"].is_object());
+    assert_eq!(
+        error_code(&client.request("workspace.status", json!({}))),
+        "no_campaign"
+    );
+    let created = client.ok(
+        "campaign.new",
+        json!({"name":"GM workspace","expectedRevision":0}),
+    );
+    let npc = client.ok(
+        "npc.create",
+        json!({"name":"Scout","expectedRevision":revision(&created)}),
+    );
+    let npc_id = npc["npc"]["id"].as_str().unwrap();
+    let map = client.ok(
+        "map.create",
+        json!({
+            "name":"Village","kind":"City","width":100,"height":100,
+            "image":{"type":"img","url":"data:image/png;base64,bWFw"},"party":null,
+            "expectedRevision":revision(&npc)
+        }),
+    );
+    let map_id = map["map"]["id"].as_str().unwrap();
+    let npc_destination = json!({"kind":"record","recordKind":"npc","recordId":npc_id});
+    let map_destination = json!({"kind":"record","recordKind":"map","recordId":map_id});
+    let items_destination = json!({"kind":"directory","directory":"items"});
+    let initial = client.ok("workspace.status", json!({}));
+    assert_eq!(initial["persisted"], false);
+    let initial_layout = initial["state"]["activeLayout"].clone();
+    let before = client.ok("campaign.inspect", json!({}));
+    let history = client.ok("history.status", json!({}));
+    let opened = workspace_action(
+        &mut client,
+        json!({"kind":"open","destination":npc_destination}),
+    );
+    let npc_tab = active_workspace_tab(&opened)["id"].clone();
+    let npc_pane = opened["state"]["working"]["focusedPane"].clone();
+    let opened = workspace_action(
+        &mut client,
+        json!({"kind":"open","destination":map_destination}),
+    );
+    let map_tab = active_workspace_tab(&opened)["id"].clone();
+    let split = workspace_action(
+        &mut client,
+        json!({
+            "kind":"split","tabId":map_tab,"targetPaneId":npc_pane,"axis":"horizontal","side":"after"
+        }),
+    );
+    assert_eq!(split["state"]["working"]["tree"]["kind"], "split");
+    let split_id = split["state"]["working"]["tree"]["id"].clone();
+    workspace_action(
+        &mut client,
+        json!({"kind":"resize","splitId":split_id,"ratio":0.3}),
+    );
+    let positioned = workspace_action(
+        &mut client,
+        json!({
+            "kind":"setPosition","tabId":map_tab,
+            "position":{"camera":{"x":-0.2,"y":0.75,"zoom":2.5},"scrollY":90}
+        }),
+    );
+    let map_position = active_workspace_tab(&positioned)["position"].clone();
+    assert_eq!(positioned["state"]["history"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        workspace_action(&mut client, json!({"kind":"focus","tabId":map_tab})),
+        positioned
+    );
+    assert_eq!(
+        error_code(&client.request(
+            "workspace.apply",
+            workspace_params(&initial, json!({"kind":"saveLayout"}))
+        )),
+        "conflict"
+    );
+    for (action, code) in [
+        (json!({"kind":"saveLayout","hidden":true}), "invalid_params"),
+        (
+            json!({"kind":"resize","splitId":split_id,"ratio":5}),
+            "validation",
+        ),
+        (
+            json!({"kind":"open","destination":{"kind":"record","recordKind":"map","recordId":"missing"}}),
+            "validation",
+        ),
+    ] {
+        assert_eq!(
+            error_code(&client.request("workspace.apply", workspace_params(&positioned, action))),
+            code
+        );
+        assert_eq!(client.ok("workspace.status", json!({})), positioned);
+    }
+    let named = workspace_action(&mut client, json!({"kind":"saveLayout"}));
+    assert_eq!(named["layoutDirty"], false);
+    assert_eq!(client.ok("campaign.inspect", json!({})), before);
+    assert_eq!(client.ok("history.status", json!({})), history);
+    let saved = client.ok(
+        "campaign.save",
+        json!({"path":path,"expectedRevision":revision(&before)}),
+    );
+    let persisted = client.ok("workspace.status", json!({}));
+    assert_eq!(persisted["persisted"], true);
+    assert_eq!(persisted["state"], named["state"]);
+    assert_eq!(persisted["workspaceRevision"], named["workspaceRevision"]);
+    client.close();
+
+    let mut client = Client::new();
+    let reopened = client.ok("campaign.open", json!({"path":path,"expectedRevision":0}));
+    assert_eq!(reopened["campaign"], saved["campaign"]);
+    let restored = client.ok("workspace.status", json!({}));
+    assert_eq!(restored["state"], persisted["state"]);
+    assert_eq!(restored["persisted"], true);
+    presenter_stage(&mut client, json!({"kind":"npc","npcId":npc_id}));
+    let presenting = presenter_action(&mut client, "presentation.play");
+    let live_before = client.ok("presentation.live", json!({}));
+    client.ok(
+        "npc.update",
+        json!({"npcId":npc_id,"name":"Unsaved rename","expectedRevision":revision(&reopened)}),
+    );
+    let dirty = client.ok("campaign.inspect", json!({}));
+    let history = client.ok("history.status", json!({}));
+    workspace_action(&mut client, json!({"kind":"focus","tabId":npc_tab}));
+    let closed = workspace_action(&mut client, json!({"kind":"close","tabId":map_tab}));
+    assert_eq!(closed["state"]["working"]["tree"]["kind"], "pane");
+    assert_eq!(closed["state"]["history"].as_array().unwrap().len(), 3);
+    let backed = workspace_action(&mut client, json!({"kind":"navigate","direction":"back"}));
+    assert_eq!(
+        active_workspace_tab(&backed)["destination"],
+        map_destination
+    );
+    assert_eq!(active_workspace_tab(&backed)["position"], map_position);
+    let new_visit = workspace_action(
+        &mut client,
+        json!({"kind":"open","destination":items_destination}),
+    );
+    assert_eq!(new_visit["canGoForward"], false);
+    assert_eq!(new_visit["layoutDirty"], true);
+    assert_eq!(
+        error_code(&client.request(
+            "workspace.apply",
+            workspace_params(
+                &new_visit,
+                json!({
+                    "kind":"createLayout","name":"Run"
+                })
+            )
+        )),
+        "validation"
+    );
+    assert_eq!(
+        workspace_action(
+            &mut client,
+            json!({"kind":"createLayout","name":"Run","disposition":"keepEditing"})
+        ),
+        new_visit
+    );
+    let run = workspace_action(&mut client, json!({"kind":"saveLayoutAs","name":"Run"}));
+    let run_id = run["state"]["activeLayout"].clone();
+    assert_ne!(run_id, initial_layout);
+    assert_eq!(run["layoutDirty"], false);
+    workspace_action(
+        &mut client,
+        json!({"kind":"setSidebar","open":false,"width":320}),
+    );
+    let original = workspace_action(
+        &mut client,
+        json!({
+            "kind":"switchLayout","layoutId":initial_layout,"disposition":"discard"
+        }),
+    );
+    assert_eq!(original["state"]["working"], named["state"]["working"]);
+    let run = workspace_action(
+        &mut client,
+        json!({"kind":"switchLayout","layoutId":run_id}),
+    );
+    assert_eq!(active_workspace_tab(&run)["destination"], items_destination);
+    let final_state = workspace_action(
+        &mut client,
+        json!({"kind":"setSidebar","open":false,"width":300}),
+    );
+    assert_eq!(final_state["layoutDirty"], true);
+    assert_eq!(client.ok("campaign.inspect", json!({})), dirty);
+    assert_eq!(client.ok("history.status", json!({})), history);
+    assert_eq!(client.ok("presentation.live", json!({})), live_before);
+    assert_eq!(
+        client.ok("presentation.status", json!({}))["presentationRevision"],
+        presenting["presentationRevision"]
+    );
+
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    let copy = {
+        let copy = folder.path().join("workspace-copy.campaign");
+        client.ok(
+            "campaign.saveCopy",
+            json!({"path":copy,"expectedRevision":revision(&dirty)}),
+        );
+        copy
+    };
+    client.close(); // EOF discards authoring edits, but not the workspace checkpoint.
+    let mut client = Client::new();
+    let reopened = client.ok("campaign.open", json!({"path":path,"expectedRevision":0}));
+    assert_eq!(reopened["campaign"]["npcs"][0]["name"], "Scout");
+    let status = client.ok("workspace.status", json!({}));
+    assert_eq!(status["state"], final_state["state"]);
+    assert_eq!(status["persisted"], true);
+    assert_eq!(status["layoutDirty"], true); // package persistence does not overwrite named layout
+    assert_eq!(client.ok("presentation.live", json!({})), Value::Null);
+    let stale = workspace_params(&status, json!({"kind":"saveLayout"}));
+    client.ok(
+        "campaign.new",
+        json!({"name":"Other","expectedRevision":revision(&reopened)}),
+    );
+    assert_eq!(
+        error_code(&client.request("workspace.apply", stale)),
+        "conflict"
+    );
+    let other = client.ok("workspace.status", json!({}));
+    assert_eq!(other["state"]["layouts"].as_array().unwrap().len(), 1);
+    assert_eq!(other["state"]["working"]["tree"]["tabs"], json!([]));
+    assert!(
+        other["workspaceRevision"].as_u64().unwrap()
+            > status["workspaceRevision"].as_u64().unwrap()
+    );
+    client.close();
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    {
+        let mut copied = Client::new();
+        let result = copied.ok("campaign.open", json!({"path":copy,"expectedRevision":0}));
+        assert_eq!(result["campaign"]["npcs"][0]["name"], "Scout");
+        assert_eq!(
+            copied.ok("workspace.status", json!({}))["state"],
+            final_state["state"]
+        );
+        copied.close();
+    }
+}
+
+#[test]
+fn workspace_can_recover_when_an_unsaved_record_was_discarded() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("workspace-missing-record.campaign");
+    let mut client = Client::new();
+    client.ok(
+        "campaign.new",
+        json!({"name":"Unfinished","expectedRevision":0}),
+    );
+    let npc = client.ok(
+        "npc.create",
+        json!({"name":"Saved Scout","expectedRevision":1}),
+    );
+    let saved = client.ok(
+        "campaign.save",
+        json!({"path":path,"expectedRevision":revision(&npc)}),
+    );
+    let unsaved = client.ok(
+        "npc.create",
+        json!({"name":"Draft Scout","expectedRevision":revision(&saved)}),
+    );
+    let first_destination = json!({"kind":"record","recordKind":"npc","recordId":npc["npc"]["id"]});
+    let missing_destination =
+        json!({"kind":"record","recordKind":"npc","recordId":unsaved["npc"]["id"]});
+    workspace_action(
+        &mut client,
+        json!({"kind":"open","destination":first_destination}),
+    );
+    let draft_tab = workspace_action(
+        &mut client,
+        json!({"kind":"open","destination":missing_destination}),
+    );
+    let draft_tab_id = active_workspace_tab(&draft_tab)["id"].clone();
+    client.close();
+    let mut client = Client::new();
+    client.ok("campaign.open", json!({"path":path,"expectedRevision":0}));
+    assert_eq!(
+        client.ok("npc.list", json!({}))["npcs"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let status = client.ok("workspace.status", json!({}));
+    // Retain the unavailable view identity for explicit closure; never
+    // manufacture the unsaved record or let navigation focus a missing one.
+    assert_eq!(
+        active_workspace_tab(&status)["destination"],
+        missing_destination
+    );
+    assert_eq!(
+        error_code(&client.request(
+            "workspace.apply",
+            workspace_params(
+                &status,
+                json!({
+                    "kind":"focus","tabId":draft_tab_id
+                })
+            )
+        )),
+        "validation"
+    );
+    let backed = workspace_action(&mut client, json!({"kind":"navigate","direction":"back"}));
+    assert_eq!(
+        active_workspace_tab(&backed)["destination"],
+        first_destination
+    );
+    assert_eq!(backed["canGoForward"], false);
+    let closed = workspace_action(&mut client, json!({"kind":"close","tabId":draft_tab_id}));
+    assert_eq!(
+        closed["state"]["working"]["tree"]["tabs"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(client.ok("campaign.inspect", json!({}))["dirty"], false);
+    client.close();
+}
+
 #[test]
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn verified_save_copy_preserves_committed_campaign_and_checkpoint_without_touching_source() {
@@ -4906,7 +5268,7 @@ fn verified_save_copy_preserves_committed_campaign_and_checkpoint_without_touchi
             "revision":revision,
             "copyPath":destination.canonicalize().unwrap(),
             "assetCount":2,
-            "databaseVersion":10
+            "databaseVersion":11
         })
     );
     assert_eq!(client.ok("campaign.inspect", json!({})), state);

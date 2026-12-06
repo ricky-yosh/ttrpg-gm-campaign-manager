@@ -8,6 +8,14 @@ The current reference implementations are the **React/Tauri desktop** and the **
 
 The headless host uses **embedded Turso Database**, the Rust SQLite-compatible engine. The desktop uses a temporary `rusqlite` adapter, with shared types, validation, assets, history, and schema. The [storage and compatibility notes](headless-development.md#storage-and-compatibility) describe current schema support. Comprehensive backup and historic-package compatibility still need verification before a rewrite cutover.
 
+The native GM workspace now has a separate typed Rust state model and v11
+checkpoint table, with its own revision, semantic actions, and lazy import
+of legacy Dockview layouts. See [Native GM workspace checkpoints](headless-development.md#native-gm-workspace-checkpoints).
+Native authoring and navigation preserve existing raw legacy layout rows and
+do not publish to the projector. Named layout Save and record Save remain
+distinct operations. Actual Rune layout rendering, additional windows,
+Presenter workspace integration, and drag/focus evidence are separate work.
+
 The persistence description below documents the desktop implementation, and the React/Tauri tooling and frontend state-ownership proposals retain their original scope. During migration, keep the existing app usable and preserve campaign compatibility.
 
 See [Locations](locations.md), [Factions](factions.md), [Inventory](inventory.md), and [Maps](maps.md) for record editors and database migrations. See [Story threads](story-threads.md) for saved thread dossiers and contextual record links. See [Items](items.md) for the extensible catalog. See [Sessions](sessions.md#headless-persistence) for persistent game-session prep, beats, notes, recaps, and record links through the shared core and CLI. Saved map artwork and placements use the same campaign transaction and asset directory; map gestures have bounded frontend undo history for the current campaign.

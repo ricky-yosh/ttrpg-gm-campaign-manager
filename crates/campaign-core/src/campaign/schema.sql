@@ -78,4 +78,8 @@ CREATE TABLE IF NOT EXISTS presentation_checkpoint (
     campaign_id TEXT PRIMARY KEY NOT NULL REFERENCES campaign(id) ON DELETE CASCADE,
     checkpoint_json TEXT NOT NULL
 );
-PRAGMA user_version = 10;
+CREATE TABLE IF NOT EXISTS native_workspace_state (
+    campaign_id TEXT PRIMARY KEY NOT NULL REFERENCES campaign(id) ON DELETE CASCADE,
+    state_json TEXT NOT NULL
+);
+PRAGMA user_version = 11;

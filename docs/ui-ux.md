@@ -2,6 +2,12 @@
 
 Working notes for the GM workspace and the player-facing window. See [Brainstorm](brainstorm-doc.md) for the broader feature ideas and [Player Presentation](player-presentation.md) for the projected window's content and overlays.
 
+The native Rust core now implements the single-window GM semantic workspace,
+including named arrangements, tabs/splits, view positions, navigation and
+independent persistence. See the [typed headless contract](headless-development.md#native-gm-workspace-checkpoints).
+The visual interactions and additional GM/Presenter windows described here
+remain target behavior until their native GUI acceptance checks pass.
+
 ## App shell
 
 The GM works in one main app window. Named GM layouts contain resizable side-by-side or stacked panes, with record tabs inside each pane. Drag a tab to a pane edge to create a split, drop it in another pane's center to add it as a tab there, and drag the divider to resize panes. For example, a Map layout can fill the main area with one map, while a Session prep layout keeps notes on the left and multiple NPC tabs on the right. Presenter is a dedicated mode entered from the top bar rather than a tab. Switching modes restores the corresponding workspace; Presenter has one preview with tabs and no split view. Both modes' workspaces should be restored when the campaign is reopened.

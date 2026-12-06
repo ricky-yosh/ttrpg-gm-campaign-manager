@@ -27,6 +27,7 @@ const BACKUP_JSON_COLUMNS: &[(&str, &[&str])] = &[
     ("session_record", &["record_json"]),
     ("creature_catalog", &["definitions_json", "instances_json"]),
     ("presentation_checkpoint", &["checkpoint_json"]),
+    ("native_workspace_state", &["state_json"]),
 ];
 
 pub(super) struct Storage {
@@ -95,7 +96,7 @@ impl Storage {
             folder,
         };
         let version = storage.version().await?;
-        if (create && version != 0) || (!create && !(1..=10).contains(&version)) {
+        if (create && version != 0) || (!create && !(1..=11).contains(&version)) {
             return Err(format!("Unsupported campaign database version {version}."));
         }
         // Existing packages are migrated on explicit Save or checkpoint mutation.
@@ -134,25 +135,52 @@ impl Storage {
         tx.commit().await.map_err(|e| e.to_string())
     }
 
+    #[cfg(test)]
     pub async fn save(&mut self, campaign: &Campaign) -> Result<()> {
         self.save_with_checkpoint(campaign, None).await
     }
 
+    #[cfg(test)]
     pub async fn save_with_checkpoint(
         &mut self,
         campaign: &Campaign,
         checkpoint: Option<&presenter::Checkpoint>,
     ) -> Result<()> {
+        // Compatibility fixture writer: emulate the snapshotted legacy
+        // workspace being updated by its original frontend.
+        self.save_impl(campaign, checkpoint, None, false).await
+    }
+
+    /// Save authoring records and any supplied independent checkpoints in
+    /// the same transaction, including the workspace on a new package's
+    /// first save. Absent checkpoints leave their existing rows unchanged.
+    pub async fn save_with_state(
+        &mut self,
+        campaign: &Campaign,
+        checkpoint: Option<&presenter::Checkpoint>,
+        workspace: Option<&native_workspace::State>,
+    ) -> Result<()> {
+        self.save_impl(campaign, checkpoint, workspace, true).await
+    }
+
+    async fn save_impl(
+        &mut self,
+        campaign: &Campaign,
+        checkpoint: Option<&presenter::Checkpoint>,
+        workspace: Option<&native_workspace::State>,
+        preserve_existing_legacy_workspace: bool,
+    ) -> Result<()> {
         let checkpoint = checkpoint
             .map(|checkpoint| self.prepare_checkpoint(checkpoint))
             .transpose()?;
+        let workspace = workspace.map(Self::prepare_workspace).transpose()?;
         campaign.validate()?;
         let mut document = serde_json::to_value(campaign).map_err(|e| e.to_string())?;
         assets::prepare_asset_directory(&self.folder)?;
         transform_images(&mut document, &self.folder, true)?;
         let campaign: Campaign = serde_json::from_value(document).map_err(|e| e.to_string())?;
         let version = self.version().await?;
-        if !(1..=10).contains(&version) {
+        if !(1..=11).contains(&version) {
             return Err(format!("Unsupported campaign database version {version}."));
         }
         let tx = self
@@ -167,9 +195,12 @@ impl Storage {
             {
                 tx.execute(sql, ()).await.map_err(|e| e.to_string())?;
             }
-            write(&tx, &campaign).await?;
+            write(&tx, &campaign, preserve_existing_legacy_workspace).await?;
             if let Some(checkpoint) = checkpoint {
                 Self::write_checkpoint(&tx, &campaign.id, checkpoint).await?;
+            }
+            if let Some(workspace) = workspace {
+                Self::write_workspace(&tx, &campaign.id, workspace).await?;
             }
             Ok::<(), String>(())
         }
@@ -208,6 +239,27 @@ impl Storage {
         Ok(())
     }
 
+    fn prepare_workspace(workspace: &native_workspace::State) -> Result<String> {
+        workspace.validate()?;
+        serde_json::to_string(workspace).map_err(|error| error.to_string())
+    }
+
+    async fn write_workspace(
+        connection: &Connection,
+        campaign_id: &str,
+        document: String,
+    ) -> Result<()> {
+        connection
+            .execute(
+                "INSERT INTO native_workspace_state(campaign_id,state_json) VALUES (?1,?2)
+                 ON CONFLICT(campaign_id) DO UPDATE SET state_json=excluded.state_json",
+                params![campaign_id.to_owned(), document],
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
     /// Save presentation state without saving dirty campaign authoring changes.
     pub async fn save_checkpoint(
         &mut self,
@@ -215,7 +267,7 @@ impl Storage {
         checkpoint: &presenter::Checkpoint,
     ) -> Result<()> {
         let version = self.version().await?;
-        if !(1..=10).contains(&version) {
+        if !(1..=11).contains(&version) {
             return Err(format!("Unsupported campaign database version {version}."));
         }
         let document = self.prepare_checkpoint(checkpoint)?;
@@ -263,6 +315,63 @@ impl Storage {
             serde_json::from_value(document).map_err(|error| error.to_string())?;
         checkpoint.validate()?;
         Ok(checkpoint)
+    }
+
+    /// Persist only the GM workspace, without committing any working
+    /// campaign edits or changing the Presenter checkpoint.
+    pub async fn save_workspace(
+        &mut self,
+        campaign_id: &str,
+        workspace: &native_workspace::State,
+    ) -> Result<()> {
+        let version = self.version().await?;
+        if !(1..=11).contains(&version) {
+            return Err(format!("Unsupported campaign database version {version}."));
+        }
+        let document = Self::prepare_workspace(workspace)?;
+        let tx = self
+            .connection
+            .transaction()
+            .await
+            .map_err(|error| error.to_string())?;
+        let result = async {
+            // A workspace edit is an intentional write, so migrate a
+            // historical package atomically with the new checkpoint.
+            for sql in include_str!("schema.sql")
+                .split(';')
+                .filter(|sql| !sql.trim().is_empty())
+            {
+                tx.execute(sql, ())
+                    .await
+                    .map_err(|error| error.to_string())?;
+            }
+            Self::write_workspace(&tx, campaign_id, document).await
+        }
+        .await;
+        match result {
+            Ok(()) => tx.commit().await.map_err(|error| error.to_string()),
+            Err(error) => {
+                tx.rollback()
+                    .await
+                    .map_err(|rollback| format!("{error}; rollback failed: {rollback}"))?;
+                Err(error)
+            }
+        }
+    }
+
+    /// Missing rows are expected on historical packages. Invalid native
+    /// rows are errors rather than silently falling back and losing state.
+    pub async fn load_workspace(
+        &self,
+        campaign_id: &str,
+    ) -> Result<Option<native_workspace::State>> {
+        let workspace: Option<native_workspace::State> = self
+            .json_row("native_workspace_state", "state_json", campaign_id)
+            .await?;
+        if let Some(workspace) = &workspace {
+            workspace.validate()?;
+        }
+        Ok(workspace)
     }
 
     pub async fn load(&self) -> Result<Campaign> {
@@ -360,6 +469,7 @@ impl Storage {
         // every copied asset's content hash before publishing the directory.
         let campaign = copied.load().await?;
         copied.load_checkpoint(&campaign.id).await?;
+        copied.load_workspace(&campaign.id).await?;
         drop(copied);
         let path = copy.publish()?;
         Ok(CopyReport {
@@ -508,12 +618,16 @@ fn decode<T: serde::de::DeserializeOwned>(row: &turso::Row, column: usize) -> Re
         .map_err(|e| e.to_string())
 }
 
-async fn write(connection: &Connection, campaign: &Campaign) -> Result<()> {
+async fn write(
+    connection: &Connection,
+    campaign: &Campaign,
+    preserve_existing_legacy_workspace: bool,
+) -> Result<()> {
     let mut rows = connection
         .query("SELECT id FROM campaign", ())
         .await
         .map_err(|e| e.to_string())?;
-    if let Some(row) = rows.next().await.map_err(|e| e.to_string())? {
+    let existing = if let Some(row) = rows.next().await.map_err(|e| e.to_string())? {
         if row.get::<String>(0).map_err(|e| e.to_string())? != campaign.id
             || rows.next().await.map_err(|e| e.to_string())?.is_some()
         {
@@ -521,7 +635,10 @@ async fn write(connection: &Connection, campaign: &Campaign) -> Result<()> {
                 "This package belongs to another campaign or contains unexpected records.".into(),
             );
         }
-    }
+        true
+    } else {
+        false
+    };
     drop(rows);
     connection.execute(
         "INSERT INTO campaign (id,name,schema_version,created_at,updated_at,section,sidebar_width,sidebar_open)
@@ -651,18 +768,23 @@ async fn write(connection: &Connection, campaign: &Campaign) -> Result<()> {
                 params![record["id"].as_str().ok_or("Record has no ID.")?, campaign.id.clone(), order as i64, record.to_string()]).await.map_err(|e| e.to_string())?;
         }
     }
-    connection
-        .execute("DELETE FROM workspace_state", ())
-        .await
-        .map_err(|e| e.to_string())?;
-    if let Some(workspace) = &campaign.workspace {
+    // Native authoring actions never edit Dockview state. Preserve the raw
+    // legacy rows (including opaque fields tolerated by its typed model),
+    // rather than normalizing or deleting them on an unrelated save.
+    if !preserve_existing_legacy_workspace || !existing {
         connection
-            .execute(
-                "INSERT INTO workspace_state (state_key,value_json) VALUES ('workspace',?1)",
-                [serde_json::to_string(workspace).map_err(|e| e.to_string())?],
-            )
+            .execute("DELETE FROM workspace_state", ())
             .await
             .map_err(|e| e.to_string())?;
+        if let Some(workspace) = &campaign.workspace {
+            connection
+                .execute(
+                    "INSERT INTO workspace_state (state_key,value_json) VALUES ('workspace',?1)",
+                    [serde_json::to_string(workspace).map_err(|e| e.to_string())?],
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+        }
     }
     Ok(())
 }
@@ -889,6 +1011,418 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn workspace_checkpoint_failure_preserves_session_and_committed_records() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("workspace-rollback.campaign");
+        let mut storage = Storage::open(&path, true).await.unwrap();
+        let original = example().await;
+        let initial = native_workspace::State::default();
+        storage
+            .save_with_state(&original, None, Some(&initial))
+            .await
+            .unwrap();
+        storage.connection.execute(
+            "CREATE TRIGGER fail_workspace BEFORE UPDATE ON native_workspace_state BEGIN SELECT RAISE(ABORT, 'fixture workspace failure'); END",
+            (),
+        ).await.unwrap();
+
+        let mut candidate = initial.clone();
+        candidate
+            .apply(
+                native_workspace::Action::Open {
+                    destination: native_workspace::Destination::Inventory {},
+                    pane_id: None,
+                },
+                |_| true,
+            )
+            .unwrap();
+        let mut changed = original.clone();
+        changed.npcs[0].name = "Must roll back".into();
+        assert!(storage
+            .save_with_state(&changed, None, Some(&candidate))
+            .await
+            .is_err());
+        assert_eq!(
+            storage.load().await.unwrap().npcs[0].name,
+            original.npcs[0].name
+        );
+        assert_eq!(
+            storage.load_workspace(&original.id).await.unwrap(),
+            Some(initial.clone())
+        );
+        drop(storage);
+
+        let mut session = Session::default();
+        session
+            .execute("campaign.open", json!({"path":path,"expectedRevision":0}))
+            .await
+            .unwrap();
+        session
+            .execute(
+                "npc.update",
+                json!({
+                    "npcId":original.npcs[0].id,"name":"Unsaved edit","expectedRevision":1
+                }),
+            )
+            .await
+            .unwrap();
+        let workspace_before = session
+            .execute("workspace.status", json!({}))
+            .await
+            .unwrap();
+        let campaign_before = session.inspect();
+        let history_before = session.execute("history.status", json!({})).await.unwrap();
+        let presenter_before = session
+            .execute("presentation.status", json!({}))
+            .await
+            .unwrap();
+        let request = json!({
+            "campaignId":original.id,
+            "expectedWorkspaceRevision":workspace_before["workspaceRevision"],
+            "action":{"kind":"open","destination":{"kind":"inventory"}}
+        });
+        let error = session
+            .execute("workspace.apply", request.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "storage");
+        assert_eq!(
+            session
+                .execute("workspace.status", json!({}))
+                .await
+                .unwrap(),
+            workspace_before
+        );
+        assert_eq!(session.inspect(), campaign_before);
+        assert_eq!(
+            session.execute("history.status", json!({})).await.unwrap(),
+            history_before
+        );
+        assert_eq!(
+            session
+                .execute("presentation.status", json!({}))
+                .await
+                .unwrap(),
+            presenter_before
+        );
+        drop(session);
+
+        let mut storage = Storage::open(&path, false).await.unwrap();
+        assert_eq!(
+            storage.load_workspace(&original.id).await.unwrap(),
+            Some(initial)
+        );
+        assert_eq!(
+            storage.load().await.unwrap().npcs[0].name,
+            original.npcs[0].name
+        );
+        storage
+            .connection
+            .execute("DROP TRIGGER fail_workspace", ())
+            .await
+            .unwrap();
+        storage
+            .save_workspace(&original.id, &candidate)
+            .await
+            .unwrap();
+        assert_eq!(
+            storage.load_workspace(&original.id).await.unwrap(),
+            Some(candidate)
+        );
+        assert_eq!(
+            storage.load().await.unwrap().npcs[0].name,
+            original.npcs[0].name
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_native_workspace_row_rejects_open_without_replacing_working_session() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("workspace-invalid.campaign");
+        let mut storage = Storage::open(&path, true).await.unwrap();
+        let original = example().await;
+        storage.save(&original).await.unwrap();
+        let mut bad = serde_json::to_value(native_workspace::State::default()).unwrap();
+        bad["working"]["focusedPane"] = json!(999);
+        storage
+            .connection
+            .execute(
+                "INSERT INTO native_workspace_state(campaign_id,state_json) VALUES (?1,?2)",
+                params![original.id.clone(), bad.to_string()],
+            )
+            .await
+            .unwrap();
+        assert!(storage.load_workspace(&original.id).await.is_err());
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        {
+            let destination = temp.path().join("invalid-copy.campaign");
+            assert!(storage.copy_committed(&destination).await.is_err());
+            assert!(!destination.exists());
+        }
+        drop(storage);
+        let mut session = Session::default();
+        session
+            .execute(
+                "campaign.new",
+                json!({"name":"Current campaign","expectedRevision":0}),
+            )
+            .await
+            .unwrap();
+        let before = session.inspect();
+        let workspace_before = session
+            .execute("workspace.status", json!({}))
+            .await
+            .unwrap();
+        let error = session
+            .execute(
+                "campaign.open",
+                json!({
+                    "path":path,"expectedRevision":1,"discardChanges":true
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "storage");
+        assert_eq!(session.inspect(), before);
+        assert_eq!(
+            session
+                .execute("workspace.status", json!({}))
+                .await
+                .unwrap(),
+            workspace_before
+        );
+    }
+
+    #[tokio::test]
+    async fn first_save_workspace_insert_failure_does_not_commit_campaign_records() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("workspace-first-save.campaign");
+        let mut storage = Storage::open(&path, true).await.unwrap();
+        let original = example().await;
+        let workspace = native_workspace::State::default();
+        storage.connection.execute(
+            "CREATE TRIGGER fail_workspace BEFORE INSERT ON native_workspace_state BEGIN SELECT RAISE(ABORT, 'fixture first save failure'); END",
+            (),
+        ).await.unwrap();
+        assert!(storage
+            .save_with_state(&original, None, Some(&workspace))
+            .await
+            .is_err());
+        assert!(storage
+            .rows("SELECT id FROM campaign", ())
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(storage
+            .rows("SELECT id FROM npc", ())
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(storage
+            .load_workspace(&original.id)
+            .await
+            .unwrap()
+            .is_none());
+        storage
+            .connection
+            .execute("DROP TRIGGER fail_workspace", ())
+            .await
+            .unwrap();
+        storage
+            .save_with_state(&original, None, Some(&workspace))
+            .await
+            .unwrap();
+        assert_eq!(storage.load().await.unwrap().id, original.id);
+        assert_eq!(
+            storage.load_workspace(&original.id).await.unwrap(),
+            Some(workspace)
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_dockview_import_is_lazy_and_native_checkpoint_preserves_original_row() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("workspace-v10.campaign");
+        let mut storage = Storage::open(&path, true).await.unwrap();
+        let mut original = example().await;
+        let legacy = json!({
+            "layout":{
+                "grid":{"width":800,"height":600,"orientation":"HORIZONTAL","root":{
+                    "type":"leaf","data":{"id":"outer","views":["work"],"activeView":"work"}
+                }},
+                "panels":{"work":{"id":"work","contentComponent":"workspace","title":"Legacy Prep"}},
+                "activeGroup":"outer"
+            },
+            "panels":{"work":{
+                "grid":{"width":800,"height":600,"orientation":"HORIZONTAL","root":{
+                    "type":"leaf","data":{"id":"inner","views":["npc"],"activeView":"npc"}
+                }},
+                "panels":{"npc":{"id":"npc","contentComponent":"character","params":{
+                    "name":original.npcs[0].id,"scrollTop":97
+                }}},
+                "activeGroup":"inner"
+            }},
+            "nextId":2,"sidebarWidth":192,"collapsed":false,
+            "history":{"entries":[{
+                "kind":"character","workspaceId":"work","characterId":original.npcs[0].id,"section":"Characters"
+            }],"index":0}
+        });
+        original.workspace = Some(serde_json::from_value(legacy).unwrap());
+        storage.save(&original).await.unwrap();
+        storage
+            .connection
+            .execute("DROP TABLE native_workspace_state", ())
+            .await
+            .unwrap();
+        storage
+            .connection
+            .execute("PRAGMA user_version=10", ())
+            .await
+            .unwrap();
+        let row = storage
+            .rows(
+                "SELECT value_json FROM workspace_state WHERE state_key='workspace'",
+                (),
+            )
+            .await
+            .unwrap();
+        let mut raw_document: Value = decode(&row[0], 0).unwrap();
+        raw_document["history"]["entries"][0]["legacyExtra"] = json!({"rendererOnly":"preserve"});
+        let raw_legacy = raw_document.to_string();
+        let extra_raw = json!({"otherRendererState":true}).to_string();
+        storage
+            .connection
+            .execute(
+                "UPDATE workspace_state SET value_json=?1 WHERE state_key='workspace'",
+                [raw_legacy.clone()],
+            )
+            .await
+            .unwrap();
+        storage
+            .connection
+            .execute(
+                "INSERT INTO workspace_state(state_key,value_json) VALUES ('legacyExtra',?1)",
+                [extra_raw.clone()],
+            )
+            .await
+            .unwrap();
+        drop(storage);
+
+        // Opening imports the old view for inspection without changing schema
+        // or writing a native checkpoint.
+        let mut session = Session::default();
+        let opened = session
+            .execute("campaign.open", json!({"path":path,"expectedRevision":0}))
+            .await
+            .unwrap();
+        let status = session
+            .execute("workspace.status", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(status["persisted"], false);
+        assert_eq!(status["state"]["layouts"][0]["name"], "Legacy Prep");
+        assert_eq!(
+            status["state"]["working"]["tree"]["tabs"][0]["destination"],
+            json!({
+                "kind":"record","recordKind":"npc","recordId":original.npcs[0].id
+            })
+        );
+        assert_eq!(
+            status["state"]["working"]["tree"]["tabs"][0]["position"]["scrollY"],
+            97.0
+        );
+        drop(session);
+        let storage = Storage::open(&path, false).await.unwrap();
+        assert_eq!(storage.version().await.unwrap(), 10);
+        assert!(!storage
+            .table_exists("native_workspace_state")
+            .await
+            .unwrap());
+        drop(storage);
+
+        let mut session = Session::default();
+        session
+            .execute("campaign.open", json!({"path":path,"expectedRevision":0}))
+            .await
+            .unwrap();
+        let status = session
+            .execute("workspace.status", json!({}))
+            .await
+            .unwrap();
+        let changed = session.execute("workspace.apply", json!({
+            "campaignId":original.id,
+            "expectedWorkspaceRevision":status["workspaceRevision"],
+            "action":{"kind":"setPosition","tabId":status["state"]["working"]["tree"]["tabs"][0]["id"],
+                "position":{"scrollY":123}}
+        })).await.unwrap();
+        assert_eq!(changed["persisted"], true);
+        assert_eq!(session.inspect(), opened);
+        session
+            .execute(
+                "npc.update",
+                json!({
+                    "npcId":original.npcs[0].id,"name":"Native authoring edit","expectedRevision":1
+                }),
+            )
+            .await
+            .unwrap();
+        session
+            .execute("campaign.save", json!({"expectedRevision":2}))
+            .await
+            .unwrap();
+        assert_eq!(
+            session
+                .execute("workspace.status", json!({}))
+                .await
+                .unwrap(),
+            changed
+        );
+        drop(session);
+        let storage = Storage::open(&path, false).await.unwrap();
+        assert_eq!(storage.version().await.unwrap(), 11);
+        let row = storage
+            .rows(
+                "SELECT value_json FROM workspace_state WHERE state_key='workspace'",
+                (),
+            )
+            .await
+            .unwrap();
+        assert_eq!(row[0].get::<String>(0).unwrap(), raw_legacy);
+        let extra = storage
+            .rows(
+                "SELECT value_json FROM workspace_state WHERE state_key='legacyExtra'",
+                (),
+            )
+            .await
+            .unwrap();
+        assert_eq!(extra[0].get::<String>(0).unwrap(), extra_raw);
+        assert_eq!(
+            storage.load().await.unwrap().npcs[0].name,
+            "Native authoring edit"
+        );
+        let native = storage.load_workspace(&original.id).await.unwrap().unwrap();
+        assert_eq!(serde_json::to_value(&native).unwrap(), changed["state"]);
+        drop(storage);
+
+        #[cfg(feature = "legacy-sqlite")]
+        {
+            let mut campaign = CampaignRepository::load(&path).unwrap();
+            campaign.name = "Legacy adapter edit".into();
+            CampaignRepository::save(&path, campaign).unwrap();
+            let storage = Storage::open(&path, false).await.unwrap();
+            assert_eq!(
+                storage.load_workspace(&original.id).await.unwrap(),
+                Some(native)
+            );
+            assert_eq!(
+                serde_json::to_value(storage.load().await.unwrap().workspace).unwrap(),
+                serde_json::to_value(serde_json::from_str::<Workspace>(&raw_legacy).unwrap())
+                    .unwrap()
+            );
+        }
+    }
+
     #[cfg(feature = "legacy-sqlite")]
     #[tokio::test]
     async fn historical_checkpoint_migrates_and_survives_legacy_adapter_save() {
@@ -906,6 +1440,11 @@ mod tests {
         storage
             .connection
             .execute("DROP TABLE presentation_checkpoint", ())
+            .await
+            .unwrap();
+        storage
+            .connection
+            .execute("DROP TABLE native_workspace_state", ())
             .await
             .unwrap();
         storage
@@ -933,7 +1472,7 @@ mod tests {
             .save_checkpoint(&original.id, selected.checkpoint())
             .await
             .unwrap();
-        assert_eq!(storage.version().await.unwrap(), 10);
+        assert_eq!(storage.version().await.unwrap(), 11);
         drop(storage);
 
         // The reference adapter can read/write campaign records without
@@ -943,7 +1482,7 @@ mod tests {
         legacy.npcs[0].name = "Legacy edit".into();
         CampaignRepository::save(&path, legacy).unwrap();
         let storage = Storage::open(&path, false).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 10);
+        assert_eq!(storage.version().await.unwrap(), 11);
         assert_eq!(storage.load().await.unwrap().npcs[0].name, "Legacy edit");
         assert_eq!(
             storage.load_checkpoint(&original.id).await.unwrap(),
@@ -1138,7 +1677,7 @@ mod tests {
         let original = session_campaign();
         let mut storage = Storage::open(&path, true).await.unwrap();
         storage.save(&original).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 10);
+        assert_eq!(storage.version().await.unwrap(), 11);
         // Thread, item, and session summary images.
         assert_eq!(fs::read_dir(path.join("assets")).unwrap().count(), 3);
         let loaded = storage.load().await.unwrap();
@@ -1158,7 +1697,7 @@ mod tests {
         let mut storage = Storage::open(&moved, false).await.unwrap();
         let loaded = storage.load().await.unwrap();
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 10);
+        assert_eq!(storage.version().await.unwrap(), 11);
 
         // A v7 package has no session table and loads with an empty collection.
         let v7_path = temp.path().join("v7-no-sessions.campaign");
@@ -1176,7 +1715,7 @@ mod tests {
         let mut v7 = Storage::open(&v7_path, false).await.unwrap();
         assert!(v7.load().await.unwrap().sessions.is_empty());
         v7.save(&version_seven_campaign()).await.unwrap();
-        assert_eq!(v7.version().await.unwrap(), 10);
+        assert_eq!(v7.version().await.unwrap(), 11);
         assert!(v7.table_exists("session_record").await.unwrap());
     }
 
@@ -1209,7 +1748,7 @@ mod tests {
         assert!(loaded.sessions.is_empty());
         assert_eq!(loaded.threads.len(), 1);
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 10);
+        assert_eq!(storage.version().await.unwrap(), 11);
         assert!(storage.table_exists("item_catalog").await.unwrap());
         assert!(storage.table_exists("session_record").await.unwrap());
     }
@@ -1235,7 +1774,7 @@ mod tests {
         assert!(loaded.items.is_empty());
         assert!(loaded.sessions.is_empty());
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 10);
+        assert_eq!(storage.version().await.unwrap(), 11);
     }
 
     #[cfg(feature = "legacy-sqlite")]
@@ -1618,7 +2157,7 @@ mod compatibility_fixture {
             serde_json::from_value(session.inspect()["campaign"].clone()).unwrap();
         let mut storage = Storage::open(&path, true).await.unwrap();
         storage.save(&original).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 10);
+        assert_eq!(storage.version().await.unwrap(), 11);
         assert!(storage.table_exists("creature_catalog").await.unwrap());
         assert!(fs::read_dir(path.join("assets")).unwrap().count() >= 3);
         drop(storage);
@@ -1726,11 +2265,30 @@ mod historical_versions {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     async fn verified_copy_preserves_every_database_version_without_migration() {
         let temp = tempfile::tempdir().unwrap();
-        for version in 1..=10 {
+        for version in 1..=11 {
             let source_path = temp.path().join(format!("source-v{version}.campaign"));
             let destination = temp.path().join(format!("copy-v{version}.campaign"));
             let mut source = Storage::open(&source_path, true).await.unwrap();
             source.save(&historical_campaign()).await.unwrap();
+            let workspace = if version >= 11 {
+                let mut workspace = native_workspace::State::default();
+                workspace
+                    .apply(
+                        native_workspace::Action::Open {
+                            destination: native_workspace::Destination::Settings {},
+                            pane_id: None,
+                        },
+                        |_| true,
+                    )
+                    .unwrap();
+                source
+                    .save_workspace("historical", &workspace)
+                    .await
+                    .unwrap();
+                Some(workspace)
+            } else {
+                None
+            };
             for (introduced, tables) in [
                 (
                     2,
@@ -1744,6 +2302,7 @@ mod historical_versions {
                 (8, &["session_record"][..]),
                 (9, &["creature_catalog"][..]),
                 (10, &["presentation_checkpoint"][..]),
+                (11, &["native_workspace_state"][..]),
             ] {
                 if version < introduced {
                     for table in tables {
@@ -1797,7 +2356,19 @@ mod historical_versions {
                     .table_exists("presentation_checkpoint")
                     .await
                     .unwrap(),
-                version == 10
+                version >= 10
+            );
+            assert_eq!(
+                copied.table_exists("native_workspace_state").await.unwrap(),
+                version >= 11
+            );
+            assert_eq!(
+                copied.load_workspace("historical").await.unwrap(),
+                workspace
+            );
+            assert_eq!(
+                source.load_workspace("historical").await.unwrap(),
+                workspace
             );
         }
     }
@@ -1811,7 +2382,8 @@ mod historical_versions {
         for table in drops
             .iter()
             .copied()
-            .chain(std::iter::once("presentation_checkpoint"))
+            .chain((version < 10).then_some("presentation_checkpoint"))
+            .chain(std::iter::once("native_workspace_state"))
         {
             storage
                 .connection
@@ -1828,6 +2400,7 @@ mod historical_versions {
 
         let mut storage = Storage::open(&path, false).await.unwrap();
         let loaded = storage.load().await.unwrap();
+        assert!(storage.load_workspace(&loaded.id).await.unwrap().is_none());
         assert_eq!(loaded.id, "historical");
         assert_eq!(loaded.npcs.len(), 1);
         if version == 1 {
@@ -1870,11 +2443,15 @@ mod historical_versions {
         assert!(loaded.creature_instances.is_empty());
         assert!(loaded.maps.iter().all(|map| map.tokens.is_empty()));
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 10);
+        assert_eq!(storage.version().await.unwrap(), 11);
         assert!(storage.table_exists("item_catalog").await.unwrap());
         assert!(storage.table_exists("story_thread").await.unwrap());
         assert!(storage.table_exists("session_record").await.unwrap());
         assert!(storage.table_exists("creature_catalog").await.unwrap());
+        assert!(storage
+            .table_exists("native_workspace_state")
+            .await
+            .unwrap());
         drop(storage);
 
         let storage = Storage::open(&path, false).await.unwrap();
@@ -1935,5 +2512,6 @@ mod historical_versions {
         .await;
         assert_version_round_trip(8, &["creature_catalog"]).await;
         assert_version_round_trip(9, &[]).await;
+        assert_version_round_trip(10, &[]).await;
     }
 }
