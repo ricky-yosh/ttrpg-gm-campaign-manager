@@ -523,8 +523,8 @@ fn invalidate_checkpoint_on_record_removal(
     // Deserialize without hydrating: checkpoint images are immutable stored
     // asset references. Unknown/malformed shapes fail closed on destructive
     // writes rather than preserving a potentially stale public checkpoint.
-    let mut checkpoint: presenter::Checkpoint =
-        serde_json::from_str(&checkpoint).map_err(|error| {
+    let mut checkpoint: presenter::Checkpoint = presenter::Checkpoint::decode(&checkpoint)
+        .map_err(|error| {
             format!("Cannot safely invalidate the existing Presenter checkpoint: {error}")
         })?;
     if checkpoint.invalidate_legacy_map_frames() {

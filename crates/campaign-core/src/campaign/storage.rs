@@ -313,7 +313,7 @@ impl Storage {
         preserve_existing_legacy_workspace: bool,
     ) -> Result<Campaign> {
         let checkpoint = checkpoint
-            .map(|checkpoint| self.prepare_checkpoint(checkpoint))
+            .map(|checkpoint| self.prepare_checkpoint(checkpoint, &campaign.id))
             .transpose()?;
         let workspace = workspace.map(Self::prepare_workspace).transpose()?;
         campaign.validate()?;
@@ -361,8 +361,13 @@ impl Storage {
         }
     }
 
-    fn prepare_checkpoint(&self, checkpoint: &presenter::Checkpoint) -> Result<String> {
+    fn prepare_checkpoint(
+        &self,
+        checkpoint: &presenter::Checkpoint,
+        campaign_id: &str,
+    ) -> Result<String> {
         checkpoint.validate()?;
+        checkpoint.validate_status_budget(campaign_id)?;
         let mut document = serde_json::to_value(checkpoint).map_err(|error| error.to_string())?;
         transform_images(&mut document, &self.folder, true)?;
         serde_json::to_string(&document).map_err(|error| error.to_string())
@@ -415,7 +420,7 @@ impl Storage {
         if !(1..=18).contains(&version) {
             return Err(format!("Unsupported campaign database version {version}."));
         }
-        let document = self.prepare_checkpoint(checkpoint)?;
+        let document = self.prepare_checkpoint(checkpoint, campaign_id)?;
         let tx = self
             .connection
             .transaction()
@@ -446,23 +451,25 @@ impl Storage {
     }
 
     pub async fn load_checkpoint(&self, campaign_id: &str) -> Result<presenter::Checkpoint> {
-        let checkpoint: Option<presenter::Checkpoint> = self
-            .json_row("presentation_checkpoint", "checkpoint_json", campaign_id)
+        if !self.table_exists("presentation_checkpoint").await? {
+            return Ok(presenter::Checkpoint::default());
+        }
+        let rows = self
+            .rows(
+                "SELECT checkpoint_json FROM presentation_checkpoint WHERE campaign_id=?1",
+                [campaign_id],
+            )
             .await?;
-        let Some(mut checkpoint) = checkpoint else {
+        let Some(row) = rows.first() else {
             return Ok(presenter::Checkpoint::default());
         };
-        // Validate typed layer structure and hydrate its allowlisted image
-        // fields under a cumulative byte budget before transforming the
-        // independently bounded-by-existing-contract base frames.
-        checkpoint.hydrate_layers(&self.folder)?;
-        let mut document = serde_json::to_value(checkpoint).map_err(|error| error.to_string())?;
-        for side in ["live", "next"] {
-            transform_images(&mut document[side]["frame"], &self.folder, false)?;
-        }
-        let checkpoint: presenter::Checkpoint =
-            serde_json::from_value(document).map_err(|error| error.to_string())?;
+        let document: String = row.get(0).map_err(|error| error.to_string())?;
+        let mut checkpoint = presenter::Checkpoint::decode(&document)?;
+        // Both sides' typed metadata and cardinality validate before any
+        // asset hydration, which is separately budgeted for each base/layer.
+        checkpoint.hydrate(&self.folder)?;
         checkpoint.validate_loaded()?;
+        checkpoint.validate_status_budget(campaign_id)?;
         Ok(checkpoint)
     }
 
@@ -3161,6 +3168,62 @@ mod historical_versions {
                 expected
             );
         }
+    }
+
+    #[tokio::test]
+    async fn malformed_base_metadata_rejects_before_any_checkpoint_asset_hydration() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("bad-base.campaign");
+        let mut storage = Storage::open(&path, true).await.unwrap();
+        let campaign = historical_campaign();
+        storage.save(&campaign).await.unwrap();
+        let image = json!({"type":"img","url":format!("assets/{}.webp","0".repeat(64))});
+        let selected = json!({"selection":{"kind":"map","mapId":"map-1"},"frame":{
+            "kind":"map","title":"Map","width":4,"height":4,"image":image,"markers":[]
+        }});
+        let mut invalid = selected.clone();
+        invalid["frame"]["width"] = json!(0);
+        let checkpoint = json!({"paused":true,"live":selected,"next":invalid,"elapsedMs":0});
+        storage
+            .connection
+            .execute(
+                "INSERT INTO presentation_checkpoint(campaign_id,checkpoint_json) VALUES (?1,?2)",
+                params![campaign.id.clone(), checkpoint.to_string()],
+            )
+            .await
+            .unwrap();
+        // Live has an unreadable asset, but invalid Next metadata must win.
+        let error = storage.load_checkpoint(&campaign.id).await.unwrap_err();
+        assert!(error.contains("Invalid player map dimensions"), "{error}");
+        let mut malformed = checkpoint.clone();
+        malformed["next"]["frame"]["width"] = json!(4);
+        malformed["next"]["frame"]["image"]["url"] = json!("https://example.invalid/private.png");
+        storage
+            .connection
+            .execute(
+                "UPDATE presentation_checkpoint SET checkpoint_json=?1 WHERE campaign_id=?2",
+                params![malformed.to_string(), campaign.id.clone()],
+            )
+            .await
+            .unwrap();
+        let error = storage.load_checkpoint(&campaign.id).await.unwrap_err();
+        assert!(error.contains("not external URLs"), "{error}");
+        malformed["next"]["frame"]["image"]["url"] =
+            malformed["live"]["frame"]["image"]["url"].clone();
+        malformed["next"]["layers"] = json!({"spotlight":{
+            "selection":{"kind":"npc","npcId":"npc-1"},
+            "frame":{"kind":"npc","name":"Public","description":"","portrait":{"type":"img","url":"assets/not-a-hash.png"}}
+        }});
+        storage
+            .connection
+            .execute(
+                "UPDATE presentation_checkpoint SET checkpoint_json=?1 WHERE campaign_id=?2",
+                params![malformed.to_string(), campaign.id.clone()],
+            )
+            .await
+            .unwrap();
+        let error = storage.load_checkpoint(&campaign.id).await.unwrap_err();
+        assert!(error.contains("Invalid image path"), "{error}");
     }
 
     #[tokio::test]

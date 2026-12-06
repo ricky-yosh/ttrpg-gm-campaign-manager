@@ -90,7 +90,7 @@ pub(super) fn decode_image_data_url(url: &str) -> Result<(Vec<u8>, &'static str)
     Ok((bytes, extension))
 }
 
-fn asset_file(url: &str, folder: &Path) -> Result<(PathBuf, &'static str), String> {
+fn parse_asset_reference(url: &str) -> Result<(&str, &'static str), String> {
     let filename = url
         .strip_prefix("assets/")
         .ok_or("Images must be imported files, not external URLs.")?;
@@ -107,6 +107,19 @@ fn asset_file(url: &str, folder: &Path) -> Result<(PathBuf, &'static str), Strin
         "avif" => "image/avif",
         _ => return Err("Invalid image extension.".into()),
     };
+    Ok((filename, mime))
+}
+
+pub(super) fn validate_player_asset_reference(url: &str) -> Result<&'static str, String> {
+    let (_, mime) = parse_asset_reference(url)?;
+    if !matches!(mime, "image/png" | "image/jpeg" | "image/webp") {
+        return Err("Player images must use PNG, JPEG or WebP raster bytes.".into());
+    }
+    Ok(mime)
+}
+
+fn asset_file(url: &str, folder: &Path) -> Result<(PathBuf, &'static str), String> {
+    let (filename, mime) = parse_asset_reference(url)?;
     let file = folder.join("assets").join(filename);
     // A moved campaign must never resolve an asset outside its own folder through a symlink.
     let root = folder.canonicalize().map_err(|e| e.to_string())?;

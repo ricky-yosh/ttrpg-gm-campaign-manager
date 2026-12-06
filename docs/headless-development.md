@@ -361,11 +361,32 @@ prepared entries. Dismissing a spotlight preserves the base and presence.
 A base change preserves prepared layers. If none is visible the original base
 wire shape is unchanged; otherwise `presentation.live` returns
 `{"kind":"composition","base":<public base>,"spotlight":<public card or null>,"presence":<public strip or null>,"hint":<public cue or null>}`.
-No nested arbitrary composition or GM selectors are accepted. Each hydrated Live/Next layer state is limited to 24 MiB of serialized JSON (including escaped text and image URLs), rejecting oversize without mutation rather than truncating an accepted layer. Load validates selector, snapshot variant, presence cardinality/uniqueness and hint metadata before reading layer assets; bounded hash-checked reads enforce both the individual 10 MiB raster and remaining encoded budget. Base directory/map and full host-response budgets remain separate limitations. The optional
+No nested arbitrary composition or GM selectors are accepted. Each hydrated Live/Next layer state is limited to 24 MiB of serialized JSON (including escaped text and image URLs), rejecting oversize without mutation rather than truncating an accepted layer. Load validates selector, snapshot variant, presence cardinality/uniqueness and hint metadata before reading layer assets; bounded hash-checked reads enforce both the individual 10 MiB raster and remaining encoded budget. Base frames now have an independent 32 MiB serialized limit on both the storage and actual public wire shape per Live/Next side, including escaped names/descriptions, inventory, directory portraits and map markers. The optional
 GM status fields `liveLayers`, `nextLayers` contain controls (including private
 NPC selectors), and `liveHintRemainingMs` / `nextHintRemainingMs` report
 countdown or null; they are omitted while both layers are default. Never
 forward these fields to the player.
+
+**Bounded Presenter payloads.** Base projections are built incrementally
+under the 32 MiB limit; map markers, known directory entries and inventory
+entries are never silently truncated. Exact GM selection and campaign IDs
+are individually limited to 1 MiB of serialized JSON (not truncated).
+The host counts actual borrowed public/GM status serialization before
+materializing a response, capped at 127 MiB to leave envelope room under
+the native transport's 128 MiB limit. Raw stored checkpoint JSON is capped
+at 128 MiB before deserialization. Both sides' typed metadata and syntactic managed image references are validated
+before any image read; base and layer image fields hydrate under separate
+cumulative encoded budgets and individual 10 MiB hash-verified read caps,
+then validate the actual hydrated frames. A previously ordinary valid
+checkpoint has the same wire and storage shape; no schema change occurs.
+
+Oversized Stage, playback candidate or relevant saved public refresh rejects
+without replacing Live/Next, Presenter revision, or committed campaign data.
+The GM can stage blank or a smaller view before saving the record. Oversized
+or malformed old checkpoint rows fail Open without replacing the current
+campaign; no automatic truncation or deletion of the original package is
+performed. This bounds Presenter output, not general campaign.inspect size
+or native directory virtualization.
 
 Available-view cues default disabled (empty categories) for compatible base-only
 output; explicitly configure enabled categories to activate automatic cues on
@@ -401,11 +422,7 @@ does not contribute to the monotonic elapsed timer. A terminated process
 restores the last **committed** elapsed value; a periodic native heartbeat is
 not yet implemented.
 
-The headless state machine and safe map projection do not implement a native
-map viewer, layered spotlight or presence, available-view hint, Presenter
-tabs/framing, events, or known-record navigation. Those remain separate
-acceptance requirements; a passing CLI journey is not GUI or full Presenter
-parity.
+The headless state machine and safe composition do not implement native rendering, Presenter tabs/framing, periodic elapsed-time heartbeat, or event streams. Those remain separate acceptance requirements; a passing CLI journey is not GUI or full Presenter parity.
 
 ### Native GM workspace checkpoints
 

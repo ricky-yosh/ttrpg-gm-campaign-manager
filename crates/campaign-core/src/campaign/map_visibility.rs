@@ -507,54 +507,61 @@ impl MapVisibility {
         tokens: &[MapToken],
         party: Option<&MapPoint>,
     ) -> Vec<PublicMarker> {
-        self.public_markers_filtered(tiles, pins, tokens, party, |_| true, |_| true)
+        let mut markers = Vec::new();
+        self.visit_public_markers(tiles, pins, tokens, party, (|_| true, |_| true), |marker| {
+            markers.push(marker);
+            Ok(())
+        })
+        .expect("unbounded test collector cannot fail");
+        markers
     }
 
     /// Lifecycle filtering narrows the existing explicit visibility + fog
-    /// gates. It cannot reveal an otherwise hidden placement.
-    pub(super) fn public_markers_filtered(
+    /// gates. The fallible visitor lets the Presenter stop at its byte budget
+    /// without ever accumulating an unbounded marker vector.
+    pub(super) fn visit_public_markers(
         &self,
         tiles: &FogTiles,
         pins: &[MapPin],
         tokens: &[MapToken],
         party: Option<&MapPoint>,
-        include_pin: impl Fn(&MapPin) -> bool,
-        include_token: impl Fn(&MapToken) -> bool,
-    ) -> Vec<PublicMarker> {
-        let mut markers = Vec::new();
+        filters: (impl Fn(&MapPin) -> bool, impl Fn(&MapToken) -> bool),
+        mut push: impl FnMut(PublicMarker) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let (include_pin, include_token) = filters;
         for pin in pins.iter().filter(|pin| include_pin(pin)) {
             if let Some(visibility) = self.pins.get(&pin.id) {
                 if visibility.visible && tiles.contains_point(pin.x, pin.y) {
-                    markers.push(PublicMarker::Pin {
+                    push(PublicMarker::Pin {
                         x: pin.x,
                         y: pin.y,
                         label: visibility.public_label.clone(),
-                    });
+                    })?;
                 }
             }
         }
         for token in tokens.iter().filter(|token| include_token(token)) {
             if let Some(visibility) = self.tokens.get(&token.id) {
                 if visibility.visible && tiles.contains_point(token.x, token.y) {
-                    markers.push(PublicMarker::Token {
+                    push(PublicMarker::Token {
                         x: token.x,
                         y: token.y,
                         label: visibility.public_label.clone(),
-                    });
+                    })?;
                 }
             }
         }
         if self.party_visible {
             if let Some(party) = party {
                 if tiles.contains_point(party.x, party.y) {
-                    markers.push(PublicMarker::Party {
+                    push(PublicMarker::Party {
                         x: party.x,
                         y: party.y,
-                    });
+                    })?;
                 }
             }
         }
-        markers
+        Ok(())
     }
 }
 

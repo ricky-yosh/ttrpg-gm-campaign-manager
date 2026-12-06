@@ -1876,9 +1876,9 @@ impl Session {
 
     fn presenter_status(&self) -> Result<Value, CoreError> {
         let campaign = self.campaign()?;
-        let mut status = self.presenter.status(Instant::now());
-        status["campaignId"] = json!(campaign.id);
-        Ok(status)
+        self.presenter
+            .status_for_campaign(&campaign.id, Instant::now())
+            .map_err(|error| CoreError::new("validation", error))
     }
 
     async fn presenter_action(

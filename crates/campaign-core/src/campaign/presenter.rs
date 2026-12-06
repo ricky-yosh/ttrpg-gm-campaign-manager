@@ -1,17 +1,25 @@
 //! Player output and its checkpoint are independent of campaign authoring history.
 //! Never deserialize or project arbitrary GM records into a player frame.
 
-use super::party_knowledge::{DirectoryKind, KnowledgeKind, KnowledgeTarget};
+use super::party_knowledge::DirectoryKind;
 use super::{assets, map_visibility, Campaign, CampaignMap};
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-use std::{borrow::Cow, collections::HashSet, path::Path, time::Instant};
+use serde::{ser::SerializeSeq, Deserialize, Serialize, Serializer};
+#[cfg(test)]
+use serde_json::json;
+use serde_json::Value;
+use std::{
+    borrow::Cow,
+    collections::HashSet,
+    io::{self, Write},
+    path::Path,
+    time::Instant,
+};
 
 #[path = "presenter_layers.rs"]
 mod layers;
 pub(super) use layers::LayerAction;
-use layers::{AvailableView, Layers};
+use layers::{AvailableView, LayerOutput, Layers};
 
 /// A GM-only instruction; IDs and selections are not part of player output.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -49,6 +57,49 @@ impl Default for Selection {
 
 const MAX_PLAYER_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 const MAX_PLAYER_IMAGE_URL_BYTES: usize = 4 * MAX_PLAYER_IMAGE_BYTES.div_ceil(3) + 32;
+
+const MAX_BASE_JSON_BYTES: usize = 32 * 1024 * 1024;
+const MAX_SELECTOR_JSON_BYTES: usize = 1024 * 1024;
+const MAX_STATUS_JSON_BYTES: usize = 127 * 1024 * 1024;
+const MAX_CHECKPOINT_JSON_BYTES: usize = 128 * 1024 * 1024;
+const COLLECTION_RESERVE: usize = 512;
+const BASE_BUDGET_ERROR: &str = "Player base frame exceeds the 32 MiB serialized byte limit.";
+
+struct JsonBudget {
+    remaining: usize,
+    message: &'static str,
+}
+impl JsonBudget {
+    fn new(remaining: usize, message: &'static str) -> Self {
+        Self { remaining, message }
+    }
+    fn charge(&mut self, value: &impl Serialize) -> Result<(), String> {
+        serde_json::to_writer(self, value).map_err(|error| error.to_string())
+    }
+    fn consume(&mut self, bytes: usize) -> Result<(), String> {
+        self.remaining = self.remaining.checked_sub(bytes).ok_or(self.message)?;
+        Ok(())
+    }
+}
+impl Write for JsonBudget {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.consume(bytes.len()).map_err(io::Error::other)?;
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Selection {
+    fn validate_budget(&self) -> Result<(), String> {
+        JsonBudget::new(
+            MAX_SELECTOR_JSON_BYTES,
+            "Presenter selection exceeds the 1 MiB serialized byte limit.",
+        )
+        .charge(self)
+    }
+}
 
 /// Restrict persisted images to the asset pipeline's typed image shape; no
 /// generic URLs, original filenames or campaign paths are player-facing.
@@ -126,6 +177,103 @@ struct DirectoryEntry {
     image: Option<FrameImage>,
 }
 
+// Borrowed storage entry shapes let us count escaped bytes before cloning
+// a name/description/note from an already-loaded campaign into a frame.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DirectoryEntryBudget<'a> {
+    name: &'a str,
+    description: &'a str,
+    image: Option<&'a FrameImage>,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InventoryEntryBudget<'a> {
+    id: &'a str,
+    name: &'a str,
+    kind: &'a str,
+    quantity: u64,
+    note: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PublicDirectoryEntry<'a> {
+    name: &'a str,
+    description: &'a str,
+    image_url: Option<&'a str>,
+}
+struct PublicDirectoryEntries<'a>(&'a [DirectoryEntry]);
+impl Serialize for PublicDirectoryEntries<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
+        for entry in self.0 {
+            seq.serialize_element(&PublicDirectoryEntry {
+                name: &entry.name,
+                description: &entry.description,
+                image_url: entry.image.as_ref().map(|image| image.url.as_str()),
+            })?;
+        }
+        seq.end()
+    }
+}
+#[derive(Serialize)]
+struct PublicInventory<'a> {
+    gold: u64,
+    entries: &'a [InventoryEntry],
+}
+
+/// Borrowed allowlisted public wire representation. This also lets status
+/// count actual serialized response bytes without materializing large Values.
+#[derive(Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+enum PublicFrame<'a> {
+    Blank {},
+    Npc {
+        name: &'a str,
+        description: &'a str,
+        portrait_url: Option<&'a str>,
+    },
+    Location {
+        name: &'a str,
+        description: &'a str,
+        image_url: Option<&'a str>,
+    },
+    Faction {
+        name: &'a str,
+        description: &'a str,
+        image_url: Option<&'a str>,
+    },
+    Directory {
+        directory_kind: DirectoryKind,
+        entries: PublicDirectoryEntries<'a>,
+    },
+    Inventory {
+        inventory: PublicInventory<'a>,
+    },
+    Map {
+        title: &'a str,
+        width: u32,
+        height: u32,
+        image_url: &'a str,
+        markers: &'a [map_visibility::PublicMarker],
+    },
+}
+
+fn check_card_text(name: &str, description: &str) -> Result<(), String> {
+    JsonBudget::new(MAX_BASE_JSON_BYTES - COLLECTION_RESERVE, BASE_BUDGET_ERROR).charge(
+        &DirectoryEntryBudget {
+            name,
+            description,
+            image: None,
+        },
+    )
+}
+
 /// The allowlisted owned frame is frozen at publication time. It cannot contain
 /// private notes, references, statblocks, banners or unselected records.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -178,8 +326,9 @@ impl Frame {
         let public_image = |image: Option<&super::NpcImage>| {
             image.and_then(|image| FrameImage::from_url(&image.url, folder).ok())
         };
+        selection.validate_budget()?;
         require_active_selection(selection, campaign)?;
-        Ok(match selection {
+        let frame = match selection {
             Selection::Blank {} => Self::Blank {},
             Selection::Npc { npc_id } => {
                 let npc = campaign
@@ -187,6 +336,7 @@ impl Frame {
                     .iter()
                     .find(|npc| &npc.id == npc_id)
                     .ok_or("NPC not found in saved campaign.")?;
+                check_card_text(&npc.name, &npc.presentation.player_description)?;
                 Self::Npc {
                     name: npc.name.clone(),
                     description: npc.presentation.player_description.clone(),
@@ -199,6 +349,7 @@ impl Frame {
                     .iter()
                     .find(|location| &location.id == location_id)
                     .ok_or("Location not found in saved campaign.")?;
+                check_card_text(&location.name, &location.public_description)?;
                 Self::Location {
                     name: location.name.clone(),
                     description: location.public_description.clone(),
@@ -211,6 +362,7 @@ impl Frame {
                     .iter()
                     .find(|faction| &faction.id == faction_id)
                     .ok_or("Faction not found in saved campaign.")?;
+                check_card_text(&faction.name, &faction.description)?;
                 Self::Faction {
                     name: faction.name.clone(),
                     description: faction.description.clone(),
@@ -226,59 +378,99 @@ impl Frame {
                 Self::project_map(map, campaign, folder)?
             }
             Selection::Directory { directory_kind } => {
-                let kind = match directory_kind {
-                    DirectoryKind::Characters => KnowledgeKind::Npc,
-                    DirectoryKind::Locations => KnowledgeKind::Location,
-                    DirectoryKind::Factions => KnowledgeKind::Faction,
-                };
-                let entries = campaign
+                let mut budget =
+                    JsonBudget::new(MAX_BASE_JSON_BYTES - COLLECTION_RESERVE, BASE_BUDGET_ERROR);
+                let mut public_budget =
+                    JsonBudget::new(MAX_BASE_JSON_BYTES - COLLECTION_RESERVE, BASE_BUDGET_ERROR);
+                let mut entries = Vec::new();
+                for source in campaign
                     .party_knowledge
                     .known_entries(campaign, *directory_kind)
                     .map_err(|e| e.to_string())?
-                    .into_iter()
-                    .filter(|source| {
-                        campaign.party_knowledge.is_known(
-                            campaign,
-                            &KnowledgeTarget {
-                                kind,
-                                id: source.record_id.into(),
-                            },
-                        )
-                    })
-                    .map(|source| DirectoryEntry {
+                {
+                    // known_entries already filters membership and archive
+                    // status; do not rescan the full record collection per hit.
+                    if source.record_id.is_empty() {
+                        return Err("Invalid directory source identity.".into());
+                    }
+                    // Check non-image text first without cloning.
+                    let mut text_budget = JsonBudget::new(budget.remaining, BASE_BUDGET_ERROR);
+                    text_budget.charge(&DirectoryEntryBudget {
+                        name: source.name,
+                        description: source.description,
+                        image: None,
+                    })?;
+                    let mut wire_text_budget =
+                        JsonBudget::new(public_budget.remaining, BASE_BUDGET_ERROR);
+                    wire_text_budget.charge(&PublicDirectoryEntry {
+                        name: source.name,
+                        description: source.description,
+                        image_url: None,
+                    })?;
+                    let image = public_image(source.image);
+                    budget.charge(&DirectoryEntryBudget {
+                        name: source.name,
+                        description: source.description,
+                        image: image.as_ref(),
+                    })?;
+                    budget.consume(1)?;
+                    public_budget.charge(&PublicDirectoryEntry {
+                        name: source.name,
+                        description: source.description,
+                        image_url: image.as_ref().map(|image| image.url.as_str()),
+                    })?;
+                    public_budget.consume(1)?;
+                    entries.push(DirectoryEntry {
                         name: source.name.into(),
                         description: source.description.into(),
-                        image: public_image(source.image),
-                    })
-                    .collect();
+                        image,
+                    });
+                }
                 Self::Directory {
                     directory_kind: *directory_kind,
                     entries,
                 }
             }
-            Selection::Inventory {} => Self::Inventory {
-                gold: campaign.inventory.gold,
-                entries: campaign
-                    .inventory
-                    .entries
-                    .iter()
-                    .map(|entry| InventoryEntry {
+            Selection::Inventory {} => {
+                let mut budget =
+                    JsonBudget::new(MAX_BASE_JSON_BYTES - COLLECTION_RESERVE, BASE_BUDGET_ERROR);
+                let mut entries = Vec::new();
+                for entry in &campaign.inventory.entries {
+                    budget.charge(&InventoryEntryBudget {
+                        id: &entry.id,
+                        name: &entry.name,
+                        kind: &entry.kind,
+                        quantity: entry.quantity,
+                        note: &entry.note,
+                    })?;
+                    budget.consume(1)?;
+                    entries.push(InventoryEntry {
                         id: entry.id.clone(),
                         name: entry.name.clone(),
                         kind: entry.kind.clone(),
                         quantity: entry.quantity,
                         note: entry.note.clone(),
-                    })
-                    .collect(),
-            },
-        })
+                    });
+                }
+                Self::Inventory {
+                    gold: campaign.inventory.gold,
+                    entries,
+                }
+            }
+        };
+        frame.validate_budget()?;
+        Ok(frame)
     }
 
     fn project_map(map: &CampaignMap, campaign: &Campaign, folder: &Path) -> Result<Self, String> {
         let url = if map.image.url.starts_with("data:") {
             Cow::Borrowed(map.image.url.as_str())
         } else {
-            Cow::Owned(assets::read_image_data_url(&map.image.url, folder)?)
+            Cow::Owned(assets::read_player_image_data_url(
+                &map.image.url,
+                folder,
+                MAX_PLAYER_IMAGE_URL_BYTES,
+            )?)
         };
         let (_, encoded) = url.split_once(',').ok_or("Invalid map artwork data.")?;
         let tiles = map.visibility.fog.tiles()?;
@@ -289,13 +481,22 @@ impl Frame {
             map_visibility::FOG_RESOLUTION,
             tiles.as_bytes(),
         )?;
-        Ok(Self::Map {
+        let mut frame = Self::Map {
             title: map.visibility.title().to_owned(),
             width: public.width,
             height: public.height,
             image: FrameImage::from_url(&public.data_url, folder)?,
-            markers: map_markers(map, campaign, &tiles),
-        })
+            markers: Vec::new(),
+        };
+        let markers = map_markers(map, campaign, &tiles, frame.remaining_budget()?)?;
+        if let Self::Map {
+            markers: stored, ..
+        } = &mut frame
+        {
+            *stored = markers;
+        }
+        frame.validate_budget()?;
+        Ok(frame)
     }
 
     fn matches(&self, selection: &Selection) -> bool {
@@ -319,48 +520,148 @@ impl Frame {
         )
     }
 
+    fn remaining_budget_with_limit(&self, limit: usize) -> Result<usize, String> {
+        let mut stored = JsonBudget::new(limit, BASE_BUDGET_ERROR);
+        stored.charge(self)?;
+        let mut wire = JsonBudget::new(limit, BASE_BUDGET_ERROR);
+        wire.charge(&self.public())?;
+        Ok(stored.remaining.min(wire.remaining))
+    }
+
+    fn remaining_budget(&self) -> Result<usize, String> {
+        self.remaining_budget_with_limit(MAX_BASE_JSON_BYTES)
+    }
+
+    fn validate_budget(&self) -> Result<(), String> {
+        self.remaining_budget().map(|_| ())
+    }
+
+    fn validate_metadata(&self) -> Result<(), String> {
+        self.validate_budget()?;
+        if let Self::Map {
+            title,
+            width,
+            height,
+            markers,
+            ..
+        } = self
+        {
+            map_visibility::validate_public_title(title)?;
+            if *width == 0
+                || *height == 0
+                || *width > 16_383
+                || *height > 16_383
+                || u64::from(*width) * u64::from(*height) > 40_000_000
+            {
+                return Err("Invalid player map dimensions.".into());
+            }
+            for marker in markers {
+                marker.validate()?;
+            }
+        }
+        Ok(())
+    }
+
     fn validate(&self) -> Result<(), String> {
-        let image = match self {
+        self.validate_metadata()?;
+        match self {
             Self::Directory { entries, .. } => {
                 for entry in entries {
                     if let Some(image) = &entry.image {
                         image.validate()?;
                     }
                 }
-                return Ok(());
             }
-            Self::Npc { portrait, .. } => portrait,
-            Self::Location { image, .. } | Self::Faction { image, .. } => image,
-            Self::Map {
-                title,
-                width,
-                height,
-                image,
-                markers,
-            } => {
-                map_visibility::validate_public_title(title)?;
-                if *width == 0
-                    || *height == 0
-                    || *width > 16_383
-                    || *height > 16_383
-                    || u64::from(*width) * u64::from(*height) > 40_000_000
-                {
-                    return Err("Invalid player map dimensions.".into());
-                }
+            Self::Npc {
+                portrait: Some(image),
+                ..
+            }
+            | Self::Location {
+                image: Some(image), ..
+            }
+            | Self::Faction {
+                image: Some(image), ..
+            } => image.validate()?,
+            Self::Map { image, .. } => {
                 if !image.url.starts_with("data:image/webp;base64,") {
                     return Err("Player map checkpoint needs a redacted WebP raster.".into());
                 }
-                for marker in markers {
-                    marker.validate()?;
-                }
-                return image.validate();
+                image.validate()?;
             }
-            _ => return Ok(()),
-        };
-        if let Some(image) = image {
-            image.validate()?;
+            _ => {}
         }
         Ok(())
+    }
+
+    fn validate_stored_images(&self) -> Result<(), String> {
+        let image_ref =
+            |image: &FrameImage| assets::validate_player_asset_reference(&image.url).map(|_| ());
+        match self {
+            Self::Directory { entries, .. } => {
+                for entry in entries {
+                    if let Some(image) = &entry.image {
+                        image_ref(image)?;
+                    }
+                }
+            }
+            Self::Npc {
+                portrait: Some(image),
+                ..
+            }
+            | Self::Location {
+                image: Some(image), ..
+            }
+            | Self::Faction {
+                image: Some(image), ..
+            } => image_ref(image)?,
+            Self::Map { image, .. }
+                if assets::validate_player_asset_reference(&image.url)? != "image/webp" =>
+            {
+                return Err("Player map checkpoint needs a redacted WebP raster.".into());
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Only typed image fields may hydrate, under a cumulative encoded budget.
+    fn hydrate(&mut self, folder: &Path) -> Result<(), String> {
+        self.validate_metadata()?;
+        self.validate_stored_images()?;
+        let mut remaining = self.remaining_budget()?;
+        let mut hydrate = |image: &mut FrameImage| -> Result<(), String> {
+            let max_url_bytes = remaining
+                .checked_add(image.url.len())
+                .ok_or(BASE_BUDGET_ERROR)?;
+            let url = assets::read_player_image_data_url(&image.url, folder, max_url_bytes)?;
+            remaining = max_url_bytes
+                .checked_sub(url.len())
+                .ok_or(BASE_BUDGET_ERROR)?;
+            image.url = url;
+            Ok(())
+        };
+        match self {
+            Self::Directory { entries, .. } => {
+                for entry in entries {
+                    if let Some(image) = &mut entry.image {
+                        hydrate(image)?;
+                    }
+                }
+            }
+            Self::Npc {
+                portrait: Some(image),
+                ..
+            }
+            | Self::Location {
+                image: Some(image), ..
+            }
+            | Self::Faction {
+                image: Some(image), ..
+            } => hydrate(image)?,
+            Self::Map { image, .. } => hydrate(image)?,
+            _ => {}
+        }
+        self.validate()
     }
 
     /// A persisted map frame was loaded from disk, not generated by this
@@ -384,47 +685,68 @@ impl Frame {
 
     /// Shape matches the stateless public card endpoints, not storage's image
     /// node representation. The player never receives the checkpoint itself.
-    fn output(&self) -> Value {
+    fn public(&self) -> PublicFrame<'_> {
         match self {
-            Self::Blank {} => json!({"kind":"blank"}),
+            Self::Blank {} => PublicFrame::Blank {},
             Self::Npc {
                 name,
                 description,
                 portrait,
-            } => json!({"kind":"npc","name":name,"description":description,
-                "portraitUrl":portrait.as_ref().map(|image| &image.url)}),
+            } => PublicFrame::Npc {
+                name,
+                description,
+                portrait_url: portrait.as_ref().map(|i| i.url.as_str()),
+            },
             Self::Location {
                 name,
                 description,
                 image,
-            } => json!({"kind":"location","name":name,"description":description,
-                "imageUrl":image.as_ref().map(|image| &image.url)}),
+            } => PublicFrame::Location {
+                name,
+                description,
+                image_url: image.as_ref().map(|i| i.url.as_str()),
+            },
             Self::Faction {
                 name,
                 description,
                 image,
-            } => json!({"kind":"faction","name":name,"description":description,
-                "imageUrl":image.as_ref().map(|image| &image.url)}),
+            } => PublicFrame::Faction {
+                name,
+                description,
+                image_url: image.as_ref().map(|i| i.url.as_str()),
+            },
             Self::Directory {
                 directory_kind,
                 entries,
-            } => {
-                let entries: Vec<_> = entries.iter().map(|e|json!({"name":e.name,"description":e.description,"imageUrl":e.image.as_ref().map(|i|&i.url)})).collect();
-                json!({"kind":"directory","directoryKind":directory_kind,"entries":entries})
-            }
-            Self::Inventory { gold, entries } => {
-                json!({"kind":"inventory","inventory":{"gold":gold,"entries":entries}})
-            }
+            } => PublicFrame::Directory {
+                directory_kind: *directory_kind,
+                entries: PublicDirectoryEntries(entries),
+            },
+            Self::Inventory { gold, entries } => PublicFrame::Inventory {
+                inventory: PublicInventory {
+                    gold: *gold,
+                    entries,
+                },
+            },
             Self::Map {
                 title,
                 width,
                 height,
                 image,
                 markers,
-            } => {
-                json!({"kind":"map","title":title,"width":width,"height":height,"imageUrl":image.url,"markers":markers})
-            }
+            } => PublicFrame::Map {
+                title,
+                width: *width,
+                height: *height,
+                image_url: &image.url,
+                markers,
+            },
         }
+    }
+
+    #[cfg(test)]
+    fn output(&self) -> Value {
+        serde_json::to_value(self.public()).expect("public frame serializes")
     }
 }
 
@@ -463,7 +785,8 @@ impl SelectedFrame {
         self.layers.output(&self.frame)
     }
 
-    fn validate(&self) -> Result<(), String> {
+    fn validate_metadata(&self) -> Result<(), String> {
+        self.selection.validate_budget()?;
         if !self.frame.matches(&self.selection) {
             return Err("Checkpoint selection and public frame kinds do not agree.".into());
         }
@@ -472,15 +795,14 @@ impl SelectedFrame {
                 "Only an explicitly held map can have invalidated lifecycle metadata.".into(),
             );
         }
-        self.frame.validate()?;
-        self.layers.validate()
+        self.frame.validate_metadata()?;
+        self.layers.validate_metadata()
     }
 
-    fn refresh(&mut self, campaign: &Campaign, folder: &Path) {
-        // A removed record cannot fall back to a private representation.
-        self.replace_base(
-            Self::project(self.selection.clone(), campaign, folder).unwrap_or_default(),
-        );
+    fn validate(&self) -> Result<(), String> {
+        self.validate_metadata()?;
+        self.frame.validate()?;
+        self.layers.validate()
     }
 }
 
@@ -513,15 +835,52 @@ impl Checkpoint {
         changed
     }
 
-    pub(super) fn validate_layer_budget(&self) -> Result<(), String> {
-        self.live.layers.validate_metadata()?;
-        self.next.layers.validate_metadata()
+    /// Bound raw checkpoint bytes before deserializing nested frame metadata.
+    pub(super) fn decode(document: &str) -> Result<Self, String> {
+        if document.len() > MAX_CHECKPOINT_JSON_BYTES {
+            return Err("Presenter checkpoint exceeds the serialized byte limit.".into());
+        }
+        serde_json::from_str(document).map_err(|error| error.to_string())
     }
 
-    pub(super) fn hydrate_layers(&mut self, folder: &Path) -> Result<(), String> {
-        self.validate_layer_budget()?;
+    fn validate_metadata(&self) -> Result<(), String> {
+        self.live.validate_metadata()?;
+        self.next.validate_metadata()?;
+        if !self.paused && self.live != self.next {
+            return Err("Non-paused checkpoint must have identical Live and Next.".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn hydrate(&mut self, folder: &Path) -> Result<(), String> {
+        // Both sides must pass complete metadata checks before any asset read.
+        self.validate_metadata()?;
+        for side in [&self.live, &self.next] {
+            side.frame.validate_stored_images()?;
+            side.layers.validate_stored_images()?;
+        }
+        self.live.frame.hydrate(folder)?;
         self.live.layers.hydrate(folder)?;
-        self.next.layers.hydrate(folder)
+        self.next.frame.hydrate(folder)?;
+        self.next.layers.hydrate(folder)?;
+        Ok(())
+    }
+
+    pub(super) fn validate_status_budget(&self, campaign_id: &str) -> Result<(), String> {
+        // Bound the campaign ID separately, then count the actual borrowed
+        // public and GM status shape with worst-case numeric field lengths.
+        JsonBudget::new(
+            MAX_SELECTOR_JSON_BYTES,
+            "Presenter campaign ID exceeds the 1 MiB serialized byte limit.",
+        )
+        .charge(&campaign_id)?;
+        let status =
+            PresenterStatus::new(self, Some(campaign_id), u64::MAX, "stopped", u64::MAX, 0);
+        JsonBudget::new(
+            MAX_STATUS_JSON_BYTES,
+            "Presenter status exceeds the 127 MiB serialized response limit.",
+        )
+        .charge(&status)
     }
 
     pub(super) fn validate_loaded(&self) -> Result<(), String> {
@@ -553,6 +912,63 @@ pub(super) enum Action {
     New,
     Stage,
     Layer(LayerAction),
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PresenterStatus<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    campaign_id: Option<&'a str>,
+    presentation_revision: u64,
+    status: &'static str,
+    checkpoint_paused: bool,
+    elapsed_ms: u64,
+    live_selection: &'a Selection,
+    next_selection: &'a Selection,
+    live: LayerOutput<'a>,
+    next: LayerOutput<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    live_layers: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_layers: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    live_hint_remaining_ms: Option<Option<u64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_hint_remaining_ms: Option<Option<u64>>,
+}
+impl<'a> PresenterStatus<'a> {
+    fn new(
+        checkpoint: &'a Checkpoint,
+        campaign_id: Option<&'a str>,
+        revision: u64,
+        status: &'static str,
+        elapsed_ms: u64,
+        hint_elapsed: u64,
+    ) -> Self {
+        let configured =
+            !checkpoint.live.layers.is_default() || !checkpoint.next.layers.is_default();
+        Self {
+            campaign_id,
+            presentation_revision: revision,
+            status,
+            checkpoint_paused: checkpoint.paused,
+            elapsed_ms,
+            live_selection: &checkpoint.live.selection,
+            next_selection: &checkpoint.next.selection,
+            live: checkpoint.live.layers.public(&checkpoint.live.frame),
+            next: checkpoint.next.layers.public(&checkpoint.next.frame),
+            live_layers: configured.then(|| checkpoint.live.layers.controls()),
+            next_layers: configured.then(|| checkpoint.next.layers.controls()),
+            live_hint_remaining_ms: configured
+                .then(|| checkpoint.live.layers.hint_remaining_ms(hint_elapsed)),
+            next_hint_remaining_ms: configured.then(|| {
+                checkpoint
+                    .next
+                    .layers
+                    .hint_remaining_ms(if checkpoint.paused { 0 } else { hint_elapsed })
+            }),
+        }
+    }
 }
 
 /// One runtime per campaign host. Candidate transitions are persisted before
@@ -623,39 +1039,44 @@ impl Presenter {
         &self.checkpoint
     }
 
+    fn status_view<'a>(
+        &'a self,
+        campaign_id: Option<&'a str>,
+        now: Instant,
+    ) -> PresenterStatus<'a> {
+        PresenterStatus::new(
+            &self.checkpoint,
+            campaign_id,
+            self.revision,
+            if !self.active() {
+                "stopped"
+            } else if self.checkpoint.paused {
+                "paused"
+            } else {
+                "live"
+            },
+            self.elapsed_ms(now),
+            self.hint_elapsed_ms(now),
+        )
+    }
+
+    #[cfg(test)]
     pub(super) fn status(&self, now: Instant) -> Value {
-        let mut status = json!({
-            "presentationRevision":self.revision,
-            "status":if !self.active() {"stopped"} else if self.checkpoint.paused {"paused"} else {"live"},
-            "checkpointPaused":self.checkpoint.paused,
-            "elapsedMs":self.elapsed_ms(now),
-            "liveSelection":self.checkpoint.live.selection,
-            "nextSelection":self.checkpoint.next.selection,
-            "live":self.checkpoint.live.output(),
-            "next":self.checkpoint.next.output(),
-        });
-        // Preserve the pre-v17 base-only status wire for clients that have
-        // never enabled composition. These optional fields are GM-only.
-        if !self.checkpoint.live.layers.is_default() || !self.checkpoint.next.layers.is_default() {
-            status["liveLayers"] = self.checkpoint.live.layers.controls();
-            status["nextLayers"] = self.checkpoint.next.layers.controls();
-            status["liveHintRemainingMs"] = json!(self
-                .checkpoint
-                .live
-                .layers
-                .hint_remaining_ms(self.hint_elapsed_ms(now)));
-            status["nextHintRemainingMs"] =
-                json!(self
-                    .checkpoint
-                    .next
-                    .layers
-                    .hint_remaining_ms(if self.checkpoint.paused {
-                        0
-                    } else {
-                        self.hint_elapsed_ms(now)
-                    }));
-        }
-        status
+        serde_json::to_value(self.status_view(None, now)).expect("Presenter status serializes")
+    }
+
+    pub(super) fn status_for_campaign(
+        &self,
+        campaign_id: &str,
+        now: Instant,
+    ) -> Result<Value, String> {
+        let status = self.status_view(Some(campaign_id), now);
+        JsonBudget::new(
+            MAX_STATUS_JSON_BYTES,
+            "Presenter status exceeds the 127 MiB serialized response limit.",
+        )
+        .charge(&status)?;
+        serde_json::to_value(status).map_err(|error| error.to_string())
     }
 
     pub(super) fn live(&self) -> Value {
@@ -790,7 +1211,8 @@ impl Presenter {
             if !fresh_hint && elapsed_hint > 0 {
                 next.fold_hint(elapsed_hint);
             }
-            next.checkpoint.validate_layer_budget()?;
+            next.checkpoint.validate_metadata()?;
+            next.checkpoint.validate_status_budget(&campaign.id)?;
             next.restart_hint_clock(now);
             next.fold_timer(now);
             next.revision += 1;
@@ -828,7 +1250,7 @@ impl Presenter {
         next.checkpoint
             .next
             .layers
-            .refresh(previous, campaign, folder);
+            .refresh(previous, campaign, folder)?;
         if !next.checkpoint.paused {
             next.checkpoint.live = next.checkpoint.next.clone();
         } else if destructive && !next.active() {
@@ -838,7 +1260,8 @@ impl Presenter {
         }
         if self.checkpoint != next.checkpoint {
             next.fold_hint(self.hint_elapsed_ms(now));
-            next.checkpoint.validate_layer_budget()?;
+            next.checkpoint.validate_metadata()?;
+            next.checkpoint.validate_status_budget(&campaign.id)?;
             next.restart_hint_clock(now);
             next.fold_timer(now);
             next.revision += 1;
@@ -955,9 +1378,10 @@ fn refresh_selected(
             .map_err(|error| format!("Could not refresh the selected player map: {error} Stage blank output before saving if necessary."))?);
     } else {
         let before = Frame::project(&selected.selection, previous, folder).ok();
-        let after = Frame::project(&selected.selection, campaign, folder).ok();
-        if before != after {
-            selected.refresh(campaign, folder);
+        let after=SelectedFrame::project(selected.selection.clone(),campaign,folder)
+            .map_err(|error|format!("Could not refresh the selected player frame: {error} Stage blank output before saving if necessary."))?;
+        if before.as_ref() != Some(&after.frame) {
+            selected.replace_base(after);
         }
     }
     Ok(())
@@ -1041,16 +1465,28 @@ fn map_markers(
     map: &CampaignMap,
     campaign: &Campaign,
     tiles: &map_visibility::FogTiles,
-) -> Vec<map_visibility::PublicMarker> {
+    remaining: usize,
+) -> Result<Vec<map_visibility::PublicMarker>, String> {
     let scope = MapMarkerScope::new(map, campaign);
-    map.visibility.public_markers_filtered(
+    let mut budget = JsonBudget::new(remaining, BASE_BUDGET_ERROR);
+    let mut markers = Vec::new();
+    map.visibility.visit_public_markers(
         tiles,
         &map.pins,
         &map.tokens,
         map.party.as_ref(),
-        |pin| scope.include_pin(pin),
-        |token| scope.include_token(token),
-    )
+        (
+            |pin| scope.include_pin(pin),
+            |token| scope.include_token(token),
+        ),
+        |marker| {
+            budget.charge(&marker)?;
+            budget.consume(1)?;
+            markers.push(marker);
+            Ok(())
+        },
+    )?;
+    Ok(markers)
 }
 
 /// Inputs that can affect the player view, excluding GM identity, private pin
@@ -1069,7 +1505,8 @@ fn same_map_projection(
         return Ok(false);
     }
     let tiles = before.visibility.fog.tiles()?;
-    Ok(map_markers(before, previous, &tiles) == map_markers(after, campaign, &tiles))
+    Ok(map_markers(before, previous, &tiles, MAX_BASE_JSON_BYTES)?
+        == map_markers(after, campaign, &tiles, MAX_BASE_JSON_BYTES)?)
 }
 
 #[cfg(test)]
@@ -1256,6 +1693,194 @@ mod tests {
         assert_eq!(p.checkpoint, before);
         assert_eq!(p.revision, 0);
         assert!(p.live().is_null());
+    }
+
+    #[test]
+    fn base_budget_bounds_repeated_portraits_before_hydration_expands_them() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let temp = tempfile::tempdir().unwrap();
+        let mut bytes = vec![0u8; 8 * 1024 * 1024];
+        bytes[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        let data = format!("data:image/png;base64,{}", STANDARD.encode(&bytes));
+        let mut node = json!({"type":"img","url":data});
+        assets::transform_images(&mut node, temp.path(), true).unwrap();
+        let url = node["url"].as_str().unwrap().to_owned();
+        let mut frame = Frame::Directory {
+            directory_kind: DirectoryKind::Characters,
+            entries: (0..3)
+                .map(|i| DirectoryEntry {
+                    name: format!("Record {i}"),
+                    description: String::new(),
+                    image: Some(FrameImage {
+                        kind: ImageKind::Img,
+                        url: url.clone(),
+                    }),
+                })
+                .collect(),
+        };
+        assert!(frame.validate_metadata().is_ok());
+        let error = frame.hydrate(temp.path()).unwrap_err();
+        assert!(error.contains("remaining serialized byte limit"));
+        // The third reference was never hydrated beyond the cumulative cap.
+        if let Frame::Directory { entries, .. } = &frame {
+            assert!(entries[0].image.as_ref().unwrap().url.starts_with("data:"));
+            assert_eq!(entries[2].image.as_ref().unwrap().url, url);
+        }
+    }
+
+    #[test]
+    fn directory_projection_rejects_aggregate_portraits_without_truncating() {
+        use super::super::party_knowledge::{KnowledgeKind, KnowledgeState, KnowledgeTarget};
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let mut campaign = campaign();
+        let mut bytes = vec![0u8; 8 * 1024 * 1024];
+        bytes[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        let data = format!("data:image/png;base64,{}", STANDARD.encode(&bytes));
+        for i in 0..3 {
+            let mut npc: super::super::Npc = serde_json::from_value(json!({
+                "id":format!("npc-{i}"),"name":format!("Known {i}"),"notes":[{"type":"p","children":[{"text":""}]}]
+            })).unwrap();
+            npc.presentation.portrait = Some(super::super::NpcImage {
+                kind: "img".into(),
+                url: data.clone(),
+            });
+            campaign.npcs.push(npc);
+        }
+        let mut knowledge = campaign.party_knowledge.clone();
+        for i in 0..3 {
+            knowledge
+                .set(
+                    &mut campaign,
+                    &KnowledgeTarget {
+                        kind: KnowledgeKind::Npc,
+                        id: format!("npc-{i}"),
+                    },
+                    KnowledgeState::Known,
+                )
+                .unwrap();
+        }
+        campaign.party_knowledge = knowledge;
+        let p = Presenter::default();
+        let error = p
+            .transition(
+                Action::Stage,
+                Some(Selection::Directory {
+                    directory_kind: DirectoryKind::Characters,
+                }),
+                &campaign,
+                Path::new("."),
+                Instant::now(),
+            )
+            .unwrap_err();
+        assert!(error.contains("32 MiB"));
+        assert_eq!(p.checkpoint, Checkpoint::default());
+        assert_eq!(p.revision, 0);
+    }
+
+    #[test]
+    fn null_image_directory_entries_budget_both_actual_wire_and_storage() {
+        let frame = Frame::Directory {
+            directory_kind: DirectoryKind::Characters,
+            entries: (0..100)
+                .map(|_| DirectoryEntry {
+                    name: "N".into(),
+                    description: String::new(),
+                    image: None,
+                })
+                .collect(),
+        };
+        let stored = serde_json::to_vec(&frame).unwrap().len();
+        let wire = serde_json::to_vec(&frame.public()).unwrap().len();
+        assert!(wire > stored);
+        assert!(frame.remaining_budget_with_limit(stored).is_err());
+        assert_eq!(frame.remaining_budget_with_limit(wire).unwrap(), 0);
+    }
+
+    #[test]
+    fn near_limit_composed_status_counts_borrowed_escaped_bytes() {
+        let selected=SelectedFrame {
+            selection:Selection::Npc{npc_id:"guide".into()},
+            frame:Frame::Npc{name:"Guide".into(),description:"\u{0001}".repeat(5*1024*1024),portrait:None},
+            lifecycle_invalidated:false,
+            layers:serde_json::from_value(json!({"spotlight":{
+                "selection":{"kind":"npc","npcId":"guide"},
+                "frame":{"kind":"npc","name":"Guide","description":"\u{0001}".repeat(3_900_000),"portrait":null}
+            }})).unwrap()
+        };
+        let checkpoint = Checkpoint {
+            paused: true,
+            live: selected.clone(),
+            next: selected,
+            elapsed_ms: 0,
+        };
+        checkpoint.validate().unwrap();
+        checkpoint.validate_status_budget("campaign").unwrap();
+        let status = PresenterStatus::new(
+            &checkpoint,
+            Some("campaign"),
+            u64::MAX,
+            "stopped",
+            u64::MAX,
+            0,
+        );
+        let mut budget = JsonBudget::new(MAX_STATUS_JSON_BYTES, "too large");
+        budget.charge(&status).unwrap();
+        let bytes = MAX_STATUS_JSON_BYTES - budget.remaining;
+        assert!(bytes > 100 * 1024 * 1024);
+        assert!(JsonBudget::new(bytes - 1, "too large")
+            .charge(&status)
+            .is_err());
+    }
+
+    #[test]
+    fn selector_budget_rejects_before_projection_and_marker_visitor_is_bounded() {
+        let p = Presenter::default();
+        let campaign = campaign();
+        let error = p
+            .transition(
+                Action::Stage,
+                Some(Selection::Npc {
+                    npc_id: "\u{0001}".repeat(200_000),
+                }),
+                &campaign,
+                Path::new("."),
+                Instant::now(),
+            )
+            .unwrap_err();
+        assert!(error.contains("1 MiB"));
+        let mut fixture = campaign;
+        fixture.maps.push(
+            serde_json::from_value(json!({
+                "id":"map","name":"Map","kind":"City","width":4,"height":4,
+                "image":{"type":"img","url":"data:image/png;base64,bWFw"},
+                "locationIds":[],"pins":[],"party":{"x":0.5,"y":0.5}
+            }))
+            .unwrap(),
+        );
+        let map = &mut fixture.maps[0];
+        let rect = serde_json::from_value(json!({"min":{"x":0.0,"y":0.0},"max":{"x":1.0,"y":1.0}}))
+            .unwrap();
+        map.visibility
+            .fog
+            .paint(map_visibility::FogMode::Reveal, &[rect])
+            .unwrap();
+        let target = serde_json::from_value(json!({"kind":"party"})).unwrap();
+        map.visibility
+            .set_marker(
+                &target,
+                true,
+                None,
+                &map.pins,
+                &map.tokens,
+                map.party.as_ref(),
+            )
+            .unwrap();
+        let map = &fixture.maps[0];
+        let tiles = map.visibility.fog.tiles().unwrap();
+        assert_eq!(map_markers(map, &fixture, &tiles, 1024).unwrap().len(), 1);
+        assert!(map_markers(map, &fixture, &tiles, 1)
+            .unwrap_err()
+            .contains("32 MiB"));
     }
 
     #[test]

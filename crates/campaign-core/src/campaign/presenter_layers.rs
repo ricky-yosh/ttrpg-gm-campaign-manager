@@ -6,7 +6,7 @@
 //! caller is responsible for Live/Next selection, revision guards and durable
 //! checkpoint publication.
 
-use super::{Campaign, Frame, FrameImage, Selection};
+use super::{Campaign, Frame, FrameImage, PublicFrame, Selection};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -121,17 +121,25 @@ impl Spotlight {
     /// Refresh only if the actual saved public projection changed. In
     /// particular, an unrelated save must not undo a previously discarded
     /// staged edit by re-projecting all frozen cards indiscriminately.
-    fn refreshed(&self, previous: &Campaign, campaign: &Campaign, folder: &Path) -> Option<Self> {
+    fn refreshed(
+        &self,
+        previous: &Campaign,
+        campaign: &Campaign,
+        folder: &Path,
+    ) -> Result<Option<Self>, String> {
         let selection = self.selection.base_selection();
-        let before = Frame::project(&selection, previous, folder).ok();
-        let after = Frame::project(&selection, campaign, folder).ok();
-        if before == after && after.is_some() {
-            return Some(self.clone());
+        if !super::selection_available(&selection, campaign) {
+            return Ok(None);
         }
-        after.map(|frame| Self {
+        let before = Frame::project(&selection, previous, folder).ok();
+        let after = Frame::project(&selection, campaign, folder)?;
+        if before.as_ref() == Some(&after) {
+            return Ok(Some(self.clone()));
+        }
+        Ok(Some(Self {
             selection: self.selection.clone(),
-            frame,
-        })
+            frame: after,
+        }))
     }
 }
 
@@ -293,7 +301,7 @@ enum PublicPresenceEntry<'a> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct PublicPresence<'a> {
+pub(super) struct PublicPresence<'a> {
     placement: PresencePlacement,
     entries: Vec<PublicPresenceEntry<'a>>,
 }
@@ -447,7 +455,7 @@ struct ViewHint {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct PublicViewHint<'a> {
+pub(super) struct PublicViewHint<'a> {
     views: &'a [AvailableView],
     current: Option<AvailableView>,
 }
@@ -519,6 +527,19 @@ impl Default for Layers {
     }
 }
 
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(super) enum LayerOutput<'a> {
+    Base(PublicFrame<'a>),
+    Composition {
+        kind: &'static str,
+        base: PublicFrame<'a>,
+        spotlight: Option<PublicFrame<'a>>,
+        presence: Option<PublicPresence<'a>>,
+        hint: Option<PublicViewHint<'a>>,
+    },
+}
+
 impl Layers {
     pub(super) fn is_default(&self) -> bool {
         *self == Self::default()
@@ -561,11 +582,28 @@ impl Layers {
         self.presence.validate()
     }
 
+    pub(super) fn validate_stored_images(&self) -> Result<(), String> {
+        if let Some(spotlight) = &self.spotlight {
+            spotlight.frame.validate_stored_images()?;
+        }
+        for entry in &self.presence.entries {
+            if let PresenceSnapshot::Public {
+                portrait: Some(portrait),
+                ..
+            } = &entry.snapshot
+            {
+                super::super::assets::validate_player_asset_reference(&portrait.url)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Hydrate only the typed image fields. File length is checked before
     /// reading and the read is capped by the remaining aggregate encoded
     /// budget, so repeated references cannot amplify a small raw checkpoint.
     pub(super) fn hydrate(&mut self, folder: &Path) -> Result<(), String> {
         self.validate_metadata()?;
+        self.validate_stored_images()?;
         let mut remaining = self.remaining_budget()?;
         let mut hydrate = |image: &mut FrameImage| -> Result<(), String> {
             // Stored asset paths and resulting base64 URLs are ASCII and
@@ -716,12 +754,18 @@ impl Layers {
 
     /// Update only relevant changed saved card/presence snapshots; hint
     /// configuration and timing are independent of domain updates.
-    pub(super) fn refresh(&mut self, previous: &Campaign, campaign: &Campaign, folder: &Path) {
+    pub(super) fn refresh(
+        &mut self,
+        previous: &Campaign,
+        campaign: &Campaign,
+        folder: &Path,
+    ) -> Result<(), String> {
         self.revalidate_for_exposure(campaign);
         if let Some(spotlight) = &self.spotlight {
-            self.spotlight = spotlight.refreshed(previous, campaign, folder);
+            self.spotlight = spotlight.refreshed(previous, campaign, folder)?;
         }
         self.presence.refresh(previous, campaign, folder);
+        Ok(())
     }
 
     /// GM-only metadata for composing layers. Do not send this to a player;
@@ -736,18 +780,25 @@ impl Layers {
 
     /// Only this value is appropriate for the independent player window. The
     /// base wire shape remains unchanged when there are no visible overlays.
-    pub(super) fn output(&self, base: &Frame) -> Value {
+    pub(super) fn public<'a>(&'a self, base: &'a Frame) -> LayerOutput<'a> {
         let presence = self.presence.output();
         if self.spotlight.is_none() && presence.is_none() && self.hint.is_none() {
-            return base.output();
+            return LayerOutput::Base(base.public());
         }
-        json!({
-            "kind": "composition",
-            "base": base.output(),
-            "spotlight": self.spotlight.as_ref().map(|spotlight| spotlight.frame.output()),
-            "presence": presence,
-            "hint": self.hint.as_ref().map(ViewHint::output),
-        })
+        LayerOutput::Composition {
+            kind: "composition",
+            base: base.public(),
+            spotlight: self
+                .spotlight
+                .as_ref()
+                .map(|spotlight| spotlight.frame.public()),
+            presence,
+            hint: self.hint.as_ref().map(ViewHint::output),
+        }
+    }
+
+    pub(super) fn output(&self, base: &Frame) -> Value {
+        serde_json::to_value(self.public(base)).expect("player layers serialize")
     }
 }
 
@@ -917,11 +968,11 @@ mod tests {
         current.npcs[0].presentation.portrait = None;
         current.npcs[1].notes =
             vec![json!({"type":"p","children":[{"text":"CHANGED_PRIVATE_NOTE"}]})];
-        layers.refresh(&previous, &current, folder);
+        layers.refresh(&previous, &current, folder).unwrap();
         assert_eq!(layers, original);
         current.npcs[1].name = "Changed guide".into();
         current.npcs[1].presentation.player_description = "Updated public card".into();
-        layers.refresh(&previous, &current, folder);
+        layers.refresh(&previous, &current, folder).unwrap();
         let output = layers.output(&base);
         assert_eq!(
             output["presence"]["entries"][0],
@@ -942,7 +993,7 @@ mod tests {
                 .len(),
             2
         );
-        layers.refresh(&current, &deleted, folder);
+        layers.refresh(&current, &deleted, folder).unwrap();
         let output = layers.output(&base);
         assert!(output["spotlight"].is_null());
         assert_eq!(output["presence"]["entries"].as_array().unwrap().len(), 2);
@@ -953,7 +1004,7 @@ mod tests {
         // when the before/after saved public projection itself did not change.
         let mut held = original;
         let before_held = held.clone();
-        held.refresh(&current, &current, folder);
+        held.refresh(&current, &current, folder).unwrap();
         assert_eq!(held, before_held);
     }
 

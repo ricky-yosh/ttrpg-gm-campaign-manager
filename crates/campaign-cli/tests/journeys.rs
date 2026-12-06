@@ -8606,3 +8606,120 @@ fn thread_origin_preserves_exact_session_beat_history_and_dossier_atomicity() {
         fresh.close();
     }
 }
+
+#[test]
+fn presenter_base_budget_rejects_oversize_directory_and_failed_refresh_is_atomic() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("base-budget.campaign");
+    let mut client = Client::new();
+    let mut rev = revision(&client.ok(
+        "campaign.new",
+        json!({"name":"Base budget","expectedRevision":0}),
+    ));
+    rev = revision(&client.ok("campaign.save", json!({"path":path,"expectedRevision":rev})));
+    // Individually bounded, signature-bearing synthetic card raster bytes
+    // under the existing card contract (not a renderer decode proof). A
+    // shared immutable asset is only imported once, but each directory
+    // entry would hydrate its own public URL; three exceed 32 MiB.
+    let mut data = "data:image/png;base64,iVBORw0KGgoA".to_owned();
+    data.push_str(&"AAAA".repeat((8 * 1024 * 1024 + 1 - 9) / 3));
+    let portrait = client.ok("asset.import", json!({"data":data}))["url"].clone();
+    let add_known = |client: &mut Client, rev: u64, index: u32| {
+        let npc = client.ok(
+            "npc.create",
+            json!({"name":format!("Known {index}"),"expectedRevision":rev}),
+        );
+        let rev = revision(&npc);
+        let npc_id = npc["npc"]["id"].clone();
+        let mut presentation = npc["npc"]["presentation"].clone();
+        presentation["portrait"] = json!({"type":"img","url":portrait});
+        let rev = revision(&client.ok(
+            "npc.update",
+            json!({"npcId":npc_id,"presentation":presentation,"expectedRevision":rev}),
+        ));
+        revision(&client.ok(
+            "knowledge.set",
+            json!({"target":{"kind":"npc","id":npc_id},"state":"known","expectedRevision":rev}),
+        ))
+    };
+    rev = add_known(&mut client, rev, 1);
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    let selection = json!({"kind":"directory","directoryKind":"characters"});
+    presenter_stage(&mut client, selection.clone());
+    presenter_action(&mut client, "presentation.play");
+    let held = client.ok("presentation.live", json!({}));
+    assert_eq!(held["entries"].as_array().unwrap().len(), 1);
+    let presenter_before =
+        client.ok("presentation.status", json!({}))["presentationRevision"].clone();
+    rev = add_known(&mut client, rev, 2);
+    rev = add_known(&mut client, rev, 3);
+    let before = client.ok("campaign.inspect", json!({}));
+    let history = client.ok("history.status", json!({}));
+    let failed = client.request("campaign.save", json!({"expectedRevision":rev}));
+    assert_eq!(error_code(&failed), "validation");
+    assert!(failed["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("32 MiB"));
+    assert_eq!(client.ok("campaign.inspect", json!({})), before);
+    assert_eq!(client.ok("history.status", json!({})), history);
+    assert_eq!(client.ok("presentation.live", json!({})), held);
+    assert_eq!(
+        client.ok("presentation.status", json!({}))["presentationRevision"],
+        presenter_before
+    );
+    // Save Copy still sees the last committed one-record campaign, not the
+    // failed refresh candidate, proving the save and checkpoint were atomic.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    {
+        let copy = folder.path().join("before-retry.campaign");
+        client.ok(
+            "campaign.saveCopy",
+            json!({"path":copy,"expectedRevision":rev}),
+        );
+        let mut fresh = Client::new();
+        fresh.ok("campaign.open", json!({"path":copy,"expectedRevision":0}));
+        assert_eq!(
+            fresh.ok("knowledge.list", json!({"kind":"npc"}))["records"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(fresh.ok("presentation.status", json!({}))["live"], held);
+        fresh.close();
+    }
+    presenter_stage(&mut client, json!({"kind":"blank"}));
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    let blank = client.ok("presentation.live", json!({}));
+    assert_eq!(blank, json!({"kind":"blank"}));
+    let mut params = presenter_params(&mut client);
+    params["selection"] = selection.clone();
+    let rejected = client.request("presentation.stage", params);
+    assert_eq!(error_code(&rejected), "validation");
+    assert!(rejected["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("32 MiB"));
+    assert_eq!(client.ok("presentation.live", json!({})), blank);
+    assert_eq!(client.ok("campaign.inspect", json!({}))["revision"], rev);
+    presenter_action(&mut client, "presentation.stop");
+    client.close();
+    let mut fresh = Client::new();
+    fresh.ok("campaign.open", json!({"path":path,"expectedRevision":0}));
+    assert_eq!(
+        fresh.ok("knowledge.list", json!({"kind":"npc"}))["records"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    let mut params = presenter_params(&mut fresh);
+    params["selection"] = selection;
+    assert_eq!(
+        error_code(&fresh.request("presentation.stage", params)),
+        "validation"
+    );
+    assert!(fresh.ok("presentation.live", json!({})).is_null());
+    fresh.close();
+}
