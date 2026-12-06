@@ -1,0 +1,168 @@
+# Native Rune GUI feasibility plan
+
+**Status: research and proposed implementation/acceptance plan, not a passing
+GUI milestone.** Native Rust/Rune is the current migration target. React/Tauri
+remains a reference until the required workflows pass; the historical Blood
+handoff is not the target. This document supplements the
+[headless architecture](headless-core-plan.md#proposed-architecture) and its
+[GUI feasibility gates](headless-core-plan.md#rune-feasibility-gates).
+
+## Candidate toolkit and reproducible build
+
+Rune means [anomalyco/rune](https://github.com/anomalyco/rune), the native
+GPU-rendered Rust GUI framework, not the unrelated Rune scripting language.
+An immutable candidate revision was retrieved from the upstream `dev` branch:
+
+```
+7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a
+```
+
+The upstream manifests declare Rune and Rune-kit version `0.0.1`, Rust edition
+2024. This is a pre-release toolkit, not a stable semver dependency. The revision
+is a candidate until the build and proofs below pass. Start with
+[hello](https://github.com/anomalyco/rune/tree/7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a/examples/hello),
+[core API and headless tooling](https://github.com/anomalyco/rune/blob/7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a/crates/rune/README.md),
+and [Rune-kit](https://github.com/anomalyco/rune/blob/7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a/crates/rune-kit/README.md).
+
+### Dependency patches
+
+Use the same immutable Git URL and revision in both Rune dependencies and
+every patch in the consuming GUI workspace root. Cargo does not inherit
+dependency-level patch sections. At the candidate revision, Rune upstream
+specifies exactly these nine:
+
+```toml
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a", features = ["native-file-dialog"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a", default-features = false }
+
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a" }
+```
+
+Are all nine needed to compile a basic Linux hello? **Not all are compiled on
+Linux**, but they are all required by upstream's supported dependency policy.
+Source inspection, not an experimentally minimized build, establishes:
+
+- Patched `winit` is a compile-time requirement for default Linux Wayland support:
+  Rune calls the added `WindowExtWayland::content_corner_radius` method in its
+  [surface code](https://github.com/anomalyco/rune/blob/7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a/crates/rune/src/window/surface/corners.rs).
+  Patch `sctk-adwaita` with it because patched winit calls the added frame API.
+- `accesskit_windows` and `accesskit_macos` are target-specific. Their absence
+  is not a meaningful Linux hello-build test. The Linux
+  `accesskit_atspi_common` and `accesskit_unix` patches must be paired for
+  table-cell accessibility and other adapter behavior.
+- `wgpu-hal` and `naga` carry GPU/runtime and shader-validation fixes;
+  `parley_engine` carries text shaping/correctness fixes. A compiler-only
+  test does not detect those regressions.
+
+See the exact rationale and list in
+[upstream Cargo.toml](https://github.com/anomalyco/rune/blob/7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a/Cargo.toml)
+and the [pin checker](https://github.com/anomalyco/rune/blob/7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a/scripts/check_rune_pins.py),
+which rejects a missing or extra patch even if a specific platform can build.
+Do not silently omit patches or mix sources to get a quick compile.
+
+Recommended GUI structure: an excluded standalone GUI Cargo workspace with its
+own lockfile and patches, path-depending on the shared, UI-independent Rust
+application/protocol crates. This isolates the large GUI/toolkit dependency graph
+from routine core/CLI builds while still sharing the authoritative typed
+actions. Keep the patch list and Git revision auditable; run the pin checker
+against the selected upstream manifest and resolved GUI lockfile. Do not use a
+local temporary Rune clone as a committed dependency.
+
+## Feasibility proof sequence
+
+| Proof | Rune affordances | Application work / acceptance evidence |
+| --- | --- | --- |
+| Native hello and build | `App`, keyed element tree; headless PNG, element tree, scripted input | Build pinned GUI on Linux; launch visible window; run a scripted input, assert state changes, inspect actual screenshot. Record Rust compiler, dependency pin, renderer and native environment. |
+| NPC author and player preview | Rune-kit fields, buttons, list, accessibility; independent `WindowSpec` | Use the same typed application client as CLI, create fixture campaign, select/edit NPC, reject stale/invalid edit, save/reopen and compare CLI result, show only explicitly allowlisted player projection in a separate window. No database writes or independent validation in UI. Inspect GM/player trees and screenshots, including private-data exclusion. |
+| Rich notes | `TextEdit` rich marks, paragraph/heading/list blocks, caret, IME, local undo, HTML clipboard | Preserve existing Plate JSON as canonical storage. Render image/caption/column and unknown node fixtures; edit supported blocks in place while retaining unsupported nodes and attributes. Test text and formatting, cross-block selection/copy/paste, image insertion, columns, undo, IME, and round-trip semantics against fixtures. Do not flatten to plain text or Markdown. |
+| Map interactions | `canvas`, GPU vectors/images, clipping, `Live<f32>`, drag handlers, custom compositor | Pin/token hit testing and pan/zoom local to view; drag preview commits one semantic action via core; verify accepted state and undo with actual CLI journey. Render square/hex grids, token/pin layers, fog and safe player projection. Use representative large image and test memory/frame responsiveness with pan/zoom and many tokens. Pixel/gesture tests must distinguish visual preview from committed state. |
+| Persistent workspace | Rune-kit recursive `SplitPane` and `TabStrip` support pointer/keyboard resizing, reorder/tear-out | Own semantic pane tree, stable tab/view identities, focused pane, drag docking/drop targets, close/reopen and history in application. Test nested horizontal/vertical splits, moving tabs across panes, keyboard focus, back/forward, save/reopen layout and screenshots. A single sidebar and two tabs is not Dockview parity. |
+| Native presentation and platform | independent typed windows, monitor enumeration, placement, fullscreen, lifecycle, file dialogs, accessibility | Two-window GM/player live interaction; explicit screen targeting; Live/Next, Pause/Resume/Stop and checkpoint restore; closing player stops publication; GM navigation never changes player screen. Inspect public-only tree/frame, test hidden objects and monitor disconnection, native dialogs and real platform accessibility. Run on each agreed release OS before cutover. |
+
+See [Rune sketch example](https://github.com/anomalyco/rune/tree/7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a/examples/sketch),
+[live values](https://github.com/anomalyco/rune/tree/7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a/examples/live-values),
+[rich editor](https://github.com/anomalyco/rune/blob/7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a/crates/rune-kit/examples/rich_editor.rs)
+and [rich text model](https://github.com/anomalyco/rune/blob/7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a/crates/rune-edit/src/model.rs).
+The rich text model is a string with inline byte-range marks and one block
+per line; it cannot by itself faithfully represent arbitrarily nested Plate
+documents. A compatibility adapter or purpose-built editor is a significant
+implementation cost. Unsupported node editing must be explicit and lossless.
+
+The [split-pane implementation](https://github.com/anomalyco/rune/blob/7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a/crates/rune-kit/src/shell/split_pane.rs)
+explicitly supports recursive binary split trees; [tab-strip](https://github.com/anomalyco/rune/blob/7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a/crates/rune-kit/src/shell/tab_strip.rs)
+offers reorder/tear-out events, not a complete application docking model.
+
+## Player window and Linux caveats
+
+Use `rune::open_window(WindowSpec<PlayerState>)` via the existing GUI event
+loop. The independent window has separate typed state and should receive only
+the already-built player-safe projection, not a shared GM state with visual
+hiding rules. Forward explicit close/stop events to the presenter controller;
+closing the GM window must also close any independent player window because
+Rune keeps the process alive until its last independent window closes.
+
+See [independent window API](https://github.com/anomalyco/rune/blob/7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a/crates/rune/src/window/spec/erased.rs),
+[display enumeration](https://github.com/anomalyco/rune/blob/7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a/crates/rune/src/window/displays.rs),
+[display geometry](https://github.com/anomalyco/rune/blob/7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a/crates/rune/src/window/spec/display.rs)
+and [window placement](https://github.com/anomalyco/rune/blob/7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a/crates/rune/src/window/handle.rs).
+`rune::displays()` provides name, identity, bounds, scale and primary-monitor
+status; the initial `run_windows` factory also receives displays.
+`WindowHandle::place` targets a display, while absolute
+`set_position` and `set_logical_position` explicitly do not support Wayland.
+Do not promise forced projector placement on Wayland until a real compositor
+test proves an adequate route. Test negative monitor origins, mixed DPI,
+hotplug, fullscreen/close and safe fallback.
+
+**Observed in the current Linux execution shell:** runtime libraries
+`libxkbcommon.so.0`, `libxkbcommon-x11.so.0`, `libwayland-client.so.0` and
+`libvulkan.so.1` are present. No `DISPLAY` or `WAYLAND_DISPLAY` variable was
+set and `Xvfb` was not found on PATH. This is not proof that a separately
+managed cloud desktop is unavailable; connect to the intended desktop before
+the native-window check. A Vulkan loader is not itself a GPU/ICD check.
+Upstream documents CPU fallback for visible windows without Vulkan and
+display-independent headless snapshots. Neither has been exercised yet in
+this project. Native file dialogs require Rune's optional
+`native-file-dialog` feature and working OS dialog integration.
+
+## Verification and release boundary
+
+Record exact commands, exit statuses, focused tests, and visual artifacts per
+proof. Example commands **once the GUI target exists**:
+
+```sh
+cargo build --manifest-path <gui>/Cargo.toml --locked
+cargo test --manifest-path <gui>/Cargo.toml --locked
+<gui-binary> --snap /tmp/campaign-native.png --size 1280x800
+<gui-binary> --tree /tmp/campaign-native-tree.json --settle
+<gui-binary> --script <fixture-input-script> --frames 24 --every 3 --strip /tmp/campaign-native-strip.png
+<gui-binary> --window player --snap /tmp/campaign-player.png
+```
+
+Use disposable synthetic campaigns, never the GM's original files. Exercise
+both real Rust backend journeys and actual Rune input/rendering; record real
+OS interactions and screenshots as separate evidence. The headless harness
+uses a virtual clock and cannot establish real multi-monitor behavior.
+
+Rune includes its own headless tooling in debug builds; release builds only
+opt in with `tooling`. Do not enable that feature in distributed builds.
+The application diagnostics CLI remains a separate development-only,
+default-off feature/target and must not expose diagnostics or injected
+failures in distributed executables. Verify both release and development
+feature builds instead of assuming the default feature boundary is enough.
+
+If a feasibility gate fails, preserve the headless migration and identify
+the blocker, its impact on parity, and a proposed resolution. Do not weaken
+rich-note, docking, map or projector requirements silently. Review supported
+OS/release targets and any substantial editor strategy changes with the owner
+before declaring parity. Puzzles remain subject to their separate plugin
+architecture decision.
