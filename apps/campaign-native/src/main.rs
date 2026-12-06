@@ -6,6 +6,8 @@ mod client;
 mod host_transport;
 mod host_worker;
 mod inventory_editor;
+mod item_catalog_view;
+mod item_editor;
 mod location_faction;
 mod map_canvas;
 mod map_view;
@@ -570,8 +572,12 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
             matches!(
                 tab.destination,
                 workspace::Destination::Record {
-                    record_kind: workspace::RecordKind::Session | workspace::RecordKind::Thread,
+                    record_kind: workspace::RecordKind::Session
+                        | workspace::RecordKind::Thread
+                        | workspace::RecordKind::Item,
                     ..
+                } | workspace::Destination::Directory {
+                    directory: workspace::DirectoryKind::Items
                 }
             )
         });
@@ -594,6 +600,15 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
             record_kind: workspace::RecordKind::Session | workspace::RecordKind::Thread,
             ..
         }) => ("stage-story-disabled", "GM-only story record"),
+        Some(
+            workspace::Destination::Record {
+                record_kind: workspace::RecordKind::Item,
+                ..
+            }
+            | workspace::Destination::Directory {
+                directory: workspace::DirectoryKind::Items,
+            },
+        ) => ("stage-item-disabled", "GM-only item catalog"),
         _ if state.active_map.is_some() => ("stage-map", "Stage saved map"),
         _ => ("stage-npc", "Stage saved NPC"),
     };

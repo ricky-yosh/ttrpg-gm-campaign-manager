@@ -160,9 +160,31 @@ struct ThreadResponse {
     revision: u64,
     thread: Value,
 }
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ItemCatalog {
+    pub revision: u64,
+    pub items: Vec<CatalogItem>,
+    pub item_fields: Vec<crate::item_editor::Definition>,
+}
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct CatalogItem {
+    pub id: String,
+    pub name: String,
+    pub values: std::collections::HashMap<String, Value>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ItemResponse {
+    revision: u64,
+    item: Value,
+    #[serde(default)]
+    item_fields: Option<Value>,
+}
 pub(crate) struct EditorRecord {
     pub revision: u64,
     pub record: Value,
+    pub item_fields: Option<Value>,
 }
 #[derive(Deserialize)]
 pub struct NpcResponse {
@@ -559,6 +581,8 @@ impl Client {
                 | "inventory.update"
                 | "session.create"
                 | "session.update"
+                | "item.create"
+                | "item.update"
                 | "thread.create"
                 | "thread.update"
                 | "workspace.apply"
@@ -725,6 +749,7 @@ impl Client {
                 Ok(EditorRecord {
                     revision: value.revision,
                     record: value.location,
+                    item_fields: None,
                 })
             }
             DossierKind::Faction => {
@@ -732,6 +757,7 @@ impl Client {
                 Ok(EditorRecord {
                     revision: value.revision,
                     record: value.faction,
+                    item_fields: None,
                 })
             }
         }
@@ -777,6 +803,7 @@ impl Client {
         Ok(EditorRecord {
             revision: value.revision,
             record: value.inventory,
+            item_fields: None,
         })
     }
     pub(crate) fn update_inventory(
@@ -787,14 +814,54 @@ impl Client {
         Ok(EditorRecord {
             revision: value.revision,
             record: value.inventory,
+            item_fields: None,
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn history_step_for_test(&mut self, redo: bool, revision: u64) -> Value {
+        self.call(
+            if redo { "history.redo" } else { "history.undo" },
+            json!({"expectedRevision":revision}),
+        )
+        .unwrap()
+    }
+    pub(crate) fn item_catalog(&mut self) -> Result<ItemCatalog, String> {
+        self.call("item.list", json!({}))
+    }
+    fn item_call(&mut self, method: &str, params: Value) -> Result<EditorRecord, String> {
+        let response: ItemResponse = self.call(method, params)?;
+        Ok(EditorRecord {
+            revision: response.revision,
+            record: response.item,
+            item_fields: response.item_fields,
+        })
+    }
+    pub(crate) fn item(&mut self, id: &str) -> Result<EditorRecord, String> {
+        self.item_call("item.get", json!({"itemId":id}))
+    }
+    pub(crate) fn create_item(
+        &mut self,
+        name: &str,
+        revision: u64,
+    ) -> Result<EditorRecord, String> {
+        self.item_call(
+            "item.create",
+            json!({"name":name,"expectedRevision":revision}),
+        )
+    }
+    pub(crate) fn update_item(
+        &mut self,
+        submission: &crate::item_editor::ItemSubmission,
+    ) -> Result<EditorRecord, String> {
+        self.item_call("item.update", submission.params())
+    }
     fn session_call(&mut self, method: &str, params: Value) -> Result<EditorRecord, String> {
         let response: SessionResponse = self.call(method, params)?;
         Ok(EditorRecord {
             revision: response.revision,
             record: response.session,
+            item_fields: None,
         })
     }
     fn thread_call(&mut self, method: &str, params: Value) -> Result<EditorRecord, String> {
@@ -802,6 +869,7 @@ impl Client {
         Ok(EditorRecord {
             revision: response.revision,
             record: response.thread,
+            item_fields: None,
         })
     }
     pub(crate) fn session(&mut self, id: &str) -> Result<EditorRecord, String> {

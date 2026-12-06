@@ -3,6 +3,7 @@
 use crate::{
     action_button, editor, heading, input,
     inventory_editor::inventory_view,
+    item_editor::item_view,
     location_faction::{DossierKind, dossier_view},
     muted,
     session_editor::session_view,
@@ -172,6 +173,19 @@ pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
                     Action::Open {
                         destination: Destination::Directory {
                             directory: DirectoryKind::Factions,
+                        },
+                        pane_id: None,
+                    },
+                ))
+                .child(button(
+                    kit,
+                    "workspace-items",
+                    "Item catalog",
+                    false,
+                    true,
+                    Action::Open {
+                        destination: Destination::Directory {
+                            directory: DirectoryKind::Items,
                         },
                         pane_id: None,
                     },
@@ -399,6 +413,13 @@ fn title(state: &State, destination: &Destination) -> String {
                     .as_ref()
                     .and_then(|c| c.factions.iter().find(|r| r.id == *record_id))
                     .map_or_else(|| "Unavailable faction".into(), |r| r.name.clone())
+            } else if *record_kind == RecordKind::Item {
+                state
+                    .item_catalog
+                    .as_ref()
+                    .filter(|c| c.revision == state.revision)
+                    .and_then(|c| c.items.iter().find(|i| i.id == *record_id))
+                    .map_or_else(|| "Unavailable item".into(), |i| i.name.clone())
             } else if *record_kind == RecordKind::Session || *record_kind == RecordKind::Thread {
                 state
                     .campaign
@@ -474,6 +495,15 @@ pub fn recovery_editor(state: &State, kit: &Kit) -> El {
             State::apply_external_draft,
             State::discard_external_draft,
         )
+    } else if state.item_editor.is_dirty() {
+        item_view(
+            &state.item_editor,
+            kit,
+            "retained-item",
+            State::item_lens,
+            State::apply_external_draft,
+            State::discard_external_draft,
+        )
     } else if state.inventory_editor.is_dirty() {
         inventory_view(
             &state.inventory_editor,
@@ -543,6 +573,17 @@ fn pane_content(state: &State, kit: &Kit, pane_id: Id, active: Option<&Tab>, foc
                 col().w_full().padding(16.).gap(12.).child(heading(&title(state,&tab.destination)))
                     .child(if state.editor_archived(&tab.destination) {muted("Archived record (read only). Restore it explicitly before editing.")} else if focused {muted("Accepted record unavailable; open or refresh explicitly.")} else {button(kit,&format!("focus-pane-{pane_id}"),"Focus to edit",true,true,Action::Focus{tab_id:tab.id})})
             }
+        }
+        Destination::Record {record_kind:RecordKind::Item,..} => {
+            if focused && state.editor_ready(&tab.destination) {
+                item_view(&state.item_editor,kit,"item",State::item_lens,State::apply_external_draft,State::discard_external_draft)
+            }else{
+                col().w_full().padding(16.).gap(12.).child(heading(&title(state,&tab.destination)))
+                    .child(if state.editor_archived(&tab.destination){muted("Archived item (read only). Restore it explicitly before editing.")}else if focused{muted("Accepted item unavailable; reopen or refresh explicitly.")}else{button(kit,&format!("focus-pane-{pane_id}"),"Focus to edit",true,true,Action::Focus{tab_id:tab.id})})
+            }
+        }
+        Destination::Directory {directory:DirectoryKind::Items} => {
+            crate::item_catalog_view::catalog_view(state,kit,pane_id,tab,focused)
         }
         Destination::Inventory {} => {
             if focused && state.editor_ready(&tab.destination) {
@@ -780,16 +821,27 @@ fn pane(
         .child(strip)
         .child(focus_label)
         .child(controls)
-        .child(
-            col()
+        .child({
+            let viewport = col()
                 .key(format!("pane-{pane_id}-viewport"))
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .min_w(0.0)
-                .scroll(ScrollSpec::default())
-                .child(pane_content(state, kit, pane_id, active, focused)),
-        )
+                .min_w(0.0);
+            let viewport = if active.is_some_and(|tab| {
+                matches!(
+                    tab.destination,
+                    Destination::Directory {
+                        directory: DirectoryKind::Items
+                    }
+                )
+            }) {
+                viewport
+            } else {
+                viewport.scroll(ScrollSpec::default())
+            };
+            viewport.child(pane_content(state, kit, pane_id, active, focused))
+        })
 }
 
 fn render_node(state: &State, kit: &Kit, node: &Node, focused: Id, panes: &[Id]) -> El {

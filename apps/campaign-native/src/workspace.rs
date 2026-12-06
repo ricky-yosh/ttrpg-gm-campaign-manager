@@ -187,6 +187,41 @@ pub enum Node {
 }
 
 impl Node {
+    pub fn item_detail_pane(&self, except: Id) -> Option<Id> {
+        match self {
+            Self::Pane { id, tabs, .. } => (*id != except
+                && tabs.iter().any(|tab| {
+                    matches!(
+                        tab.destination,
+                        Destination::Record {
+                            record_kind: RecordKind::Item,
+                            ..
+                        }
+                    )
+                }))
+            .then_some(*id),
+            Self::Split { first, second, .. } => first
+                .item_detail_pane(except)
+                .or_else(|| second.item_detail_pane(except)),
+        }
+    }
+    pub fn has_catalog(&self) -> bool {
+        match self {
+            Self::Pane { tabs, .. } => tabs.iter().any(|tab| {
+                matches!(
+                    tab.destination,
+                    Destination::Directory {
+                        directory: DirectoryKind::Items
+                    } | Destination::Record {
+                        record_kind: RecordKind::Item,
+                        ..
+                    }
+                )
+            }),
+            Self::Split { first, second, .. } => first.has_catalog() || second.has_catalog(),
+        }
+    }
+
     pub fn collect_panes(&self, out: &mut Vec<Id>) {
         match self {
             Self::Pane { id, .. } => out.push(*id),

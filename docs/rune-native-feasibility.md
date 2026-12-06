@@ -619,3 +619,32 @@ large-campaign performance parity.
 - [Actual X11 resumed composition](../apps/campaign-native/evidence/presenter-layers-x11-resumed.png)
 - [Actual X11 expired cue](../apps/campaign-native/evidence/presenter-layers-x11-expired.png)
 - [Actual X11 Stop](../apps/campaign-native/evidence/presenter-layers-x11-stopped.png)
+
+## Native item catalog and custom properties
+
+The native GM item catalog uses the typed active item list, with a name-pinned
+scrollable table, explicit search, typed property sorting, column visibility,
+selection and tab-scoped horizontal/vertical positions. New items open an
+editor beside the catalog where the existing layout permits it. Text, number,
+checkbox and ordered choice fields preserve unset versus zero/false/empty
+values; staged new definitions and item values commit as a single guarded
+host mutation. Local draft protection, exact compound acknowledgements,
+undo/redo and Save/reopen use the same editor/worker lifecycle.
+Archived records remain absent from the active catalog. No catalog action
+awards an inventory item or publishes a player card.
+
+Actual Rune interaction and independent CLI reopen verified typed custom
+values and definitions, created item, retained private notes, selection and
+catalog preferences. Horizontal scroll shifted property cells by 230 pixels
+while the Name column remained pinned, and vertical scroll by 150 pixels;
+fresh reopen restored both exactly. The native suite passed 83 tests,
+strict Clippy/fmt and legacy lint; independent review passed.
+
+- [Item editor](../apps/campaign-native/evidence/item-detail.png)
+- [Saved catalog](../apps/campaign-native/evidence/item-catalog-saved.png)
+- [Fresh catalog reopen](../apps/campaign-native/evidence/item-catalog-reopen.png)
+- [Pinned Name during horizontal scroll](../apps/campaign-native/evidence/item-catalog-horizontal.png)
+- [Restored catalog scroll](../apps/campaign-native/evidence/item-catalog-scroll-restored.png)
+
+Artwork import, archive/restore UI, legacy catalog position import, advanced
+table operations and independent per-tab dirty drafts remain follow-ups.

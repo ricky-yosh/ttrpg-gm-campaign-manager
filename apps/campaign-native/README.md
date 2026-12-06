@@ -38,6 +38,21 @@ Tauri runtime is required by this nested workspace.
   and selected-marker show/hide controls edit the working map. Save commits
   those edits before publication. The GM sees original artwork; use Presenter
   Live/Next to inspect the separate fog-redacted public rendering.
+- **GM item catalog:** query active items and typed shared field definitions
+  at the accepted campaign revision. Name search, property sort, visible
+  columns, selected item and table scroll checkpoint independently in the
+  semantic GM workspace. Opening a detail uses a neighboring pane when
+  possible. Create a name-only record; edit its name, description, private
+  notes and text/number/checkbox/choice values, with zero and false distinct
+  from unset. Stage new field definitions with their values and Apply as one
+  revision-checked, undoable core mutation. Discard affects only the local
+  draft, not an already accepted initial create. A dirty draft blocks focus
+  changes until Apply or Discard; Save/close/switch and failed acknowledgements
+  use the same guarded record transaction as the other editors. Artwork and
+  existing definitions remain unchanged. Lifecycle controls, image editing,
+  per-tab dirty drafts, advanced filters and legacy catalog view-parameter
+  import are not yet provided by this native slice. Items are GM-only and
+  do not award inventory or stage any player content.
 - **Presenter:** save the campaign, explicitly stage the selected **saved NPC
   or map** or a blank frame, and Play to open a separate independent player window.
   Pause freezes Live while staged changes and saved edits update Next. The GM
@@ -162,6 +177,17 @@ spotlight, anonymous/public presence, hint categories and counted expiry,
 Pause, independently staged Next, Resume and Stop; a separate CLI process
 checks the persisted checkpoint. It does not use the development fixture feature.
 
+Item catalog captures (Rune scripted input against real CLI host packages):
+[typed item detail](evidence/item-detail.png),
+[saved catalog](evidence/item-catalog-saved.png),
+[reopened search and column preferences](evidence/item-catalog-reopen.png),
+[pinned Name during horizontal scrolling](evidence/item-catalog-horizontal.png),
+and [reopened horizontal/vertical scroll offsets](evidence/item-catalog-scroll-restored.png).
+Run `python apps/campaign-native/scripts/verify-item-catalog.py /tmp/item-evidence`
+from the repository root after building the host and native app. The verifier
+creates only synthetic packages and checks actual host calls and a separate
+readback of the saved item, definitions, inventory and Presenter checkpoint.
+
 The map verifier uses a new synthetic package for each capture; Pillow verifies
 both decoded public WebP and actual player screenshot pixels. No fixture feature
 is required for the map journey. The earlier feasibility captures remain
@@ -188,7 +214,7 @@ uncertain or inconsistent tick is not automatically retried.
 
 There is no full rich-note editor, GM asset import workflow, complete linked
 record authoring, drag-to-edge/center cross-pane docking, native compact searchable
-layout switcher and shortcuts, persisted non-map view scroll rendering, sidebar resize and independent
+layout switcher and shortcuts, persisted non-map view scroll rendering outside the item catalog, sidebar resize and independent
 Presenter-mode workspace, full map creation/import authoring UI, arbitrary fog
 painting/overlay, grid/calibration controls, pins/party editing, token source
 placement, physical monitor targeting, complete Presenter tabs/framing or

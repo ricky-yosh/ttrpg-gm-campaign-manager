@@ -8,6 +8,7 @@ use crate::{
     },
     host_worker::{Event, Guard, SubmitError, Worker},
     inventory_editor::{InventoryEditor, InventorySubmission},
+    item_editor::{ItemEditor, ItemSubmission},
     location_faction::{DossierEditor, DossierIndex, DossierKind, DossierSubmission, NpcSummary},
     map_canvas::{Camera, CanvasEvent, Point},
     maps::{
@@ -30,10 +31,12 @@ use crate::{
 use rune::{App, AppHandle, AppSpec, Pixels, TextEdit, Tx, Waker, WindowHandle, WindowSpec};
 use rune_kit::shell::TabDragState;
 use std::{
+    cell::RefCell,
     collections::HashMap,
     hash::{Hash, Hasher},
     ops::{Deref, DerefMut},
     path::PathBuf,
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -114,6 +117,7 @@ enum EditorTarget {
     Npc { id: String },
     Session { id: String },
     Thread { id: String },
+    Item { id: String },
     Dossier { kind: DossierKind, id: String },
     Inventory,
 }
@@ -123,6 +127,7 @@ impl EditorTarget {
             Self::Npc { id } => campaign.is_archived("npc", id),
             Self::Session { id } => campaign.is_archived("session", id),
             Self::Thread { id } => campaign.is_archived("thread", id),
+            Self::Item { id } => campaign.is_archived("item", id),
             Self::Dossier { kind, id } => campaign.is_archived(
                 match kind {
                     DossierKind::Location => "location",
@@ -138,6 +143,7 @@ impl EditorTarget {
             Self::Npc { id }
             | Self::Session { id }
             | Self::Thread { id }
+            | Self::Item { id }
             | Self::Dossier { id, .. } => Some(id),
             Self::Inventory => None,
         }
@@ -177,6 +183,12 @@ impl EditorTarget {
                 kind: DossierKind::Faction,
                 id: record_id.clone(),
             }),
+            Destination::Record {
+                record_kind: RecordKind::Item,
+                record_id,
+            } => Some(Self::Item {
+                id: record_id.clone(),
+            }),
             Destination::Inventory {} => Some(Self::Inventory),
             _ => None,
         }
@@ -189,6 +201,7 @@ struct AcceptedEditor {
     target: EditorTarget,
     revision: u64,
     record: serde_json::Value,
+    item_fields: Option<serde_json::Value>,
 }
 #[derive(Clone, Debug)]
 struct NpcSubmission {
@@ -208,6 +221,7 @@ enum EditorSubmission {
     Npc(NpcSubmission),
     Session(SessionSubmission),
     Thread(ThreadSubmission),
+    Item(ItemSubmission),
     Dossier(DossierSubmission),
     Inventory(InventorySubmission),
 }
@@ -217,6 +231,7 @@ impl EditorSubmission {
             Self::Npc(s) => &s.campaign_id,
             Self::Session(s) => s.campaign_id(),
             Self::Thread(s) => &s.campaign_id,
+            Self::Item(s) => s.campaign_id(),
             Self::Dossier(s) => &s.campaign_id,
             Self::Inventory(s) => &s.campaign_id,
         }
@@ -226,6 +241,7 @@ impl EditorSubmission {
             Self::Npc(s) => s.expected_revision,
             Self::Session(s) => s.expected_revision(),
             Self::Thread(s) => s.expected_revision,
+            Self::Item(s) => s.expected_revision(),
             Self::Dossier(s) => s.expected_revision,
             Self::Inventory(s) => s.expected_revision,
         }
@@ -250,6 +266,12 @@ impl EditorSubmission {
                     .and_then(serde_json::Value::as_str)
                     .ok_or("Missing thread identity.")?
                     .to_owned(),
+            },
+            Self::Item(s) => EditorTarget::Item {
+                id: s.item()["id"]
+                    .as_str()
+                    .ok_or("Missing item identity.")?
+                    .into(),
             },
             Self::Dossier(s) => EditorTarget::Dossier {
                 kind: s.kind,
@@ -276,6 +298,7 @@ impl EditorSubmission {
             }
             Self::Session(s) => s.session().clone(),
             Self::Thread(s) => s.thread.clone(),
+            Self::Item(s) => s.item().clone(),
             Self::Dossier(s) => s.record.clone(),
             Self::Inventory(s) => s.inventory.clone(),
         };
@@ -285,7 +308,7 @@ impl EditorSubmission {
             }
         };
         match self {
-            Self::Npc(_) | Self::Dossier(_) => trim(&mut expected, "name"),
+            Self::Npc(_) | Self::Dossier(_) | Self::Item(_) => trim(&mut expected, "name"),
             Self::Thread(_) => trim(&mut expected, "title"),
             Self::Session(_) => {
                 trim(&mut expected, "title");
@@ -316,11 +339,47 @@ impl EditorSubmission {
             && self.target().is_ok_and(|target| target == response.target)
             && (self.revision()..=self.revision().saturating_add(1)).contains(&response.revision)
             && expected == response.record
+            && match self {
+                Self::Item(s) => s.matches_fields(response.revision, response.item_fields.as_ref()),
+                _ => response.item_fields.is_none(),
+            }
     }
 }
 struct EditorAck {
     submission: EditorSubmission,
     accepted: AcceptedEditor,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct CatalogScope {
+    pub campaign_id: String,
+    pub layout_id: Id,
+    pub pane_id: Id,
+    pub tab_id: Id,
+}
+impl CatalogScope {
+    fn tab<'a>(&self, model: &'a Model) -> Option<&'a Tab> {
+        let w = model.workspace.as_ref()?;
+        if w.campaign_id != self.campaign_id || w.state.active_layout != self.layout_id {
+            return None;
+        }
+        w.state.working.tree.active_tab(self.pane_id).filter(|t| {
+            t.id == self.tab_id
+                && matches!(
+                    t.destination,
+                    Destination::Directory {
+                        directory: crate::workspace::DirectoryKind::Items
+                    }
+                )
+        })
+    }
+}
+#[derive(Clone, Debug)]
+struct CatalogScroll {
+    scope: CatalogScope,
+    x: f64,
+    y: f64,
+    due: Instant,
 }
 
 pub struct Model {
@@ -332,6 +391,7 @@ pub struct Model {
     // Rune editors and TextEdit controls remain on State.
     external_draft_dirty: bool,
     editor_record: Option<AcceptedEditor>,
+    pub item_catalog: Option<crate::client::ItemCatalog>,
     editor_ack: Option<EditorAck>,
     editor_discarded: bool,
     pub active_path: Option<PathBuf>,
@@ -373,6 +433,7 @@ impl Model {
             campaign_dirty: false,
             external_draft_dirty: false,
             editor_record: None,
+            item_catalog: None,
             editor_ack: None,
             editor_discarded: false,
             active_path: None,
@@ -414,6 +475,7 @@ impl Model {
             campaign_dirty: self.campaign_dirty,
             external_draft_dirty: self.external_draft_dirty,
             editor_record: self.editor_record.clone(),
+            item_catalog: self.item_catalog.clone(),
             editor_ack: None,
             editor_discarded: false,
             active_path: self.active_path.clone(),
@@ -494,6 +556,9 @@ impl Model {
     fn accept_snapshot(&mut self, snapshot: CampaignState, reset_selection: bool) {
         let same_campaign =
             self.campaign.as_ref().map(|c| &c.id) == snapshot.campaign.as_ref().map(|c| &c.id);
+        if !same_campaign || reset_selection || self.revision != snapshot.revision {
+            self.item_catalog = None;
+        }
         if !same_campaign || reset_selection {
             self.saved_sources = None;
         }
@@ -833,9 +898,49 @@ impl Model {
                 self.selected = Some(result.npc);
             }
         }
+        let catalog = self.refresh_item_catalog();
         let map = self.sync_map_focus(focused_tab.as_ref(), layout_id);
         let editor = self.sync_editor_focus();
-        map.and(editor)
+        catalog.and(map).and(editor)
+    }
+
+    fn refresh_item_catalog(&mut self) -> Result<(), String> {
+        if !self
+            .workspace
+            .as_ref()
+            .is_some_and(|w| w.state.working.tree.has_catalog())
+        {
+            self.item_catalog = None;
+            return Ok(());
+        }
+        if self
+            .item_catalog
+            .as_ref()
+            .is_some_and(|c| c.revision == self.revision)
+        {
+            return Ok(());
+        }
+        self.item_catalog = None;
+        let listing = self.host()?.item_catalog()?;
+        if listing.revision != self.revision {
+            return Err("Item catalog revision mismatch.".into());
+        }
+        let mut ids = std::collections::HashSet::new();
+        for def in &listing.item_fields {
+            def.validate()?;
+            if !ids.insert(&def.id) {
+                return Err("Duplicate item field.".into());
+            }
+        }
+        let mut ids = std::collections::HashSet::new();
+        let campaign = self.campaign.as_ref().ok_or("No campaign.")?;
+        if listing.items.iter().any(|item| {
+            item.id.is_empty() || !ids.insert(&item.id) || campaign.is_archived("item", &item.id)
+        }) {
+            return Err("Invalid active item catalog.".into());
+        }
+        self.item_catalog = Some(listing);
+        Ok(())
     }
 
     fn focused_editor_target(&self) -> Option<EditorTarget> {
@@ -875,10 +980,26 @@ impl Model {
                 EditorRecord {
                     revision: result.revision,
                     record,
+                    item_fields: None,
                 }
             }
             EditorTarget::Session { id } => self.host()?.session(id)?,
             EditorTarget::Thread { id } => self.host()?.thread(id)?,
+            EditorTarget::Item { id } => {
+                self.refresh_item_catalog()?;
+                let mut response = self.host()?.item(id)?;
+                response.item_fields = Some(
+                    serde_json::to_value(
+                        &self
+                            .item_catalog
+                            .as_ref()
+                            .ok_or("No accepted catalog")?
+                            .item_fields,
+                    )
+                    .map_err(|e| e.to_string())?,
+                );
+                response
+            }
             EditorTarget::Dossier { kind, id } => self.host()?.dossier(*kind, id)?,
             EditorTarget::Inventory => self.host()?.inventory()?,
         };
@@ -895,6 +1016,7 @@ impl Model {
             target,
             revision: result.revision,
             record: result.record,
+            item_fields: result.item_fields,
         });
         Ok(())
     }
@@ -927,10 +1049,12 @@ impl Model {
                 EditorRecord {
                     revision: result.revision,
                     record: serde_json::to_value(result.npc).map_err(|e| e.to_string())?,
+                    item_fields: None,
                 }
             }
             EditorSubmission::Session(s) => self.host()?.update_session(s)?,
             EditorSubmission::Thread(s) => self.host()?.update_thread(s)?,
+            EditorSubmission::Item(s) => self.host()?.update_item(s)?,
             EditorSubmission::Dossier(s) => self.host()?.update_dossier(s)?,
             EditorSubmission::Inventory(s) => self.host()?.update_inventory(s)?,
         };
@@ -939,6 +1063,7 @@ impl Model {
             target,
             revision: response.revision,
             record: response.record,
+            item_fields: response.item_fields,
         };
         let valid = submission.matches_ack(&accepted);
         // Preserve the exact acknowledgement before any later host call,
@@ -973,10 +1098,116 @@ impl Model {
             return Err("Record applied but follow-up campaign identity/revision differs; reconcile explicitly.".into());
         }
         self.accept_snapshot(snapshot, false);
+        self.refresh_item_catalog()?;
         self.status = "Record applied to working campaign; save before publishing changes.".into();
         Ok(())
     }
 
+    pub fn catalog_scope(&self, pane_id: Id, tab_id: Id) -> Option<CatalogScope> {
+        let w = self.workspace.as_ref()?;
+        let scope = CatalogScope {
+            campaign_id: w.campaign_id.clone(),
+            layout_id: w.state.active_layout,
+            pane_id,
+            tab_id,
+        };
+        scope.tab(self)?;
+        Some(scope)
+    }
+    fn checkpoint_catalog_scroll(&mut self, scroll: CatalogScroll) -> Result<(), String> {
+        let Some(tab) = scroll.scope.tab(self) else {
+            return Ok(());
+        };
+        let mut position = tab.position.clone();
+        if (position.scroll_x - scroll.x).abs() < 0.5 && (position.scroll_y - scroll.y).abs() < 0.5
+        {
+            return Ok(());
+        }
+        position.scroll_x = scroll.x;
+        position.scroll_y = scroll.y;
+        self.apply_workspace(WorkspaceAction::SetPosition {
+            tab_id: scroll.scope.tab_id,
+            position,
+        })
+    }
+    pub fn catalog_preferences(
+        &mut self,
+        scope: CatalogScope,
+        filter: Option<String>,
+        prefs: Option<crate::workspace::CatalogPosition>,
+    ) -> Result<(), String> {
+        let mut position = scope
+            .tab(self)
+            .ok_or("Catalog tab changed.")?
+            .position
+            .clone();
+        if let Some(filter) = filter {
+            if filter.len() > 1024 {
+                return Err("Catalog search exceeds 1024 bytes.".into());
+            }
+            position.filter = filter;
+        }
+        if let Some(prefs) = prefs {
+            position.catalog = Some(prefs);
+        }
+        self.workspace_action(WorkspaceAction::SetPosition {
+            tab_id: scope.tab_id,
+            position,
+        })
+    }
+    pub fn open_catalog_item(
+        &mut self,
+        scope: CatalogScope,
+        item_id: String,
+    ) -> Result<(), String> {
+        if self.draft_dirty() {
+            return Err("Apply or discard the current record draft first.".into());
+        }
+        scope.tab(self).ok_or("Catalog tab changed.")?;
+        let pane_id = scope.pane_id;
+        let tab_id = scope.tab_id;
+        self.refresh_item_catalog()?;
+        let tab = scope.tab(self).ok_or("Catalog tab changed.")?;
+        let status = self.workspace.as_ref().ok_or("No workspace.")?;
+        if !self
+            .item_catalog
+            .as_ref()
+            .is_some_and(|c| c.items.iter().any(|i| i.id == item_id))
+        {
+            return Err("Item is no longer active.".into());
+        }
+        let mut position = tab.position.clone();
+        if item_id.len() <= 256 {
+            position.selected_record_id = Some(item_id.clone());
+        }
+        let detail = status.state.working.tree.item_detail_pane(pane_id);
+        self.workspace_action(WorkspaceAction::SetPosition { tab_id, position })?;
+        let destination = Destination::Record {
+            record_kind: RecordKind::Item,
+            record_id: item_id,
+        };
+        self.workspace_action(WorkspaceAction::Open {
+            destination: destination.clone(),
+            pane_id: Some(detail.unwrap_or(pane_id)),
+        })?;
+        if detail.is_none() {
+            let Some(status) = self.workspace.as_ref() else {
+                return Ok(());
+            };
+            if status.state.working.focused_pane == pane_id
+                && let Some(focused) = status.focused_tab()
+                && focused.destination == destination
+            {
+                self.workspace_action(WorkspaceAction::Split {
+                    tab_id: focused.id,
+                    target_pane_id: pane_id,
+                    axis: crate::workspace::Axis::Horizontal,
+                    side: crate::workspace::Side::After,
+                })?;
+            }
+        }
+        Ok(())
+    }
     pub fn create_story(&mut self, kind: RecordKind, title: String) -> Result<(), String> {
         if self.draft_dirty() {
             return Err("Apply or discard the current record draft first.".into());
@@ -991,6 +1222,7 @@ impl Model {
         let response = match kind {
             RecordKind::Session => self.host()?.create_session(&title, revision)?,
             RecordKind::Thread => self.host()?.create_thread(&title, revision)?,
+            RecordKind::Item => self.host()?.create_item(&title, revision)?,
             _ => return Err("Unsupported story record kind.".into()),
         };
         let Some(id) = response
@@ -1006,7 +1238,11 @@ impl Model {
         if response.revision != revision.saturating_add(1)
             || response
                 .record
-                .get("title")
+                .get(if kind == RecordKind::Item {
+                    "name"
+                } else {
+                    "title"
+                })
                 .and_then(serde_json::Value::as_str)
                 != Some(title.trim())
         {
@@ -1027,6 +1263,23 @@ impl Model {
             return Err("Record created; campaign refresh identity mismatch.".into());
         }
         self.accept_snapshot(snapshot, false);
+        if kind == RecordKind::Item
+            && let Some(workspace) = &self.workspace
+            && let Some(tab) = workspace.focused_tab()
+            && matches!(
+                tab.destination,
+                Destination::Directory {
+                    directory: crate::workspace::DirectoryKind::Items
+                }
+            )
+        {
+            let scope = self
+                .catalog_scope(workspace.state.working.focused_pane, tab.id)
+                .ok_or("Catalog tab changed")?;
+            self.open_catalog_item(scope, id)?;
+            self.status = "Item created in the working campaign. Save to persist.".into();
+            return Ok(());
+        }
         self.workspace_action(WorkspaceAction::Open {
             destination: Destination::Record {
                 record_kind: kind,
@@ -1677,10 +1930,28 @@ impl Model {
     }
 
     pub fn stage_selected(&mut self) -> Result<(), String> {
+        if self
+            .workspace
+            .as_ref()
+            .and_then(|w| w.focused_tab())
+            .is_some_and(|t| {
+                matches!(
+                    t.destination,
+                    Destination::Directory {
+                        directory: crate::workspace::DirectoryKind::Items
+                    }
+                )
+            })
+        {
+            return Err("The item catalog is GM-only; use inventory explicitly.".into());
+        }
+
         if let Some(target) = self.focused_editor_target() {
             return self.stage(match target {
                 EditorTarget::Npc { id } => StageSelection::Npc { npc_id: id },
-                EditorTarget::Session { .. } | EditorTarget::Thread { .. } => {
+                EditorTarget::Session { .. }
+                | EditorTarget::Thread { .. }
+                | EditorTarget::Item { .. } => {
                     return Err("Story records are GM-only; they are not player selections.".into());
                 }
                 EditorTarget::Dossier {
@@ -2004,6 +2275,12 @@ pub struct State {
     stale_description: TextEdit,
     pub session_editor: SessionEditor,
     pub thread_editor: ThreadEditor,
+    pub item_editor: ItemEditor,
+    pub new_item_name: TextEdit,
+    pub catalog_filter: TextEdit,
+    filter_scope: Option<CatalogScope>,
+    catalog_scrolls: Rc<RefCell<HashMap<CatalogScope, CatalogScroll>>>,
+    pub catalog_mount_epoch: u64,
     pub new_story_title: TextEdit,
     pub presenter_source_filter: TextEdit,
     pub show_layer_controls: bool,
@@ -2053,6 +2330,12 @@ impl State {
             stale_description: TextEdit::new(""),
             session_editor: SessionEditor::default(),
             thread_editor: ThreadEditor::default(),
+            item_editor: ItemEditor::default(),
+            new_item_name: TextEdit::new(""),
+            catalog_filter: TextEdit::new(""),
+            filter_scope: None,
+            catalog_scrolls: Rc::new(RefCell::new(HashMap::new())),
+            catalog_mount_epoch: 0,
             new_story_title: TextEdit::new(""),
             presenter_source_filter: TextEdit::new(""),
             show_layer_controls: false,
@@ -2080,6 +2363,45 @@ impl State {
             tab_drag: HashMap::new(),
             player_window: None,
             waker: None,
+        }
+    }
+    pub fn catalog_scroll_observer(
+        &self,
+        scope: CatalogScope,
+    ) -> impl Fn(rune::ScrollPos) + 'static {
+        let events = self.catalog_scrolls.clone();
+        let wake = self.waker.clone();
+        let blocked = self.blocked();
+        move |pos| {
+            if blocked
+                || !matches!(
+                    pos.source,
+                    rune::ScrollSource::Direct | rune::ScrollSource::Momentum
+                )
+            {
+                return;
+            }
+            let x = f64::from(pos.offset[0].clamp(0., pos.max[0].max(0.)));
+            let y = f64::from(pos.offset[1].clamp(0., pos.max[1].max(0.)));
+            if !x.is_finite() || !y.is_finite() || x > 1e9 || y > 1e9 {
+                return;
+            }
+            let mut events = events.borrow_mut();
+            if events.len() >= 64 && !events.contains_key(&scope) {
+                return;
+            }
+            events.insert(
+                scope.clone(),
+                CatalogScroll {
+                    scope: scope.clone(),
+                    x,
+                    y,
+                    due: Instant::now() + Duration::from_millis(220),
+                },
+            );
+            if let Some(wake) = &wake {
+                wake();
+            }
         }
     }
     pub fn setup(&mut self, waker: Waker) {
@@ -2140,6 +2462,7 @@ impl State {
             || self.npc_notes.is_dirty()
             || self.session_editor.is_dirty()
             || self.thread_editor.is_dirty()
+            || self.item_editor.is_dirty()
     }
     pub fn draft_dirty(&self) -> bool {
         self.model.npc_draft_dirty() || self.external_dirty()
@@ -2188,6 +2511,10 @@ impl State {
     pub fn session_lens(&mut self) -> &mut SessionEditor {
         self.editor_generation = self.editor_generation.wrapping_add(1);
         &mut self.session_editor
+    }
+    pub fn item_lens(&mut self) -> &mut ItemEditor {
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        &mut self.item_editor
     }
     pub fn thread_lens(&mut self) -> &mut ThreadEditor {
         self.editor_generation = self.editor_generation.wrapping_add(1);
@@ -2265,6 +2592,7 @@ impl State {
             self.inventory_editor.is_dirty(),
             self.session_editor.is_dirty(),
             self.thread_editor.is_dirty(),
+            self.item_editor.is_dirty(),
         ];
         let count = kinds.into_iter().filter(|dirty| *dirty).count();
         if count == 0 {
@@ -2318,6 +2646,10 @@ impl State {
             Ok(Some(EditorSubmission::Session(
                 self.session_editor.candidate(campaign_id, self.revision)?,
             )))
+        } else if self.item_editor.is_dirty() {
+            Ok(Some(EditorSubmission::Item(
+                self.item_editor.candidate(campaign_id, self.revision)?,
+            )))
         } else {
             Ok(Some(EditorSubmission::Thread(
                 self.thread_editor.candidate(campaign_id, self.revision)?,
@@ -2367,10 +2699,12 @@ impl State {
         self.inventory_editor.discard();
         self.session_editor.discard();
         self.thread_editor.discard();
+        self.item_editor.discard();
         let _ = self.dossier.clear();
         let _ = self.inventory_editor.clear();
         let _ = self.session_editor.clear();
         let _ = self.thread_editor.clear();
+        let _ = self.item_editor.clear();
         self.loaded_editor = None;
         self.recovery_draft = None;
     }
@@ -2396,6 +2730,7 @@ impl State {
             campaign_id,
             revision,
             record,
+            item_fields,
             ..
         } = ack.accepted.clone();
         match &ack.submission {
@@ -2434,6 +2769,13 @@ impl State {
                 self.thread_editor
                     .accept(s, &campaign_id, revision, record)?
             }
+            EditorSubmission::Item(s) => self.item_editor.accept(
+                s,
+                &campaign_id,
+                revision,
+                record,
+                item_fields.ok_or("Missing field definition acknowledgement")?,
+            )?,
             EditorSubmission::Dossier(s) => {
                 self.dossier.accept(s, &campaign_id, revision, record)?
             }
@@ -2503,6 +2845,12 @@ impl State {
         ) {
             self.thread_editor.clear()?;
         }
+        if !matches!(
+            accepted.as_ref().map(|r| &r.target),
+            Some(EditorTarget::Item { .. })
+        ) {
+            self.item_editor.clear()?;
+        }
         if let Some(record) = &accepted {
             let id = &record.campaign_id;
             let rev = record.revision;
@@ -2534,6 +2882,17 @@ impl State {
                         self.session_editor.rebase_clean(id, rev, raw)?;
                     } else {
                         self.session_editor.open(id.clone(), rev, raw)?;
+                    }
+                }
+                EditorTarget::Item { .. } => {
+                    let fields = record
+                        .item_fields
+                        .clone()
+                        .ok_or("Missing accepted item fields")?;
+                    if same {
+                        self.item_editor.rebase_clean(id, rev, raw, fields)?;
+                    } else {
+                        self.item_editor.open(id.clone(), rev, raw, fields)?;
                     }
                 }
                 EditorTarget::Thread { .. } => {
@@ -2568,6 +2927,9 @@ impl State {
                     EditorTarget::Session { id } => {
                         self.session_editor.identity()
                             == Some((r.campaign_id.as_str(), id.as_str()))
+                    }
+                    EditorTarget::Item { id } => {
+                        self.item_editor.identity() == Some((r.campaign_id.as_str(), id.as_str()))
                     }
                     EditorTarget::Thread { id } => {
                         self.thread_editor.identity() == Some((r.campaign_id.as_str(), id.as_str()))
@@ -2635,6 +2997,28 @@ impl State {
         }
         self.model.external_draft_dirty = self.external_dirty() || self.recovery_draft.is_some();
         let guard = self.guard();
+        // Preferences are independent of campaign authoring. Checkpoint actual
+        // user scroll before any ordinary focus/save/switch/close command.
+        // Never delay explicit Stop/reconcile with a workspace write.
+        let pending = if !stopping && !self.reconciling {
+            self.catalog_scrolls
+                .borrow()
+                .values()
+                .cloned()
+                .collect::<Vec<_>>()
+        } else {
+            vec![]
+        };
+        let operation: Operation = if pending.is_empty() {
+            operation
+        } else {
+            Box::new(move |m| {
+                for scroll in pending {
+                    m.checkpoint_catalog_scroll(scroll)?;
+                }
+                operation(m)
+            })
+        };
         let task = Task {
             model: self.model.snapshot(),
             operation,
@@ -2648,6 +3032,9 @@ impl State {
             .submit(guard, task)
         {
             Ok(_) => {
+                if !stopping && !self.reconciling {
+                    self.catalog_scrolls.borrow_mut().clear();
+                }
                 self.submitted_editor_generation = self.editor_generation;
                 self.model.status = if stopping {
                     "Stopping presentation…"
@@ -3145,7 +3532,36 @@ impl State {
         let discarded = outcome.model.editor_discarded
             && self.editor_generation == self.submitted_editor_generation;
         outcome.model.editor_discarded = false;
+        let prior_filter = self
+            .filter_scope
+            .as_ref()
+            .and_then(|scope| scope.tab(&self.model))
+            .map(|t| t.position.filter.clone());
         self.model = outcome.model;
+        if outcome.error.is_some() {
+            self.catalog_mount_epoch = self.catalog_mount_epoch.wrapping_add(1);
+        }
+        self.catalog_scrolls
+            .borrow_mut()
+            .retain(|scope, _| scope.tab(&self.model).is_some());
+        let current_filter = self
+            .workspace
+            .as_ref()
+            .and_then(|w| self.catalog_scope(w.state.working.focused_pane, w.focused_tab()?.id));
+        let accepted_filter = current_filter
+            .as_ref()
+            .and_then(|scope| scope.tab(&self.model))
+            .map(|t| t.position.filter.clone());
+        if self.filter_scope != current_filter
+            || (prior_filter
+                .as_ref()
+                .is_some_and(|f| self.catalog_filter.text == *f)
+                && accepted_filter != prior_filter)
+        {
+            self.catalog_filter = TextEdit::new(accepted_filter.unwrap_or_default());
+        }
+        self.filter_scope = current_filter;
+
         let invalid_ack = ack
             .as_ref()
             .is_some_and(|ack| !ack.submission.matches_ack(&ack.accepted));
@@ -3176,6 +3592,7 @@ impl State {
         if !same_campaign {
             self.new_dossier_name = TextEdit::new("");
             self.new_story_title = TextEdit::new("");
+            self.new_item_name = TextEdit::new("");
             self.presenter_source_filter = TextEdit::new("");
             self.show_layer_controls = false;
             self.hint_tick_failed = None;
@@ -3357,6 +3774,15 @@ impl State {
                 }
                 tx.wake_after(remaining);
             }
+            let catalog_due = self.catalog_scrolls.borrow().values().map(|s| s.due).min();
+            if let Some(due) = catalog_due {
+                let remaining = due.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    self.report(|_| Ok(()));
+                    return true;
+                }
+                tx.wake_after(remaining);
+            }
             if let Some(p) = &self.model.pending_resize {
                 if now >= p.due {
                     self.report(Model::flush_workspace_resize);
@@ -3455,6 +3881,7 @@ mod tests {
             target: EditorTarget::Inventory,
             revision: 7,
             record: json!({"gold":7,"entries":[]}),
+            item_fields: None,
         });
         ui.sync_editors(false).unwrap();
         ui
@@ -3501,6 +3928,150 @@ mod tests {
     }
 
     #[test]
+    fn item_compound_edit_is_one_undoable_host_mutation_and_rejects_wrong_defs() {
+        use crate::workspace::{Action, DirectoryKind};
+        let mut model = Model::connect();
+        model.campaign_name = TextEdit::new("Synthetic item history");
+        model.request_new().unwrap();
+        model
+            .workspace_action(Action::Open {
+                destination: Destination::Directory {
+                    directory: DirectoryKind::Items,
+                },
+                pane_id: None,
+            })
+            .unwrap();
+        model
+            .create_story(RecordKind::Item, "Lantern".into())
+            .unwrap();
+        let original = model.editor_record.clone().unwrap();
+        let mut ui = State::new();
+        ui.starting = false;
+        ui.model = model;
+        ui.sync_editors(false).unwrap();
+        fn view(s: &State, _: &mut rune::Cx<State>) -> rune::El {
+            crate::item_editor::item_view(
+                &s.item_editor,
+                &rune_kit::Kit::neutral(true),
+                "item",
+                State::item_lens,
+                State::apply_external_draft,
+                State::discard_external_draft,
+            )
+        }
+        let mut rt = rune::Runtime::new(ui, view, (850., 1050.), rune::Env::new(true, 1.));
+        settle_inventory(&mut rt);
+        type_npc(&mut rt, "item-new-label", "Charged");
+        fn tap(rt: &mut rune::Runtime<State>, key: &str) {
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            settle_inventory(rt);
+        }
+        tap(&mut rt, "item-new-kind-checkbox");
+        tap(&mut rt, "item-stage");
+        tap(&mut rt, "item-field-0-set");
+        let submission = rt.state.candidate_editor().unwrap().unwrap();
+        let EditorSubmission::Item(item) = &submission else {
+            panic!("item candidate")
+        };
+        let params = item.params();
+        assert_eq!(params["newFields"][0]["label"], "Charged");
+        assert_eq!(params["item"]["values"]["native-field-1"], false);
+        let ui = &mut rt.state;
+        let mut fake = original.clone();
+        fake.revision += 1;
+        fake.record = params["item"].clone();
+        assert!(!submission.matches_ack(&fake));
+        ui.model.apply_editor(submission).unwrap();
+        let ack = ui.model.editor_ack.take().unwrap();
+        ui.accept_editor_ack(ack, "").unwrap();
+        assert!(!ui.item_editor.is_dirty());
+        let rev = ui.revision;
+        let _: serde_json::Value = ui.model.host().unwrap().history_step_for_test(false, rev);
+        let restored = ui
+            .model
+            .host()
+            .unwrap()
+            .item(original.target.id().unwrap())
+            .unwrap();
+        assert_eq!(restored.record, original.record);
+        let list = ui.model.host().unwrap().item_catalog().unwrap();
+        assert!(list.item_fields.is_empty());
+        let _: serde_json::Value = ui
+            .model
+            .host()
+            .unwrap()
+            .history_step_for_test(true, restored.revision);
+        let item = ui
+            .model
+            .host()
+            .unwrap()
+            .item(original.target.id().unwrap())
+            .unwrap();
+        assert_eq!(item.record, params["item"]);
+        assert_eq!(
+            serde_json::to_value(ui.model.host().unwrap().item_catalog().unwrap().item_fields)
+                .unwrap(),
+            params["newFields"]
+        );
+        assert!(ui.model.stage_selected().is_err());
+    }
+    #[test]
+    fn catalog_search_input_survives_unrelated_ack_and_scroll_preserves_confirmation() {
+        use crate::workspace::{Action, DirectoryKind};
+        let mut model = Model::connect();
+        model.campaign_name = TextEdit::new("Synthetic catalog");
+        model.request_new().unwrap();
+        model
+            .workspace_action(Action::Open {
+                destination: Destination::Directory {
+                    directory: DirectoryKind::Items,
+                },
+                pane_id: None,
+            })
+            .unwrap();
+        let w = model.workspace.as_ref().unwrap();
+        let scope = model
+            .catalog_scope(w.state.working.focused_pane, w.focused_tab().unwrap().id)
+            .unwrap();
+        model.pending_workspace = Some(Action::RevertLayout {});
+        model.status = "Confirm revert".into();
+        model
+            .checkpoint_catalog_scroll(CatalogScroll {
+                scope: scope.clone(),
+                x: 12.,
+                y: 32.,
+                due: Instant::now(),
+            })
+            .unwrap();
+        assert!(matches!(
+            model.pending_workspace,
+            Some(Action::RevertLayout {})
+        ));
+        assert_eq!(model.status, "Confirm revert");
+        assert_eq!(scope.tab(&model).unwrap().position.scroll_y, 32.);
+        let mut ui = State::new();
+        ui.starting = false;
+        ui.model = model;
+        ui.filter_scope = Some(scope.clone());
+        ui.catalog_filter = TextEdit::new("unfinished filter");
+        let guard = ui.guard();
+        let model = ui.model.snapshot();
+        ui.adopt(
+            crate::host_worker::Ticket { id: 1, guard },
+            success_outcome(model),
+        );
+        assert_eq!(ui.catalog_filter.text, "unfinished filter");
+        assert_eq!(scope.tab(&ui.model).unwrap().position.filter, "");
+        assert!(matches!(
+            ui.model.pending_workspace,
+            Some(Action::RevertLayout {})
+        ));
+    }
+
+    #[test]
     fn editor_ack_is_adopted_even_when_followup_fails_and_stale_ack_requires_reconcile() {
         use serde_json::json;
         let mut rt = rune::Runtime::new(
@@ -3524,6 +4095,7 @@ mod tests {
                 target: EditorTarget::Inventory,
                 revision: 8,
                 record: json!({"gold":75,"entries":[]}),
+                item_fields: None,
             },
         });
         model.editor_record = Some(model.editor_ack.as_ref().unwrap().accepted.clone());
@@ -3550,6 +4122,7 @@ mod tests {
                 target: EditorTarget::Inventory,
                 revision: 9,
                 record: json!({"gold":0,"entries":[]}),
+                item_fields: None,
             },
         });
         ui.adopt(
@@ -3624,6 +4197,7 @@ mod tests {
             target: EditorTarget::Npc { id: "npc-1".into() },
             revision: 7,
             record: serde_json::to_value(npc).unwrap(),
+            item_fields: None,
         });
         ui.sync_editors(false).unwrap();
         ui
@@ -3679,6 +4253,7 @@ mod tests {
             target: EditorTarget::Npc { id: "npc-1".into() },
             revision: 8,
             record: accepted.clone(),
+            item_fields: None,
         };
         assert!(submission.matches_ack(&response));
         model.revision = 8;
@@ -3734,6 +4309,7 @@ mod tests {
             target: EditorTarget::Npc { id: "npc-2".into() },
             revision: 8,
             record: serde_json::to_value(replacement).unwrap(),
+            item_fields: None,
         });
         assert!(ui.sync_editors(false).is_err());
         ui.npc_description_lens(epoch).text = "late old callback".into();
