@@ -193,6 +193,11 @@ chart until its relationship model is reconciled with saved records. If a full
 typed-link migration is too large for the session slice, implement
 session-owned one-way links first and explicitly defer backlinks.
 
+**Owner decision (2026-12-06):** Archive records by default, preserving
+historical links. Offer permanent deletion separately, requiring explicit
+confirmation. This settles lifecycle intent; the canonical ownership and
+representation of each relationship type still need to be reconciled.
+
 **Impact.** D3 blocks reliable backlinks, deletion/cleanup, and a complete
 session-link experience. It does not block saving session text or using the
 current outgoing link UI. It is the main prerequisite if the next goal includes
