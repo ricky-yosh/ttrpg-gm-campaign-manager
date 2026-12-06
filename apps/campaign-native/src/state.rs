@@ -11,7 +11,11 @@ use crate::{
     inventory_editor::{InventoryEditor, InventorySubmission},
     item_editor::{ItemEditor, ItemSubmission},
     location_faction::{DossierEditor, DossierIndex, DossierKind, DossierSubmission, NpcSummary},
-    map_canvas::{Camera, CanvasEvent, Point},
+    map_authoring::{
+        self, CanvasScope, CreateSubmission as MapCreateSubmission, MapCreateEditor, MapEditor,
+        PlacementMode, PrepareTicket, PreparedImage, UpdateSubmission as MapUpdateSubmission,
+    },
+    map_canvas::{Camera, CanvasEvent, MapCanvas, Point, Scene},
     maps::{
         self, ActiveMap, FogMode, FogRect, MapResponse, MapSummary, PublicMapRaster,
         VisibilityTarget,
@@ -124,6 +128,7 @@ struct PlayerProjection {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum EditorTarget {
+    Map { id: String },
     Npc { id: String },
     Session { id: String },
     Thread { id: String },
@@ -134,6 +139,7 @@ enum EditorTarget {
 impl EditorTarget {
     fn is_archived(&self, campaign: &CampaignOverview) -> bool {
         match self {
+            Self::Map { id } => campaign.is_archived("map", id),
             Self::Npc { id } => campaign.is_archived("npc", id),
             Self::Session { id } => campaign.is_archived("session", id),
             Self::Thread { id } => campaign.is_archived("thread", id),
@@ -150,7 +156,8 @@ impl EditorTarget {
     }
     fn id(&self) -> Option<&str> {
         match self {
-            Self::Npc { id }
+            Self::Map { id }
+            | Self::Npc { id }
             | Self::Session { id }
             | Self::Thread { id }
             | Self::Item { id }
@@ -160,6 +167,12 @@ impl EditorTarget {
     }
     fn from_destination(destination: &Destination) -> Option<Self> {
         match destination {
+            Destination::Record {
+                record_kind: RecordKind::Map,
+                record_id,
+            } => Some(Self::Map {
+                id: record_id.clone(),
+            }),
             Destination::Record {
                 record_kind: RecordKind::Npc,
                 record_id,
@@ -228,6 +241,7 @@ fn blank_note_document() -> RichNoteDocument {
 }
 #[derive(Clone, Debug)]
 enum EditorSubmission {
+    Map(Box<MapUpdateSubmission>),
     Npc(NpcSubmission),
     Session(SessionSubmission),
     Thread(ThreadSubmission),
@@ -238,6 +252,7 @@ enum EditorSubmission {
 impl EditorSubmission {
     fn campaign_id(&self) -> &str {
         match self {
+            Self::Map(s) => &s.identity.campaign_id,
             Self::Npc(s) => &s.campaign_id,
             Self::Session(s) => s.campaign_id(),
             Self::Thread(s) => &s.campaign_id,
@@ -248,6 +263,7 @@ impl EditorSubmission {
     }
     fn revision(&self) -> u64 {
         match self {
+            Self::Map(s) => s.identity.expected_revision,
             Self::Npc(s) => s.expected_revision,
             Self::Session(s) => s.expected_revision(),
             Self::Thread(s) => s.expected_revision,
@@ -258,6 +274,9 @@ impl EditorSubmission {
     }
     fn target(&self) -> Result<EditorTarget, String> {
         Ok(match self {
+            Self::Map(s) => EditorTarget::Map {
+                id: s.identity.map_id.clone(),
+            },
             Self::Npc(s) => EditorTarget::Npc {
                 id: s.original.id.clone(),
             },
@@ -296,7 +315,13 @@ impl EditorSubmission {
         })
     }
     fn matches_ack(&self, response: &AcceptedEditor) -> bool {
+        if let Self::Map(s) = self {
+            return self.target().is_ok_and(|t| t == response.target)
+                && response.item_fields.is_none()
+                && s.matches_ack(&response.campaign_id, response.revision, &response.record);
+        }
         let mut expected = match self {
+            Self::Map(_) => unreachable!(),
             Self::Npc(s) => {
                 let Ok(mut value) = serde_json::to_value(&s.original) else {
                     return false;
@@ -318,6 +343,7 @@ impl EditorSubmission {
             }
         };
         match self {
+            Self::Map(_) => unreachable!(),
             Self::Npc(_) | Self::Dossier(_) | Self::Item(_) => trim(&mut expected, "name"),
             Self::Thread(_) => trim(&mut expected, "title"),
             Self::Session(_) => {
@@ -407,6 +433,8 @@ pub struct Model {
     pub(crate) read_only_record: Option<ReadOnlyRecord>,
     search_ack: Option<(SearchCommand, SearchPage)>,
     editor_ack: Option<EditorAck>,
+    map_prepared: Option<(PrepareTicket, PreparedImage)>,
+    map_created: Option<(MapCreateSubmission, u64, serde_json::Value)>,
     editor_discarded: bool,
     pub active_path: Option<PathBuf>,
     pub selected: Option<NpcRecord>,
@@ -453,6 +481,8 @@ impl Model {
             read_only_record: None,
             search_ack: None,
             editor_ack: None,
+            map_prepared: None,
+            map_created: None,
             editor_discarded: false,
             active_path: None,
             selected: None,
@@ -499,6 +529,8 @@ impl Model {
             read_only_record: self.read_only_record.clone(),
             search_ack: None,
             editor_ack: None,
+            map_prepared: None,
+            map_created: None,
             editor_discarded: false,
             active_path: self.active_path.clone(),
             selected: self.selected.clone(),
@@ -556,15 +588,9 @@ impl Model {
     }
 
     pub(crate) fn map_label_dirty(&self) -> bool {
-        self.active_map.as_ref().is_some_and(|map| {
-            map.selected_key().is_some()
-                && map.public_label.text
-                    != map
-                        .selected_visibility()
-                        .and_then(|(_, label)| label)
-                        .unwrap_or("")
-        })
+        self.active_map.as_ref().is_some_and(ActiveMap::label_dirty)
     }
+
     pub fn draft_dirty(&self) -> bool {
         self.external_draft_dirty || self.npc_draft_dirty()
     }
@@ -775,9 +801,15 @@ impl Model {
         self.status = "Campaign saved. Presenter Live/Next refreshed from saved records.".into();
         let presenter = self.refresh_presenter();
         let maps = self.refresh_maps();
+        let active_map = if self.active_map.is_some() {
+            self.refresh_active_map()
+        } else {
+            Ok(())
+        };
         let workspace = self.refresh_workspace();
         presenter
             .and(maps)
+            .and(active_map)
             .and(workspace)
             .map_err(|error| format!("Campaign saved; follow-up refresh incomplete: {error}"))
     }
@@ -1381,6 +1413,18 @@ impl Model {
         }
         self.editor_record = None;
         let result = match &target {
+            EditorTarget::Map { id } => {
+                let map = self
+                    .active_map
+                    .as_ref()
+                    .filter(|a| a.record.id == *id && a.canvas.scene().revision() == self.revision)
+                    .ok_or("Focused map not accepted at current revision.")?;
+                EditorRecord {
+                    revision: self.revision,
+                    record: map.raw_record.clone(),
+                    item_fields: None,
+                }
+            }
             EditorTarget::Npc { id } => {
                 let result = self.host()?.npc(id)?;
                 if result.npc.id != *id || result.revision != self.revision {
@@ -1453,6 +1497,17 @@ impl Model {
             );
         }
         let response = match &submission {
+            EditorSubmission::Map(s) => {
+                if self.map_label_dirty() {
+                    return Err("Apply or discard public marker label before map editing.".into());
+                }
+                let result = self.host()?.update_map(s)?;
+                EditorRecord {
+                    revision: result.revision,
+                    record: result.raw_map,
+                    item_fields: None,
+                }
+            }
             EditorSubmission::Npc(s) => {
                 let result = self.host()?.update_description(
                     &s.original,
@@ -1500,11 +1555,23 @@ impl Model {
             self.description = TextEdit::new(npc.public_description());
             self.selected = Some(npc);
         }
+        let map_edit = matches!(accepted.target, EditorTarget::Map { .. });
+        let expected_map = map_edit.then(|| accepted.record.clone());
         self.editor_record = Some(accepted);
-        let snapshot = self.host()?.inspect().map_err(|error| {
-            format!("Record applied to working campaign; refresh incomplete: {error}")
-        })?;
+        let snapshot = match self.host()?.inspect() {
+            Ok(s) => s,
+            Err(error) => {
+                if map_edit {
+                    self.host()?.require_reconcile("map.update refresh");
+                }
+                return Err(format!(
+                    "Record applied to working campaign; refresh incomplete: {error}"
+                ));
+            }
+        };
         if snapshot.revision != self.revision
+            || (map_edit
+                && (snapshot.path != self.active_path || snapshot.dirty != self.campaign_dirty))
             || snapshot.campaign.as_ref().map(|c| c.id.as_str())
                 != self.campaign.as_ref().map(|c| c.id.as_str())
         {
@@ -1512,6 +1579,16 @@ impl Model {
             return Err("Record applied but follow-up campaign identity/revision differs; reconcile explicitly.".into());
         }
         self.accept_snapshot(snapshot, false);
+        if map_edit
+            && let Err(error) = self
+                .refresh_maps()
+                .and_then(|_| self.refresh_active_map_exact(expected_map.as_ref()))
+        {
+            self.host()?.require_reconcile("map.update refresh");
+            return Err(format!(
+                "Map applied; directory/canvas refresh incomplete: {error}"
+            ));
+        }
         self.refresh_item_catalog()?;
         self.status = "Record applied to working campaign; save before publishing changes.".into();
         Ok(())
@@ -1738,6 +1815,182 @@ impl Model {
         Ok(())
     }
 
+    fn map_authoring_history(&mut self, redo: bool) -> Result<(), String> {
+        if self.draft_dirty() || self.map_label_dirty() {
+            return Err("Confirm or discard local drafts before campaign Undo/Redo.".into());
+        }
+        let cid = self.campaign.as_ref().ok_or("No campaign.")?.id.clone();
+        let prior = self.revision;
+        let before = self.host()?.history_status()?;
+        if before.revision != prior || before.history.cursor > before.history.length {
+            return Err("History identity or revision changed.".into());
+        }
+        let (allowed, label, new_cursor) = if redo {
+            (
+                before.history.can_redo,
+                before.history.redo_label.as_deref(),
+                before.history.cursor.checked_add(1),
+            )
+        } else {
+            (
+                before.history.can_undo,
+                before.history.undo_label.as_deref(),
+                before.history.cursor.checked_sub(1),
+            )
+        };
+        if !allowed || label.is_none() || new_cursor.is_none_or(|n| n > before.history.length) {
+            return Err("No available campaign history step.".into());
+        }
+        // This is explicitly the campaign's last authoring command, not an
+        // optimistic local map operation or a targeted history rewrite.
+        let step = self.host()?.history_step(redo, prior)?;
+        if step.revision != prior.checked_add(1).ok_or("Revision exhausted.")?
+            || Some(step.label.as_str()) != label
+            || Some(step.history.cursor) != new_cursor
+            || step.history.length != before.history.length
+        {
+            self.host()?
+                .require_reconcile(if redo { "history.redo" } else { "history.undo" });
+            return Err("Unexpected history acknowledgement; reconcile explicitly.".into());
+        }
+        self.revision = step.revision;
+        self.campaign_dirty = true;
+        let snapshot = match self.host()?.inspect() {
+            Ok(s) => s,
+            Err(e) => {
+                self.host()?.require_reconcile("history refresh");
+                return Err(format!(
+                    "History step acknowledged; refresh incomplete: {e}"
+                ));
+            }
+        };
+        if snapshot.revision != self.revision
+            || snapshot.path != self.active_path
+            || snapshot.campaign.as_ref().map(|c| c.id.as_str()) != Some(cid.as_str())
+        {
+            self.host()?.require_reconcile("history refresh");
+            return Err("History acknowledged; campaign refresh differed.".into());
+        }
+        self.accept_snapshot(snapshot, false);
+        if let Err(e) = self.refresh_maps().and_then(|_| self.refresh_workspace()) {
+            self.host()?.require_reconcile("history refresh");
+            return Err(format!(
+                "History step acknowledged; directory/workspace refresh incomplete: {e}"
+            ));
+        }
+        self.status = format!(
+            "{}: {}. Save to persist; Presenter unchanged.",
+            if redo { "Redid" } else { "Undid" },
+            step.label
+        );
+        Ok(())
+    }
+
+    fn maps_focused(&self) -> bool {
+        self.workspace
+            .as_ref()
+            .and_then(|w| w.focused_tab())
+            .is_some_and(|tab| {
+                matches!(
+                    tab.destination,
+                    Destination::Directory {
+                        directory: crate::workspace::DirectoryKind::Maps
+                    }
+                )
+            })
+    }
+
+    fn create_map_from_draft(&mut self, submission: MapCreateSubmission) -> Result<(), String> {
+        let campaign = self.campaign.as_ref().ok_or("No campaign.")?;
+        let cid = campaign.id.clone();
+        let existing: Vec<String> = campaign.maps.iter().map(|map| map.id.clone()).collect();
+        if !self.maps_focused()
+            || submission.guard.campaign_id != cid
+            || submission.guard.expected_revision != self.revision
+        {
+            return Err("Map create draft campaign or focus changed.".into());
+        }
+        let response = self.host()?.create_map(&submission)?;
+        if !submission.matches_allocated_ack(
+            &cid,
+            response.revision,
+            &response.raw_map,
+            existing.iter().map(String::as_str),
+        ) {
+            self.host()?.require_reconcile("map.create");
+            return Err("Map create acknowledgement differed from the submitted draft; reconcile explicitly.".into());
+        }
+        let id = response.map.id.clone();
+        self.revision = response.revision;
+        self.campaign_dirty = true;
+        self.external_draft_dirty = false;
+        let expected_raw = response.raw_map.clone();
+        self.map_created = Some((submission, response.revision, response.raw_map));
+        let snapshot = match self.host()?.inspect() {
+            Ok(s) => s,
+            Err(error) => {
+                self.host()?.require_reconcile("map.create refresh");
+                return Err(format!("Map created; campaign refresh incomplete: {error}"));
+            }
+        };
+        if snapshot.revision != self.revision
+            || snapshot.path != self.active_path
+            || !snapshot.dirty
+            || !snapshot.campaign.as_ref().is_some_and(|c| {
+                c.id == cid && c.maps.iter().any(|m| m.id == id) && !c.is_archived("map", &id)
+            })
+        {
+            self.host()?.require_reconcile("map.create refresh");
+            return Err("Map created but campaign refresh differed; reconcile.".into());
+        }
+        self.accept_snapshot(snapshot, false);
+        if let Err(error) = self.refresh_maps() {
+            self.host()?.require_reconcile("map.create refresh");
+            return Err(format!(
+                "Map created; map directory refresh incomplete: {error}"
+            ));
+        }
+        if !self.map_directory.iter().any(|m| {
+            m.id == id
+                && m.name == response.map.name
+                && m.width == response.map.width
+                && m.height == response.map.height
+        }) {
+            self.host()?.require_reconcile("map.create directory");
+            return Err("Created map missing or inconsistent in refreshed directory.".into());
+        }
+        if let Err(error) = self.workspace_action(WorkspaceAction::Open {
+            destination: Destination::map(id.clone()),
+            pane_id: None,
+        }) {
+            self.host()?
+                .require_reconcile("map.create workspace refresh");
+            return Err(format!("Map created; opening tab incomplete: {error}"));
+        }
+        if self
+            .workspace
+            .as_ref()
+            .and_then(|w| w.focused_tab())
+            .and_then(|t| t.destination.map_id())
+            == Some(id.as_str())
+            && self.active_map.as_ref().is_none_or(|map| {
+                map.raw_record != expected_raw || map.canvas.scene().revision() != self.revision
+            })
+        {
+            self.active_map = None;
+            self.editor_record = None;
+            self.host()?.require_reconcile("map.create raw refresh");
+            return Err(
+                "Created map acknowledged, but same-revision map readback differs; reconcile."
+                    .into(),
+            );
+        }
+        self.status =
+            "Map created in working campaign. Save to persist; no player visibility changed."
+                .into();
+        Ok(())
+    }
+
     pub fn refresh_maps(&mut self) -> Result<(), String> {
         if self.campaign.is_none() {
             self.map_directory.clear();
@@ -1806,6 +2059,12 @@ impl Model {
     }
 
     fn refresh_active_map(&mut self) -> Result<(), String> {
+        self.refresh_active_map_exact(None)
+    }
+    fn refresh_active_map_exact(
+        &mut self,
+        expected: Option<&serde_json::Value>,
+    ) -> Result<(), String> {
         let id = self
             .active_map
             .as_ref()
@@ -1815,14 +2074,35 @@ impl Model {
             .clone();
         let response = self.host()?.map(&id)?;
         let tokens = self.host()?.tokens(&id)?;
-        if response.revision != self.revision || response.map.id != id {
+        if response.revision != self.revision
+            || response.map.id != id
+            || expected.is_some_and(|raw| raw != &response.raw_map)
+        {
             return Err("Focused map identity/revision mismatch.".into());
         }
         self.active_map.as_mut().ok_or("No active map.")?.replace(
             response,
             tokens,
             self.active_path.as_deref(),
-        )
+        )?;
+        self.accept_active_map_editor();
+        Ok(())
+    }
+
+    fn accept_active_map_editor(&mut self) {
+        if let (Some(c), Some(map)) = (&self.campaign, &self.active_map)
+            && map.canvas.scene().revision() == self.revision
+        {
+            self.editor_record = Some(AcceptedEditor {
+                campaign_id: c.id.clone(),
+                target: EditorTarget::Map {
+                    id: map.record.id.clone(),
+                },
+                revision: self.revision,
+                record: map.raw_record.clone(),
+                item_fields: None,
+            });
+        }
     }
 
     pub fn map_event(&mut self, event: CanvasEvent) -> Result<(), String> {
@@ -1877,8 +2157,8 @@ impl Model {
                 self.status = "Movement preview verified by host; no token moved yet.".into();
                 Ok(())
             }
-            CanvasEvent::AnchorMoveRequested(_) => {
-                Err("This slice moves tokens only; pins and party are read-only.".into())
+            CanvasEvent::AnchorMoveRequested(_) | CanvasEvent::PlacementClicked(_) => {
+                Err("Use explicit map authoring placement tools.".into())
             }
         }
     }
@@ -1943,6 +2223,9 @@ impl Model {
     }
 
     pub fn commit_map_move(&mut self) -> Result<(), String> {
+        if self.draft_dirty() {
+            return Err("Apply or discard the map authoring draft first.".into());
+        }
         let proposal = self
             .active_map
             .as_mut()
@@ -1981,10 +2264,15 @@ impl Model {
             response,
             tokens,
             self.active_path.as_deref(),
-        )
+        )?;
+        self.accept_active_map_editor();
+        Ok(())
     }
 
     pub fn paint_map_half(&mut self, right: bool, mode: FogMode) -> Result<(), String> {
+        if self.draft_dirty() {
+            return Err("Apply or discard the map authoring draft first.".into());
+        }
         let id = self
             .active_map
             .as_ref()
@@ -2012,6 +2300,9 @@ impl Model {
     }
 
     pub fn set_selected_map_visibility(&mut self, visible: bool) -> Result<(), String> {
+        if self.draft_dirty() {
+            return Err("Apply or discard the map authoring draft first.".into());
+        }
         let map = self.active_map.as_ref().ok_or("No active map.")?;
         let key = map.selected_key().ok_or("Select a map marker first.")?;
         let target = VisibilityTarget::from(key);
@@ -2400,6 +2691,7 @@ impl Model {
 
         if let Some(target) = self.focused_editor_target() {
             return self.stage(match target {
+                EditorTarget::Map { id } => StageSelection::Map { map_id: id },
                 EditorTarget::Npc { id } => StageSelection::Npc { npc_id: id },
                 EditorTarget::Session { .. }
                 | EditorTarget::Thread { .. }
@@ -2741,6 +3033,14 @@ pub struct State {
     pub copy_path: TextEdit,
     pub(crate) record_search: SearchPanel,
     pub show_copy_controls: bool,
+    pub map_editor: MapEditor,
+    pub map_create: MapCreateEditor,
+    pub map_image_path: TextEdit,
+    stale_image_path: TextEdit,
+    pending_map_prepare: Option<(PrepareTicket, String)>,
+    prepared_map_path: Option<String>,
+    pub show_map_authoring: bool,
+    stale_canvas: MapCanvas,
     pub dossier: DossierEditor,
     pub npc_notes: RichNotesEditor,
     npc_epoch: u64,
@@ -2801,6 +3101,17 @@ impl State {
             copy_path: TextEdit::new(""),
             record_search: SearchPanel::new(SearchContext::new("no-campaign", 0).unwrap()),
             show_copy_controls: false,
+            map_editor: MapEditor::default(),
+            map_create: MapCreateEditor::default(),
+            map_image_path: TextEdit::new(""),
+            stale_image_path: TextEdit::new(""),
+            pending_map_prepare: None,
+            prepared_map_path: None,
+            show_map_authoring: false,
+            stale_canvas: MapCanvas::new(
+                Scene::new("stale".into(), 0, [1, 1], vec![]).expect("empty scratch canvas"),
+                None,
+            ),
             dossier: DossierEditor::default(),
             npc_notes: RichNotesEditor::new(blank_note_document()),
             npc_epoch: 0,
@@ -3035,6 +3346,8 @@ impl State {
             || self.session_editor.is_dirty()
             || self.thread_editor.is_dirty()
             || self.item_editor.is_dirty()
+            || self.map_editor.is_dirty()
+            || self.map_create.is_dirty()
     }
     pub fn draft_dirty(&self) -> bool {
         self.model.npc_draft_dirty() || self.external_dirty()
@@ -3156,7 +3469,350 @@ impl State {
                 .collect(),
         }
     }
+    pub fn map_catalog(&self) -> map_authoring::Catalog {
+        let Some(c) = self.campaign.as_ref() else {
+            return map_authoring::Catalog::default();
+        };
+        map_authoring::Catalog {
+            locations: c
+                .locations
+                .iter()
+                .filter(|l| !c.is_archived("location", &l.id))
+                .map(|l| map_authoring::NamedChoice {
+                    id: l.id.clone(),
+                    name: l.name.clone(),
+                })
+                .collect(),
+            maps: c
+                .maps
+                .iter()
+                .filter(|m| !c.is_archived("map", &m.id))
+                .map(|m| map_authoring::NamedChoice {
+                    id: m.id.clone(),
+                    name: m.name.clone(),
+                })
+                .collect(),
+        }
+    }
+    pub fn map_editor_lens(&mut self) -> &mut MapEditor {
+        if let Some(map) = self.model.active_map.as_mut() {
+            map.canvas.cancel();
+        }
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        &mut self.map_editor
+    }
+    pub fn map_image_path_lens(&mut self, epoch: u64) -> &mut TextEdit {
+        if self
+            .map_create
+            .guard()
+            .is_some_and(|g| g.draft_epoch == epoch)
+        {
+            self.editor_generation = self.editor_generation.wrapping_add(1);
+            &mut self.map_image_path
+        } else {
+            &mut self.stale_image_path
+        }
+    }
+    pub fn map_create_lens(&mut self) -> &mut MapCreateEditor {
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        &mut self.map_create
+    }
+    pub fn begin_map_creation(&mut self) {
+        if self.blocked() || self.draft_dirty() || !self.model.maps_focused() {
+            return;
+        }
+        let Some(cid) = self.campaign.as_ref().map(|c| c.id.clone()) else {
+            return;
+        };
+        match self.map_create.begin(&cid, self.revision) {
+            Ok(()) => {
+                self.editor_generation = self.editor_generation.wrapping_add(1);
+                self.map_image_path = TextEdit::new("");
+                self.prepared_map_path = None;
+                self.model.status =
+                    "New map draft; Browse and Prepare artwork, then Create explicitly.".into();
+            }
+            Err(e) => self.model.status = e,
+        }
+    }
+    pub fn discard_map_creation(&mut self) {
+        if self.blocked() {
+            return;
+        }
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        self.map_create.discard();
+        self.map_image_path = TextEdit::new("");
+        self.pending_map_prepare = None;
+        self.prepared_map_path = None;
+        self.model.external_draft_dirty = self.external_dirty();
+        self.model.status = "Map creation draft discarded; no record or asset was created.".into();
+    }
+    pub fn prepare_map_image(&mut self) {
+        if self.blocked() || !self.model.maps_focused() {
+            return;
+        }
+        let raw = self.map_image_path.text.clone();
+        if raw.trim().is_empty() {
+            self.model.status = "Choose an image file path first.".into();
+            return;
+        }
+        let ticket = match self.map_create.begin_prepare() {
+            Ok(t) => t,
+            Err(e) => {
+                self.model.status = e;
+                return;
+            }
+        };
+        let request = ticket.clone();
+        let worker_path = PathBuf::from(&raw);
+        self.pending_map_prepare = Some((ticket.clone(), raw));
+        if let Err(e)=self.submit_inner(Box::new(move |m| {
+            if m.campaign.as_ref().map(|c|c.id.as_str()) != Some(request.guard.campaign_id.as_str()) || m.revision!=request.guard.expected_revision {return Err("Map image draft changed.".into());}
+            let bytes=file_picker::read_image_for_prepare_literal(&worker_path)?;
+            use base64::Engine as _;
+            let data=m.host()?.prepare_map_image(base64::engine::general_purpose::STANDARD.encode(bytes))?;
+            m.map_prepared=Some((request,data));
+            m.status="Prepared artwork for this local draft. No asset or map created; Confirm Create explicitly.".into();
+            Ok(())
+        }),false,false) {
+            self.pending_map_prepare=None;
+            self.map_create.cancel_prepare(&ticket);
+            self.model.status=e;
+        }
+    }
+    pub fn confirm_map_creation(&mut self) {
+        if self.blocked() || !self.model.maps_focused() {
+            return;
+        }
+        if self.prepared_map_path.as_deref() != Some(self.map_image_path.text.as_str()) {
+            self.model.status = "Prepare the currently selected image before Create.".into();
+            return;
+        }
+        let Some(c) = self.campaign.as_ref() else {
+            return;
+        };
+        match self
+            .map_create
+            .candidate(&c.id, self.revision, &self.map_catalog())
+        {
+            Ok(s) => self.report(move |m| m.create_map_from_draft(s)),
+            Err(e) => self.model.status = e,
+        }
+    }
+    pub fn cancel_map_placement(&mut self) {
+        if self.blocked() {
+            return;
+        }
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        self.map_editor.cancel_placement();
+        if let Some(map) = self.active_map.as_mut() {
+            map.canvas.cancel();
+        }
+        self.model.status = "Placement canceled; accepted map unchanged.".into();
+    }
+    pub fn toggle_map_authoring(&mut self) {
+        if self.blocked() {
+            return;
+        }
+        if self.map_label_dirty() {
+            self.model.status = "Apply or discard the public marker label first.".into();
+            return;
+        }
+        if self.show_map_authoring && self.map_editor.is_dirty() {
+            self.model.status =
+                "Confirm or discard map authoring before leaving the editor.".into();
+            return;
+        }
+        self.show_map_authoring = !self.show_map_authoring;
+        if !self.show_map_authoring {
+            self.map_editor.cancel_placement();
+        }
+        if let Some(map) = self.active_map.as_mut() {
+            map.canvas.cancel();
+        }
+    }
+    pub fn map_canvas_lens(
+        &mut self,
+        identity: &map_authoring::EditIdentity,
+        tab: Id,
+        layout: Id,
+    ) -> &mut MapCanvas {
+        if !self.blocked()
+            && !self.model.map_label_dirty()
+            && self.map_editor.identity() == Some(identity)
+            && self.model.revision == identity.expected_revision
+            && self.model.campaign.as_ref().is_some_and(|c| {
+                c.id == identity.campaign_id && !c.is_archived("map", &identity.map_id)
+            })
+            && let Some(map) = self.model.active_map.as_mut()
+            && map.tab_id == tab
+            && map.layout_id == layout
+            && map.record.id == identity.map_id
+        {
+            return &mut map.canvas;
+        }
+        &mut self.stale_canvas
+    }
+    pub fn map_canvas_event(
+        &mut self,
+        identity: &map_authoring::EditIdentity,
+        tab: Id,
+        layout: Id,
+        scope: Option<&CanvasScope>,
+        event: CanvasEvent,
+    ) {
+        if self.blocked()
+            || self.map_editor.identity() != Some(identity)
+            || self.campaign.as_ref().map(|c| c.id.as_str()) != Some(identity.campaign_id.as_str())
+            || self.revision != identity.expected_revision
+        {
+            return;
+        }
+        let Some(map) = self
+            .active_map
+            .as_ref()
+            .filter(|m| m.tab_id == tab && m.layout_id == layout && m.record.id == identity.map_id)
+        else {
+            return;
+        };
+        match event {
+            CanvasEvent::PlacementClicked(point) => {
+                if self.map_label_dirty() {
+                    self.model.status = "Apply or discard the public marker label first.".into();
+                    return;
+                }
+                let Some(scope) = scope.filter(|s| {
+                    s.matches_identity(identity)
+                        && s.matches_view(map.canvas.viewport(), map.canvas.camera())
+                }) else {
+                    self.model.status = "Map view changed; retry placement.".into();
+                    return;
+                };
+                let catalog = self.map_catalog();
+                match self.map_editor.stage_click(scope, point, &catalog) {
+                    Ok(()) => {
+                        self.editor_generation = self.editor_generation.wrapping_add(1);
+                        self.show_map_authoring = true;
+                        self.model.status =
+                            "Placement ghost only. Confirm or Cancel explicitly.".into();
+                    }
+                    Err(e) => self.model.status = e,
+                }
+            }
+            CanvasEvent::AnchorMoveRequested(movement) => {
+                if self.map_label_dirty() {
+                    self.model.status = "Apply or discard public marker label first.".into();
+                    return;
+                }
+                let Some(scope) = scope.filter(|s| {
+                    s.matches_identity(identity)
+                        && s.matches_view(map.canvas.viewport(), map.canvas.camera())
+                }) else {
+                    self.model.status = "Map view changed; retry movement.".into();
+                    return;
+                };
+                match self.map_editor.stage_move(scope, movement) {
+                    Ok(()) => {
+                        if let Some(map) = self.model.active_map.as_mut() {
+                            map.refresh_label();
+                        }
+                        self.editor_generation = self.editor_generation.wrapping_add(1);
+                        self.show_map_authoring = true;
+                        self.model.status =
+                            "Placement ghost only. Confirm or Cancel explicitly.".into();
+                    }
+                    Err(e) => self.model.status = e,
+                }
+            }
+            CanvasEvent::SelectionChanged(ref key) => {
+                if !self.map_editor.is_dirty() {
+                    let id = key
+                        .as_ref()
+                        .filter(|key| key.kind == crate::map_canvas::AnchorKind::Pin)
+                        .map(|key| key.id.as_str());
+                    let _ = self.map_editor.select_pin(id);
+                }
+                self.map_event(event);
+            }
+            CanvasEvent::TokenPreviewRequested(_)
+                if self.map_editor.is_dirty()
+                    || self.map_editor.mode() != PlacementMode::Select =>
+            {
+                if let Some(map) = self.active_map.as_mut() {
+                    map.canvas.cancel();
+                }
+                self.model.status = "Confirm or discard map authoring before moving tokens.".into();
+            }
+            _ => self.map_event(event),
+        }
+    }
+    pub fn step_map_history(&mut self, redo: bool) {
+        if self.blocked() || self.draft_dirty() || self.map_label_dirty() {
+            return;
+        }
+        self.report(move |m| m.map_authoring_history(redo));
+    }
+    pub fn open_map_link(
+        &mut self,
+        identity: map_authoring::EditIdentity,
+        pin_id: String,
+        kind: RecordKind,
+        id: String,
+    ) {
+        if self.blocked() || self.draft_dirty() || self.map_label_dirty() {
+            self.model.status = "Apply or discard local draft before following a map link.".into();
+            return;
+        }
+        if self.map_editor.identity() != Some(&identity)
+            || self.model.revision != identity.expected_revision
+            || !self.map_editor.selected_pin().is_some_and(|pin| {
+                pin.id == pin_id
+                    && match kind {
+                        RecordKind::Location => pin.location_id == id,
+                        RecordKind::Map => pin.destination_map_id.as_deref() == Some(id.as_str()),
+                        _ => false,
+                    }
+            })
+        {
+            self.model.status =
+                "The accepted map link changed; select the current pin again.".into();
+            return;
+        }
+        let Some(c) = self.campaign.as_ref() else {
+            return;
+        };
+        if c.id != identity.campaign_id || c.is_archived("map", &identity.map_id) {
+            self.model.status = "The map link belongs to a different or archived source.".into();
+            return;
+        }
+        let available = match kind {
+            RecordKind::Map => c.maps.iter().any(|m| m.id == id) && !c.is_archived("map", &id),
+            RecordKind::Location => {
+                c.locations.iter().any(|l| l.id == id) && !c.is_archived("location", &id)
+            }
+            _ => false,
+        };
+        if !available {
+            self.model.status = "Linked record is unavailable or archived.".into();
+            return;
+        }
+        self.report(move |m| {
+            m.workspace_action(WorkspaceAction::Open {
+                destination: Destination::Record {
+                    record_kind: kind,
+                    record_id: id,
+                },
+                pane_id: None,
+            })
+        });
+    }
+
     fn candidate_editor(&self) -> Result<Option<EditorSubmission>, String> {
+        if self.map_create.is_dirty() {
+            return Err(
+                "Create or discard the new map draft explicitly before saving/switching.".into(),
+            );
+        }
         let npc_dirty = self.model.npc_draft_dirty() || self.npc_notes.is_dirty();
         let kinds = [
             npc_dirty,
@@ -3165,6 +3821,7 @@ impl State {
             self.session_editor.is_dirty(),
             self.thread_editor.is_dirty(),
             self.item_editor.is_dirty(),
+            self.map_editor.is_dirty(),
         ];
         let count = kinds.into_iter().filter(|dirty| *dirty).count();
         if count == 0 {
@@ -3205,7 +3862,12 @@ impl State {
                 epoch: self.npc_epoch,
             })));
         }
-        if self.dossier.is_dirty() {
+        if self.map_editor.is_dirty() {
+            Ok(Some(EditorSubmission::Map(Box::new(
+                self.map_editor
+                    .candidate(campaign_id, self.revision, &self.map_catalog())?,
+            ))))
+        } else if self.dossier.is_dirty() {
             Ok(Some(EditorSubmission::Dossier(
                 self.dossier.candidate(campaign_id, self.revision)?,
             )))
@@ -3243,6 +3905,11 @@ impl State {
         }
     }
     pub fn save_with_draft(&mut self) {
+        if self.map_editor.ghost().is_some() {
+            self.model.status =
+                "Confirm or cancel the map placement ghost explicitly before Save.".into();
+            return;
+        }
         if self.blocked() {
             return;
         }
@@ -3273,6 +3940,13 @@ impl State {
         self.session_editor.discard();
         self.thread_editor.discard();
         self.item_editor.discard();
+        self.map_editor.discard();
+        let _ = self.map_editor.clear();
+        self.map_create.discard();
+        self.map_image_path = TextEdit::new("");
+        self.pending_map_prepare = None;
+        self.prepared_map_path = None;
+        self.show_map_authoring = false;
         let _ = self.dossier.clear();
         let _ = self.inventory_editor.clear();
         let _ = self.session_editor.clear();
@@ -3307,6 +3981,10 @@ impl State {
             ..
         } = ack.accepted.clone();
         match &ack.submission {
+            EditorSubmission::Map(s) => {
+                self.map_editor
+                    .accept(s, &campaign_id, revision, record, &self.map_catalog())?
+            }
             EditorSubmission::Npc(s) => {
                 let same = self.loaded_editor.as_ref().is_some_and(|old| {
                     old.campaign_id == s.campaign_id
@@ -3389,6 +4067,13 @@ impl State {
         });
         if !matches!(
             accepted.as_ref().map(|r| &r.target),
+            Some(EditorTarget::Map { .. })
+        ) {
+            self.map_editor.clear()?;
+            self.show_map_authoring = false;
+        }
+        if !matches!(
+            accepted.as_ref().map(|r| &r.target),
             Some(EditorTarget::Npc { .. })
         ) {
             self.npc_notes.replace_document(blank_note_document());
@@ -3429,6 +4114,14 @@ impl State {
             let rev = record.revision;
             let raw = record.record.clone();
             match &record.target {
+                EditorTarget::Map { .. } => {
+                    if same {
+                        self.map_editor.rebase_clean(id, rev, raw)?;
+                    } else {
+                        self.map_editor.open(id, rev, raw)?;
+                        self.show_map_authoring = false;
+                    }
+                }
                 EditorTarget::Npc { .. } => {
                     self.npc_notes.replace_document(
                         RichNoteDocument::from_value(raw["notes"].clone())
@@ -3493,6 +4186,16 @@ impl State {
                 .is_some_and(|c| c.id == r.campaign_id && !r.target.is_archived(c))
                 && EditorTarget::from_destination(destination).as_ref() == Some(&r.target)
                 && match &r.target {
+                    EditorTarget::Map { id } => self.map_editor.identity().is_some_and(|i| {
+                        i.campaign_id == r.campaign_id
+                            && i.map_id == *id
+                            && i.expected_revision == self.revision
+                            && self.active_map.as_ref().is_some_and(|map| {
+                                map.record.id == *id
+                                    && map.canvas.scene().revision() == self.revision
+                                    && map.raw_record == r.record
+                            })
+                    }),
                     EditorTarget::Npc { id } => {
                         self.selected.as_ref().is_some_and(|npc| npc.id == *id)
                             && self.npc_notes.document().as_value() == &r.record["notes"]
@@ -3539,13 +4242,17 @@ impl State {
         self.model.open_path.text.hash(&mut hasher);
         self.model.save_path.text.hash(&mut hasher);
         self.copy_path.text.hash(&mut hasher);
+        self.map_image_path.text.hash(&mut hasher);
         format!("{:?}", self.model.pending).hash(&mut hasher);
         file_picker::Guard {
             host_generation: self.generation,
             campaign_id: self.model.campaign.as_ref().map(|c| c.id.clone()),
             campaign_revision: self.model.revision,
             active_path: self.model.active_path.clone(),
-            editor_target: None,
+            editor_target: self
+                .map_create
+                .guard()
+                .map(|g| format!("map-create:{}", g.draft_epoch)),
             draft_generation: hasher.finish(),
         }
     }
@@ -3594,10 +4301,10 @@ impl State {
                     Purpose::OpenCampaign => &mut self.model.open_path,
                     Purpose::FirstSave => &mut self.model.save_path,
                     Purpose::SaveCopy => &mut self.copy_path,
-                    Purpose::Image => return,
+                    Purpose::Image => &mut self.map_image_path,
                 };
                 *field = TextEdit::new(selection.text());
-                self.model.status = "Path selected. Confirm the separate Open, Save or Create saved copy button to proceed.".into();
+                self.model.status = if selection.purpose==Purpose::Image {"Image path selected. Explicitly Prepare before Create."}else{"Path selected. Confirm the separate Open, Save or Create saved copy button to proceed."}.into();
             }
             file_picker::Outcome::Canceled => {
                 self.model.status =
@@ -3893,6 +4600,11 @@ impl State {
         }
     }
     pub fn confirm_pending(&mut self, decision: Decision) {
+        if matches!(decision, Decision::Save) && self.map_editor.ghost().is_some() {
+            self.model.status =
+                "Confirm or cancel the map placement explicitly before saving.".into();
+            return;
+        }
         if self.busy() || self.dialog_pending() {
             return;
         }
@@ -4151,6 +4863,9 @@ impl State {
         let mut submitted = ticket.guard.clone();
         submitted.draft_generation = current.draft_generation;
         if submitted != current {
+            if let Some((ticket, _)) = self.pending_map_prepare.take() {
+                self.map_create.cancel_prepare(&ticket);
+            }
             self.fail_closed("Stale host/campaign/revision result guard. Mutation may have been acknowledged; no automatic retry or stale publication.".into());
             return;
         }
@@ -4224,6 +4939,8 @@ impl State {
             outcome.model.preview_mode = prior_preview;
         }
         let ack = outcome.model.editor_ack.take();
+        let prepared = outcome.model.map_prepared.take();
+        let map_created = outcome.model.map_created.take();
         let discarded = outcome.model.editor_discarded
             && self.editor_generation == self.submitted_editor_generation;
         outcome.model.editor_discarded = false;
@@ -4233,6 +4950,22 @@ impl State {
             .and_then(|scope| scope.tab(&self.model))
             .map(|t| t.position.filter.clone());
         self.model = outcome.model;
+        // An independent saved copy can retain the same campaign/map IDs.
+        // Remount a clean map editor on package identity changes even if a
+        // future host returns equal revisions/raw records; old canvas events
+        // must not bind to the reopened package.
+        if prior_path.is_some()
+            && prior_path != self.model.active_path
+            && !self.map_editor.is_dirty()
+            && !self.map_create.is_dirty()
+            && self
+                .loaded_editor
+                .as_ref()
+                .is_some_and(|r| matches!(r.target, EditorTarget::Map { .. }))
+        {
+            let _ = self.map_editor.clear();
+            self.loaded_editor = None;
+        }
         if let Some(panel) = self.model.lifecycle_panel.as_mut()
             && let Some(command) = panel.pending().cloned()
         {
@@ -4284,12 +5017,63 @@ impl State {
         let invalid_ack = ack
             .as_ref()
             .is_some_and(|ack| !ack.submission.matches_ack(&ack.accepted));
+        if let Some((ticket, path)) = self.pending_map_prepare.take() {
+            if let Some((returned, image)) = prepared {
+                if ticket == returned
+                    && same_campaign
+                    && self.map_create.guard().as_ref() == Some(&ticket.guard)
+                    && self.revision == ticket.guard.expected_revision
+                    && self.map_image_path.text == path
+                {
+                    match self.map_create.accept_prepared(&returned, image) {
+                        Ok(()) => self.prepared_map_path = Some(path),
+                        Err(error) => self.model.status = error,
+                    }
+                } else {
+                    self.map_create.cancel_prepare(&ticket);
+                    self.model.status =
+                        "Stale prepared image ignored; local draft retained.".into();
+                }
+            } else {
+                self.map_create.cancel_prepare(&ticket);
+            }
+        }
         let editor_result = if let Some(ack) = ack {
             self.accept_editor_ack(ack, &prior_description.text)
         } else {
             Ok(())
         };
-        if let Err(error) = editor_result.and_then(|()| self.sync_editors(discarded)) {
+        let create_result = if let Some((submission, revision, record)) = map_created {
+            let campaign_id = self
+                .campaign
+                .as_ref()
+                .map(|c| c.id.clone())
+                .unwrap_or_default();
+            let result = if self.prepared_map_path.as_deref()
+                != Some(self.map_image_path.text.as_str())
+            {
+                Err("Map created by host, but the local image path changed while awaiting acknowledgement. Retain and reconcile; do not create again.".into())
+            } else {
+                self.map_create.accept(
+                    &submission,
+                    &campaign_id,
+                    revision,
+                    &record,
+                    &self.map_catalog(),
+                )
+            };
+            if result.is_ok() {
+                self.map_image_path = TextEdit::new("");
+                self.prepared_map_path = None;
+            }
+            result
+        } else {
+            Ok(())
+        };
+        if let Err(error) = editor_result
+            .and(create_result)
+            .and_then(|()| self.sync_editors(discarded))
+        {
             self.editor_conflict = Some(error.clone());
             self.model.status = error;
         }
@@ -5198,6 +5982,7 @@ mod tests {
                 1,
                 MapResponse {
                     revision: 1,
+                    raw_map: json!({}),
                     map: MapRecord {
                         id: "test-map".into(),
                         name: "Synthetic".into(),

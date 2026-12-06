@@ -486,7 +486,22 @@ fn title(state: &State, destination: &Destination) -> String {
 }
 
 pub fn recovery_editor(state: &State, kit: &Kit) -> El {
-    let content = if state.npc_notes.is_dirty() {
+    let content = if state.map_create.is_dirty() {
+        crate::map_view::create_map_panel(state, kit)
+    } else if state.map_editor.is_dirty() {
+        crate::map_authoring::edit_view(
+            &state.map_editor,
+            &state.map_catalog(),
+            kit,
+            "retained-map",
+            State::map_editor_lens,
+            crate::map_authoring::EditActions::<State> {
+                confirm: State::apply_external_draft,
+                discard: State::discard_external_draft,
+                cancel_placement: State::cancel_map_placement,
+            },
+        )
+    } else if state.npc_notes.is_dirty() {
         let mut panel = col().w_full().gap(6.);
         if let Some(recovered) = state.retained_npc_description() {
             panel = panel.child(muted("Retained public description")).child(
@@ -680,7 +695,7 @@ fn pane_record_content(
             }
         }
         Destination::Record { .. } if tab.destination.map_id().is_some() => {
-            if focused && state.active_map.is_some() && !state.editor_archived(&tab.destination) { crate::map_view::gm_map(state, kit) } else { col().w_full().padding(16.0).gap(12.0).child(heading(&title(state, &tab.destination))).child(button(kit, &format!("focus-pane-{pane_id}"), "Focus map", true, true, Action::Focus { tab_id: tab.id })) }
+            if focused && state.active_map.is_some() && state.editor_ready(&tab.destination) && !state.editor_archived(&tab.destination) { crate::map_view::gm_map(state, kit) } else { col().w_full().padding(16.0).gap(12.0).child(heading(&title(state, &tab.destination))).child(button(kit, &format!("focus-pane-{pane_id}"), "Focus map", true, true, Action::Focus { tab_id: tab.id })) }
         }
         Destination::Record {record_kind:RecordKind::Location|RecordKind::Faction,..} => {
             if focused && state.editor_ready(&tab.destination) {
@@ -759,6 +774,7 @@ fn pane_record_content(
         }
         Destination::Directory { directory: DirectoryKind::Maps } => {
             let mut directory = col().w_full().padding(16.0).gap(10.0).child(heading("Maps"));
+            if focused {directory=directory.child(crate::map_view::create_map_panel(state,kit));}
             for (index,map) in state.map_directory.iter().enumerate() { directory = directory.child(button(kit, &format!("directory-{pane_id}-map-{index}"), &format!("{} · {} · {}×{}", map.name, map.kind, map.width,map.height), false, true, Action::Open { destination: Destination::map(map.id.clone()), pane_id: Some(pane_id) })); }
             directory
         }

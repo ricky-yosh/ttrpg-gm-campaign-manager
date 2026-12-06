@@ -3,11 +3,13 @@ use crate::{
     action_button,
     client::PublicMarker,
     heading, input,
-    map_canvas::{Camera, Geometry, Point, Viewport, map_canvas_view},
+    map_authoring::{self, PlacementMode},
+    map_canvas::{Camera, Geometry, Point, Viewport, map_canvas_authoring_view},
     maps::FogMode,
     muted,
     state::{Model, State},
     tint,
+    workspace::RecordKind,
 };
 use rune::{El, Pixels, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
@@ -24,7 +26,23 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
         .w_full()
         .gap(6.0)
         .padding(8.0)
-        .child(heading(&map.record.name))
+        .child(
+            row()
+                .gap(5.)
+                .center_y()
+                .child(heading(&map.record.name).grow(1.))
+                .child(action_button(
+                    kit,
+                    "toggle-map-authoring",
+                    if state.show_map_authoring {
+                        "Close map editing"
+                    } else {
+                        "Edit map"
+                    },
+                    false,
+                    State::toggle_map_authoring,
+                )),
+        )
         .child(muted(format!(
             "{} · {:.2}× · public title: {}",
             map.record.kind,
@@ -66,19 +84,116 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
     if let Some(error) = &map.image_error {
         pane = pane.child(muted(error));
     }
-    if map.image.is_some() {
+    if map.image.is_some()
+        && let Some(identity) = state.map_editor.identity().cloned()
+    {
+        let scope = state
+            .map_editor
+            .canvas_scope(map.canvas.viewport(), map.canvas.camera())
+            .ok();
+        let lens_identity = identity.clone();
+        let tab = map.tab_id;
+        let layout = map.layout_id;
+        let placement_armed = state.map_editor.mode() != PlacementMode::Select;
+        // Each accepted map tab owns a distinct surface mount. Reusing a
+        // same-size canvas key across map-to-map navigation can skip Rune's
+        // layout callback and leave the new renderer without a viewport.
+        let mount = format!("gm-map-scope-{layout}-{tab}-{}", identity.map_id);
         pane = pane.child(
-            map_canvas_view(
-                &map.canvas,
-                map.image.as_ref(),
-                "gm-map-canvas",
-                |s: &mut State| &mut s.active_map.as_mut().expect("focused map").canvas,
-                |s, event| s.map_event(event),
-            )
-            .h(270.0)
-            .min_h(270.0)
-            .max_h(270.0),
+            col()
+                .key(mount)
+                .w_full()
+                .h(270.)
+                .min_h(270.)
+                .max_h(270.)
+                .child(
+                    map_canvas_authoring_view(
+                        &map.canvas,
+                        map.image.as_ref(),
+                        "gm-map-canvas",
+                        placement_armed,
+                        state.map_editor.ghost().and_then(|g| g.point()),
+                        move |s: &mut State| s.map_canvas_lens(&lens_identity, tab, layout),
+                        move |s, event| {
+                            s.map_canvas_event(&identity, tab, layout, scope.as_ref(), event)
+                        },
+                    )
+                    .h(270.0)
+                    .min_h(270.0)
+                    .max_h(270.0),
+                ),
         );
+    }
+    if let Some(pin) = state.map_editor.selected_pin()
+        && let Some(identity) = state.map_editor.identity().cloned()
+        && !state.map_editor.is_dirty()
+    {
+        let location = pin.location_id.clone();
+        let pin_id = pin.id.clone();
+        let location_scope = identity.clone();
+        let location_pin = pin_id.clone();
+        let mut links = row().gap(5.).scroll_x().child(action_button(
+            kit,
+            "map-open-pin-location",
+            "Open linked location",
+            false,
+            move |s| {
+                s.open_map_link(
+                    location_scope.clone(),
+                    location_pin.clone(),
+                    RecordKind::Location,
+                    location.clone(),
+                )
+            },
+        ));
+        if let Some(destination) = pin.destination_map_id.clone() {
+            links = links.child(action_button(
+                kit,
+                "map-open-pin-map",
+                "Open linked map",
+                false,
+                move |s| {
+                    s.open_map_link(
+                        identity.clone(),
+                        pin_id.clone(),
+                        RecordKind::Map,
+                        destination.clone(),
+                    )
+                },
+            ));
+        }
+        pane = pane.child(links);
+    }
+    if state.show_map_authoring {
+        pane = pane.child(
+            row()
+                .gap(5.)
+                .scroll_x()
+                .child(
+                    action_button(kit, "map-undo", "Undo last campaign edit", false, |s| {
+                        s.step_map_history(false)
+                    })
+                    .disabled(state.draft_dirty()),
+                )
+                .child(
+                    action_button(kit, "map-redo", "Redo last campaign edit", false, |s| {
+                        s.step_map_history(true)
+                    })
+                    .disabled(state.draft_dirty()),
+                ),
+        );
+        return pane.child(map_authoring::edit_view(
+            &state.map_editor,
+            &state.map_catalog(),
+            kit,
+            "map-edit",
+            State::map_editor_lens,
+            crate::map_authoring::EditActions::<State> {
+                confirm: State::apply_external_draft,
+                discard: State::discard_external_draft,
+                cancel_placement: State::cancel_map_placement,
+            },
+        ));
     }
     pane = pane.child(
         row()
@@ -145,6 +260,52 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
             );
     }
     pane
+}
+
+pub fn create_map_panel(state: &State, kit: &Kit) -> El {
+    if !state.map_create.is_dirty() {
+        return action_button(kit, "new-map", "New map", true, State::begin_map_creation);
+    }
+    let epoch = state
+        .map_create
+        .guard()
+        .expect("active map draft")
+        .draft_epoch;
+    col()
+        .gap(6.)
+        .w_full()
+        .child(
+            row()
+                .gap(5.)
+                .center_y()
+                .child(
+                    input(
+                        &state.map_image_path,
+                        "map-image-path",
+                        "Artwork file path",
+                        move |s| s.map_image_path_lens(epoch),
+                    )
+                    .grow(1.)
+                    .min_w(0.),
+                )
+                .child(crate::browse_button(
+                    kit,
+                    "browse-map-image",
+                    crate::file_picker::Purpose::Image,
+                )),
+        )
+        .child(map_authoring::create_view(
+            &state.map_create,
+            &state.map_catalog(),
+            kit,
+            "new-map",
+            State::map_create_lens,
+            map_authoring::CreateActions {
+                choose_image: State::prepare_map_image,
+                confirm: State::confirm_map_creation,
+                discard: State::discard_map_creation,
+            },
+        ))
 }
 
 /// No GM state or coordinates enter this renderer. Raster, marker positions,

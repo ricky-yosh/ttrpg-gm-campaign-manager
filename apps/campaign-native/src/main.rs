@@ -10,6 +10,7 @@ mod inventory_editor;
 mod item_catalog_view;
 mod item_editor;
 mod location_faction;
+mod map_authoring;
 mod map_canvas;
 mod map_view;
 mod maps;
@@ -70,7 +71,12 @@ fn action_button(
         .key(key)
 }
 
-fn input(edit: &TextEdit, key: &str, label: &str, on_edit: fn(&mut State) -> &mut TextEdit) -> El {
+fn input(
+    edit: &TextEdit,
+    key: &str,
+    label: &str,
+    on_edit: impl for<'a> Fn(&'a mut State) -> &'a mut TextEdit + 'static,
+) -> El {
     text_input(edit, type_::BODY)
         .key(key)
         .label(label)

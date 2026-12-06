@@ -95,10 +95,28 @@ impl MapRecord {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug)]
 pub struct MapResponse {
     pub revision: u64,
     pub map: MapRecord,
+    pub raw_map: serde_json::Value,
+}
+impl<'de> Deserialize<'de> for MapResponse {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            revision: u64,
+            map: serde_json::Value,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        let map = serde_json::from_value(wire.map.clone()).map_err(serde::de::Error::custom)?;
+        Ok(Self {
+            revision: wire.revision,
+            map,
+            raw_map: wire.map,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -208,10 +226,12 @@ pub struct ActiveMap {
     pub tab_id: u32,
     pub layout_id: u32,
     pub record: MapRecord,
+    pub raw_record: serde_json::Value,
     pub canvas: MapCanvas,
     pub image: Option<Pixels>,
     pub image_error: Option<String>,
     pub public_label: TextEdit,
+    label_target: Option<AnchorKey>,
 }
 
 impl ActiveMap {
@@ -232,10 +252,12 @@ impl ActiveMap {
             tab_id,
             layout_id,
             record: response.map,
+            raw_record: response.raw_map,
             canvas: MapCanvas::new(scene, camera),
             image,
             image_error,
             public_label: TextEdit::new(""),
+            label_target: None,
         })
     }
 
@@ -262,8 +284,13 @@ impl ActiveMap {
                 }
             }
         }
+        let dirty = self.label_dirty();
         self.canvas.replace_scene(scene, None);
         self.record = response.map;
+        self.raw_record = response.raw_map;
+        if !dirty {
+            self.refresh_label();
+        }
         Ok(())
     }
 
@@ -282,7 +309,9 @@ impl ActiveMap {
     }
 
     pub fn selected_visibility(&self) -> Option<(bool, Option<&str>)> {
-        let key = self.selected_key()?;
+        self.visibility_for(self.selected_key()?)
+    }
+    fn visibility_for(&self, key: &AnchorKey) -> Option<(bool, Option<&str>)> {
         let entries = match key.kind {
             AnchorKind::Pin => &self.record.visibility.pins,
             AnchorKind::Token => &self.record.visibility.tokens,
@@ -293,7 +322,18 @@ impl ActiveMap {
         }))
     }
 
+    pub fn label_dirty(&self) -> bool {
+        self.label_target.as_ref().is_some_and(|key| {
+            self.public_label.text
+                != self
+                    .visibility_for(key)
+                    .and_then(|(_, label)| label)
+                    .unwrap_or("")
+        })
+    }
+
     pub fn refresh_label(&mut self) {
+        self.label_target = self.selected_key().cloned();
         self.public_label = TextEdit::new(
             self.selected_visibility()
                 .and_then(|(_, label)| label)
@@ -317,7 +357,7 @@ fn scene(response: &MapResponse, tokens: &TokenList) -> Result<Scene, String> {
             },
             point: Point::new(pin.x, pin.y),
             label: pin.label.clone(),
-            draggable: false,
+            draggable: true,
         });
     }
     if let Some(point) = map.party {
@@ -328,7 +368,7 @@ fn scene(response: &MapResponse, tokens: &TokenList) -> Result<Scene, String> {
             },
             point,
             label: "Party".into(),
-            draggable: false,
+            draggable: true,
         });
     }
     for token in &tokens.tokens {

@@ -382,16 +382,23 @@ pub enum CanvasEvent {
     TokenPreviewRequested(TokenProposal),
     /// Pin/party movement intent for the owning map-update adapter.
     AnchorMoveRequested(AnchorMove),
+    /// Armed authoring tool, actual viewport-local click only (not a drag).
+    PlacementClicked(Point),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PointerMode {
     SelectOrDrag,
     Pan,
+    Place,
 }
 
 #[derive(Debug, Clone)]
 enum Gesture {
+    Place {
+        start: Point,
+        moved: bool,
+    },
     Pan {
         original: Camera,
         start: Point,
@@ -547,6 +554,14 @@ impl MapCanvas {
         if !geometry.viewport.contains(pointer, 0.0) {
             return;
         }
+        if mode == PointerMode::Place {
+            self.pending = None;
+            self.gesture = Some(Gesture::Place {
+                start: pointer,
+                moved: false,
+            });
+            return;
+        }
         let original_selection = self.selected.clone();
         if mode == PointerMode::SelectOrDrag {
             self.pending = None;
@@ -580,6 +595,9 @@ impl MapCanvas {
             return;
         };
         match &mut self.gesture {
+            Some(Gesture::Place { start, moved }) => {
+                *moved |= start.distance_squared(pointer) >= DRAG_THRESHOLD.powi(2);
+            }
             Some(Gesture::Pan {
                 original, start, ..
             }) => {
@@ -618,6 +636,9 @@ impl MapCanvas {
         }
         self.update_drag(pointer);
         match self.gesture.take()? {
+            Gesture::Place { moved, .. } => (!moved
+                && self.geometry()?.viewport.contains(pointer, 0.))
+            .then_some(CanvasEvent::PlacementClicked(pointer)),
             Gesture::Pan {
                 original,
                 original_selection,
@@ -689,7 +710,7 @@ impl MapCanvas {
             }) => {
                 self.selected = original_selection;
             }
-            None => {}
+            Some(Gesture::Place { .. }) | None => {}
         }
     }
 
@@ -917,10 +938,23 @@ fn overlay(state: &MapCanvas, geometry: Geometry) -> Shape {
 // on that unscaled viewport so Drag and WheelEvent local points match Geometry.
 // The image argument is already decoded Pixels from the GM adapter, not a URL
 // and not arbitrary private data in a player window.
+#[cfg(test)]
 pub fn map_canvas_view<S: 'static>(
     state: &MapCanvas,
     image: Option<&Pixels>,
     key: &str,
+    lens: impl for<'a> Fn(&'a mut S) -> &'a mut MapCanvas + 'static,
+    on_event: impl Fn(&mut S, CanvasEvent) + 'static,
+) -> El {
+    map_canvas_authoring_view(state, image, key, false, None, lens, on_event)
+}
+
+pub fn map_canvas_authoring_view<S: 'static>(
+    state: &MapCanvas,
+    image: Option<&Pixels>,
+    key: &str,
+    placement_armed: bool,
+    authoring_ghost: Option<Point>,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut MapCanvas + 'static,
     on_event: impl Fn(&mut S, CanvasEvent) + 'static,
 ) -> El {
@@ -954,6 +988,8 @@ pub fn map_canvas_view<S: 'static>(
                             pointer,
                             if tx.button() == PointerButton::Middle {
                                 PointerMode::Pan
+                            } else if placement_armed {
+                                PointerMode::Place
                             } else {
                                 PointerMode::SelectOrDrag
                             },
@@ -1014,8 +1050,18 @@ pub fn map_canvas_view<S: 'static>(
                 .center()
                 .child(text("Map image unavailable").color(tint("#d0dbdb")));
         }
+        let mut shapes = overlay(state, geometry);
+        if let Some(point) = authoring_ghost.filter(|point| point.in_map()) {
+            let center = geometry.map_to_screen(point);
+            let color = tint("#f1e8bf");
+            let mut outline = circle(center, 11.0);
+            outline.push(outline[0]);
+            shapes = shapes
+                .fill(circle(center, 11.0), color.alpha(0.3))
+                .stroke(outline, 2.0, color);
+        }
         view = view.child(artwork).child(
-            canvas(overlay(state, geometry))
+            canvas(shapes)
                 .key(format!("{key}-anchors"))
                 .absolute(0.0, 0.0)
                 .size(

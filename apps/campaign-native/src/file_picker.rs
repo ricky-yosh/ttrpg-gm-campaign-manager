@@ -16,7 +16,6 @@ pub enum Purpose {
     OpenCampaign,
     FirstSave,
     SaveCopy,
-    #[allow(dead_code)] // Explicit image preparation is integrated with the map editor next.
     Image,
 }
 
@@ -140,27 +139,32 @@ impl Selection {
     /// actual bytes and dimensions; asset.import/record edit are separate.
     #[allow(dead_code)] // Shared with the upcoming image preparation workflow.
     pub fn read_image_for_prepare(&self) -> Result<Vec<u8>, String> {
-        const MAX_RAW_IMAGE_BYTES: usize = 10 * 1024 * 1024;
         if self.purpose != Purpose::Image {
             return Err("This selection is not an image.".into());
         }
-        self.validate_for_worker(None)?;
-        let file = File::open(&self.path).map_err(|e| format!("Could not open image: {e}"))?;
-        let metadata = file
-            .metadata()
-            .map_err(|e| format!("Could not inspect image: {e}"))?;
-        if !metadata.is_file() || metadata.len() > MAX_RAW_IMAGE_BYTES as u64 {
-            return Err("Choose a still image no larger than 10 MiB.".into());
-        }
-        let mut bytes = Vec::new();
-        file.take(MAX_RAW_IMAGE_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| format!("Could not read image: {e}"))?;
-        if bytes.is_empty() || bytes.len() > MAX_RAW_IMAGE_BYTES {
-            return Err("Choose a nonempty image no larger than 10 MiB.".into());
-        }
-        Ok(bytes)
+        read_image_for_prepare_literal(&self.path)
     }
+}
+
+/// Exact manually entered or native picker path; worker-only bounded read.
+pub fn read_image_for_prepare_literal(path: &Path) -> Result<Vec<u8>, String> {
+    const MAX_RAW_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+    validate_literal(Purpose::Image, path, None)?;
+    let file = File::open(path).map_err(|e| format!("Could not open image: {e}"))?;
+    let metadata = file
+        .metadata()
+        .map_err(|e| format!("Could not inspect image: {e}"))?;
+    if !metadata.is_file() || metadata.len() > MAX_RAW_IMAGE_BYTES as u64 {
+        return Err("Choose a still image no larger than 10 MiB.".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_RAW_IMAGE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Could not read image: {e}"))?;
+    if bytes.is_empty() || bytes.len() > MAX_RAW_IMAGE_BYTES {
+        return Err("Choose a nonempty image no larger than 10 MiB.".into());
+    }
+    Ok(bytes)
 }
 
 #[derive(Debug, PartialEq, Eq)]

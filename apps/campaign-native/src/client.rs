@@ -4,6 +4,9 @@
 use crate::host_transport::{Limits, RpcError, Transport, TransportError};
 use crate::inventory_editor::InventorySubmission;
 use crate::location_faction::{DossierKind, DossierSubmission, LocationSummary, NamedSummary};
+use crate::map_authoring::{
+    CreateSubmission as MapCreateSubmission, PreparedImage, UpdateSubmission as MapUpdateSubmission,
+};
 use crate::player_layers_view::{
     Composition, DirectoryEntry, DirectoryKind, Presence, Spotlight, ViewHint,
 };
@@ -93,6 +96,30 @@ struct UpdateNpc<'a> {
     presentation: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     notes: Option<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HistoryStatus {
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub undo_label: Option<String>,
+    pub redo_label: Option<String>,
+    pub length: usize,
+    pub cursor: usize,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HistoryResponse {
+    pub revision: u64,
+    pub history: HistoryStatus,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HistoryStep {
+    pub revision: u64,
+    pub label: String,
+    pub history: HistoryStatus,
 }
 
 #[derive(Debug, Deserialize)]
@@ -635,6 +662,10 @@ impl Client {
                 | "thread.update"
                 | "workspace.apply"
                 | "token.move"
+                | "history.undo"
+                | "history.redo"
+                | "map.create"
+                | "map.update"
                 | "map.fog.paint"
                 | "map.visibility.set"
                 | "presentation.play"
@@ -998,6 +1029,24 @@ impl Client {
         self.call("workspace.status", json!({}))
     }
 
+    pub fn history_status(&mut self) -> Result<HistoryResponse, String> {
+        self.call("history.status", json!({}))
+    }
+    pub fn history_step(&mut self, redo: bool, revision: u64) -> Result<HistoryStep, String> {
+        self.call(
+            if redo { "history.redo" } else { "history.undo" },
+            json!({"expectedRevision":revision}),
+        )
+    }
+    pub fn prepare_map_image(&mut self, base64: String) -> Result<PreparedImage, String> {
+        self.call("asset.prepareImage", json!({"base64":base64}))
+    }
+    pub fn create_map(&mut self, candidate: &MapCreateSubmission) -> Result<MapResponse, String> {
+        self.call(MapCreateSubmission::METHOD, &candidate.params)
+    }
+    pub fn update_map(&mut self, candidate: &MapUpdateSubmission) -> Result<MapResponse, String> {
+        self.call(MapUpdateSubmission::METHOD, &candidate.params)
+    }
     pub fn map_list(&mut self) -> Result<MapList, String> {
         self.call("map.list", json!({}))
     }
