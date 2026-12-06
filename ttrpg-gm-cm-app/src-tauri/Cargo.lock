@@ -573,6 +573,7 @@ name = "campaign-core"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "campaign-media",
  "chrono",
  "rusqlite",
  "rustix 1.1.5",

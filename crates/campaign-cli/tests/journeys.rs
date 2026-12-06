@@ -5326,3 +5326,108 @@ fn failed_presentation_checkpoint_write_preserves_live_and_authoring() {
     );
     reopened.close();
 }
+
+#[test]
+fn prepare_real_image_files_without_campaign_mutation_and_reopen_map() {
+    // Actual 3 x 2 still RGBA PNG, constructed from synthetic solid pixels.
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAEUlEQVR4nGP4z1D/H4YZkDkAwLMO74j5T2kAAAAASUVORK5CYII=";
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("prepared-map.campaign");
+    let mut client = Client::new();
+
+    let methods = client.ok("system.describe", json!({}));
+    assert!(methods["queries"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("asset.prepareImage")));
+    assert!(!methods["mutations"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("asset.prepareImage")));
+    let empty = client.ok("campaign.inspect", json!({}));
+    let prepared = client.ok("asset.prepareImage", json!({"base64":PNG}));
+    assert_eq!(prepared["width"], 3);
+    assert_eq!(prepared["height"], 2);
+    let webp = prepared["dataUrl"].as_str().unwrap();
+    let raw = webp.strip_prefix("data:image/webp;base64,").unwrap();
+    assert_eq!(
+        client.ok("asset.prepareImage", json!({"base64":raw})),
+        prepared
+    );
+    assert_eq!(client.ok("campaign.inspect", json!({})), empty);
+
+    client.ok(
+        "campaign.new",
+        json!({"name":"Image fixture","expectedRevision":0}),
+    );
+    let before = client.ok("campaign.inspect", json!({}));
+    let history = client.ok("history.status", json!({}));
+    assert_eq!(
+        error_code(&client.request("asset.prepareImage", json!({"base64":"not valid base64"}))),
+        "validation"
+    );
+    assert_eq!(
+        error_code(&client.request("asset.prepareImage", json!({"base64":"PHN2Zy8+"}))),
+        "validation"
+    );
+    assert_eq!(
+        error_code(&client.request(
+            "asset.prepareImage",
+            json!({"base64":PNG,"expectedRevision":1})
+        )),
+        "invalid_params"
+    );
+    assert_eq!(
+        client.ok("asset.prepareImage", json!({"base64":PNG})),
+        prepared
+    );
+    assert_eq!(client.ok("campaign.inspect", json!({})), before);
+    assert_eq!(client.ok("history.status", json!({})), history);
+    assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
+
+    let created = client.ok(
+        "map.create",
+        json!({"name":"Prepared map","kind":"City",
+        "image":{"type":"img","url":webp},"width":prepared["width"],"height":prepared["height"],
+        "expectedRevision":1}),
+    );
+    let map_id = created["map"]["id"].clone();
+    client.ok("campaign.save", json!({"path":path,"expectedRevision":2}));
+    let saved_state = client.ok("campaign.inspect", json!({}));
+    let saved_history = client.ok("history.status", json!({}));
+    let database = std::fs::read(path.join("campaign.sqlite")).unwrap();
+    let assets = std::fs::read_dir(path.join("assets"))
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            (entry.path(), std::fs::read(entry.path()).unwrap())
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        client.ok("asset.prepareImage", json!({"base64":PNG})),
+        prepared
+    );
+    assert_eq!(client.ok("campaign.inspect", json!({})), saved_state);
+    assert_eq!(client.ok("history.status", json!({})), saved_history);
+    assert_eq!(
+        std::fs::read(path.join("campaign.sqlite")).unwrap(),
+        database
+    );
+    assert_eq!(
+        std::fs::read_dir(path.join("assets")).unwrap().count(),
+        assets.len()
+    );
+    for (asset, bytes) in assets {
+        assert_eq!(std::fs::read(asset).unwrap(), bytes);
+    }
+    client.close();
+
+    assert_eq!(std::fs::read_dir(path.join("assets")).unwrap().count(), 1);
+    let mut reopened = Client::new();
+    reopened.ok("campaign.open", json!({"path":path,"expectedRevision":0}));
+    let map = reopened.ok("map.get", json!({"mapId":map_id}));
+    assert_eq!(map["map"]["width"], 3);
+    assert_eq!(map["map"]["height"], 2);
+    assert_eq!(map["map"]["image"]["url"], webp);
+    reopened.close();
+}

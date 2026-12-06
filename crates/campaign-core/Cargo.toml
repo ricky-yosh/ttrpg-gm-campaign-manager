@@ -9,6 +9,7 @@ license.workspace = true
 legacy-sqlite = ["dep:rusqlite"]
 
 [dependencies]
+campaign-media = { path = "../campaign-media" }
 serde.workspace = true
 serde_json.workspace = true
 base64 = "0.22"

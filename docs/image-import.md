@@ -1,6 +1,6 @@
 # Image import and WebP conversion
 
-**Status: shared Rust conversion implemented.** The standalone `campaign-media` crate uses `image` and `webp` for image preparation. The legacy Tauri command delegates to it on a blocking worker. Native Rust and CLI import wiring remain separate migration work; browser canvas encoding is no longer used.
+**Status: shared Rust conversion implemented.** The standalone `campaign-media` crate uses `image` and `webp` for image preparation. The legacy Tauri command delegates to it on a blocking worker. Headless CLI preparation is available via `asset.prepareImage` and the same Rust converter; native graphical pickers and edit wiring remain migration work; browser canvas encoding is no longer used.
 
 ## Import flow
 

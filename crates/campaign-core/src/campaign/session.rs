@@ -145,6 +145,12 @@ struct CampaignCopyResult {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PrepareImage {
+    base64: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AssetImport {
     data: String,
 }
@@ -640,6 +646,7 @@ impl Session {
         method!("campaign.save" => SaveCampaign);
         method!("campaign.saveCopy" => SaveCampaignCopy);
         method!("asset.import" => AssetImport);
+        method!("asset.prepareImage" => PrepareImage);
         method!("npc.list" => Empty);
         method!("npc.get" => GetNpc);
         method!("presentation.npc" => GetNpc);
@@ -713,7 +720,7 @@ impl Session {
             "protocolVersion": 1,
             "transport": "json-rpc-2.0-ndjson",
             "queries": [
-                "system.describe", "campaign.inspect", "npc.list", "npc.get", "presentation.npc",
+                "system.describe", "campaign.inspect", "asset.prepareImage", "npc.list", "npc.get", "presentation.npc",
                 "location.list", "location.get", "presentation.location",
                 "faction.list", "faction.get", "presentation.faction",
                 "presentation.status", "presentation.live",
@@ -750,7 +757,7 @@ impl Session {
                 "Stateless presentation cards project explicitly selected NPC, location, and faction cards and party inventory from the working copy; they do not publish or alter party knowledge. Stateful playback publishes saved records only and checkpoints Live/Next, pause, and elapsed time. The host must stay under GM control; forward only presentation.live to the player.",
                 "campaign.saveCopy creates a verified copy of the last committed database and referenced assets, including the committed presentation checkpoint. Unsaved authoring changes are excluded; the source session is unchanged.",
                 "Game-session preparation and review are persistent. Presenter maps, presence, hints, tabs, framing, native windows, crash recovery, Rune, and frontend workspace actions are deferred.",
-                "asset.import is preparation-only, requires an open saved package, and accepts only already-encoded PNG/JPEG/WebP data URLs; it does not require expectedRevision and does not perform WebP conversion.",
+                "asset.prepareImage validates and converts compact base64 PNG/JPEG/still WebP input, returns a WebP data URL and actual output dimensions, requires no campaign and does not write anything. asset.import installs already-encoded PNG/JPEG/WebP data URLs into an open saved package; no expectedRevision or conversion.",
                 "Output schemas are not generated; inspect the result of a successful action for its shape."
             ]
         })
@@ -1008,6 +1015,13 @@ impl Session {
                     .await
             }
             "asset.import" => self.asset_import(parse::<AssetImport>(params)?),
+            "asset.prepareImage" => {
+                let input = parse::<PrepareImage>(params)?;
+                let prepared = campaign_media::prepare_image_base64(&input.base64)
+                    .map_err(|error| CoreError::new("validation", error))?;
+                Ok(json!({"dataUrl": prepared.data_url,
+                    "width": prepared.width, "height": prepared.height}))
+            }
             "npc.list" => {
                 parse::<Empty>(params)?;
                 Ok(json!({"revision": self.revision, "npcs": self.campaign()?.npcs}))

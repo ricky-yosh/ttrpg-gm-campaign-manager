@@ -174,6 +174,7 @@ inspection queries, not player-safe projections.
 | `campaign.save` | First save requires a new `.campaign` path; subsequent saves use the open package; use explicit Save Copy for a separate destination |
 | `campaign.saveCopy` | Verify and publish a portable copy of the open package's committed database and all referenced assets, including its saved Presenter checkpoint; leave the source path, revision, dirty state, and history unchanged |
 | `campaign.inspect` | Revision, dirty flag, selected package path, complete GM campaign |
+| `asset.prepareImage` | Validate and convert raw base64 PNG/JPEG/still WebP to a WebP data URL and actual oriented dimensions; no campaign required, no writes, revision or history |
 | `asset.import` | Content-hashes an already-encoded PNG/JPEG/WebP data URL into an open package; preparation only, no revision/history |
 | `npc.list` / `npc.get` / `npc.create` / `npc.update` | Inspect and author the full saved NPC dossier: Plate notes, banner/portrait/token, player description, GM reference, statblock, relationships, location/faction links |
 | `presentation.npc` / `presentation.location` / `presentation.faction` / `presentation.inventory` | Build typed player-safe selected cards and party inventory from the working copy; GM preview only, no publication or change to party knowledge |
@@ -212,6 +213,19 @@ disk space proportional to the largest response. The host still builds full
 campaign snapshots in memory; compact projections and separate asset retrieval
 remain future optimizations. An I/O failure after dispatch does not mean the
 operation was rolled back; do not blindly retry a mutation.
+
+### Image preparation
+
+`asset.prepareImage` takes `{"base64":"<raw PNG, JPEG or still WebP bytes>"}`
+and returns `{"dataUrl":"data:image/webp;base64,...","width":...,"height":...}`.
+The shared Rust decoder checks actual file format, input/output byte limits,
+dimension and allocation limits, animation, and EXIF orientation. Existing
+still WebP bytes are fully validated and reused. The result is a draft-ready
+asset, not an accepted edit: neither successful nor rejected preparation
+requires a campaign or changes its dirty state, revision, history or files.
+Clients can submit the result in a normal map or image-bearing record change
+(then explicitly save) or import it into a saved package via `asset.import`.
+Run long requests off the GUI input/rendering thread.
 
 ### Player-facing NPC card
 
@@ -743,10 +757,10 @@ attach to the desktop app.
    recovery, recovery of unsaved drafts, automatic backup/retention policy,
    ZIP export, initial-save cleanup, stale staging cleanup after abrupt
    termination, asset garbage collection, and native GUI wiring remain open.
-5. The core accepts already-encoded PNG/JPEG/WebP images through
-   `asset.import` (or data URLs in record payloads); PNG/JPEG→WebP conversion,
-   animation/pixel-limit decoding, EXIF orientation, and native pickers remain
-   desktop/platform work.
+5. The core prepares and validates image files using shared Rust conversion
+   through `asset.prepareImage`, and imports already-encoded images through
+   `asset.import` or accepted record edits. Native file pickers and asynchronous
+   GUI wiring remain platform work.
 6. Fog, initiative, attack templates, player-visible map state, map
    presentation, and session visits are not implemented. Core/CLI tokens support
    only one-cell center anchors; multi-cell footprints, token resize/rotate,

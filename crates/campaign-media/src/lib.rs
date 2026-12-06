@@ -87,6 +87,36 @@ fn convert_image(bytes: &[u8]) -> Result<Vec<u8>, String> {
 /// Convert a compact base64 payload, serializing concurrent conversions so they
 /// cannot multiply decoder memory use. Returns raw WebP bytes as base64.
 pub fn convert_image_base64(encoded: &str) -> Result<String, String> {
+    convert_encoded(encoded, |webp| Ok(STANDARD.encode(webp)))
+}
+
+/// A validated still WebP and its actual output dimensions. Preparation does
+/// not create an asset, command history entry or campaign record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedImage {
+    pub data_url: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Prepare compact input for a map, portrait or note-image draft. Dimensions
+/// describe the converted bytes (including any applied EXIF orientation).
+pub fn prepare_image_base64(encoded: &str) -> Result<PreparedImage, String> {
+    convert_encoded(encoded, |webp| {
+        let decoder = WebPDecoder::new(Cursor::new(webp.as_slice())).map_err(decode_error)?;
+        let (width, height) = decoder.dimensions();
+        Ok(PreparedImage {
+            data_url: format!("data:image/webp;base64,{}", STANDARD.encode(webp)),
+            width,
+            height,
+        })
+    })
+}
+
+fn convert_encoded<T>(
+    encoded: &str,
+    output: impl FnOnce(Vec<u8>) -> Result<T, String>,
+) -> Result<T, String> {
     if encoded.len() > MAX_IMAGE_BYTES.div_ceil(3) * 4 {
         return Err("Image must be 10 MiB or smaller.".into());
     }
@@ -96,7 +126,7 @@ pub fn convert_image_base64(encoded: &str) -> Result<String, String> {
     let bytes = STANDARD
         .decode(encoded)
         .map_err(|_| "This image could not be read.".to_string())?;
-    convert_image(&bytes).map(|webp| STANDARD.encode(webp))
+    output(convert_image(&bytes)?)
 }
 
 #[cfg(test)]
@@ -148,6 +178,8 @@ mod tests {
                 .dimensions(),
             (3, 7)
         );
+        let prepared = prepare_image_base64(&STANDARD.encode(oriented)).unwrap();
+        assert_eq!((prepared.width, prepared.height), (3, 7));
     }
 
     #[test]
@@ -162,6 +194,20 @@ mod tests {
         assert!(convert_image_base64("not valid base64").is_err());
         assert!(convert_image_base64("").is_err());
         assert!(convert_image_base64(&"A".repeat(MAX_IMAGE_BYTES.div_ceil(3) * 4 + 1)).is_err());
+    }
+
+    #[test]
+    fn public_preparation_returns_verified_webp_and_dimensions() {
+        let encoded = STANDARD.encode(png());
+        let prepared = prepare_image_base64(&encoded).unwrap();
+        assert_eq!((prepared.width, prepared.height), (7, 3));
+        let raw = prepared
+            .data_url
+            .strip_prefix("data:image/webp;base64,")
+            .unwrap();
+        assert_eq!(raw, convert_image_base64(&encoded).unwrap());
+        assert_eq!(prepare_image_base64(raw).unwrap(), prepared);
+        assert!(prepare_image_base64("not base64").is_err());
     }
 
     #[test]
