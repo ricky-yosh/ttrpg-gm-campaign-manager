@@ -231,6 +231,8 @@ after verification; do not infer a pass from a test name or another checkout.
 
 | Native visual map controls (91a6cba) | Default/development native tests 127/127 each, strict Clippy/locked build, real display and existing authoring GUI verifiers exit 0. Actual generic visual grid/calibration/ruler, bounded fog brush local cancel/confirm, Save refusal before confirmation, exactly one configure/calibrate/measure/fog/save on wire; read-only ruler, exact raw accepted fields, private GM overlay separate from public raster. Held output unchanged while Next prepared; independent CLI reopen and resumed player canary/pixel checks passed, reviewer approved. See [map display proof](native-map-display-tools-proof.md). Large-map performance and other approved visual tools remain. |
 
+| Native Scene cue library (44c81ef) | Default/all-feature native tests 135/135 each, strict Clippy/build/fmt, legacy lint, real X11 scene proof and Rune file-picker verifier exit 0. Explicit Prepare performs no create/save/stage; Apply focuses unsaved cue and saved-only stage remains disabled until Save. Held pixels byte-identical through replacement Apply/Save, Resume new title/art, private rename unchanged pixels. Archive/restore/search and persisted Scenes/record tabs, fresh explicit Play restored same pixels; independent CLI reopen/review passed. See [native Scene feasibility](rune-native-feasibility.md). No private artwork lookup, implicit publication or scene reuse. |
+
 Standard checks from repo root:
 
 ```sh
