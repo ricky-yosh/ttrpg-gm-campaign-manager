@@ -743,3 +743,62 @@ hotplug evidence.
 - [Static public Scene](../apps/campaign-native/evidence/presenter-tabs-scene-player.png)
 - [Stop before delayed heartbeat acknowledgement](../apps/campaign-native/evidence/presenter-tabs-stop-before-heartbeat-ack.png)
 - [Compact heartbeat before abrupt process exit](../apps/campaign-native/evidence/presenter-tabs-heartbeat-before-crash.png)
+
+### Native Scene cue library and explicit authoring
+
+The native app now opens the persisted v22 **Scenes** directory and exact
+Scene record destinations. The directory is a bounded, active GM registry
+with private name, optional public title and raster dimensions; duplicate
+names never substitute for record IDs. Scene records participate in the
+existing global Search, archive directory, archive/restore and permanent
+deletion review, with an archived read-only summary. Opening a library or
+record never stages it.
+
+A new or existing cue has visibly separate private GM name, optional
+public title and explicit public artwork file fields. Browse returns only
+a guarded candidate path; Prepare reads bounded image bytes on the worker,
+calls the core image preparation and clean still-WebP verifier, and
+retains the verified exact bytes/dimensions locally. Apply is a distinct
+guarded create/update mutation; metadata-only updates retain the exact
+accepted image reference. The client verifies the acknowledgement,
+campaign/revision/path/registry and independent record readback before
+mounting the accepted clean editor. Stale or uncertain results retain
+local text for explicit copy/discard, never retry automatically. Apply is
+working-only; Save is separate, and a new unsaved Scene cannot be staged.
+The Presenter uses accepted saved active Scene identities only.
+
+Actual X11 pointer/keyboard interaction against v22 used two distinct
+synthetic image files and separate GM/player windows. Prepare did not
+change the campaign revision or create a cue. Apply focused the new
+record while leaving Stage disabled until Save. Explicit Stage, retaining
+a Presenter tab and Play showed only the public title and artwork. During
+Pause, changing both public title and artwork, Apply and Save left the
+player screenshot byte-identical; Next showed the replacement and Resume
+displayed it. A later private-name-only edit and Save left the resumed
+player screenshot byte-identical. Archive appeared read-only and disabled
+Stage; the archive and search directories opened the exact Scene by kind
+and ID. Independent CLI readback confirmed exact saved Scene, public
+projection, private tab selector and persistent Scene/Scenes workspace
+destinations. A fresh GUI process reopened with no automatic player
+window, and deliberate Play recovered the exact resumed pixels.
+
+The script `apps/campaign-native/scripts/verify-scene-editor.py` also
+exercises the real Rune picker event API (scripted answer/cancel), bounded
+worker preparation, and CLI readback. X11's physical file-picker portal
+was unavailable in this virtual desktop; manual path entry exercised the
+same worker and a real desktop picker backend remains a platform gate.
+Scene thumbnails/artwork previews inside the authoring form, timed media
+beats and physical projector display placement remain separate work.
+
+- [Explicit prepared artwork](../apps/campaign-native/evidence/scene-native-prepared.png)
+- [Working cue; Save before staging](../apps/campaign-native/evidence/scene-native-applied-unsaved.png)
+- [Held Scene](../apps/campaign-native/evidence/scene-native-held.png)
+- [Identical held Scene after replacement Save](../apps/campaign-native/evidence/scene-native-held-after-save.png)
+- [Saved replacement in Next](../apps/campaign-native/evidence/scene-native-saved-next.png)
+- [Resumed Scene](../apps/campaign-native/evidence/scene-native-resumed.png)
+- [Private metadata-only edit](../apps/campaign-native/evidence/scene-native-metadata-saved.png)
+- [Archived read-only Scene](../apps/campaign-native/evidence/scene-native-archived.png)
+- [Scene in Archive](../apps/campaign-native/evidence/scene-native-archive-library.png)
+- [Exact Scene search](../apps/campaign-native/evidence/scene-native-search-results.png)
+- [Fresh process reopen](../apps/campaign-native/evidence/scene-native-fresh-reopen.png)
+- [Exact restored player Scene](../apps/campaign-native/evidence/scene-native-reopened-player.png)

@@ -154,6 +154,20 @@ pub struct CampaignOverview {
     pub creature_definitions: Vec<NamedSummary>,
     #[serde(default)]
     pub creature_instances: Vec<NamedSummary>,
+    #[serde(default)]
+    pub scenes: Vec<SceneRegistryEntry>,
+}
+/// Private registry metadata from full campaign.inspect. Never retains
+/// arbitrary scene artwork in the registry; scene.get has its own verifier.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneRegistryEntry {
+    pub id: String,
+    pub gm_name: String,
+    #[serde(deserialize_with = "Option::<String>::deserialize")]
+    pub public_title: Option<String>,
+    pub width: u32,
+    pub height: u32,
 }
 #[derive(Clone, Debug, Deserialize)]
 pub struct StorySummary {
@@ -188,6 +202,7 @@ impl CampaignOverview {
             K::Item => self.items.iter().any(|r| &r.id == id),
             K::CreatureDefinition => self.creature_definitions.iter().any(|r| &r.id == id),
             K::CreatureInstance => self.creature_instances.iter().any(|r| &r.id == id),
+            K::Scene => self.scenes.iter().any(|r| &r.id == id),
         }
     }
 
@@ -692,6 +707,8 @@ impl Client {
                 | "token.move"
                 | "history.undo"
                 | "history.redo"
+                | "scene.create"
+                | "scene.update"
                 | "map.create"
                 | "map.update"
                 | "map.configure"
@@ -1165,6 +1182,19 @@ impl Client {
                 action,
             },
         )
+    }
+
+    pub(crate) fn scenes(&mut self) -> Result<crate::scene_editor::Directory, String> {
+        self.call("scene.list", json!({}))
+    }
+    pub(crate) fn scene(&mut self, id: &str) -> Result<crate::scene_editor::Response, String> {
+        self.call("scene.get", json!({"sceneId":id}))
+    }
+    pub(crate) fn apply_scene(
+        &mut self,
+        submission: &crate::scene_editor::Submission,
+    ) -> Result<crate::scene_editor::Response, String> {
+        self.call(submission.method(), &submission.params)
     }
 
     pub fn presenter_status(&mut self) -> Result<PresenterStatus, String> {

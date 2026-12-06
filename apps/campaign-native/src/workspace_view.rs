@@ -253,6 +253,19 @@ pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
                         pane_id: None,
                     },
                 ))
+                .child(button(
+                    kit,
+                    "workspace-scenes",
+                    "Scenes",
+                    false,
+                    true,
+                    Action::Open {
+                        destination: Destination::Directory {
+                            directory: DirectoryKind::Scenes,
+                        },
+                        pane_id: None,
+                    },
+                ))
                 .child(
                     muted(format!(
                         "Workspace {} · {} · revision {}",
@@ -436,6 +449,12 @@ fn title(state: &State, destination: &Destination) -> String {
                     .map_or_else(|| "Unavailable map".into(), |map| map.name.clone())
             } else if destination.npc_id().is_some() {
                 "Unavailable NPC".into()
+            } else if *record_kind == RecordKind::Scene {
+                state
+                    .campaign
+                    .as_ref()
+                    .and_then(|c| c.scenes.iter().find(|s| s.id == *record_id))
+                    .map_or_else(|| "Unavailable Scene".into(), |s| s.gm_name.clone())
             } else if *record_kind == RecordKind::Location {
                 state
                     .campaign
@@ -486,7 +505,25 @@ fn title(state: &State, destination: &Destination) -> String {
 }
 
 pub fn recovery_editor(state: &State, kit: &Kit) -> El {
-    let content = if state.map_tools.is_dirty() {
+    let content = if state.scene_editor.is_dirty() {
+        let mut panel = col().w_full().gap(7.);
+        if let Some((_, name, title, path)) = state.scene_editor.draft_fingerprint() {
+            for (key, label, value) in [
+                ("name", "Retained private GM name", name),
+                ("title", "Retained public title", title),
+                ("path", "Retained image path", path),
+            ] {
+                panel = panel.child(muted(label)).child(
+                    text(value)
+                        .key(format!("retained-scene-{key}"))
+                        .selectable(true)
+                        .wrap(),
+                );
+            }
+        }
+        panel.child(muted("The prepared image cannot be applied automatically. Reopen and explicitly prepare again after reconciliation."))
+            .child(action_button(kit,"retained-scene-discard","Discard Scene draft",false,State::discard_external_draft).disabled(state.busy()))
+    } else if state.map_tools.is_dirty() {
         crate::map_display_tools::display_tools_view(
             &state.map_tools,
             kit,
@@ -673,6 +710,26 @@ fn pane_record_content(
             ));
     };
     match &tab.destination {
+        Destination::Directory{directory:DirectoryKind::Scenes}=>{
+            if focused && let Some(c)=&state.campaign && let Some(directory)=&state.scene_directory{
+                if state.scene_editor.guard().is_some_and(|g|g.scene_id.is_none()){
+                    crate::scene_editor::editor_view(&state.scene_editor,kit,"scene",State::scene_lens,crate::scene_editor::Actions{
+                        browse:State::browse_scene_image,prepare:State::prepare_scene_image,apply:State::apply_scene,discard:State::discard_scene
+                    },state.blocked())
+                }else{
+                    crate::scene_editor::directory_view(directory,&crate::scene_editor::DirectoryScope{campaign_id:c.id.clone(),revision:state.revision},kit,"scene-library",State::scene_directory_event,state.blocked()||state.draft_dirty())
+                }
+            }else{col().w_full().padding(12.).child(button(kit,&format!("focus-pane-{pane_id}"),"Focus Scenes",true,true,Action::Focus{tab_id:tab.id}))}
+        }
+        Destination::Record{record_kind:RecordKind::Scene,..}=>{
+            if focused && state.editor_ready(&tab.destination){
+                crate::scene_editor::editor_view(&state.scene_editor,kit,"scene",State::scene_lens,crate::scene_editor::Actions{
+                    browse:State::browse_scene_image,prepare:State::prepare_scene_image,apply:State::apply_scene,discard:State::discard_scene
+                },state.blocked())
+            }else{
+                col().w_full().padding(12.).child(heading(&title(state,&tab.destination))).child(if focused{muted("Accepted Scene unavailable; refresh explicitly.")}else{button(kit,&format!("focus-pane-{pane_id}"),"Focus Scene",true,true,Action::Focus{tab_id:tab.id})})
+            }
+        }
         Destination::Directory{directory:DirectoryKind::Search}=>{
             if focused && let Some(context)=state.search_context() {
                 crate::record_search_view::record_search_view(&state.record_search,kit,"record-search",&context,state.blocked()||state.draft_dirty(),State::search_lens,State::search_event)

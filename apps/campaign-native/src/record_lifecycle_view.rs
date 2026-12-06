@@ -35,6 +35,7 @@ pub(crate) enum LifecycleKind {
     Map,
     CreatureDefinition,
     CreatureInstance,
+    Scene,
 }
 
 impl LifecycleKind {
@@ -49,9 +50,10 @@ impl LifecycleKind {
             Self::Map => "map",
             Self::CreatureDefinition => "creatureDefinition",
             Self::CreatureInstance => "creatureInstance",
+            Self::Scene => "scene",
         }
     }
-    pub(crate) const ALL: [Self; 9] = [
+    pub(crate) const ALL: [Self; 10] = [
         Self::Npc,
         Self::Location,
         Self::Faction,
@@ -61,6 +63,7 @@ impl LifecycleKind {
         Self::Map,
         Self::CreatureDefinition,
         Self::CreatureInstance,
+        Self::Scene,
     ];
 
     pub(crate) fn label(self) -> &'static str {
@@ -74,6 +77,7 @@ impl LifecycleKind {
             Self::Map => "Map",
             Self::CreatureDefinition => "Creature definition",
             Self::CreatureInstance => "Creature instance",
+            Self::Scene => "Scene",
         }
     }
 }

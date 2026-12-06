@@ -41,6 +41,7 @@ use crate::{
     },
     rich_notes::RichNoteDocument,
     rich_notes_view::RichNotesEditor,
+    scene_editor::{self, Editor as SceneEditor},
     session_editor::{SessionEditor, SessionSubmission},
     thread_editor::{ThreadEditor, ThreadLinkIndex, ThreadLinkTarget, ThreadSubmission},
     workspace::{
@@ -133,6 +134,7 @@ struct PlayerProjection {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum EditorTarget {
+    Scene { id: String },
     Map { id: String },
     Npc { id: String },
     Session { id: String },
@@ -144,6 +146,7 @@ enum EditorTarget {
 impl EditorTarget {
     fn is_archived(&self, campaign: &CampaignOverview) -> bool {
         match self {
+            Self::Scene { id } => campaign.is_archived("scene", id),
             Self::Map { id } => campaign.is_archived("map", id),
             Self::Npc { id } => campaign.is_archived("npc", id),
             Self::Session { id } => campaign.is_archived("session", id),
@@ -161,7 +164,8 @@ impl EditorTarget {
     }
     fn id(&self) -> Option<&str> {
         match self {
-            Self::Map { id }
+            Self::Scene { id }
+            | Self::Map { id }
             | Self::Npc { id }
             | Self::Session { id }
             | Self::Thread { id }
@@ -172,6 +176,12 @@ impl EditorTarget {
     }
     fn from_destination(destination: &Destination) -> Option<Self> {
         match destination {
+            Destination::Record {
+                record_kind: RecordKind::Scene,
+                record_id,
+            } => Some(Self::Scene {
+                id: record_id.clone(),
+            }),
             Destination::Record {
                 record_kind: RecordKind::Map,
                 record_id,
@@ -447,6 +457,11 @@ pub struct Model {
     pub(crate) lifecycle_panel: Option<LifecyclePanel>,
     pub(crate) archive_directory: Option<LifecycleDirectory>,
     pub(crate) read_only_record: Option<ReadOnlyRecord>,
+    pub(crate) scene_directory: Option<scene_editor::Directory>,
+    scene_verified: Option<scene_editor::Accepted>,
+    scene_prepared: Option<(scene_editor::PrepareTicket, scene_editor::PreparedImage)>,
+    scene_ack: Option<scene_editor::VerifiedAck>,
+    saved_scene_sources: Option<(String, Vec<crate::client::SceneRegistryEntry>)>,
     search_ack: Option<(SearchCommand, SearchPage)>,
     editor_ack: Option<EditorAck>,
     map_measure_ack: Option<(RulerRequest, RulerResult)>,
@@ -497,6 +512,11 @@ impl Model {
             lifecycle_panel: None,
             archive_directory: None,
             read_only_record: None,
+            scene_directory: None,
+            scene_verified: None,
+            scene_prepared: None,
+            scene_ack: None,
+            saved_scene_sources: None,
             search_ack: None,
             editor_ack: None,
             map_measure_ack: None,
@@ -547,6 +567,11 @@ impl Model {
             lifecycle_panel: self.lifecycle_panel.clone(),
             archive_directory: self.archive_directory.clone(),
             read_only_record: self.read_only_record.clone(),
+            scene_directory: self.scene_directory.clone(),
+            scene_verified: self.scene_verified.clone(),
+            scene_prepared: None,
+            scene_ack: None,
+            saved_scene_sources: self.saved_scene_sources.clone(),
             search_ack: None,
             editor_ack: None,
             map_measure_ack: None,
@@ -638,9 +663,12 @@ impl Model {
             self.campaign.as_ref().map(|c| &c.id) == snapshot.campaign.as_ref().map(|c| &c.id);
         if !same_campaign || reset_selection || self.revision != snapshot.revision {
             self.item_catalog = None;
+            self.scene_directory = None;
         }
         if !same_campaign || reset_selection {
             self.saved_sources = None;
+            self.saved_scene_sources = None;
+            self.scene_verified = None;
         }
         if !snapshot.dirty
             && snapshot.path.is_some()
@@ -685,6 +713,15 @@ impl Model {
             }
             self.saved_sources =
                 SavedSourceCatalog::from_acknowledged_snapshot(&campaign.id, true, false, entries);
+            self.saved_scene_sources = Some((
+                campaign.id.clone(),
+                campaign
+                    .scenes
+                    .iter()
+                    .filter(|s| !campaign.is_archived("scene", &s.id))
+                    .cloned()
+                    .collect(),
+            ));
         }
         self.revision = snapshot.revision;
         self.campaign_dirty = snapshot.dirty;
@@ -1004,6 +1041,8 @@ impl Model {
         if self.campaign.is_none() {
             self.workspace = None;
             self.editor_record = None;
+            self.scene_verified = None;
+            self.scene_directory = None;
             return Ok(());
         }
         let status = self.host()?.workspace_status()?;
@@ -1051,7 +1090,8 @@ impl Model {
         let catalog = self.refresh_item_catalog();
         let map = self.sync_map_focus(focused_tab.as_ref(), layout_id);
         let editor = self.sync_editor_focus();
-        catalog.and(map).and(editor)
+        let scenes = self.refresh_scene_directory();
+        catalog.and(map).and(editor).and(scenes)
     }
 
     pub(crate) fn focused_record_scope(&self) -> Option<RecordScope> {
@@ -1174,6 +1214,7 @@ impl Model {
             K::Session => ("session.get", "sessionId", "session"),
             K::Map => ("map.get", "mapId", "map"),
             K::CreatureDefinition => ("creature.definition.get", "definitionId", "definition"),
+            K::Scene => ("scene.get", "sceneId", "scene"),
             K::CreatureInstance => ("creature.instance.get", "instanceId", "instance"),
         };
         let value: Value = self
@@ -1339,6 +1380,7 @@ impl Model {
         self.revision = panel.scope().revision;
         self.campaign_dirty = true;
         self.saved_sources = None;
+        self.saved_scene_sources = None;
         self.lifecycle_panel = Some(panel);
         // The mutation was accepted even if follow-up queries fail. Block stale
         // editor/staging until the authoritative campaign has been reconciled.
@@ -1413,6 +1455,7 @@ impl Model {
     fn sync_editor_focus(&mut self) -> Result<(), String> {
         let Some(target) = self.focused_editor_target() else {
             self.editor_record = None;
+            self.scene_verified = None;
             return Ok(());
         };
         let campaign = self.campaign.as_ref().ok_or("No campaign open.")?;
@@ -1425,6 +1468,7 @@ impl Model {
                 .is_some_and(|t| !campaign.contains_record(&t))
         {
             self.editor_record = None;
+            self.scene_verified = None;
             return Ok(());
         }
         let campaign_id = campaign.id.clone();
@@ -1434,7 +1478,33 @@ impl Model {
             return Ok(());
         }
         self.editor_record = None;
+        self.scene_verified = None;
         let result = match &target {
+            EditorTarget::Scene { id } => {
+                let result = self.host()?.scene(id)?;
+                if result.revision != self.revision
+                    || result.scene.id != *id
+                    || !self.campaign.as_ref().is_some_and(|c| {
+                        c.scenes.iter().any(|s| {
+                            s.id == *id
+                                && s.gm_name == result.scene.gm_name
+                                && s.public_title == result.scene.public_title
+                                && s.width == result.scene.width
+                                && s.height == result.scene.height
+                        })
+                    })
+                {
+                    return Err("Scene identity/revision/registry metadata mismatch.".into());
+                }
+                let verified = scene_editor::Accepted::verify(result.scene)?;
+                let record = serde_json::to_value(verified.record()).map_err(|e| e.to_string())?;
+                self.scene_verified = Some(verified);
+                EditorRecord {
+                    revision: result.revision,
+                    record,
+                    item_fields: None,
+                }
+            }
             EditorTarget::Map { id } => {
                 let map = self
                     .active_map
@@ -1958,6 +2028,182 @@ impl Model {
                     }
                 )
             })
+    }
+
+    fn scenes_focused(&self) -> bool {
+        self.workspace
+            .as_ref()
+            .and_then(|w| w.focused_tab())
+            .is_some_and(|t| {
+                matches!(
+                    t.destination,
+                    Destination::Directory {
+                        directory: crate::workspace::DirectoryKind::Scenes
+                    }
+                )
+            })
+    }
+    pub(crate) fn saved_scene_sources(&self) -> Option<&[crate::client::SceneRegistryEntry]> {
+        let (campaign_id, entries) = self.saved_scene_sources.as_ref()?;
+        (self.campaign.as_ref()?.id == *campaign_id).then_some(entries.as_slice())
+    }
+    fn refresh_scene_directory(&mut self) -> Result<(), String> {
+        if !self.scenes_focused() {
+            self.scene_directory = None;
+            return Ok(());
+        }
+        if self
+            .scene_directory
+            .as_ref()
+            .is_some_and(|d| d.revision == self.revision)
+        {
+            return Ok(());
+        }
+        self.scene_directory = None;
+        let result = self.host()?.scenes()?;
+        result.validate(self.revision)?;
+        let campaign = self.campaign.as_ref().ok_or("No campaign.")?;
+        let active = campaign
+            .scenes
+            .iter()
+            .filter(|s| !campaign.is_archived("scene", &s.id))
+            .collect::<Vec<_>>();
+        if active.len() != result.scenes.len()
+            || !result.scenes.iter().all(|s| {
+                active.iter().any(|a| {
+                    a.id == s.id
+                        && a.gm_name == s.gm_name
+                        && a.public_title == s.public_title
+                        && a.width == s.width
+                        && a.height == s.height
+                })
+            })
+        {
+            return Err("Scene library differs from accepted campaign registry.".into());
+        }
+        self.scene_directory = Some(result);
+        Ok(())
+    }
+    fn apply_scene_draft(&mut self, submission: scene_editor::Submission) -> Result<(), String> {
+        let campaign = self.campaign.as_ref().ok_or("No campaign.")?;
+        let cid = campaign.id.clone();
+        let existing = campaign
+            .scenes
+            .iter()
+            .map(|s| s.id.clone())
+            .collect::<Vec<_>>();
+        let target = submission
+            .guard
+            .scene_id
+            .as_ref()
+            .map(|id| EditorTarget::Scene { id: id.clone() });
+        if submission.guard.campaign_id != cid
+            || submission.guard.expected_revision != self.revision
+            || match &target {
+                Some(t) => {
+                    t.is_archived(campaign) || self.focused_editor_target().as_ref() != Some(t)
+                }
+                None => !self.scenes_focused(),
+            }
+        {
+            return Err("Scene draft identity or focus changed.".into());
+        }
+        let response = self.host()?.apply_scene(&submission)?;
+        let ack = match submission.verify_ack(&cid, response, &existing) {
+            Ok(ack) => ack,
+            Err(error) => {
+                self.host()?.require_reconcile(submission.method());
+                return Err(error);
+            }
+        };
+        let accepted = ack.accepted.clone();
+        let id = accepted.record().id.clone();
+        let revision = ack.revision;
+        self.campaign_dirty |= self.revision != revision;
+        self.revision = revision;
+        self.external_draft_dirty = false;
+        // Retain immutable ack before any independent inspect/focus refresh.
+        self.scene_ack = Some(ack);
+        if let Some(target) = target {
+            self.editor_record = Some(AcceptedEditor {
+                campaign_id: cid.clone(),
+                target,
+                revision,
+                record: serde_json::to_value(accepted.record()).map_err(|e| e.to_string())?,
+                item_fields: None,
+            });
+            self.scene_verified = Some(accepted.clone());
+        }
+        self.scene_directory = None;
+        let snapshot = match self.host()?.inspect() {
+            Ok(s) => s,
+            Err(e) => {
+                self.host()?.require_reconcile("scene refresh");
+                return Err(format!("Scene applied; refresh incomplete: {e}"));
+            }
+        };
+        if snapshot.revision != revision
+            || snapshot.path != self.active_path
+            || snapshot.dirty != self.campaign_dirty
+            || !snapshot.campaign.as_ref().is_some_and(|c| {
+                c.id == cid
+                    && !c.is_archived("scene", &id)
+                    && c.scenes.iter().any(|s| {
+                        s.id == id
+                            && s.gm_name == accepted.record().gm_name
+                            && s.public_title == accepted.record().public_title
+                            && s.width == accepted.record().width
+                            && s.height == accepted.record().height
+                    })
+            })
+        {
+            self.host()?.require_reconcile("scene refresh");
+            return Err("Scene applied; registry refresh inconsistent.".into());
+        }
+        self.accept_snapshot(snapshot, false);
+        if submission.guard.scene_id.is_none() {
+            if let Err(e) = self.workspace_action(WorkspaceAction::Open {
+                destination: Destination::Record {
+                    record_kind: RecordKind::Scene,
+                    record_id: id.clone(),
+                },
+                pane_id: None,
+            }) {
+                self.host()?.require_reconcile("scene workspace refresh");
+                return Err(format!("Scene created; opening tab incomplete: {e}"));
+            }
+            if self.focused_editor_target() != Some(EditorTarget::Scene { id: id.clone() })
+                || self
+                    .scene_verified
+                    .as_ref()
+                    .is_none_or(|actual| actual.record() != accepted.record())
+            {
+                self.host()?.require_reconcile("scene workspace refresh");
+                return Err(
+                    "Scene created; focused Scene readback differed from acknowledgement.".into(),
+                );
+            }
+        } else {
+            let exact = match self.host()?.scene(&id) {
+                Ok(result) => result.revision == revision && result.scene == *accepted.record(),
+                Err(e) => {
+                    self.host()?.require_reconcile("scene readback");
+                    return Err(format!("Scene applied; readback incomplete: {e}"));
+                }
+            };
+            if !exact {
+                self.host()?.require_reconcile("scene readback");
+                return Err("Scene applied; exact readback mismatch.".into());
+            }
+            if let Err(e) = self.refresh_scene_directory() {
+                self.host()?.require_reconcile("scene directory refresh");
+                return Err(e);
+            }
+        }
+        self.status =
+            "Scene cue applied to working campaign. Save, then deliberately stage to present."
+                .into();
+        Ok(())
     }
 
     fn create_map_from_draft(&mut self, submission: MapCreateSubmission) -> Result<(), String> {
@@ -2757,6 +3003,7 @@ impl Model {
         if let Some(target) = self.focused_editor_target() {
             return self.stage(match target {
                 EditorTarget::Map { id } => StageSelection::Map { map_id: id },
+                EditorTarget::Scene { id } => StageSelection::Scene { scene_id: id },
                 EditorTarget::Npc { id } => StageSelection::Npc { npc_id: id },
                 EditorTarget::Session { .. }
                 | EditorTarget::Thread { .. }
@@ -2794,6 +3041,7 @@ impl Model {
             StageSelection::Location { location_id } => Some(("location", location_id)),
             StageSelection::Faction { faction_id } => Some(("faction", faction_id)),
             StageSelection::Map { map_id } => Some(("map", map_id)),
+            StageSelection::Scene { scene_id } => Some(("scene", scene_id)),
             _ => None,
         };
         if identity.is_some_and(|(kind, id)| {
@@ -2804,6 +3052,13 @@ impl Model {
             return Err("Restore archived record before staging.".into());
         }
 
+        if let StageSelection::Scene { scene_id } = &selection
+            && !self
+                .saved_scene_sources()
+                .is_some_and(|sources| sources.iter().any(|s| s.id == *scene_id))
+        {
+            return Err("Select an active saved Scene; save changes or refresh first.".into());
+        }
         let saved_card = match &selection {
             StageSelection::Npc { npc_id } => Some(SpotlightSelection::Npc {
                 npc_id: npc_id.clone(),
@@ -3152,6 +3407,8 @@ pub struct State {
     npc_epoch: u64,
     stale_description: TextEdit,
     pub session_editor: SessionEditor,
+    pub(crate) scene_editor: SceneEditor,
+    pending_scene_prepare: Option<scene_editor::PrepareTicket>,
     pub thread_editor: ThreadEditor,
     pub item_editor: ItemEditor,
     pub new_item_name: TextEdit,
@@ -3230,6 +3487,8 @@ impl State {
             npc_epoch: 0,
             stale_description: TextEdit::new(""),
             session_editor: SessionEditor::default(),
+            scene_editor: SceneEditor::default(),
+            pending_scene_prepare: None,
             thread_editor: ThreadEditor::default(),
             item_editor: ItemEditor::default(),
             new_item_name: TextEdit::new(""),
@@ -3459,6 +3718,7 @@ impl State {
             || self.inventory_editor.is_dirty()
             || self.npc_notes.is_dirty()
             || self.session_editor.is_dirty()
+            || self.scene_editor.is_dirty()
             || self.thread_editor.is_dirty()
             || self.item_editor.is_dirty()
             || self.map_editor.is_dirty()
@@ -3509,6 +3769,120 @@ impl State {
         self.editor_generation = self.editor_generation.wrapping_add(1);
         &mut self.npc_notes
     }
+    pub(crate) fn scene_lens(&mut self) -> &mut SceneEditor {
+        &mut self.scene_editor
+    }
+    pub(crate) fn scene_directory_event(&mut self, event: scene_editor::DirectoryAction) {
+        if self.blocked() || self.draft_dirty() || !self.model.scenes_focused() {
+            return;
+        }
+        let scope = match &event {
+            scene_editor::DirectoryAction::Create(scope)
+            | scene_editor::DirectoryAction::Open { scope, .. } => scope,
+        };
+        if self.campaign.as_ref().map(|c| c.id.as_str()) != Some(scope.campaign_id.as_str())
+            || self.revision != scope.revision
+        {
+            return;
+        }
+        match event {
+            scene_editor::DirectoryAction::Create(scope) => {
+                if let Err(e) = self
+                    .scene_editor
+                    .begin(&scope.campaign_id, scope.revision, None)
+                {
+                    self.model.status = e;
+                } else {
+                    self.editor_generation = self.editor_generation.wrapping_add(1);
+                    self.model.status =
+                        "New Scene cue draft; choose an explicit public image.".into();
+                }
+            }
+            scene_editor::DirectoryAction::Open { scene_id, .. } => {
+                if self
+                    .model
+                    .scene_directory
+                    .as_ref()
+                    .is_some_and(|d| d.scenes.iter().any(|s| s.id == scene_id))
+                {
+                    self.report(move |m| {
+                        m.workspace_action(WorkspaceAction::Open {
+                            destination: Destination::Record {
+                                record_kind: RecordKind::Scene,
+                                record_id: scene_id,
+                            },
+                            pane_id: None,
+                        })
+                    });
+                }
+            }
+        }
+    }
+    pub(crate) fn browse_scene_image(&mut self, tx: &mut Tx) {
+        self.browse(Purpose::SceneImage, tx);
+    }
+    pub(crate) fn prepare_scene_image(&mut self) {
+        if self.blocked() {
+            return;
+        }
+        let ticket = match self.scene_editor.begin_prepare() {
+            Ok(t) => t,
+            Err(e) => {
+                self.model.status = e;
+                return;
+            }
+        };
+        let request = ticket.clone();
+        let worker_path = PathBuf::from(&ticket.path);
+        self.pending_scene_prepare = Some(ticket.clone());
+        if let Err(e)=self.submit_inner(Box::new(move|m|{
+            if m.campaign.as_ref().map(|c|c.id.as_str())!=Some(request.guard.campaign_id.as_str())||m.revision!=request.guard.expected_revision{return Err("Scene prepare guard changed.".into());}
+            let bytes=file_picker::read_image_for_prepare_literal(&worker_path)?;
+            use base64::Engine as _;
+            let image=m.host()?.prepare_map_image(base64::engine::general_purpose::STANDARD.encode(bytes))?;
+            let prepared=scene_editor::PreparedImage::verify(image.data_url,image.width,image.height)?;
+            m.scene_prepared=Some((request,prepared));
+            m.status="Prepared explicit clean public Scene artwork. Apply separately; no asset, record, or output has changed.".into();Ok(())
+        }),false,false){
+            self.pending_scene_prepare=None;self.scene_editor.cancel_prepare(&ticket);self.model.status=e;
+        }
+    }
+    pub(crate) fn apply_scene(&mut self) {
+        if self.blocked() || !self.scene_editor.is_dirty() {
+            return;
+        }
+        let Some(cid) = self.campaign.as_ref().map(|c| c.id.as_str()) else {
+            return;
+        };
+        match self.scene_editor.candidate(cid, self.revision) {
+            Ok(submission) => {
+                if let Err(e) = self.submit_inner(
+                    Box::new(move |m| m.apply_scene_draft(submission)),
+                    false,
+                    false,
+                ) {
+                    self.model.status = e;
+                }
+            }
+            Err(e) => self.model.status = e,
+        }
+    }
+    pub(crate) fn discard_scene(&mut self) {
+        if self.busy() {
+            return;
+        }
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        self.scene_editor.discard();
+        self.pending_scene_prepare = None;
+        self.loaded_editor = None;
+        self.model.external_draft_dirty = false;
+        if let Err(e) = self.sync_editors(false) {
+            self.model.status = e;
+        } else {
+            self.model.status = "Scene draft discarded.".into();
+        }
+    }
+
     pub fn session_lens(&mut self) -> &mut SessionEditor {
         self.editor_generation = self.editor_generation.wrapping_add(1);
         &mut self.session_editor
@@ -4154,6 +4528,9 @@ impl State {
     }
 
     fn candidate_editor(&self) -> Result<Option<EditorSubmission>, String> {
+        if self.scene_editor.is_dirty() {
+            return Err("Apply or discard the Scene cue draft explicitly.".into());
+        }
         if self.map_create.is_dirty() {
             return Err(
                 "Create or discard the new map draft explicitly before saving/switching.".into(),
@@ -4256,6 +4633,10 @@ impl State {
         }
     }
     pub fn save_with_draft(&mut self) {
+        if self.scene_editor.is_dirty() {
+            self.model.status = "Apply or discard the Scene cue draft before Save.".into();
+            return;
+        }
         if self.map_tools.is_dirty() {
             self.model.status =
                 "Confirm or cancel the display-tool draft explicitly before Save.".into();
@@ -4294,6 +4675,8 @@ impl State {
         self.dossier.discard();
         self.inventory_editor.discard();
         self.session_editor.discard();
+        self.scene_editor.discard();
+        self.pending_scene_prepare = None;
         self.thread_editor.discard();
         self.item_editor.discard();
         self.cancel_display_pointer();
@@ -4441,6 +4824,12 @@ impl State {
         });
         if !matches!(
             accepted.as_ref().map(|r| &r.target),
+            Some(EditorTarget::Scene { .. })
+        ) {
+            self.scene_editor.close_clean()?;
+        }
+        if !matches!(
+            accepted.as_ref().map(|r| &r.target),
             Some(EditorTarget::Map { .. })
         ) {
             self.cancel_display_pointer();
@@ -4492,6 +4881,16 @@ impl State {
             let rev = record.revision;
             let raw = record.record.clone();
             match &record.target {
+                EditorTarget::Scene { id: scene_id } => {
+                    let verified = self
+                        .model
+                        .scene_verified
+                        .clone()
+                        .filter(|a| a.record().id == *scene_id)
+                        .ok_or("Missing verified Scene record.")?;
+                    self.scene_editor.close_clean()?;
+                    self.scene_editor.begin(id, rev, Some(verified))?;
+                }
                 EditorTarget::Map { .. } => {
                     if same {
                         self.map_editor.rebase_clean(id, rev, raw.clone())?;
@@ -4568,6 +4967,11 @@ impl State {
                 .is_some_and(|c| c.id == r.campaign_id && !r.target.is_archived(c))
                 && EditorTarget::from_destination(destination).as_ref() == Some(&r.target)
                 && match &r.target {
+                    EditorTarget::Scene { id } => self.scene_editor.guard().is_some_and(|g| {
+                        g.campaign_id == r.campaign_id
+                            && g.expected_revision == self.revision
+                            && g.scene_id.as_ref() == Some(id)
+                    }),
                     EditorTarget::Map { id } => self.map_editor.identity().is_some_and(|i| {
                         i.campaign_id == r.campaign_id
                             && i.map_id == *id
@@ -4630,6 +5034,12 @@ impl State {
         self.model.save_path.text.hash(&mut hasher);
         self.copy_path.text.hash(&mut hasher);
         self.map_image_path.text.hash(&mut hasher);
+        if let Some((g, name, title, path)) = self.scene_editor.draft_fingerprint() {
+            g.draft_epoch.hash(&mut hasher);
+            name.hash(&mut hasher);
+            title.hash(&mut hasher);
+            path.hash(&mut hasher);
+        }
         format!("{:?}", self.model.pending).hash(&mut hasher);
         file_picker::Guard {
             host_generation: self.generation,
@@ -4639,13 +5049,21 @@ impl State {
             editor_target: self
                 .map_create
                 .guard()
-                .map(|g| format!("map-create:{}", g.draft_epoch)),
+                .map(|g| format!("map-create:{}", g.draft_epoch))
+                .or_else(|| {
+                    self.scene_editor
+                        .guard()
+                        .map(|g| format!("scene:{}", g.draft_epoch))
+                }),
             draft_generation: hasher.finish(),
         }
     }
 
     pub fn browse(&mut self, purpose: Purpose, tx: &mut Tx) {
-        if self.blocked() {
+        if self.blocked()
+            || (purpose == Purpose::SceneImage && self.scene_editor.guard().is_none())
+            || (purpose == Purpose::Image && self.map_create.guard().is_none())
+        {
             return;
         }
         let guard = self.picker_guard();
@@ -4684,11 +5102,26 @@ impl State {
         }
         match outcome {
             file_picker::Outcome::Selected(selection) => {
+                if selection.purpose == Purpose::SceneImage {
+                    let result = self
+                        .scene_editor
+                        .guard()
+                        .cloned()
+                        .ok_or("Scene draft closed.".to_owned())
+                        .and_then(|guard| {
+                            self.scene_editor.picked(&guard, selection.text().into())
+                        });
+                    self.model.status = result.err().unwrap_or_else(|| {
+                        "Scene path selected. Explicitly Prepare before Apply.".into()
+                    });
+                    return;
+                }
                 let field = match selection.purpose {
                     Purpose::OpenCampaign => &mut self.model.open_path,
                     Purpose::FirstSave => &mut self.model.save_path,
                     Purpose::SaveCopy => &mut self.copy_path,
                     Purpose::Image => &mut self.map_image_path,
+                    Purpose::SceneImage => unreachable!(),
                 };
                 *field = TextEdit::new(selection.text());
                 self.model.status = if selection.purpose==Purpose::Image {"Image path selected. Explicitly Prepare before Create."}else{"Path selected. Confirm the separate Open, Save or Create saved copy button to proceed."}.into();
@@ -4723,6 +5156,12 @@ impl State {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.model.description.text.hash(&mut hasher);
         self.editor_generation.hash(&mut hasher);
+        if let Some((g, name, title, path)) = self.scene_editor.draft_fingerprint() {
+            g.draft_epoch.hash(&mut hasher);
+            name.hash(&mut hasher);
+            title.hash(&mut hasher);
+            path.hash(&mut hasher);
+        }
         self.model
             .selected
             .as_ref()
@@ -5342,6 +5781,9 @@ impl State {
         });
     }
     fn fail_closed(&mut self, error: String) {
+        if let Some(ticket) = self.pending_scene_prepare.take() {
+            self.scene_editor.cancel_prepare(&ticket);
+        }
         self.heartbeat.sync(None, Instant::now());
         self.picker_epoch = self.picker_epoch.wrapping_add(1);
         self.failed = true;
@@ -5349,6 +5791,7 @@ impl State {
         self.close_player_ui();
         self.model.blank_player();
         self.model.saved_sources = None;
+        self.model.saved_scene_sources = None;
         self.model.hint_deadline = None;
         if self.model.npc_draft_dirty() {
             self.recovery_draft = Some(self.model.description.text.clone());
@@ -5470,6 +5913,8 @@ impl State {
         let measure_ack = outcome.model.map_measure_ack.take();
         let prepared = outcome.model.map_prepared.take();
         let map_created = outcome.model.map_created.take();
+        let scene_prepared = outcome.model.scene_prepared.take();
+        let scene_ack = outcome.model.scene_ack.take();
         let discarded = outcome.model.editor_discarded
             && self.editor_generation == self.submitted_editor_generation;
         outcome.model.editor_discarded = false;
@@ -5497,6 +5942,16 @@ impl State {
             self.show_map_tools = false;
             self.show_gm_fog = false;
             let _ = self.map_editor.clear();
+            self.loaded_editor = None;
+        }
+        if prior_path != self.model.active_path
+            && !self.scene_editor.is_dirty()
+            && self
+                .loaded_editor
+                .as_ref()
+                .is_some_and(|r| matches!(r.target, EditorTarget::Scene { .. }))
+        {
+            let _ = self.scene_editor.close_clean();
             self.loaded_editor = None;
         }
         if let Some(panel) = self.model.lifecycle_panel.as_mut()
@@ -5571,6 +6026,32 @@ impl State {
                 self.map_create.cancel_prepare(&ticket);
             }
         }
+        if let Some(ticket) = self.pending_scene_prepare.take() {
+            if let Some((returned, image)) = scene_prepared {
+                if ticket == returned
+                    && same_campaign
+                    && self.revision == ticket.guard.expected_revision
+                    && self.scene_editor.guard() == Some(&ticket.guard)
+                {
+                    if let Err(e) = self.scene_editor.accept_prepared(&returned, image) {
+                        self.model.status = e;
+                    }
+                } else {
+                    self.scene_editor.cancel_prepare(&ticket);
+                    self.model.status = "Stale Scene image preparation ignored.".into();
+                }
+            } else {
+                self.scene_editor.cancel_prepare(&ticket);
+            }
+        }
+        let scene_result = if let Some(ack) = scene_ack {
+            // Adoption never reruns validation or decodes a raster on the UI.
+            self.scene_editor.accept(ack).map(|()| {
+                self.loaded_editor = None;
+            })
+        } else {
+            Ok(())
+        };
         let editor_result = if let Some(ack) = ack {
             self.accept_editor_ack(ack, &prior_description.text)
         } else {
@@ -5605,6 +6086,7 @@ impl State {
         };
         if let Err(error) = editor_result
             .and(create_result)
+            .and(scene_result)
             .and_then(|()| self.sync_editors(discarded))
         {
             self.editor_conflict = Some(error.clone());
@@ -5632,6 +6114,7 @@ impl State {
         if invalid_ack {
             self.reconcile_required = Some("Unexpected record mutation acknowledgement".into());
             self.model.saved_sources = None;
+            self.model.saved_scene_sources = None;
             self.model.hint_deadline = None;
             self.model.blank_player();
             self.close_player_ui();
@@ -5682,6 +6165,7 @@ impl State {
             self.picker_epoch = self.picker_epoch.wrapping_add(1);
             self.reconcile_required = Some(method.clone());
             self.model.saved_sources = None;
+            self.model.saved_scene_sources = None;
             self.model.hint_deadline = None;
             self.model.close_player();
             self.close_player_ui();
@@ -5945,6 +6429,59 @@ mod tests {
     }
 
     #[test]
+    fn saved_scene_catalog_retains_exact_saved_identity_and_blocks_unsaved_archived_stage() {
+        use serde_json::json;
+        let snapshot = |dirty: bool, archived: bool, id: &str, name: &str| {
+            serde_json::from_value::<CampaignState>(json!({
+                "revision":3,"dirty":dirty,"path":"/tmp/fixture.campaign","campaign":{
+                    "id":"c","name":"Fixture","npcs":[],"scenes":[{"id":id,"gmName":name,"publicTitle":null,"width":4,"height":4,"image":{"type":"img","url":"fixture"}}],
+                    "recordLifecycle":{"archived":if archived{json!([{"kind":"scene","id":id}])}else{json!([])}}
+                }
+            })).unwrap()
+        };
+        let mut model = Model::empty();
+        model.accept_snapshot(snapshot(true, false, "new", "Unsaved"), true);
+        assert!(model.saved_scene_sources().is_none());
+        let sel = StageSelection::Scene {
+            scene_id: "new".into(),
+        };
+        assert!(
+            model
+                .stage(sel.clone())
+                .unwrap_err()
+                .contains("saved Scene")
+        );
+        model.accept_snapshot(snapshot(false, false, "new", "Saved GM name"), false);
+        assert_eq!(
+            model.saved_scene_sources().unwrap()[0].gm_name,
+            "Saved GM name"
+        );
+        model.accept_snapshot(snapshot(true, false, "new", "Changed GM name"), false);
+        assert_eq!(
+            model.saved_scene_sources().unwrap()[0].gm_name,
+            "Saved GM name"
+        );
+        model.accept_snapshot(snapshot(true, true, "new", "Changed"), false);
+        assert!(model.stage(sel.clone()).unwrap_err().contains("archived"));
+        model.accept_snapshot(snapshot(false, true, "new", "Changed"), false);
+        assert!(model.saved_scene_sources().unwrap().is_empty());
+    }
+
+    #[test]
+    fn scene_draft_guards_save_and_picker_scope() {
+        let mut state = State::new();
+        state.scene_editor.begin("c", 3, None).unwrap();
+        assert!(state.external_dirty() && state.candidate_editor().is_err());
+        let guard = state.picker_guard();
+        assert!(guard.editor_target.as_ref().unwrap().starts_with("scene:"));
+        state.scene_editor.discard();
+        state.scene_editor.begin("c", 3, None).unwrap();
+        assert_ne!(guard, state.picker_guard());
+        state.scene_editor.discard();
+        assert!(!state.external_dirty());
+    }
+
+    #[test]
     fn saved_presenter_catalog_retains_saved_identity_until_acknowledged_save_and_revokes_archive()
     {
         use serde_json::json;
@@ -6011,6 +6548,7 @@ mod tests {
             maps: vec![],
             creature_definitions: vec![],
             creature_instances: vec![],
+            scenes: vec![],
         });
         ui.model.revision = 7;
         ui.model.workspace=Some(serde_json::from_value(json!({
@@ -6329,6 +6867,7 @@ mod tests {
             maps: vec![],
             creature_definitions: vec![],
             creature_instances: vec![],
+            scenes: vec![],
         });
         ui.model.revision = 7;
         ui.model.description = TextEdit::new(npc.public_description());
@@ -6516,6 +7055,7 @@ mod tests {
             maps: vec![],
             creature_definitions: vec![],
             creature_instances: vec![],
+            scenes: vec![],
         });
         ui.model.revision = 2;
         let mut guard = ui.guard();
@@ -6534,6 +7074,7 @@ mod tests {
             maps: vec![],
             creature_definitions: vec![],
             creature_instances: vec![],
+            scenes: vec![],
         });
         stale.revision = 99;
         ui.adopt(
@@ -6582,6 +7123,7 @@ mod tests {
             }],
             creature_definitions: vec![],
             creature_instances: vec![],
+            scenes: vec![],
         });
         state.revision = 1;
         let camera = Camera {
@@ -6706,6 +7248,7 @@ reply 9 null
             maps: vec![],
             creature_definitions: vec![],
             creature_instances: vec![],
+            scenes: vec![],
         });
         state.host = Some(Client::scripted_test_host(script));
         state.present(PresenterAction::Stop).unwrap();

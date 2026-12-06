@@ -24,6 +24,7 @@ mod record_lifecycle_view;
 mod record_search_view;
 mod rich_notes;
 mod rich_notes_view;
+mod scene_editor;
 mod session_editor;
 mod state;
 mod thread_editor;
@@ -765,7 +766,12 @@ fn presenter_tab_panel(state: &State, kit: &Kit) -> El {
             StageSelection::Location { location_id } => named("Location", location_id),
             StageSelection::Faction { faction_id } => named("Faction", faction_id),
             StageSelection::Map { map_id } => named("Map", map_id),
-            StageSelection::Scene { .. } => "Scene".into(),
+            StageSelection::Scene { scene_id } => state
+                .saved_scene_sources()
+                .and_then(|s| s.iter().find(|s| s.id == *scene_id))
+                .map_or("Unavailable Scene".into(), |s| {
+                    format!("Scene: {}", s.gm_name)
+                }),
             StageSelection::Inventory {} => "Inventory".into(),
             StageSelection::Directory { directory_kind } => format!("{directory_kind:?}"),
         }
@@ -975,6 +981,19 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
                 ("stage-inventory", "Stage saved inventory")
             }
             Some(workspace::Destination::Record {
+                record_kind: workspace::RecordKind::Scene,
+                record_id,
+            }) => {
+                if state
+                    .saved_scene_sources()
+                    .is_some_and(|s| s.iter().any(|s| s.id == *record_id))
+                {
+                    ("stage-scene", "Stage saved Scene")
+                } else {
+                    ("stage-scene-unsaved", "Save Scene before staging")
+                }
+            }
+            Some(workspace::Destination::Record {
                 record_kind: workspace::RecordKind::Location,
                 ..
             }) => ("stage-location", "Stage saved location"),
@@ -1019,7 +1038,12 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
                     action_button(kit, stage_key, stage_label, true, |s| {
                         s.report(Model::stage_selected)
                     })
-                    .disabled(state.blocked() || story_focused || lifecycle_gm_only),
+                    .disabled(
+                        state.blocked()
+                            || story_focused
+                            || lifecycle_gm_only
+                            || stage_key == "stage-scene-unsaved",
+                    ),
                 )
                 .child(
                     action_button(kit, "stage-blank", "Stage blank", false, |s| {

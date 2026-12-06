@@ -17,6 +17,7 @@ pub enum Purpose {
     FirstSave,
     SaveCopy,
     Image,
+    SceneImage,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,7 +81,9 @@ pub fn validate_literal(
     path: &Path,
     active_source: Option<&Path>,
 ) -> Result<(), String> {
-    if purpose != Purpose::Image && path.extension() != Some(OsStr::new("campaign")) {
+    if !matches!(purpose, Purpose::Image | Purpose::SceneImage)
+        && path.extension() != Some(OsStr::new("campaign"))
+    {
         return Err("Choose a folder ending in .campaign.".into());
     }
     match purpose {
@@ -124,7 +127,7 @@ pub fn validate_literal(
                 }
             }
         }
-        Purpose::Image => {
+        Purpose::Image | Purpose::SceneImage => {
             if !path.is_file() {
                 return Err("Choose a regular PNG, JPEG, or WebP image file.".into());
             }
@@ -139,7 +142,7 @@ impl Selection {
     /// actual bytes and dimensions; asset.import/record edit are separate.
     #[allow(dead_code)] // Shared with the upcoming image preparation workflow.
     pub fn read_image_for_prepare(&self) -> Result<Vec<u8>, String> {
-        if self.purpose != Purpose::Image {
+        if !matches!(self.purpose, Purpose::Image | Purpose::SceneImage) {
             return Err("This selection is not an image.".into());
         }
         read_image_for_prepare_literal(&self.path)
@@ -197,10 +200,13 @@ impl FilePicker {
             Purpose::OpenCampaign => {}
             Purpose::FirstSave if guard.campaign_id.is_some() && guard.active_path.is_none() => {}
             Purpose::SaveCopy if guard.campaign_id.is_some() && guard.active_path.is_some() => {}
-            Purpose::Image if guard.campaign_id.is_some() && guard.editor_target.is_some() => {}
+            Purpose::Image | Purpose::SceneImage
+                if guard.campaign_id.is_some() && guard.editor_target.is_some() => {}
             Purpose::FirstSave => return Err("First Save requires an unsaved campaign.".into()),
             Purpose::SaveCopy => return Err("Save Copy requires a saved campaign.".into()),
-            Purpose::Image => return Err("Choose an image for an active editor draft.".into()),
+            Purpose::Image | Purpose::SceneImage => {
+                return Err("Choose an image for an active editor draft.".into());
+            }
         }
         self.next_id = self
             .next_id
@@ -289,7 +295,7 @@ fn normalize(purpose: Purpose, mut path: PathBuf) -> Result<PathBuf, String> {
                 path.set_file_name(format!("{name}.campaign"));
             }
         }
-        Purpose::Image
+        Purpose::Image | Purpose::SceneImage
             if !path.extension().and_then(OsStr::to_str).is_some_and(|ext| {
                 ["png", "jpg", "jpeg", "webp"]
                     .iter()
@@ -318,6 +324,7 @@ pub fn options(purpose: Purpose, hints: Hints<'_>) -> FileDialogOptions {
             Purpose::FirstSave => "Choose a new campaign package name",
             Purpose::SaveCopy => "Choose an unused backup package name",
             Purpose::Image => "Choose image for this draft",
+            Purpose::SceneImage => "Choose explicit public Scene artwork",
         }
         .into(),
         directory: hints.directory,
@@ -333,7 +340,7 @@ pub fn options(purpose: Purpose, hints: Hints<'_>) -> FileDialogOptions {
             ));
             options.filter("Campaign package", &["campaign"])
         }
-        Purpose::Image => options.filter(
+        Purpose::Image | Purpose::SceneImage => options.filter(
             "Still images (PNG, JPEG, WebP)",
             &["png", "jpg", "jpeg", "webp"],
         ),
@@ -392,7 +399,7 @@ pub fn show<S: 'static>(
     match purpose {
         Purpose::OpenCampaign => tx.open_folder(options, answer),
         Purpose::FirstSave | Purpose::SaveCopy => tx.save_file(options, answer),
-        Purpose::Image => tx.open_file(options, answer),
+        Purpose::Image | Purpose::SceneImage => tx.open_file(options, answer),
     }
 }
 
