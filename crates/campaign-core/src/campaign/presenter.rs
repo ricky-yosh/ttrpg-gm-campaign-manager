@@ -1,6 +1,7 @@
 //! Player output and its checkpoint are independent of campaign authoring history.
 //! Never deserialize or project arbitrary GM records into a player frame.
 
+use super::party_knowledge::{DirectoryKind, KnowledgeKind, KnowledgeTarget};
 use super::{assets, map_visibility, Campaign, CampaignMap};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -25,6 +26,10 @@ pub(super) enum Selection {
         faction_id: String,
     },
     Inventory {},
+    Directory {
+        #[serde(rename = "directoryKind")]
+        directory_kind: DirectoryKind,
+    },
     Map {
         #[serde(rename = "mapId")]
         map_id: String,
@@ -99,6 +104,14 @@ struct InventoryEntry {
     note: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DirectoryEntry {
+    name: String,
+    description: String,
+    image: Option<FrameImage>,
+}
+
 /// The allowlisted owned frame is frozen at publication time. It cannot contain
 /// private notes, references, statblocks, banners or unselected records.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -119,6 +132,11 @@ enum Frame {
         name: String,
         description: String,
         image: Option<FrameImage>,
+    },
+    Directory {
+        #[serde(rename = "directoryKind")]
+        directory_kind: DirectoryKind,
+        entries: Vec<DirectoryEntry>,
     },
     Inventory {
         gold: u64,
@@ -192,6 +210,37 @@ impl Frame {
                     .ok_or("Map not found in saved campaign.")?;
                 Self::project_map(map, folder)?
             }
+            Selection::Directory { directory_kind } => {
+                let kind = match directory_kind {
+                    DirectoryKind::Characters => KnowledgeKind::Npc,
+                    DirectoryKind::Locations => KnowledgeKind::Location,
+                    DirectoryKind::Factions => KnowledgeKind::Faction,
+                };
+                let entries = campaign
+                    .party_knowledge
+                    .known_entries(campaign, *directory_kind)
+                    .map_err(|e| e.to_string())?
+                    .into_iter()
+                    .filter(|source| {
+                        campaign.party_knowledge.is_known(
+                            campaign,
+                            &KnowledgeTarget {
+                                kind,
+                                id: source.record_id.into(),
+                            },
+                        )
+                    })
+                    .map(|source| DirectoryEntry {
+                        name: source.name.into(),
+                        description: source.description.into(),
+                        image: public_image(source.image),
+                    })
+                    .collect();
+                Self::Directory {
+                    directory_kind: *directory_kind,
+                    entries,
+                }
+            }
             Selection::Inventory {} => Self::Inventory {
                 gold: campaign.inventory.gold,
                 entries: campaign
@@ -240,6 +289,15 @@ impl Frame {
     }
 
     fn matches(&self, selection: &Selection) -> bool {
+        if let (
+            Self::Directory {
+                directory_kind: a, ..
+            },
+            Selection::Directory { directory_kind: b },
+        ) = (self, selection)
+        {
+            return a == b;
+        }
         matches!(
             (self, selection),
             (Self::Blank {}, Selection::Blank {})
@@ -253,6 +311,14 @@ impl Frame {
 
     fn validate(&self) -> Result<(), String> {
         let image = match self {
+            Self::Directory { entries, .. } => {
+                for entry in entries {
+                    if let Some(image) = &entry.image {
+                        image.validate()?;
+                    }
+                }
+                return Ok(());
+            }
             Self::Npc { portrait, .. } => portrait,
             Self::Location { image, .. } | Self::Faction { image, .. } => image,
             Self::Map {
@@ -329,6 +395,13 @@ impl Frame {
                 image,
             } => json!({"kind":"faction","name":name,"description":description,
                 "imageUrl":image.as_ref().map(|image| &image.url)}),
+            Self::Directory {
+                directory_kind,
+                entries,
+            } => {
+                let entries: Vec<_> = entries.iter().map(|e|json!({"name":e.name,"description":e.description,"imageUrl":e.image.as_ref().map(|i|&i.url)})).collect();
+                json!({"kind":"directory","directoryKind":directory_kind,"entries":entries})
+            }
             Self::Inventory { gold, entries } => {
                 json!({"kind":"inventory","inventory":{"gold":gold,"entries":entries}})
             }
@@ -486,6 +559,22 @@ impl Presenter {
         let mut next = self.clone();
         match action {
             Action::Play if !next.active() => {
+                // A stopped checkpoint is not a held active output. Reproject
+                // directories against current saved membership before exposure.
+                if matches!(next.checkpoint.live.selection, Selection::Directory { .. }) {
+                    next.checkpoint.live = SelectedFrame::project(
+                        next.checkpoint.live.selection.clone(),
+                        campaign,
+                        folder,
+                    )?;
+                }
+                if matches!(next.checkpoint.next.selection, Selection::Directory { .. }) {
+                    next.checkpoint.next = SelectedFrame::project(
+                        next.checkpoint.next.selection.clone(),
+                        campaign,
+                        folder,
+                    )?;
+                }
                 next.started = Some(now);
             }
             Action::Pause if next.active() && !next.checkpoint.paused => {
@@ -496,7 +585,15 @@ impl Presenter {
                 // Validate that the chosen record still belongs to the latest
                 // saved campaign, but do not silently replace an unchanged
                 // held frame. Next is already refreshed when records save.
-                Frame::project(&next.checkpoint.next.selection, campaign, folder)?;
+                if matches!(next.checkpoint.next.selection, Selection::Directory { .. }) {
+                    next.checkpoint.next = SelectedFrame::project(
+                        next.checkpoint.next.selection.clone(),
+                        campaign,
+                        folder,
+                    )?;
+                } else {
+                    Frame::project(&next.checkpoint.next.selection, campaign, folder)?;
+                }
                 next.checkpoint.live = next.checkpoint.next.clone();
                 next.checkpoint.paused = false;
             }

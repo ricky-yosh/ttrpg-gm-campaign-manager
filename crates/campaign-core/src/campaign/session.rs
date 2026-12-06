@@ -3,6 +3,7 @@ use super::history::{CampaignHistory, HistoryStatus, RecordChange, RecordKind, R
 use super::items;
 use super::map_geometry::{self, image_point, GridCell, Measurement, MeasurementMetric};
 use super::map_templates::{MapTemplate, TemplateOrigin, TemplateShape, MAX_TEMPLATES_PER_MAP};
+use super::party_knowledge::{KnowledgeKind, KnowledgeState, KnowledgeTarget};
 use super::session_places::{PlaceError, SessionPlaceRef, SessionVisit, MAX_VISITS};
 use super::*;
 use schemars::{schema_for, JsonSchema};
@@ -512,6 +513,25 @@ impl MapGridInput {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct KnowledgeList {
+    #[serde(default)]
+    kind: Option<KnowledgeKind>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct KnowledgeGet {
+    target: KnowledgeTarget,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct KnowledgeSet {
+    target: KnowledgeTarget,
+    state: KnowledgeState,
+    expected_revision: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct GetMap {
     map_id: String,
 }
@@ -859,6 +879,9 @@ impl Session {
         method!("npc.update" => EditNpc);
         method!("npc.undo" => HistoryStep);
         method!("npc.redo" => HistoryStep);
+        method!("knowledge.list" => KnowledgeList);
+        method!("knowledge.get" => KnowledgeGet);
+        method!("knowledge.set" => KnowledgeSet);
         method!("location.list" => Empty);
         method!("location.get" => GetLocation);
         method!("presentation.location" => GetLocation);
@@ -943,7 +966,7 @@ impl Session {
             "transport": "json-rpc-2.0-ndjson",
             "queries": [
                 "system.describe", "campaign.inspect", "workspace.status", "asset.prepareImage", "npc.list", "npc.get", "presentation.npc",
-                "location.list", "location.get", "presentation.location",
+                "location.list", "location.get", "presentation.location", "knowledge.list", "knowledge.get",
                 "faction.list", "faction.get", "presentation.faction",
                 "presentation.status", "presentation.live",
                 "inventory.get", "presentation.inventory", "item.list", "item.get", "thread.list", "thread.get",
@@ -961,7 +984,7 @@ impl Session {
                 "presentation.stage", "presentation.play", "presentation.pause",
                 "presentation.resume", "presentation.discard", "presentation.stop", "presentation.new",
                 "npc.create", "npc.update", "npc.undo", "npc.redo",
-                "location.create", "location.update",
+                "location.create", "location.update", "knowledge.set",
                 "faction.create", "faction.update", "inventory.update",
                 "item.create", "item.update", "item.delete",
                 "thread.create", "thread.update",
@@ -1269,6 +1292,25 @@ impl Session {
             "npc.update" => self.npc_update(parse::<EditNpc>(params)?),
             "npc.undo" => self.npc_history(parse::<HistoryStep>(params)?, false),
             "npc.redo" => self.npc_history(parse::<HistoryStep>(params)?, true),
+            "knowledge.list" => {
+                let input = parse::<KnowledgeList>(params)?;
+                let campaign = self.campaign()?;
+                let records = campaign
+                    .party_knowledge
+                    .records(campaign, input.kind)
+                    .map_err(knowledge_error)?;
+                Ok(json!({"revision":self.revision,"records":records}))
+            }
+            "knowledge.get" => {
+                let input = parse::<KnowledgeGet>(params)?;
+                let campaign = self.campaign()?;
+                let state = campaign
+                    .party_knowledge
+                    .state(campaign, &input.target)
+                    .map_err(knowledge_error)?;
+                Ok(json!({"revision":self.revision,"target":input.target,"state":state}))
+            }
+            "knowledge.set" => self.knowledge_set(parse::<KnowledgeSet>(params)?),
             "location.list" => {
                 parse::<Empty>(params)?;
                 Ok(json!({"revision": self.revision, "locations": self.campaign()?.locations}))
@@ -1475,6 +1517,7 @@ impl Session {
             created_at: now.clone(),
             updated_at: now,
             statblock_field_set: StatblockFieldSet::default(),
+            party_knowledge: Default::default(),
             npcs: Vec::new(),
             locations: Vec::new(),
             factions: Vec::new(),
@@ -1866,6 +1909,45 @@ impl Session {
         }))
     }
 
+    fn knowledge_set(&mut self, input: KnowledgeSet) -> Result<Value, CoreError> {
+        self.check_revision(input.expected_revision)?;
+        let current = self.campaign()?.clone();
+        let mut next = current.clone();
+        let mut membership = next.party_knowledge.clone();
+        if membership
+            .set(&mut next, &input.target, input.state)
+            .map_err(knowledge_error)?
+        {
+            next.party_knowledge = membership;
+            let change = if input.target.kind == KnowledgeKind::Location {
+                let before = current
+                    .locations
+                    .iter()
+                    .find(|l| l.id == input.target.id)
+                    .ok_or_else(|| CoreError::new("not_found", "Location not found."))?;
+                let after = next
+                    .locations
+                    .iter()
+                    .find(|l| l.id == input.target.id)
+                    .ok_or_else(|| CoreError::new("not_found", "Location not found."))?;
+                update_change(
+                    RecordTarget::new(RecordKind::Location, &input.target.id),
+                    before,
+                    after,
+                )?
+            } else {
+                update_change(
+                    RecordTarget::new(RecordKind::PartyKnowledge, &current.id),
+                    &current.party_knowledge,
+                    &next.party_knowledge,
+                )?
+            }
+            .ok_or_else(|| CoreError::new("internal", "Knowledge change missing."))?;
+            self.commit(current, next, "Set party knowledge", vec![change])?;
+        }
+        Ok(json!({"revision":self.revision,"target":input.target,"state":input.state}))
+    }
+
     fn location_get(&self, input: GetLocation) -> Result<Value, CoreError> {
         let location = self
             .campaign()?
@@ -1910,6 +1992,13 @@ impl Session {
         let mut location = input.location;
         location.name = location.name.trim().into();
         let before = current.locations[index].clone();
+        if !["unknown", "known", "visited"].contains(&location.party_knowledge.as_str()) {
+            return Err(CoreError::new(
+                "validation",
+                "Invalid location party knowledge.",
+            ));
+        }
+        location.party_knowledge = before.party_knowledge.clone();
         let label = rename_label("location", "name", &before, &location)?;
         let mut next = current.clone();
         next.locations[index] = location.clone();
@@ -3854,6 +3943,10 @@ fn session_link_name(campaign: &Campaign, kind: &str, target_id: &str) -> Option
             .map(|record| record.name.clone()),
         _ => None,
     }
+}
+
+fn knowledge_error(error: party_knowledge::KnowledgeError) -> CoreError {
+    CoreError::new(error.code(), error.to_string())
 }
 
 fn template_error(error: String) -> CoreError {

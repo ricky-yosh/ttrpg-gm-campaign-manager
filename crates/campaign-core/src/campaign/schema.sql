@@ -82,4 +82,8 @@ CREATE TABLE IF NOT EXISTS native_workspace_state (
     campaign_id TEXT PRIMARY KEY NOT NULL REFERENCES campaign(id) ON DELETE CASCADE,
     state_json TEXT NOT NULL
 );
-PRAGMA user_version = 14;
+CREATE TABLE IF NOT EXISTS party_knowledge (
+    campaign_id TEXT PRIMARY KEY NOT NULL REFERENCES campaign(id) ON DELETE CASCADE,
+    knowledge_json TEXT NOT NULL
+);
+PRAGMA user_version = 15;

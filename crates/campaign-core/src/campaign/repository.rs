@@ -20,6 +20,7 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
         .iter_mut()
         .map(|map| std::mem::take(&mut map.templates))
         .collect();
+    let supplied_knowledge = std::mem::take(&mut campaign.party_knowledge);
     campaign.validate()?;
     if folder.extension().and_then(|ext| ext.to_str()) != Some("campaign") {
         return Err("Choose a folder ending in .campaign.".into());
@@ -52,6 +53,9 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
             "Use native campaign.saveCopy to copy a campaign with native session places.".into(),
         );
     }
+    if !folder.join("campaign.sqlite").is_file() && supplied_knowledge != Default::default() {
+        return Err("Use native campaign.saveCopy to copy a campaign with party knowledge.".into());
+    }
     fs::create_dir_all(folder).map_err(|e| e.to_string())?;
     let _lock = super::storage::lock_package(folder)?;
     reconcile_legacy_map_native_state(
@@ -61,6 +65,7 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
         supplied_templates,
     )?;
     reconcile_legacy_session_places(folder, &mut campaign)?;
+    reconcile_legacy_knowledge(folder, &mut campaign)?;
     campaign.validate()?;
     assets::prepare_asset_directory(folder)?;
     for npc in &mut campaign.npcs {
@@ -153,7 +158,7 @@ fn reconcile_legacy_map_native_state(
         let version: i32 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(|error| error.to_string())?;
-        if version > 14 {
+        if version > 15 {
             return Err(format!(
                 "Campaign database version {version} is newer than this app supports."
             ));
@@ -281,6 +286,52 @@ fn reconcile_legacy_session_places(folder: &Path, campaign: &mut Campaign) -> Re
     Ok(())
 }
 
+fn load_knowledge(
+    connection: &Connection,
+    id: &str,
+) -> Result<party_knowledge::PartyKnowledge, String> {
+    if !table_exists(connection, "party_knowledge")? {
+        return Ok(Default::default());
+    }
+    connection
+        .query_row(
+            "SELECT knowledge_json FROM party_knowledge WHERE campaign_id=?1",
+            [id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+        .map(|json| serde_json::from_str(&json).map_err(|e| e.to_string()))
+        .transpose()
+        .map(|value| value.unwrap_or_default())
+}
+
+fn reconcile_legacy_knowledge(folder: &Path, campaign: &mut Campaign) -> Result<(), String> {
+    let path = folder.join("campaign.sqlite");
+    if !path.is_file() {
+        return Ok(());
+    }
+    let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| e.to_string())?;
+    campaign.party_knowledge = load_knowledge(&connection, &campaign.id)?;
+    if table_exists(&connection, "location")? {
+        let mut statement = connection
+            .prepare("SELECT record_json FROM location WHERE campaign_id=?1")
+            .map_err(|e| e.to_string())?;
+        let rows = statement
+            .query_map([&campaign.id], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            let previous: Location = serde_json::from_str(&row.map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+            if let Some(location) = campaign.locations.iter_mut().find(|l| l.id == previous.id) {
+                location.party_knowledge = previous.party_knowledge;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn write_transaction(transaction: &Transaction<'_>, campaign: &Campaign) -> Result<(), String> {
     let existing: Option<String> = transaction
         .query_row("SELECT id FROM campaign LIMIT 1", [], |row| row.get(0))
@@ -310,6 +361,7 @@ fn write_transaction(transaction: &Transaction<'_>, campaign: &Campaign) -> Resu
          ON CONFLICT(campaign_id) DO UPDATE SET statblock_field_set_json=excluded.statblock_field_set_json",
         params![campaign.id, serde_json::to_string(&campaign.statblock_field_set).map_err(|e| e.to_string())?],
     ).map_err(|e| e.to_string())?;
+    transaction.execute("INSERT INTO party_knowledge (campaign_id,knowledge_json) VALUES (?1,?2) ON CONFLICT(campaign_id) DO UPDATE SET knowledge_json=excluded.knowledge_json",params![campaign.id,serde_json::to_string(&campaign.party_knowledge).map_err(|e|e.to_string())?]).map_err(|e|e.to_string())?;
     transaction
         .execute(
             "INSERT INTO party_inventory (campaign_id,inventory_json) VALUES (?1,?2)
@@ -457,7 +509,7 @@ pub(super) fn read_campaign(folder: &Path) -> Result<Campaign, String> {
     let version: i32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(|e| e.to_string())?;
-    if !(1..=14).contains(&version) {
+    if !(1..=15).contains(&version) {
         return Err(format!("Unsupported campaign database version {version}."));
     }
     let mut statement = connection.prepare("SELECT id,name,schema_version,created_at,updated_at,section,sidebar_width,sidebar_open FROM campaign").map_err(|e| e.to_string())?;
@@ -709,7 +761,9 @@ pub(super) fn read_campaign(folder: &Path) -> Result<Campaign, String> {
         } else {
             (Vec::new(), Vec::new())
         };
+    let party_knowledge = load_knowledge(&connection, &id)?;
     let mut campaign = Campaign {
+        party_knowledge,
         format: "ttrpg-campaign".into(),
         schema_version,
         id,

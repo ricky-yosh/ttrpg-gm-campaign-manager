@@ -188,6 +188,8 @@ inspection queries, not player-safe projections.
 | `presentation.stage` / `presentation.play` / `presentation.pause` / `presentation.resume` / `presentation.discard` / `presentation.stop` / `presentation.new` | Explicit revision-checked playback of saved public fields; persist Live/Next and elapsed time without saving unsaved campaign edits |
 | `npc.undo` / `npc.redo` | Compatibility views over the campaign history; require the latest edit to target that NPC |
 | `location.list` / `location.get` / `location.create` / `location.update` | Saved locations, hierarchy, dossier fields, images, association lists |
+| `knowledge.list` / `knowledge.get` | GM-only persistent party knowledge classifications, including unknown record names and IDs |
+| `knowledge.set` | Revision-checked explicit knowledge classification, independent of publication and session visits |
 | `faction.list` / `faction.get` / `faction.create` / `faction.update` | Saved factions with images and private notes; NPC affiliations live on the NPC |
 | `inventory.get` / `inventory.update` | Atomic party inventory replacement with validated gold and entries |
 | `item.list` / `item.get` / `item.create` / `item.update` / `item.delete` | Item catalog, typed custom-field definitions, values, images, deletion |
@@ -680,6 +682,41 @@ and NPC-from-creature conversion remain outside this slice. All token/creature
 endpoints are GM-only; player markers are separately projected by the saved-map
 visibility contract below.
 
+### Persistent party knowledge and known directories
+
+NPCs and factions start unknown. Locations retain their existing unknown,
+known, or visited classification (visited does not create a session visit).
+`knowledge.list` takes optional `kind` (npc, location, faction); it returns
+GM-only `records` with target, name, state. `knowledge.get` accepts
+`{"target":{"kind":"npc","id":"npc-1"}}` and returns revision, target and state.
+`knowledge.set` takes the same target, `state` (unknown or known for NPCs
+and factions; locations also accept visited), and expectedRevision.
+Changes are undoable; no-ops do not change revision or history. Neither
+navigation, session visits, selected cards nor Presenter state changes
+implicitly classify a record. Native location.update and retained legacy
+location snapshots preserve the accepted classification; use knowledge.set.
+
+Stage a saved known-only directory through Presenter selection
+`{"kind":"directory","directoryKind":"characters"}` (also locations or factions).
+The player frame contains kind, directoryKind, and entries of only name,
+public description, optional verified raster imageUrl; no GM record IDs,
+relationship links, private notes, banners, stats or unknown names. Known
+records need not be on-screen; explicitly selected unknown cards remain
+possible without marking them known. Item and thread catalogs remain private.
+
+Staging only uses saved membership and public fields. Saved directory changes
+refresh an active Live directory, or Next while paused. Active Pause holds
+its exact previous frame. Resume and Play from stopped always reproject a
+directory against current saved records, so Discard or reopening a previously
+held checkpoint cannot newly expose revoked entries. Stop does not display
+any frame. The GM-only checkpoint/status may retain a historical frame.
+
+Version 15 adds the singleton party_knowledge table for stable NPC/faction
+IDs, default-empty when absent in older packages. Existing location fields
+remain authoritative. Legacy snapshots cannot overwrite the retained
+membership or existing locations' accepted knowledge, even if they echo
+stale state; native Save Copy preserves the complete state.
+
 ### Private geometric map overlays
 
 The GM-only `template.preview` takes `mapId`, an `origin` of
@@ -833,9 +870,9 @@ whole stream.
 - Campaign packages are folders containing `campaign.sqlite` and `assets/`.
   Turso may leave a `campaign.sqlite-wal` sidecar; keep the entire package
   together. Use the verified Save Copy operation for an open campaign.
-- The Turso adapter reads database versions 1–14 and writes version 14. Missing
+- The Turso adapter reads database versions 1–15 and writes version 15. Missing
   collections default to empty; older packages upgrade on Save or explicit
-  workspace/presentation checkpoint mutation. Version 14 adds default-empty retained geometric overlays in existing map_record JSON. Version 13 adds ordered session visits
+  workspace/presentation checkpoint mutation. Version 15 adds the campaign-level party_knowledge table (NPC/faction IDs); existing location classifications are preserved. Version 14 adds default-empty retained geometric overlays in existing map_record JSON. Version 13 adds ordered session visits
   and optional planned beat places in existing `session_record` JSON; earlier rows
   default to empty visits/absent plans. Legacy snapshots preserve complete persisted
   native sessions, including omitted records. Version 12 adds map visibility as
@@ -975,7 +1012,7 @@ attach to the desktop app.
   errors, no overwrite even when an empty destination appears during staging,
   isolated reopen verification, deterministic post-publication busy/changed
   package rejection with explicit published path, and a real retry/reopen journey;
-- verified committed Save Copy across database versions 1–14 without migration,
+- verified committed Save Copy across database versions 1–15 without migration,
   no overwrite on a destination race, quoted paths, deduplicated references,
   retained images in raw tolerated legacy JSON fields,
   rejected missing/corrupt checkpoint-only images without a destination,
@@ -1024,7 +1061,7 @@ attach to the desktop app.
   composite pin provenance, historical location preservation after relink/removal,
   GM-only plan/visit backlinks, old update compatibility and legacy snapshot
   retention, movement/knowledge/Presenter isolation, saved reopen and verified copy;
-- v1–v14 database reads, v14 writes, v5/v6/v7/v8/v9/v10/v11/v12/v13 upgrades, a complex legacy package
+- v1–v15 database reads, v15 writes, v5/v6/v7/v8/v9/v10/v11/v12/v13/v14 upgrades, a complex legacy package
   round trip through both adapters after moving the package, FK enforcement,
   transaction rollback, asset hashing/verification, and future-version rejection;
 - JSON-RPC parse/request/method/parameter errors, notifications, CLI exit status,

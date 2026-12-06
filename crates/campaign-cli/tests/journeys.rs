@@ -1063,7 +1063,7 @@ fn full_cross_record_authoring_journey_reopens_in_fresh_process() {
         client.ok("location.get", json!({"locationId":city_id}))["location"].clone();
     city_value["locationType"] = json!("City");
     city_value["tags"] = json!(["Harbor", "Northern Reach"]);
-    city_value["partyKnowledge"] = json!("known");
+    // Knowledge is independently authored, not part of the dossier update.
     city_value["publicDescription"] = json!("A harbor city.");
     city_value["gmNotes"] = json!("The old city was built over a drowned shrine.");
     city_value["gmReference"] = json!({
@@ -1079,6 +1079,7 @@ fn full_cross_record_authoring_journey_reopens_in_fresh_process() {
         json!({"location":city_value,"expectedRevision":revision}),
     );
     revision = self::revision(&city_updated);
+    revision = self::revision(&client.ok("knowledge.set",json!({"target":{"kind":"location","id":city_id},"state":"known","expectedRevision":revision})));
 
     let mut faction_value =
         client.ok("faction.get", json!({"factionId":faction_id}))["faction"].clone();
@@ -5268,7 +5269,7 @@ fn verified_save_copy_preserves_committed_campaign_and_checkpoint_without_touchi
             "revision":revision,
             "copyPath":destination.canonicalize().unwrap(),
             "assetCount":2,
-            "databaseVersion":14
+            "databaseVersion":15
         })
     );
     assert_eq!(client.ok("campaign.inspect", json!({})), state);
@@ -6009,7 +6010,7 @@ fn player_map_fog_visibility_and_frozen_checkpoint_are_private_and_persistent() 
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev}),
         );
-        assert_eq!(result["databaseVersion"], 14);
+        assert_eq!(result["databaseVersion"], 15);
         // Shared original PNG plus frozen partial and fully concealed WebPs.
         assert_eq!(result["assetCount"], 3);
         copy
@@ -6600,13 +6601,7 @@ fn session_places_are_explicit_ordered_historical_and_persistent() {
     rev = revision(&client.ok("history.undo", json!({"expectedRevision":rev})));
     let expected = client.ok("session.places", query.clone());
     assert_eq!(expected["visits"], corrected["visits"]);
-    let mut knowledge =
-        client.ok("location.get", json!({"locationId":old_location}))["location"].clone();
-    knowledge["partyKnowledge"] = json!("visited");
-    rev = revision(&client.ok(
-        "location.update",
-        json!({"location":knowledge,"expectedRevision":rev}),
-    ));
+    rev = revision(&client.ok("knowledge.set", json!({"target":{"kind":"location","id":old_location},"state":"visited","expectedRevision":rev})));
     assert_eq!(
         client.ok("session.places", query.clone())["visits"],
         expected["visits"]
@@ -6675,7 +6670,7 @@ fn session_places_are_explicit_ordered_historical_and_persistent() {
                 "campaign.saveCopy",
                 json!({"path":copy,"expectedRevision":rev})
             )["databaseVersion"],
-            14
+            15
         );
         copy
     };
@@ -6873,7 +6868,7 @@ fn private_geometric_overlays_are_previewable_retained_and_not_projected() {
                 "campaign.saveCopy",
                 json!({"path":dest,"expectedRevision":rev})
             )["databaseVersion"],
-            14
+            15
         );
         dest
     };
@@ -6889,6 +6884,249 @@ fn private_geometric_overlays_are_previewable_retained_and_not_projected() {
             expected
         );
         assert_eq!(fresh.ok("presentation.live", json!({})), Value::Null);
+        fresh.close();
+    }
+}
+
+#[test]
+fn persistent_knowledge_directories_are_saved_only_and_never_reexpose_revocations() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("knowledge.campaign");
+    let mut client = Client::new();
+    let mut rev = revision(&client.ok(
+        "campaign.new",
+        json!({"name":"Knowledge proof","expectedRevision":0}),
+    ));
+    let npc = client.ok(
+        "npc.create",
+        json!({"name":"Known scout","expectedRevision":rev}),
+    );
+    rev = revision(&npc);
+    let npc_id = npc["npc"]["id"].clone();
+    let unknown = client.ok(
+        "npc.create",
+        json!({"name":"PRIVATE_UNKNOWN_NAME","expectedRevision":rev}),
+    );
+    rev = revision(&unknown);
+    let unknown_id = unknown["npc"]["id"].clone();
+    let location = client.ok(
+        "location.create",
+        json!({"name":"Known village","expectedRevision":rev}),
+    );
+    rev = revision(&location);
+    let location_id = location["location"]["id"].clone();
+    let faction = client.ok(
+        "faction.create",
+        json!({"name":"Known society","expectedRevision":rev}),
+    );
+    rev = revision(&faction);
+    let faction_id = faction["faction"]["id"].clone();
+    let mut invalid = location["location"].clone();
+    invalid["partyKnowledge"] = json!("published");
+    assert_rejected(
+        &mut client,
+        "location.update",
+        json!({"location":invalid,"expectedRevision":rev}),
+        "validation",
+    );
+    let mut npc_presentation = npc["npc"]["presentation"].clone();
+    npc_presentation["playerDescription"] = json!("Public scout description");
+    npc_presentation["relationships"] =
+        json!([{"targetId":unknown_id,"label":"PRIVATE_RELATIONSHIP_LABEL"}]);
+    rev=revision(&client.ok("npc.update",json!({"npcId":npc_id,"presentation":npc_presentation,"notes":[{"type":"p","children":[{"text":"PRIVATE_SCOUT_NOTES"}]}],"expectedRevision":rev})));
+    let mut loc = location["location"].clone();
+    loc["publicDescription"] = json!("Public village description");
+    loc["gmNotes"] = json!("PRIVATE_LOCATION_NOTES");
+    loc["partyKnowledge"] = json!("known");
+    let updated = client.ok(
+        "location.update",
+        json!({"location":loc,"expectedRevision":rev}),
+    );
+    rev = revision(&updated);
+    assert_eq!(updated["location"]["partyKnowledge"], "unknown");
+    let mut faction_value = faction["faction"].clone();
+    faction_value["description"] = json!("Public society description");
+    faction_value["gmNotes"] = json!("PRIVATE_FACTION_NOTES");
+    rev = revision(&client.ok(
+        "faction.update",
+        json!({"faction":faction_value,"expectedRevision":rev}),
+    ));
+    let character = json!({"kind":"npc","id":npc_id});
+    let village = json!({"kind":"location","id":location_id});
+    let society = json!({"kind":"faction","id":faction_id});
+    let directory = json!({"kind":"directory","directoryKind":"characters"});
+    let discovery = client.ok("system.describe", json!({}));
+    for method in ["knowledge.list", "knowledge.get"] {
+        assert!(discovery["queries"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(method)));
+    }
+    assert!(discovery["mutations"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("knowledge.set")));
+    let records = client.ok("knowledge.list", json!({"kind":"npc"}));
+    assert_eq!(
+        records["records"],
+        json!([
+          {"target":character,"name":"Known scout","state":"unknown"},
+          {"target":{"kind":"npc","id":unknown_id},"name":"PRIVATE_UNKNOWN_NAME","state":"unknown"}
+        ])
+    );
+    assert_eq!(
+        client.ok("knowledge.get", json!({"target":character}))["state"],
+        "unknown"
+    );
+    assert_rejected(
+        &mut client,
+        "knowledge.set",
+        json!({"target":character,"state":"visited","expectedRevision":rev}),
+        "validation",
+    );
+    assert_rejected(
+        &mut client,
+        "knowledge.set",
+        json!({"target":{"kind":"npc","id":"missing"},"state":"known","expectedRevision":rev}),
+        "not_found",
+    );
+    assert_rejected(
+        &mut client,
+        "knowledge.set",
+        json!({"target":character,"state":"known","expectedRevision":rev-1}),
+        "conflict",
+    );
+    rev = revision(&client.ok("campaign.save", json!({"path":path,"expectedRevision":rev})));
+    presenter_stage(&mut client, json!({"kind":"npc","npcId":npc_id}));
+    presenter_action(&mut client, "presentation.play");
+    assert_eq!(
+        client.ok("presentation.live", json!({}))["name"],
+        "Known scout"
+    );
+    assert_eq!(
+        client.ok("knowledge.get", json!({"target":character}))["state"],
+        "unknown"
+    );
+    presenter_stage(&mut client, directory.clone());
+    let empty = json!({"kind":"directory","directoryKind":"characters","entries":[]});
+    assert_eq!(client.ok("presentation.live", json!({})), empty);
+    for (target, state) in [
+        (character.clone(), "known"),
+        (village.clone(), "visited"),
+        (society.clone(), "known"),
+    ] {
+        rev = revision(&client.ok(
+            "knowledge.set",
+            json!({"target":target,"state":state,"expectedRevision":rev}),
+        ));
+    }
+    assert_eq!(client.ok("presentation.live", json!({})), empty);
+    assert_eq!(
+        revision(&client.ok(
+            "knowledge.set",
+            json!({"target":character,"state":"known","expectedRevision":rev})
+        )),
+        rev
+    );
+    rev = revision(&client.ok("history.undo", json!({"expectedRevision":rev})));
+    assert_eq!(
+        client.ok("knowledge.get", json!({"target":society}))["state"],
+        "unknown"
+    );
+    rev = revision(&client.ok("history.redo", json!({"expectedRevision":rev})));
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    let public = client.ok("presentation.live", json!({}));
+    assert_eq!(
+        public,
+        json!({"kind":"directory","directoryKind":"characters","entries":[{"name":"Known scout","description":"Public scout description","imageUrl":null}]})
+    );
+    for secret in [
+        npc_id.as_str().unwrap(),
+        unknown_id.as_str().unwrap(),
+        "PRIVATE_UNKNOWN_NAME",
+        "PRIVATE_SCOUT_NOTES",
+        "PRIVATE_RELATIONSHIP_LABEL",
+    ] {
+        assert!(!public.to_string().contains(secret));
+    }
+    presenter_stage(
+        &mut client,
+        json!({"kind":"directory","directoryKind":"locations"}),
+    );
+    assert_eq!(
+        client.ok("presentation.live", json!({})),
+        json!({"kind":"directory","directoryKind":"locations","entries":[{"name":"Known village","description":"Public village description","imageUrl":null}]})
+    );
+    presenter_stage(
+        &mut client,
+        json!({"kind":"directory","directoryKind":"factions"}),
+    );
+    assert_eq!(
+        client.ok("presentation.live", json!({})),
+        json!({"kind":"directory","directoryKind":"factions","entries":[{"name":"Known society","description":"Public society description","imageUrl":null}]})
+    );
+    presenter_stage(&mut client, directory.clone());
+    presenter_action(&mut client, "presentation.pause");
+    rev = revision(&client.ok(
+        "knowledge.set",
+        json!({"target":character,"state":"unknown","expectedRevision":rev}),
+    ));
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    assert_eq!(client.ok("presentation.live", json!({})), public);
+    assert_eq!(client.ok("presentation.status", json!({}))["next"], empty);
+    presenter_action(&mut client, "presentation.discard");
+    presenter_action(&mut client, "presentation.resume");
+    assert_eq!(client.ok("presentation.live", json!({})), empty);
+    // Restore a formerly known directory after stopping and saving a revocation.
+    rev = revision(&client.ok(
+        "knowledge.set",
+        json!({"target":character,"state":"known","expectedRevision":rev}),
+    ));
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    assert_eq!(client.ok("presentation.live", json!({})), public);
+    presenter_action(&mut client, "presentation.pause");
+    presenter_action(&mut client, "presentation.stop");
+    rev = revision(&client.ok(
+        "knowledge.set",
+        json!({"target":character,"state":"unknown","expectedRevision":rev}),
+    ));
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    let copy = {
+        let dest = folder.path().join("copy.campaign");
+        assert_eq!(
+            client.ok(
+                "campaign.saveCopy",
+                json!({"path":dest,"expectedRevision":rev})
+            )["databaseVersion"],
+            15
+        );
+        dest
+    };
+    client.close();
+    let mut paths = vec![path];
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    paths.push(copy);
+    for path in paths {
+        let mut fresh = Client::new();
+        fresh.ok("campaign.open", json!({"path":path,"expectedRevision":0}));
+        assert_eq!(fresh.ok("presentation.live", json!({})), Value::Null);
+        assert_eq!(
+            fresh.ok("knowledge.get", json!({"target":character}))["state"],
+            "unknown"
+        );
+        assert_eq!(
+            fresh.ok("knowledge.get", json!({"target":village}))["state"],
+            "visited"
+        );
+        assert_eq!(
+            fresh.ok("knowledge.get", json!({"target":society}))["state"],
+            "known"
+        );
+        presenter_action(&mut fresh, "presentation.play");
+        assert_eq!(fresh.ok("presentation.live", json!({})), empty);
+        presenter_action(&mut fresh, "presentation.resume");
+        assert_eq!(fresh.ok("presentation.live", json!({})), empty);
         fresh.close();
     }
 }

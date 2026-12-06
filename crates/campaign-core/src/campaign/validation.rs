@@ -71,6 +71,9 @@ pub(super) fn validate_layout(layout: &Value, components: &[&str]) -> Result<(),
 
 impl Campaign {
     pub(super) fn validate(&self) -> Result<(), String> {
+        self.party_knowledge
+            .validate(self)
+            .map_err(|e| e.to_string())?;
         if self.format != "ttrpg-campaign" || self.schema_version != 1 {
             return Err("Unsupported campaign format or version. No files were changed.".into());
         }

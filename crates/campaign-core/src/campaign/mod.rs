@@ -10,6 +10,7 @@ mod map_geometry;
 mod map_templates;
 mod map_visibility;
 mod native_workspace;
+mod party_knowledge;
 use items::{CampaignItem, ItemFieldDefinition};
 #[cfg(feature = "legacy-sqlite")]
 mod migrations;
@@ -51,6 +52,8 @@ pub struct Campaign {
     updated_at: String,
     #[serde(default)]
     statblock_field_set: StatblockFieldSet,
+    #[serde(default)]
+    party_knowledge: party_knowledge::PartyKnowledge,
     npcs: Vec<Npc>,
     #[serde(default)]
     locations: Vec<Location>,
@@ -689,7 +692,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            14
+            15
         );
         assert!(table_exists(&db, "item_catalog").unwrap());
     }
@@ -788,7 +791,7 @@ mod tests {
             database
                 .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            14
+            15
         );
     }
 
@@ -885,7 +888,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            14
+            15
         );
     }
 
@@ -1120,7 +1123,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            14
+            15
         );
         assert!(table_exists(&db, "location").unwrap());
     }
@@ -1297,7 +1300,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            14
+            15
         );
         assert!(table_exists(&db, "faction").unwrap());
     }
@@ -1452,7 +1455,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            14
+            15
         );
     }
 }

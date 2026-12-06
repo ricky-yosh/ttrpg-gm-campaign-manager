@@ -44,6 +44,7 @@ pub enum RecordKind {
     CreatureInstance,
     Map,
     Inventory,
+    PartyKnowledge,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -75,6 +76,7 @@ impl RecordTarget {
                 RecordKind::CreatureInstance => "creature-instance",
                 RecordKind::Map => "map",
                 RecordKind::Inventory => "inventory",
+                RecordKind::PartyKnowledge => "party-knowledge",
             },
             self.id
         )
@@ -632,6 +634,12 @@ fn apply_change(
                 return Err(conflict_error());
             }
             match (&change.target.kind, replacement) {
+                (RecordKind::PartyKnowledge, Some(value)) => {
+                    *campaign
+                        .get_mut("partyKnowledge")
+                        .ok_or_else(conflict_error)? = value.clone();
+                    Ok(())
+                }
                 (RecordKind::Inventory, Some(value)) => {
                     let inventory = campaign
                         .as_object_mut()
@@ -658,6 +666,9 @@ fn apply_change(
 }
 
 fn target_value<'a>(campaign: &'a Value, target: &RecordTarget) -> Option<&'a Value> {
+    if target.kind == RecordKind::PartyKnowledge {
+        return campaign.get("partyKnowledge");
+    }
     if target.kind == RecordKind::Inventory {
         return campaign.get("inventory");
     }
@@ -672,6 +683,9 @@ fn target_value<'a>(campaign: &'a Value, target: &RecordTarget) -> Option<&'a Va
 }
 
 fn target_value_mut<'a>(campaign: &'a mut Value, target: &RecordTarget) -> Option<&'a mut Value> {
+    if target.kind == RecordKind::PartyKnowledge {
+        return campaign.get_mut("partyKnowledge");
+    }
     if target.kind == RecordKind::Inventory {
         return campaign.get_mut("inventory");
     }
@@ -734,7 +748,7 @@ fn list_key(kind: RecordKind) -> &'static str {
         RecordKind::CreatureDefinition => "creatureDefinitions",
         RecordKind::CreatureInstance => "creatureInstances",
         RecordKind::Map => "maps",
-        RecordKind::ItemFields | RecordKind::Inventory => "",
+        RecordKind::ItemFields | RecordKind::Inventory | RecordKind::PartyKnowledge => "",
     }
 }
 
