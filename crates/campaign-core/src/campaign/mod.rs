@@ -19,6 +19,7 @@ mod presenter;
 mod record_connections;
 mod record_lifecycle;
 mod record_search;
+mod recovery;
 #[cfg(feature = "legacy-sqlite")]
 mod repository;
 pub mod service;

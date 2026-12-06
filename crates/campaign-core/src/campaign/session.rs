@@ -164,6 +164,19 @@ struct SaveCampaignCopy {
     path: PathBuf,
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RecoveryCheckpointInput {
+    expected_revision: u64,
+    path: PathBuf,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RecoveryInspectInput {
+    path: PathBuf,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CampaignCopyResult {
@@ -903,6 +916,9 @@ impl Session {
         method!("campaign.open" => OpenCampaign);
         method!("campaign.save" => SaveCampaign);
         method!("campaign.saveCopy" => SaveCampaignCopy);
+        method!("recovery.checkpoint" => RecoveryCheckpointInput);
+        method!("recovery.inspect" => RecoveryInspectInput);
+        method!("recovery.restore" => OpenCampaign);
         method!("workspace.status" => Empty);
         method!("workspace.apply" => WorkspaceInput);
         method!("asset.import" => AssetImport);
@@ -1011,7 +1027,7 @@ impl Session {
             "protocolVersion": 1,
             "transport": "json-rpc-2.0-ndjson",
             "queries": [
-                "system.describe", "campaign.inspect", "workspace.status", "asset.prepareImage", "npc.list", "npc.get", "presentation.npc",
+                "system.describe", "campaign.inspect", "recovery.inspect", "workspace.status", "asset.prepareImage", "npc.list", "npc.get", "presentation.npc",
                 "location.list", "location.get", "presentation.location", "knowledge.list", "knowledge.get",
                 "faction.list", "faction.get", "presentation.faction",
                 "presentation.status", "presentation.live",
@@ -1027,7 +1043,7 @@ impl Session {
                 "history.status"
             ],
             "mutations": [
-                "campaign.new", "campaign.open", "campaign.save", "campaign.saveCopy", "workspace.apply", "asset.import",
+                "campaign.new", "campaign.open", "campaign.save", "campaign.saveCopy", "recovery.checkpoint", "recovery.restore", "workspace.apply", "asset.import",
                 "presentation.stage", "presentation.layers.apply", "presentation.play", "presentation.pause",
                 "presentation.resume", "presentation.discard", "presentation.stop", "presentation.new",
                 "npc.create", "npc.update", "npc.undo", "npc.redo",
@@ -1056,7 +1072,8 @@ impl Session {
                 "First campaign.save verifies a privately staged package, publishes without replacement, and adopts it under a writer lock. published_not_adopted reports a publishedPath when adoption fails; the draft remains unsaved.",
                 "campaign.saveCopy creates a verified copy of the last committed database and referenced assets, including committed workspace and presentation checkpoints. Unsaved authoring changes are excluded; the source session is unchanged.",
                 "workspace.apply manages typed single-window GM layouts, tabs, view positions, and navigation. Saved-package changes checkpoint immediately without saving authoring edits or publishing to the projector; legacy Dockview state is preserved separately.",
-                "Game-session preparation, explicit visits and planned beat places are persistent GM data. Movement, navigation and playback never record visits. Presenter presence, hints, tabs, framing, crash recovery, and remaining native UI integration are deferred.",
+                "Game-session preparation, explicit visits and planned beat places are persistent GM data. Movement, navigation and playback never record visits. Presenter tabs, framing, automatic crash recovery and remaining native UI integration are deferred.",
+                "recovery.checkpoint explicitly captures accepted dirty GM authoring and workspace state to a verified immutable portable file outside campaign packages. recovery.inspect verifies and summarizes it. recovery.restore creates a new unsaved campaign identity with no history, saved package or Presenter state; it never opens or merges the source. No automatic recovery, retention or deletion.",
                 "asset.prepareImage validates and converts compact base64 PNG/JPEG/still WebP input, returns a WebP data URL and actual output dimensions, requires no campaign and does not write anything. asset.import installs already-encoded PNG/JPEG/WebP data URLs into an open saved package; no expectedRevision or conversion.",
                 "Output schemas are not generated; inspect the result of a successful action for its shape."
             ]
@@ -1334,6 +1351,16 @@ impl Session {
                 self.campaign_save_copy(parse::<SaveCampaignCopy>(params)?)
                     .await
             }
+            "recovery.checkpoint" => {
+                self.recovery_checkpoint(parse::<RecoveryCheckpointInput>(params)?)
+            }
+            "recovery.inspect" => {
+                let input = parse::<RecoveryInspectInput>(params)?;
+                let summary = recovery::inspect(&input.path)
+                    .map_err(|error| CoreError::new("storage", error))?;
+                serde_json::to_value(summary).map_err(json_error)
+            }
+            "recovery.restore" => self.recovery_restore(parse::<OpenCampaign>(params)?),
             "asset.import" => self.asset_import(parse::<AssetImport>(params)?),
             "asset.prepareImage" => {
                 let input = parse::<PrepareImage>(params)?;
@@ -1734,6 +1761,75 @@ impl Session {
         self.storage = Some(storage);
         self.replace(campaign);
         self.dirty = false;
+        Ok(self.inspect())
+    }
+
+    fn recovery_checkpoint(&self, input: RecoveryCheckpointInput) -> Result<Value, CoreError> {
+        self.check_revision(input.expected_revision)?;
+        let campaign = self.campaign()?;
+        if !self.dirty {
+            return Err(CoreError::new(
+                "validation",
+                "No accepted unsaved authoring changes to recover.",
+            ));
+        }
+        let source = match (&self.storage, &self.saved_campaign) {
+            (Some(storage), Some(saved)) => Some((storage.folder.as_path(), saved)),
+            (None, None) => None,
+            _ => {
+                return Err(CoreError::new(
+                    "storage",
+                    "Recovery source state is inconsistent.",
+                ))
+            }
+        };
+        let summary = recovery::checkpoint(
+            &input.path,
+            campaign,
+            &self.native_workspace,
+            source,
+            &self.clock.now(),
+            self.revision,
+        )
+        .map_err(|error| CoreError::new("storage", error))?;
+        serde_json::to_value(summary).map_err(json_error)
+    }
+
+    fn recovery_restore(&mut self, input: OpenCampaign) -> Result<Value, CoreError> {
+        self.check_revision(input.expected_revision)?;
+        self.check_switch(input.discard_changes)?;
+        let recovered =
+            recovery::restore(&input.path).map_err(|error| CoreError::new("storage", error))?;
+        let mut campaign = recovered.campaign;
+        // A recovery is a detached fork, not the original campaign identity.
+        // Record IDs and historical links are preserved together.
+        let new_id = self.ids.next_id();
+        if new_id == campaign.id
+            || self
+                .campaign
+                .as_ref()
+                .is_some_and(|current| current.id == new_id)
+        {
+            return Err(CoreError::new(
+                "validation",
+                "Could not assign a fresh recovered campaign identity.",
+            ));
+        }
+        campaign.id = new_id;
+        let now = self.clock.now();
+        campaign.created_at = now.clone();
+        campaign.updated_at = now;
+        campaign
+            .validate()
+            .map_err(|error| CoreError::new("validation", error))?;
+        self.storage = None;
+        self.saved_campaign = None;
+        self.presenter.restore(presenter::Checkpoint::default());
+        self.native_workspace = recovered.workspace;
+        self.workspace_revision += 1;
+        self.workspace_persisted = false;
+        self.replace(campaign);
+        self.dirty = true;
         Ok(self.inspect())
     }
 

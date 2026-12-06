@@ -1282,6 +1282,49 @@ other SQL tools that disregard the package lock. Process/power-loss durability,
 stale staging cleanup after abrupt termination, automatic backups, retention
 policy, ZIP export, and GUI file-picker wiring remain separate work.
 
+### Explicit recovery of accepted dirty drafts
+
+Recovery is an opt-in GM-only operation, separate from saving, verified Save Copy,
+and Presenter checkpoints. It captures the accepted dirty authoring aggregate and
+current typed GM workspace, including records, links, private notes and referenced
+images. It does **not** capture undo/redo history, Presenter Live/Next/timing,
+unsubmitted editor buffers or a package lock. It never fires automatically.
+
+- `recovery.checkpoint {path, expectedRevision}` requires accepted unsaved changes
+  and an unused explicit filename ending in `.campaign-recovery.json` in an
+  existing directory outside campaign packages. It does not change revisions,
+  workspace, history, Presenter, or the committed source.
+- `recovery.inspect {path}` verifies the file and returns bounded GM metadata
+  (`campaignId`, name/truncation marker, capture timestamp/revision, optional
+  source package path and normalized saved-authoring SHA-256, integrity SHA-256,
+  canonical recovery path, byte count). It does not open a campaign.
+- `recovery.restore {path, expectedRevision, discardChanges?}` verifies a
+  candidate before replacing active state. It rejects stale revisions, active
+  playback, and dirty switching without explicit discard. Successful recovery
+  creates a fresh campaign ID and timestamps; record IDs, historical links and GM
+  workspace are retained. The recovered draft is dirty with no package path,
+  empty undo/redo, default stopped Presenter and unpersisted workspace. Save
+  requires a different unused `.campaign` package path. No source is opened,
+  overwritten, merged, or deleted.
+
+The version-1 recovery JSON has a SHA-256 corruption-detection digest over
+canonical typed data (not a security signature). All authoring image nodes,
+including opaque rich-note descendants, are inlined; managed assets are
+hash-checked, resolved only inside the currently locked source package, and
+bounded before reading. Individual raw assets are limited to 10 MiB, snapshot
+serialized bytes to 112 MiB and summary to 1 MiB (including escaped text).
+Restore validates format/version, typed campaign and workspace, digest and inline
+asset encoding. The informational source path/digest never grants authority to
+open or merge the source; the file is portable after moving or losing it.
+
+Snapshot publication uses a private same-directory temporary file, flush/sync,
+independent read/verification and an atomic no-replace hard link; a competing
+destination is never overwritten, and unsupported filesystems fail safely.
+This is private GM data, not a player-safe export: store it in a trusted private
+folder. No automatic recovery detection, generation, retention/GC, cleanup
+of abrupt-termination temporary files or power-loss durability guarantee is
+implemented. Native GUI capture/inspect/restore workflow remains separate.
+
 The core accepts deterministic clock and ID implementations for tests; the host
 uses the system clock and UUIDs. A CLI process owns its own session and does not
 attach to the desktop app.
@@ -1371,8 +1414,9 @@ attach to the desktop app.
    the original Dockview JSON. Remaining Rune integration, actual tab docking,
    additional GM windows, Presenter workspace navigation, rich-editor
    replacement, and desktop cutover are future work.
-4. Verified committed Save Copy and opening a copy are implemented. Crash
-   recovery, recovery of unsaved drafts, automatic backup/retention policy,
+4. Verified committed Save Copy and opening a copy are implemented, as is
+   explicit immutable recovery of accepted dirty drafts into detached forks.
+   Automatic crash recovery, backup/retention policy,
    ZIP export, stale staging cleanup after abrupt
    termination, asset garbage collection, and native GUI wiring remain open.
 5. The core prepares and validates image files using shared Rust conversion

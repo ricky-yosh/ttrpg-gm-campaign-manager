@@ -8944,3 +8944,268 @@ fn search_archive_and_creature_definition_workspace_destinations_are_exact_and_i
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     let _ = final_before_delete;
 }
+
+#[test]
+fn explicit_unsaved_recovery_is_immutable_and_restores_a_fresh_detached_draft() {
+    let folder = tempfile::tempdir().unwrap();
+    let snapshot = folder.path().join("draft.campaign-recovery.json");
+    let destination = folder.path().join("recovered.campaign");
+    let mut client = Client::new();
+    let discovery = client.ok("system.describe", json!({}));
+    for method in [
+        "recovery.checkpoint",
+        "recovery.inspect",
+        "recovery.restore",
+    ] {
+        assert_eq!(discovery["methods"][method]["additionalProperties"], false);
+    }
+    assert!(discovery["queries"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("recovery.inspect")));
+    let new = client.ok(
+        "campaign.new",
+        json!({"name":"Unsaved recovery","expectedRevision":0}),
+    );
+    let created = client.ok(
+        "npc.create",
+        json!({"name":"Private draft","expectedRevision":revision(&new)}),
+    );
+    let npc = created["npc"]["id"].clone();
+    let notes = json!([
+        {"type":"p","children":[{"text":"GM-only recovery note","bold":true}]},
+        {"type":"img","url":"data:image/png;base64,aW1hZ2U=","children":[{"text":""}]},
+        {"type":"opaqueCustom","children":[{"text":"Preserve opaque note"}]}
+    ]);
+    let updated = client.ok(
+        "npc.update",
+        json!({"npcId":npc,"notes":notes,"expectedRevision":revision(&created)}),
+    );
+    let rev = revision(&updated);
+    let workspace = workspace_action(
+        &mut client,
+        json!({"kind":"open","destination":{"kind":"record","recordKind":"npc","recordId":npc}}),
+    );
+    let before = client.ok("campaign.inspect", json!({}));
+    let history = client.ok("history.status", json!({}));
+    let presenter = client.ok("presentation.status", json!({}));
+    assert_eq!(
+        error_code(&client.request(
+            "recovery.checkpoint",
+            json!({"path":snapshot,"expectedRevision":rev-1})
+        )),
+        "conflict"
+    );
+    assert_eq!(
+        error_code(&client.request(
+            "recovery.checkpoint",
+            json!({"path":snapshot,"expectedRevision":rev,"overwrite":true})
+        )),
+        "invalid_params"
+    );
+    assert!(!snapshot.exists());
+    let summary = client.ok(
+        "recovery.checkpoint",
+        json!({"path":snapshot,"expectedRevision":rev}),
+    );
+    assert_eq!(summary["campaignId"], before["campaign"]["id"]);
+    assert_eq!(summary["capturedRevision"], rev);
+    assert_eq!(summary["source"], Value::Null);
+    assert_eq!(summary["integritySha256"].as_str().unwrap().len(), 64);
+    let raw = std::fs::read(&snapshot).unwrap();
+    assert_eq!(summary["bytes"], raw.len());
+    assert_eq!(
+        error_code(&client.request(
+            "recovery.checkpoint",
+            json!({"path":snapshot,"expectedRevision":rev})
+        )),
+        "storage"
+    );
+    assert_eq!(std::fs::read(&snapshot).unwrap(), raw);
+    assert_eq!(client.ok("campaign.inspect", json!({})), before);
+    assert_eq!(client.ok("history.status", json!({})), history);
+    assert_eq!(client.ok("workspace.status", json!({})), workspace);
+    assert_eq!(client.ok("presentation.status", json!({})), presenter);
+    assert_eq!(
+        error_code(&client.request(
+            "recovery.restore",
+            json!({"path":snapshot,"expectedRevision":rev})
+        )),
+        "unsaved_changes"
+    );
+    assert_eq!(client.ok("campaign.inspect", json!({})), before);
+    client.close();
+
+    let mut fresh = Client::new();
+    assert_eq!(
+        fresh.ok("recovery.inspect", json!({"path":snapshot})),
+        summary
+    );
+    assert_eq!(
+        fresh.ok("campaign.inspect", json!({}))["campaign"],
+        Value::Null
+    );
+    let restored = fresh.ok(
+        "recovery.restore",
+        json!({"path":snapshot,"expectedRevision":0}),
+    );
+    assert_eq!(restored["revision"], 1);
+    assert_eq!(restored["path"], Value::Null);
+    assert_eq!(restored["dirty"], true);
+    assert_ne!(restored["campaign"]["id"], before["campaign"]["id"]);
+    assert_eq!(restored["campaign"]["npcs"], before["campaign"]["npcs"]);
+    let restored_workspace = fresh.ok("workspace.status", json!({}));
+    assert_eq!(restored_workspace["campaignId"], restored["campaign"]["id"]);
+    assert_eq!(restored_workspace["state"], workspace["state"]);
+    assert_eq!(restored_workspace["persisted"], false);
+    assert_eq!(fresh.ok("presentation.live", json!({})), Value::Null);
+    assert_eq!(
+        fresh.ok("history.status", json!({}))["history"]["canUndo"],
+        false
+    );
+    let saved = fresh.ok(
+        "campaign.save",
+        json!({"path":destination,"expectedRevision":1}),
+    );
+    assert_eq!(saved["dirty"], false);
+    assert_eq!(error_code(&fresh.request("recovery.checkpoint", json!({"path":folder.path().join("clean.campaign-recovery.json"),"expectedRevision":revision(&saved)}))), "validation");
+    assert_eq!(std::fs::read(&snapshot).unwrap(), raw);
+    fresh.close();
+
+    let mut reopened = Client::new();
+    let opened = reopened.ok(
+        "campaign.open",
+        json!({"path":destination,"expectedRevision":0}),
+    );
+    assert_eq!(opened["campaign"]["id"], restored["campaign"]["id"]);
+    assert_eq!(opened["campaign"]["npcs"], restored["campaign"]["npcs"]);
+    assert_eq!(
+        reopened.ok("workspace.status", json!({}))["state"],
+        workspace["state"]
+    );
+    reopened.close();
+}
+
+#[test]
+fn recovery_from_saved_source_preserves_package_and_presenter_and_embeds_managed_images() {
+    let folder = tempfile::tempdir().unwrap();
+    let source = folder.path().join("source.campaign");
+    let snapshot = folder.path().join("portable.campaign-recovery.json");
+    let malformed = folder.path().join("malformed.campaign-recovery.json");
+    let destination = folder.path().join("fork.campaign");
+    let mut client = Client::new();
+    let new = client.ok(
+        "campaign.new",
+        json!({"name":"Source","expectedRevision":0}),
+    );
+    let created = client.ok(
+        "npc.create",
+        json!({"name":"Committed name","expectedRevision":revision(&new)}),
+    );
+    let npc = created["npc"]["id"].clone();
+    let saved = client.ok(
+        "campaign.save",
+        json!({"path":source,"expectedRevision":revision(&created)}),
+    );
+    let image = client.ok(
+        "asset.import",
+        json!({"data":"data:image/png;base64,aW1hZ2U="}),
+    );
+    let changed = client.ok("npc.update", json!({"npcId":npc,"name":"Dirty name","notes":[{"type":"img","url":image["url"],"children":[{"text":""}]}],"expectedRevision":revision(&saved)}));
+    let rev = revision(&changed);
+    presenter_stage(&mut client, json!({"kind":"npc","npcId":npc}));
+    presenter_action(&mut client, "presentation.play");
+    presenter_action(&mut client, "presentation.pause");
+    let before = client.ok("campaign.inspect", json!({}));
+    let history = client.ok("history.status", json!({}));
+    let mut state = client.ok("presentation.status", json!({}));
+    state.as_object_mut().unwrap().remove("elapsedMs");
+    let live = client.ok("presentation.live", json!({}));
+    let db = std::fs::read(source.join("campaign.sqlite")).unwrap();
+    let summary = client.ok(
+        "recovery.checkpoint",
+        json!({"path":snapshot,"expectedRevision":rev}),
+    );
+    assert_eq!(
+        summary["source"]["packagePath"],
+        source.canonicalize().unwrap().to_str().unwrap()
+    );
+    assert_eq!(
+        summary["source"]["savedAuthoringSha256"]
+            .as_str()
+            .unwrap()
+            .len(),
+        64
+    );
+    assert_eq!(client.ok("campaign.inspect", json!({})), before);
+    assert_eq!(client.ok("history.status", json!({})), history);
+    assert_eq!(client.ok("presentation.live", json!({})), live);
+    let mut after = client.ok("presentation.status", json!({}));
+    after.as_object_mut().unwrap().remove("elapsedMs");
+    assert_eq!(after, state);
+    assert_eq!(std::fs::read(source.join("campaign.sqlite")).unwrap(), db);
+    assert_eq!(
+        error_code(&client.request(
+            "recovery.restore",
+            json!({"path":snapshot,"expectedRevision":rev,"discardChanges":true})
+        )),
+        "presentation_active"
+    );
+    assert_eq!(client.ok("presentation.live", json!({})), live);
+    presenter_action(&mut client, "presentation.stop");
+    let mut raw: Value = serde_json::from_slice(&std::fs::read(&snapshot).unwrap()).unwrap();
+    raw["data"]["campaign"]["name"] = json!("Altered bytes");
+    std::fs::write(&malformed, serde_json::to_vec(&raw).unwrap()).unwrap();
+    assert_eq!(
+        error_code(&client.request(
+            "recovery.restore",
+            json!({"path":malformed,"expectedRevision":rev,"discardChanges":true})
+        )),
+        "storage"
+    );
+    assert_eq!(client.ok("campaign.inspect", json!({})), before);
+    client.close();
+
+    let mut source_check = Client::new();
+    let committed = source_check.ok("campaign.open", json!({"path":source,"expectedRevision":0}));
+    assert_eq!(committed["campaign"]["npcs"][0]["name"], "Committed name");
+    assert_eq!(committed["campaign"]["npcs"], saved["campaign"]["npcs"]);
+    source_check.close();
+    // Move the disposable source fixture away; restore has no source access.
+    std::fs::rename(&source, folder.path().join("moved-original.campaign")).unwrap();
+    let mut fresh = Client::new();
+    assert_eq!(
+        fresh.ok("recovery.inspect", json!({"path":snapshot})),
+        summary
+    );
+    let restored = fresh.ok(
+        "recovery.restore",
+        json!({"path":snapshot,"expectedRevision":0}),
+    );
+    assert_ne!(restored["campaign"]["id"], before["campaign"]["id"]);
+    assert_eq!(restored["campaign"]["npcs"][0]["name"], "Dirty name");
+    assert_eq!(
+        restored["campaign"]["npcs"][0]["notes"][0]["url"],
+        "data:image/png;base64,aW1hZ2U="
+    );
+    assert_eq!(fresh.ok("presentation.live", json!({})), Value::Null);
+    assert_eq!(
+        error_code(&fresh.request(
+            "campaign.save",
+            json!({"path":folder.path().join("moved-original.campaign"),"expectedRevision":1})
+        )),
+        "storage"
+    );
+    fresh.ok(
+        "campaign.save",
+        json!({"path":destination,"expectedRevision":1}),
+    );
+    fresh.close();
+    let mut reopened = Client::new();
+    let opened = reopened.ok(
+        "campaign.open",
+        json!({"path":destination,"expectedRevision":0}),
+    );
+    assert_eq!(opened["campaign"]["npcs"], restored["campaign"]["npcs"]);
+    reopened.close();
+}
