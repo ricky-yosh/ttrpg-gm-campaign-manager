@@ -18,6 +18,7 @@ mod presenter;
 mod repository;
 pub mod service;
 mod session;
+mod session_places;
 mod storage;
 mod validation;
 
@@ -405,6 +406,8 @@ struct CampaignSession {
     beats: Vec<SessionBeat>,
     #[serde(default)]
     links: Vec<SessionLink>,
+    #[serde(default)]
+    visits: Vec<session_places::SessionVisit>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
@@ -416,6 +419,8 @@ struct SessionBeat {
     #[serde(default)]
     notes: Vec<Value>,
     status: String,
+    #[serde(default)]
+    place: Option<session_places::SessionPlaceRef>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
@@ -681,7 +686,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            12
+            13
         );
         assert!(table_exists(&db, "item_catalog").unwrap());
     }
@@ -780,7 +785,7 @@ mod tests {
             database
                 .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            12
+            13
         );
     }
 
@@ -877,7 +882,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            12
+            13
         );
     }
 
@@ -1112,7 +1117,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            12
+            13
         );
         assert!(table_exists(&db, "location").unwrap());
     }
@@ -1289,7 +1294,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            12
+            13
         );
         assert!(table_exists(&db, "faction").unwrap());
     }
@@ -1444,7 +1449,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            12
+            13
         );
     }
 }

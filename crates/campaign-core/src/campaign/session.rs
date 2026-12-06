@@ -2,6 +2,7 @@
 use super::history::{CampaignHistory, HistoryStatus, RecordChange, RecordKind, RecordTarget};
 use super::items;
 use super::map_geometry::{self, image_point, GridCell, Measurement, MeasurementMetric};
+use super::session_places::{PlaceError, SessionPlaceRef, SessionVisit, MAX_VISITS};
 use super::*;
 use schemars::{schema_for, JsonSchema};
 use serde_json::{json, Value};
@@ -361,6 +362,75 @@ struct GetSessionReferences {
 struct GetSessionBacklinks {
     kind: String,
     target_id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RecordSessionVisit {
+    session_id: String,
+    place: SessionPlaceRef,
+    #[serde(default)]
+    note: String,
+    expected_revision: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UpdateSessionVisit {
+    session_id: String,
+    visit_id: String,
+    place: Option<SessionPlaceRef>,
+    note: Option<String>,
+    expected_revision: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RemoveSessionVisit {
+    session_id: String,
+    visit_id: String,
+    expected_revision: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReorderSessionVisit {
+    session_id: String,
+    visit_id: String,
+    index: usize,
+    expected_revision: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(untagged)]
+enum RequiredPlace {
+    Set(SessionPlaceRef),
+    Clear(()),
+}
+
+impl RequiredPlace {
+    fn into_option(self) -> Option<SessionPlaceRef> {
+        match self {
+            Self::Set(place) => Some(place),
+            Self::Clear(()) => None,
+        }
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetSessionBeatPlace {
+    session_id: String,
+    beat_id: String,
+    // Explicit null clears a plan; the required field cannot be omitted.
+    place: RequiredPlace,
+    expected_revision: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GetSessionPlaceBacklinks {
+    place: SessionPlaceRef,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -780,6 +850,13 @@ impl Session {
         method!("session.backlinks" => GetSessionBacklinks);
         method!("session.create" => CreateSession);
         method!("session.update" => UpdateSession);
+        method!("session.places" => GetSession);
+        method!("session.placeBacklinks" => GetSessionPlaceBacklinks);
+        method!("session.visit.record" => RecordSessionVisit);
+        method!("session.visit.update" => UpdateSessionVisit);
+        method!("session.visit.remove" => RemoveSessionVisit);
+        method!("session.visit.reorder" => ReorderSessionVisit);
+        method!("session.beat.setPlace" => SetSessionBeatPlace);
         method!("map.list" => Empty);
         method!("map.get" => GetMap);
         method!("map.snap" => SnapMap);
@@ -819,6 +896,7 @@ impl Session {
                 "presentation.status", "presentation.live",
                 "inventory.get", "presentation.inventory", "item.list", "item.get", "thread.list", "thread.get",
                 "session.list", "session.get", "session.references", "session.backlinks",
+                "session.places", "session.placeBacklinks",
                 "map.list", "map.get", "map.snap", "map.measure",
                 "creature.definition.list", "creature.definition.get",
                 "creature.instance.list", "creature.instance.get",
@@ -834,7 +912,8 @@ impl Session {
                 "faction.create", "faction.update", "inventory.update",
                 "item.create", "item.update", "item.delete",
                 "thread.create", "thread.update",
-                "session.create", "session.update",
+                "session.create", "session.update", "session.visit.record", "session.visit.update",
+                "session.visit.remove", "session.visit.reorder", "session.beat.setPlace",
                 "map.create", "map.update", "map.calibrate", "map.configure", "map.delete",
                 "map.fog.paint", "map.visibility.set", "map.visibility.setTitle", "map.visibility.reset",
                 "creature.definition.create", "creature.instance.create",
@@ -852,7 +931,7 @@ impl Session {
                 "First campaign.save verifies a privately staged package, publishes without replacement, and adopts it under a writer lock. published_not_adopted reports a publishedPath when adoption fails; the draft remains unsaved.",
                 "campaign.saveCopy creates a verified copy of the last committed database and referenced assets, including committed workspace and presentation checkpoints. Unsaved authoring changes are excluded; the source session is unchanged.",
                 "workspace.apply manages typed single-window GM layouts, tabs, view positions, and navigation. Saved-package changes checkpoint immediately without saving authoring edits or publishing to the projector; legacy Dockview state is preserved separately.",
-                "Game-session preparation and review are persistent. Presenter presence, hints, tabs, framing, crash recovery, and remaining native UI integration are deferred.",
+                "Game-session preparation, explicit visits and planned beat places are persistent GM data. Movement, navigation and playback never record visits. Presenter presence, hints, tabs, framing, crash recovery, and remaining native UI integration are deferred.",
                 "asset.prepareImage validates and converts compact base64 PNG/JPEG/still WebP input, returns a WebP data URL and actual output dimensions, requires no campaign and does not write anything. asset.import installs already-encoded PNG/JPEG/WebP data URLs into an open saved package; no expectedRevision or conversion.",
                 "Output schemas are not generated; inspect the result of a successful action for its shape."
             ]
@@ -1195,7 +1274,26 @@ impl Session {
             "session.references" => self.session_references(parse::<GetSessionReferences>(params)?),
             "session.backlinks" => self.session_backlinks(parse::<GetSessionBacklinks>(params)?),
             "session.create" => self.session_create(parse::<CreateSession>(params)?),
-            "session.update" => self.session_update(parse::<UpdateSession>(params)?),
+            "session.update" => self.session_update(params),
+            "session.places" => self.session_places(parse::<GetSession>(params)?),
+            "session.placeBacklinks" => {
+                self.session_place_backlinks(parse::<GetSessionPlaceBacklinks>(params)?)
+            }
+            "session.visit.record" => {
+                self.session_visit_record(parse::<RecordSessionVisit>(params)?)
+            }
+            "session.visit.update" => {
+                self.session_visit_update(parse::<UpdateSessionVisit>(params)?)
+            }
+            "session.visit.remove" => {
+                self.session_visit_remove(parse::<RemoveSessionVisit>(params)?)
+            }
+            "session.visit.reorder" => {
+                self.session_visit_reorder(parse::<ReorderSessionVisit>(params)?)
+            }
+            "session.beat.setPlace" => {
+                self.session_beat_set_place(parse::<SetSessionBeatPlace>(params)?)
+            }
             "map.list" => {
                 parse::<Empty>(params)?;
                 Ok(json!({"revision": self.revision, "maps": self.campaign()?.maps}))
@@ -2109,6 +2207,12 @@ impl Session {
                     CoreError::new("validation", "No next session number is available.")
                 })?,
         };
+        if input.beats.iter().any(|beat| beat.place.is_some()) {
+            return Err(CoreError::new(
+                "validation",
+                "Use session.beat.setPlace to author a beat place.",
+            ));
+        }
         let mut session = CampaignSession {
             id: self.ids.next_id(),
             title: input.title,
@@ -2121,6 +2225,7 @@ impl Session {
             summary: input.summary.unwrap_or_else(blank_notes),
             beats: input.beats,
             links: input.links,
+            visits: Vec::new(),
         };
         normalize_session(&mut session);
         let position = current.sessions.len();
@@ -2135,7 +2240,8 @@ impl Session {
         Ok(json!({"revision": self.revision, "session": session}))
     }
 
-    fn session_update(&mut self, input: UpdateSession) -> Result<Value, CoreError> {
+    fn session_update(&mut self, params: Value) -> Result<Value, CoreError> {
+        let input = parse::<UpdateSession>(params.clone())?;
         self.check_revision(input.expected_revision)?;
         let current = self.campaign()?.clone();
         let index = current
@@ -2146,6 +2252,31 @@ impl Session {
         let mut session = input.session;
         normalize_session(&mut session);
         let before = current.sessions[index].clone();
+        let supplied = &params["session"];
+        if supplied.get("visits").is_some() && session.visits != before.visits {
+            return Err(CoreError::new(
+                "validation",
+                "Use explicit session.visit actions to change recorded visits.",
+            ));
+        }
+        session.visits = before.visits.clone();
+        if supplied.get("beats").is_none() {
+            session.beats = before.beats.clone();
+        }
+        for (index, beat) in session.beats.iter_mut().enumerate() {
+            let previous = before
+                .beats
+                .iter()
+                .find(|previous| previous.id == beat.id)
+                .and_then(|previous| previous.place.clone());
+            if supplied["beats"][index].get("place").is_some() && beat.place != previous {
+                return Err(CoreError::new(
+                    "validation",
+                    "Use session.beat.setPlace to change a beat place.",
+                ));
+            }
+            beat.place = previous;
+        }
         let label = rename_label("session", "title", &before, &session)?;
         let mut next = current.clone();
         next.sessions[index] = session.clone();
@@ -2159,6 +2290,185 @@ impl Session {
         };
         self.commit(current, next, &label, vec![change])?;
         Ok(json!({"revision": self.revision, "session": session}))
+    }
+
+    fn session_places(&self, input: GetSession) -> Result<Value, CoreError> {
+        let campaign = self.campaign()?;
+        let session = campaign
+            .sessions
+            .iter()
+            .find(|session| session.id == input.session_id)
+            .ok_or_else(|| CoreError::new("not_found", "Game session not found."))?;
+        let planned = session.beats.iter().filter_map(|beat| beat.place.as_ref().map(|place| {
+            json!({"beatId": beat.id, "title": beat.title, "status": beat.status, "place": place.describe(campaign)})
+        })).collect::<Vec<_>>();
+        let visits = session
+            .visits
+            .iter()
+            .map(|visit| visit.describe(campaign))
+            .collect::<Vec<_>>();
+        Ok(
+            json!({"revision": self.revision, "sessionId": session.id, "planned": planned, "visits": visits}),
+        )
+    }
+
+    fn session_place_backlinks(&self, input: GetSessionPlaceBacklinks) -> Result<Value, CoreError> {
+        input
+            .place
+            .validate()
+            .map_err(|error| CoreError::new("validation", error))?;
+        let campaign = self.campaign()?;
+        let sessions = campaign.sessions.iter().filter_map(|session| {
+            let beats = session.beats.iter().filter_map(|beat| {
+                let place = beat.place.as_ref()?;
+                place.matches_query(campaign, &input.place).then(|| json!({"beatId": beat.id, "title": beat.title, "status": beat.status, "place": place.describe(campaign)}))
+            }).collect::<Vec<_>>();
+            let visits = session.visits.iter().filter(|visit| visit.matches_query(&input.place))
+                .map(|visit| visit.describe(campaign)).collect::<Vec<_>>();
+            (!beats.is_empty() || !visits.is_empty()).then(|| json!({
+                "id": session.id, "title": session.title, "number": session.number, "date": session.date,
+                "previous": session.previous, "planned": beats, "visits": visits
+            }))
+        }).collect::<Vec<_>>();
+        Ok(json!({"revision": self.revision, "place": input.place, "sessions": sessions}))
+    }
+
+    fn change_session_places(
+        &mut self,
+        session_id: &str,
+        expected_revision: u64,
+        label: &str,
+        edit: impl FnOnce(&Campaign, &mut CampaignSession, &mut dyn IdSource) -> Result<(), CoreError>,
+    ) -> Result<Value, CoreError> {
+        self.check_revision(expected_revision)?;
+        let current = self.campaign()?.clone();
+        let index = current
+            .sessions
+            .iter()
+            .position(|session| session.id == session_id)
+            .ok_or_else(|| CoreError::new("not_found", "Game session not found."))?;
+        let before = &current.sessions[index];
+        let mut session = before.clone();
+        edit(&current, &mut session, self.ids.as_mut())?;
+        let Some(change) = update_change(
+            RecordTarget::new(RecordKind::Session, session.id.clone()),
+            before,
+            &session,
+        )?
+        else {
+            return Ok(json!({"revision": self.revision, "session": session}));
+        };
+        let mut next = current.clone();
+        next.sessions[index] = session.clone();
+        self.commit(current, next, label, vec![change])?;
+        Ok(json!({"revision": self.revision, "session": session}))
+    }
+
+    fn session_visit_record(&mut self, input: RecordSessionVisit) -> Result<Value, CoreError> {
+        self.change_session_places(
+            &input.session_id,
+            input.expected_revision,
+            "Record session visit",
+            |campaign, session, ids| {
+                if session.visits.len() >= MAX_VISITS {
+                    return Err(CoreError::new(
+                        "validation",
+                        format!("A session may contain at most {MAX_VISITS} recorded visits."),
+                    ));
+                }
+                let visit = SessionVisit::record(campaign, ids.next_id(), &input.place, input.note)
+                    .map_err(session_place_error)?;
+                session.visits.push(visit);
+                Ok(())
+            },
+        )
+    }
+
+    fn session_visit_update(&mut self, input: UpdateSessionVisit) -> Result<Value, CoreError> {
+        self.change_session_places(
+            &input.session_id,
+            input.expected_revision,
+            "Edit session visit",
+            |campaign, session, _| {
+                let visit = session
+                    .visits
+                    .iter_mut()
+                    .find(|visit| visit.id == input.visit_id)
+                    .ok_or_else(|| CoreError::new("not_found", "Session visit not found."))?;
+                *visit = visit
+                    .updated(campaign, input.place.as_ref(), input.note)
+                    .map_err(session_place_error)?;
+                Ok(())
+            },
+        )
+    }
+
+    fn session_visit_remove(&mut self, input: RemoveSessionVisit) -> Result<Value, CoreError> {
+        self.change_session_places(
+            &input.session_id,
+            input.expected_revision,
+            "Remove session visit",
+            |_, session, _| {
+                let index = session
+                    .visits
+                    .iter()
+                    .position(|visit| visit.id == input.visit_id)
+                    .ok_or_else(|| CoreError::new("not_found", "Session visit not found."))?;
+                session.visits.remove(index);
+                Ok(())
+            },
+        )
+    }
+
+    fn session_visit_reorder(&mut self, input: ReorderSessionVisit) -> Result<Value, CoreError> {
+        self.change_session_places(
+            &input.session_id,
+            input.expected_revision,
+            "Reorder session visit",
+            |_, session, _| {
+                let index = session
+                    .visits
+                    .iter()
+                    .position(|visit| visit.id == input.visit_id)
+                    .ok_or_else(|| CoreError::new("not_found", "Session visit not found."))?;
+                if input.index >= session.visits.len() {
+                    return Err(CoreError::new(
+                        "validation",
+                        "Visit index is outside the session's visit list.",
+                    ));
+                }
+                if index != input.index {
+                    let visit = session.visits.remove(index);
+                    session.visits.insert(input.index, visit);
+                }
+                Ok(())
+            },
+        )
+    }
+
+    fn session_beat_set_place(&mut self, input: SetSessionBeatPlace) -> Result<Value, CoreError> {
+        self.change_session_places(
+            &input.session_id,
+            input.expected_revision,
+            "Set session beat place",
+            |campaign, session, _| {
+                let beat = session
+                    .beats
+                    .iter_mut()
+                    .find(|beat| beat.id == input.beat_id)
+                    .ok_or_else(|| CoreError::new("not_found", "Session beat not found."))?;
+                let place = input.place.into_option();
+                if beat.place != place {
+                    if let Some(place) = &place {
+                        place
+                            .ensure_existing(campaign)
+                            .map_err(session_place_error)?;
+                    }
+                    beat.place = place;
+                }
+                Ok(())
+            },
+        )
     }
 
     fn map_get(&self, input: GetMap) -> Result<Value, CoreError> {
@@ -3280,6 +3590,13 @@ fn session_link_name(campaign: &Campaign, kind: &str, target_id: &str) -> Option
     }
 }
 
+fn session_place_error(error: PlaceError) -> CoreError {
+    match error {
+        PlaceError::Validation(message) => CoreError::new("validation", message),
+        PlaceError::NotFound(message) => CoreError::new("not_found", message),
+    }
+}
+
 fn normalize_session(session: &mut CampaignSession) {
     session.title = session.title.trim().into();
     session.date = session.date.trim().into();
@@ -4178,6 +4495,59 @@ mod tests {
                 .unwrap()["references"][2]["name"],
             "Tide Chart"
         );
+    }
+
+    #[test]
+    fn session_place_discovery_lists_actions_and_requires_nullable_beat_place() {
+        let description = Session::discover();
+        for (group, methods) in [
+            ("queries", &["session.places", "session.placeBacklinks"][..]),
+            (
+                "mutations",
+                &[
+                    "session.visit.record",
+                    "session.visit.update",
+                    "session.visit.remove",
+                    "session.visit.reorder",
+                    "session.beat.setPlace",
+                ][..],
+            ),
+        ] {
+            for method in methods {
+                assert!(description[group]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(method)));
+                assert!(description["methods"][method].is_object());
+            }
+        }
+        let schema = &description["methods"]["session.beat.setPlace"];
+        assert!(
+            schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("place")),
+            "{schema}"
+        );
+        assert_eq!(
+            schema["properties"]["place"]["$ref"],
+            "#/$defs/RequiredPlace"
+        );
+        assert!(
+            schema["$defs"]["RequiredPlace"]["anyOf"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({"type":"null"})),
+            "{schema}"
+        );
+        assert!(parse::<SetSessionBeatPlace>(
+            json!({"sessionId":"s","beatId":"b","expectedRevision":0,"place":null})
+        )
+        .is_ok());
+        assert!(parse::<SetSessionBeatPlace>(
+            json!({"sessionId":"s","beatId":"b","expectedRevision":0})
+        )
+        .is_err());
     }
 
     #[tokio::test]

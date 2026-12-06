@@ -5268,7 +5268,7 @@ fn verified_save_copy_preserves_committed_campaign_and_checkpoint_without_touchi
             "revision":revision,
             "copyPath":destination.canonicalize().unwrap(),
             "assetCount":2,
-            "databaseVersion":12
+            "databaseVersion":13
         })
     );
     assert_eq!(client.ok("campaign.inspect", json!({})), state);
@@ -6009,7 +6009,7 @@ fn player_map_fog_visibility_and_frozen_checkpoint_are_private_and_persistent() 
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev}),
         );
-        assert_eq!(result["databaseVersion"], 12);
+        assert_eq!(result["databaseVersion"], 13);
         // Shared original PNG plus frozen partial and fully concealed WebPs.
         assert_eq!(result["assetCount"], 3);
         copy
@@ -6369,4 +6369,327 @@ fn first_save_atomically_publishes_verified_package_and_retries_without_losing_d
     assert_eq!(restored_workspace["state"], workspace["state"]);
     assert_eq!(reopened.ok("presentation.live", json!({})), Value::Null);
     reopened.close();
+}
+
+#[test]
+fn session_places_are_explicit_ordered_historical_and_persistent() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("places.campaign");
+    let mut client = Client::new();
+    let (mut rev, map_id, other_map_id, token_id, _) = map_fog_fixture(&mut client);
+    let map = client.ok("map.get", json!({"mapId":map_id}))["map"].clone();
+    let old_location = map["pins"][0]["locationId"].clone();
+    let place = json!({"kind":"pin","mapId":map_id,"pinId":"PRIVATE_PIN_LEFT"});
+    let old_place = json!({"kind":"location","locationId":old_location});
+    let new_location = client.ok(
+        "location.create",
+        json!({"name":"Market","expectedRevision":rev}),
+    );
+    rev = revision(&new_location);
+    let market = new_location["location"]["id"].clone();
+    let market_place = json!({"kind":"location","locationId":market});
+    let mut other = client.ok("map.get", json!({"mapId":other_map_id}))["map"].clone();
+    other["pins"] = json!([{"id":"PRIVATE_PIN_LEFT","x":0.5,"y":0.5,"label":"Other map pin","locationId":market,"destinationMapId":null}]);
+    rev = revision(&client.ok("map.update", json!({"map":other,"expectedRevision":rev})));
+    let other_pin = json!({"kind":"pin","mapId":other_map_id,"pinId":"PRIVATE_PIN_LEFT"});
+    let created = client.ok(
+        "session.create",
+        json!({
+            "title":"Low Tide", "beats":[{"id":"beat","title":"Dock meeting","status":"planned",
+            "notes":[{"type":"p","children":[{"text":"Private prep"}]}]}],"expectedRevision":rev
+        }),
+    );
+    rev = revision(&created);
+    let session_id = created["session"]["id"].clone();
+    let query = json!({"sessionId":session_id});
+    let blank = client.ok("session.places", query.clone());
+    assert_eq!(blank["planned"], json!([]));
+    assert_eq!(blank["visits"], json!([]));
+    assert_rejected(
+        &mut client,
+        "session.visit.record",
+        json!({"sessionId":session_id,"place":place,"expectedRevision":rev-1}),
+        "conflict",
+    );
+    assert_rejected(
+        &mut client,
+        "session.visit.record",
+        json!({"sessionId":session_id,"place":{"kind":"pin","mapId":map_id,"pinId":"missing"},"expectedRevision":rev}),
+        "not_found",
+    );
+    assert_rejected(
+        &mut client,
+        "session.visit.record",
+        json!({"sessionId":session_id,"place":{"kind":"location","locationId":old_location,"pinId":"injected"},"expectedRevision":rev}),
+        "invalid_params",
+    );
+    assert_rejected(
+        &mut client,
+        "session.beat.setPlace",
+        json!({"sessionId":session_id,"beatId":"beat","expectedRevision":rev}),
+        "invalid_params",
+    );
+    rev = revision(&client.ok(
+        "session.beat.setPlace",
+        json!({"sessionId":session_id,"beatId":"beat","place":place,"expectedRevision":rev}),
+    ));
+    assert_eq!(
+        client.ok("session.places", query.clone())["visits"],
+        json!([])
+    );
+    let first = client.ok(
+        "session.visit.record",
+        json!({"sessionId":session_id,"place":place,"note":"PRIVATE_VISIT","expectedRevision":rev}),
+    );
+    rev = revision(&first);
+    let first_id = first["session"]["visits"][0]["id"].clone();
+    let second = client.ok(
+        "session.visit.record",
+        json!({"sessionId":session_id,"place":place,"note":"Returned","expectedRevision":rev}),
+    );
+    rev = revision(&second);
+    let second_id = second["session"]["visits"][1]["id"].clone();
+    assert_ne!(first_id, second_id);
+    rev = revision(&client.ok(
+        "session.visit.reorder",
+        json!({"sessionId":session_id,"visitId":second_id,"index":0,"expectedRevision":rev}),
+    ));
+    let reordered = client.ok("session.get", query.clone())["session"].clone();
+    assert_eq!(reordered["visits"][0]["id"], second_id);
+    rev = revision(&client.ok("history.undo", json!({"expectedRevision":rev})));
+    assert_eq!(
+        client.ok("session.get", query.clone())["session"]["visits"][0]["id"],
+        first_id
+    );
+    rev = revision(&client.ok("history.redo", json!({"expectedRevision":rev})));
+    assert_eq!(
+        client.ok("session.get", query.clone())["session"],
+        reordered
+    );
+    let mut omitted = reordered.clone();
+    omitted.as_object_mut().unwrap().remove("visits");
+    omitted["beats"][0].as_object_mut().unwrap().remove("place");
+    omitted["title"] = json!("Low Tide, revised");
+    let preserved = client.ok(
+        "session.update",
+        json!({"session":omitted,"expectedRevision":rev}),
+    );
+    rev = revision(&preserved);
+    assert_eq!(preserved["session"]["visits"], reordered["visits"]);
+    assert_eq!(preserved["session"]["beats"][0]["place"], place);
+    let mut no_beats = preserved["session"].clone();
+    no_beats.as_object_mut().unwrap().remove("beats");
+    assert_eq!(
+        revision(&client.ok(
+            "session.update",
+            json!({"session":no_beats,"expectedRevision":rev})
+        )),
+        rev
+    );
+    let mut delete_beat = preserved["session"].clone();
+    delete_beat["beats"] = json!([]);
+    rev = revision(&client.ok(
+        "session.update",
+        json!({"session":delete_beat,"expectedRevision":rev}),
+    ));
+    assert_eq!(
+        client.ok("session.places", query.clone())["planned"],
+        json!([])
+    );
+    rev = revision(&client.ok("history.undo", json!({"expectedRevision":rev})));
+    assert_eq!(
+        client.ok("session.get", query.clone())["session"]["beats"][0]["place"],
+        place
+    );
+    // Explicit null is the typed plan-clear operation and is undoable.
+    rev = revision(&client.ok(
+        "session.beat.setPlace",
+        json!({"sessionId":session_id,"beatId":"beat","place":null,"expectedRevision":rev}),
+    ));
+    assert_eq!(
+        client.ok("session.places", query.clone())["planned"],
+        json!([])
+    );
+    rev = revision(&client.ok("history.undo", json!({"expectedRevision":rev})));
+    assert_eq!(
+        client.ok("session.get", query.clone())["session"]["beats"][0]["place"],
+        place
+    );
+    let mut injected = preserved["session"].clone();
+    injected["visits"] = json!([]);
+    assert_rejected(
+        &mut client,
+        "session.update",
+        json!({"session":injected,"expectedRevision":rev}),
+        "validation",
+    );
+    injected = preserved["session"].clone();
+    injected["beats"][0]["place"] = Value::Null;
+    assert_rejected(
+        &mut client,
+        "session.update",
+        json!({"session":injected,"expectedRevision":rev}),
+        "validation",
+    );
+    let mut changed_map = map;
+    changed_map["party"] = json!({"x":0.5,"y":0.5});
+    changed_map["pins"][0]["locationId"] = market.clone();
+    rev = revision(&client.ok(
+        "map.update",
+        json!({"map":changed_map,"expectedRevision":rev}),
+    ));
+    // Movement and relinking do not invent visits or change historic location.
+    let relinked = client.ok("session.places", query.clone());
+    assert_eq!(relinked["planned"][0]["place"]["locationId"], market);
+    assert_eq!(relinked["visits"].as_array().unwrap().len(), 2);
+    assert_eq!(relinked["visits"][1]["visit"]["locationId"], old_location);
+    assert_eq!(
+        relinked["visits"][1]["pin"]["matchesRecordedLocation"],
+        false
+    );
+    let old_links = client.ok("session.placeBacklinks", json!({"place":old_place}));
+    assert_eq!(old_links["sessions"][0]["planned"], json!([]));
+    assert_eq!(
+        old_links["sessions"][0]["visits"].as_array().unwrap().len(),
+        2
+    );
+    let market_links = client.ok("session.placeBacklinks", json!({"place":market_place}));
+    assert_eq!(
+        market_links["sessions"][0]["planned"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(market_links["sessions"][0]["visits"], json!([]));
+    assert_eq!(
+        client.ok("session.placeBacklinks", json!({"place":other_pin}))["sessions"],
+        json!([])
+    );
+    let pin_links = client.ok("session.placeBacklinks", json!({"place":place}));
+    assert_eq!(
+        pin_links["sessions"][0]["visits"].as_array().unwrap().len(),
+        2
+    );
+    rev = revision(&client.ok("session.visit.update", json!({"sessionId":session_id,"visitId":first_id,"note":"PRIVATE_VISIT amended","expectedRevision":rev})));
+    let note_only = client.ok("session.places", query.clone());
+    assert_eq!(note_only["visits"][1]["visit"]["locationId"], old_location);
+    let mut removed = client.ok("map.get", json!({"mapId":map_id}))["map"].clone();
+    removed["pins"].as_array_mut().unwrap().remove(0);
+    rev = revision(&client.ok("map.update", json!({"map":removed,"expectedRevision":rev})));
+    let missing = client.ok("session.places", query.clone());
+    assert_eq!(missing["planned"][0]["place"]["available"], false);
+    assert_eq!(missing["visits"][1]["pin"]["place"]["available"], false);
+    assert_eq!(missing["visits"][1]["visit"]["locationId"], old_location);
+    // Typed explicit correction can still target an existing direct location.
+    rev = revision(&client.ok("session.visit.update", json!({"sessionId":session_id,"visitId":second_id,"place":market_place,"expectedRevision":rev})));
+    let corrected = client.ok("session.places", query.clone());
+    assert_eq!(corrected["visits"][0]["visit"]["locationId"], market);
+    assert_eq!(corrected["visits"][0]["visit"]["pin"], Value::Null);
+    rev = revision(&client.ok(
+        "session.visit.remove",
+        json!({"sessionId":session_id,"visitId":second_id,"expectedRevision":rev}),
+    ));
+    assert_eq!(
+        client.ok("session.places", query.clone())["visits"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    rev = revision(&client.ok("history.undo", json!({"expectedRevision":rev})));
+    let expected = client.ok("session.places", query.clone());
+    assert_eq!(expected["visits"], corrected["visits"]);
+    let mut knowledge =
+        client.ok("location.get", json!({"locationId":old_location}))["location"].clone();
+    knowledge["partyKnowledge"] = json!("visited");
+    rev = revision(&client.ok(
+        "location.update",
+        json!({"location":knowledge,"expectedRevision":rev}),
+    ));
+    assert_eq!(
+        client.ok("session.places", query.clone())["visits"],
+        expected["visits"]
+    );
+    // Ordinary saved map output remains strict and does not include visits.
+    rev = revision(&client.ok("campaign.save", json!({"path":path,"expectedRevision":rev})));
+    presenter_stage(&mut client, json!({"kind":"map","mapId":map_id}));
+    presenter_action(&mut client, "presentation.play");
+    let live = client.ok("presentation.live", json!({}));
+    assert!(!live.to_string().contains("PRIVATE_VISIT"));
+    assert_eq!(
+        client.ok("session.places", query.clone())["visits"],
+        expected["visits"]
+    );
+    let map_before = client.ok("map.get", json!({"mapId":map_id}));
+    let knowledge_before = client.ok("location.get", json!({"locationId":old_location}));
+    let workspace_before = client.ok("workspace.status", json!({}));
+    let presenter_before = client.ok("presentation.status", json!({}));
+    rev = revision(&client.ok("session.visit.record", json!({"sessionId":session_id,"place":market_place,"note":"PRIVATE_LIVE_VISIT","expectedRevision":rev})));
+    let active_visit = client.ok("session.places", query.clone());
+    assert_eq!(active_visit["visits"].as_array().unwrap().len(), 3);
+    assert_eq!(client.ok("presentation.live", json!({})), live);
+    let presenter_after = client.ok("presentation.status", json!({}));
+    for field in ["presentationRevision", "status", "next", "live"] {
+        assert_eq!(presenter_after[field], presenter_before[field]);
+    }
+    assert_eq!(
+        client.ok("map.get", json!({"mapId":map_id}))["map"],
+        map_before["map"]
+    );
+    assert_eq!(
+        client.ok("location.get", json!({"locationId":old_location}))["location"],
+        knowledge_before["location"]
+    );
+    assert_eq!(client.ok("workspace.status", json!({})), workspace_before);
+    rev = revision(&client.ok("history.undo", json!({"expectedRevision":rev})));
+    assert_eq!(
+        client.ok("session.places", query.clone())["visits"],
+        expected["visits"]
+    );
+    client.ok(
+        "token.previewMove",
+        json!({"mapId":map_id,"tokenId":token_id,"points":[{"x":0.25,"y":0.5},{"x":0.4,"y":0.5}]}),
+    );
+    assert_eq!(
+        client.ok("session.places", query.clone())["visits"],
+        expected["visits"]
+    );
+    // Token movement changes the working map only.
+    rev = revision(&client.ok(
+        "token.move",
+        json!({"mapId":map_id,"tokenId":token_id,
+        "points":[{"x":0.25,"y":0.5},{"x":0.4,"y":0.5}],"expectedRevision":rev}),
+    ));
+    assert_eq!(
+        client.ok("session.places", query.clone())["visits"],
+        expected["visits"]
+    );
+    assert_eq!(client.ok("presentation.live", json!({})), live);
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    let copy = {
+        let copy = folder.path().join("places-copy.campaign");
+        assert_eq!(
+            client.ok(
+                "campaign.saveCopy",
+                json!({"path":copy,"expectedRevision":rev})
+            )["databaseVersion"],
+            13
+        );
+        copy
+    };
+    client.close();
+    let mut paths = vec![path];
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    paths.push(copy);
+    for path in paths {
+        let mut fresh = Client::new();
+        fresh.ok("campaign.open", json!({"path":path,"expectedRevision":0}));
+        let loaded = fresh.ok("session.places", query.clone());
+        assert_eq!(loaded["planned"], expected["planned"]);
+        assert_eq!(loaded["visits"], expected["visits"]);
+        assert_eq!(fresh.ok("presentation.live", json!({})), Value::Null);
+        fresh.close();
+    }
 }

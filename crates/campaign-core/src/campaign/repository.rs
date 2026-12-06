@@ -28,9 +28,19 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
             "Use native campaign.saveCopy to copy a campaign with player map visibility.".into(),
         );
     }
+    if !folder.join("campaign.sqlite").is_file()
+        && campaign.sessions.iter().any(|session| {
+            !session.visits.is_empty() || session.beats.iter().any(|beat| beat.place.is_some())
+        })
+    {
+        return Err(
+            "Use native campaign.saveCopy to copy a campaign with native session places.".into(),
+        );
+    }
     fs::create_dir_all(folder).map_err(|e| e.to_string())?;
     let _lock = super::storage::lock_package(folder)?;
     reconcile_legacy_map_visibility(folder, &mut campaign, supplied_visibility)?;
+    reconcile_legacy_session_places(folder, &mut campaign)?;
     campaign.validate()?;
     assets::prepare_asset_directory(folder)?;
     for npc in &mut campaign.npcs {
@@ -122,7 +132,7 @@ fn reconcile_legacy_map_visibility(
         let version: i32 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(|error| error.to_string())?;
-        if version > 12 {
+        if version > 13 {
             return Err(format!(
                 "Campaign database version {version} is newer than this app supports."
             ));
@@ -182,6 +192,52 @@ fn reconcile_legacy_map_visibility(
             map.party.as_ref(),
         );
     }
+    Ok(())
+}
+
+/// Game sessions in the reference frontend are memory-only. Existing saved
+/// native sessions are authoritative, including sessions and beats omitted
+/// entirely by an old snapshot. Plain new sessions remain accepted for
+/// compatibility fixtures; importing native-only visit/plan data is not a
+/// supported legacy Save As path.
+fn reconcile_legacy_session_places(folder: &Path, campaign: &mut Campaign) -> Result<(), String> {
+    let path = folder.join("campaign.sqlite");
+    let mut saved = Vec::<CampaignSession>::new();
+    if path.is_file() {
+        let connection =
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|error| error.to_string())?;
+        if table_exists(&connection, "session_record")? {
+            let mut statement = connection.prepare(
+                "SELECT id,record_json FROM session_record WHERE campaign_id=?1 ORDER BY sort_order"
+            ).map_err(|error| error.to_string())?;
+            let rows = statement
+                .query_map([&campaign.id], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(|error| error.to_string())?;
+            for row in rows {
+                let (id, json) = row.map_err(|error| error.to_string())?;
+                let session: CampaignSession =
+                    serde_json::from_str(&json).map_err(|error| error.to_string())?;
+                if session.id != id {
+                    return Err("Session record ID does not match its stored ID.".into());
+                }
+                saved.push(session);
+            }
+        }
+    }
+    for session in std::mem::take(&mut campaign.sessions) {
+        if saved.iter().any(|previous| previous.id == session.id) {
+            // The snapshot has no authority over existing native sessions.
+            continue;
+        }
+        if !session.visits.is_empty() || session.beats.iter().any(|beat| beat.place.is_some()) {
+            return Err("Use the native session place actions to author visits/plans, or campaign.saveCopy to make a verified copy of a campaign with native session places.".into());
+        }
+        saved.push(session);
+    }
+    campaign.sessions = saved;
     Ok(())
 }
 
@@ -361,7 +417,7 @@ pub(super) fn read_campaign(folder: &Path) -> Result<Campaign, String> {
     let version: i32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(|e| e.to_string())?;
-    if !(1..=12).contains(&version) {
+    if !(1..=13).contains(&version) {
         return Err(format!("Unsupported campaign database version {version}."));
     }
     let mut statement = connection.prepare("SELECT id,name,schema_version,created_at,updated_at,section,sidebar_width,sidebar_open FROM campaign").map_err(|e| e.to_string())?;

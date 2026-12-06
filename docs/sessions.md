@@ -32,9 +32,67 @@ left unchanged. Sending an accepted session back unchanged is a no-op and does
 not advance revision or history. SQLite version 8 adds `session_record`. Versions
 1–7 open with no sessions and upgrade on Save. The desktop Sessions UI remains a
 memory-only prototype and has not yet been migrated to read or write these saved
-records; the CLI/core contract is the persistent path in this slice. Player
-presentation, visits, session-to-map-pin links, per-beat links, and rich-text
-mentions remain future work.
+records; the CLI/core contract is the persistent path in this slice. Player presentation and rich-text mentions remain future work; explicit visits
+and planned beat places are described below.
+
+### Planned places and recorded visits
+
+A session can now record an ordered list of actual visits independently of
+its prep notes, beat status and generic record links. Each visit has a
+stable server-assigned ID, a recorded location ID, an optional map/pin
+provenance pair, and an optional private note (4096 bytes; at most 2048 visits
+per session). A beat can optionally plan one location or exact map/pin pair.
+Pin IDs are scoped to their map and exact IDs are not trimmed.
+
+All place mutations require the current campaign `expectedRevision` and
+enter chronological edit history. Equivalent no-op edits do not add
+history or advance revision.
+
+```json
+{"method":"session.beat.setPlace","params":{"sessionId":"session-8","beatId":"beat-1","place":{"kind":"pin","mapId":"city-map","pinId":"dock-pin"},"expectedRevision":12}}
+{"method":"session.visit.record","params":{"sessionId":"session-8","place":{"kind":"pin","mapId":"city-map","pinId":"dock-pin"},"note":"Arrived after dark","expectedRevision":13}}
+{"method":"session.visit.update","params":{"sessionId":"session-8","visitId":"visit-id","note":"Arrived at dusk","expectedRevision":14}}
+{"method":"session.visit.reorder","params":{"sessionId":"session-8","visitId":"visit-id","index":0,"expectedRevision":15}}
+{"method":"session.visit.remove","params":{"sessionId":"session-8","visitId":"visit-id","expectedRevision":15}}
+```
+
+A direct place uses `{"kind":"location","locationId":"location-1"}`.
+Set a beat's `place` to explicit JSON null to clear its plan. Updating a
+visit's note alone never re-resolves its location; supplying a new place
+is an explicit correction that resolves against existing records.
+Reorder indexes are zero-based final positions. Repeated visits to the same
+place are separate events. Moving party or
+tokens, movement previews, knowledge changes, navigation, marking a beat
+Happened, and Presenter operations never record visits; visit edits also
+do not alter those other domains.
+
+`session.places` takes `sessionId` and returns ordered `planned`
+descriptors (beat ID, title, status and resolved place) and `visits`
+descriptors (stored visit, current location availability/name and pin
+provenance resolution). A planned pin follows its current location link;
+a visit retains the location recorded at the time. Missing or relinked
+pins do not erase or reinterpret past events. The visit's pin descriptor
+reports whether its current link matches the recorded location.
+`session.placeBacklinks` takes a typed `place` and returns matching
+sessions in campaign order, each with its matching planned beats and
+visits. A location query matches direct plans, plans for pins currently
+linked to it, and visits to that recorded location. A pin query matches
+only the exact composite map/pin identity, even when unavailable.
+Neither query returns player-safe data. Generic `session.backlinks`
+continues to match only explicit generic session links, never visits or
+beat plans.
+
+Database version 13 adds these fields to existing session JSON; older
+rows default to no visits or plans and remain readable without migration
+until a write. The legacy snapshot UI cannot author saved sessions, so
+its autosaves preserve complete persisted native sessions even if it
+omits them. Use verified `campaign.saveCopy` for native-session copies.
+Normal old `session.update` requests preserve omitted visits and beat
+places (and omitted beats); echoed unchanged values are accepted but
+explicitly different values are rejected in favor of typed actions.
+An explicitly removed beat removes its associated plan as part of the
+undoable whole-session change. Native session editor and map linking UI
+remain to be migrated.
 
 ### Resolve a session's references
 

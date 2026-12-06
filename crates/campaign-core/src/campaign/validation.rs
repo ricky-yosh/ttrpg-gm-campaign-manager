@@ -341,6 +341,7 @@ impl Campaign {
                     validate_node(node)?;
                 }
             }
+            session_places::validate_visits(&session.visits)?;
             let mut beat_ids = HashSet::new();
             for beat in &session.beats {
                 if beat.id.trim().is_empty() || !beat_ids.insert(&beat.id) {
@@ -348,6 +349,9 @@ impl Campaign {
                 }
                 if !["planned", "happened", "skipped"].contains(&beat.status.as_str()) {
                     return Err("Invalid session beat status.".into());
+                }
+                if let Some(place) = &beat.place {
+                    place.validate()?;
                 }
                 if beat.notes.is_empty() {
                     return Err("Session beats need at least one note block.".into());

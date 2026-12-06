@@ -101,6 +101,8 @@ Game sessions follow the same pattern: `session.create` makes a session with a
 title/number/date and blank note documents or supplied initial notes/beats;
 `session.get` returns the full record; `session.update` replaces the ordered
 beats, prep/running notes, recap, and NPC/location/faction/thread/item links.
+Omitted visits/beat places are retained; explicit place edits use the typed
+[session place actions](sessions.md#planned-places-and-recorded-visits).
 `session.list` returns all saved sessions.
 
 Resolve a session's links with `session.references`; the response preserves
@@ -192,6 +194,8 @@ inspection queries, not player-safe projections.
 | `thread.list` / `thread.get` / `thread.create` / `thread.update` | Saved story-thread dossiers, Plate notes, and people/location/faction links |
 | `session.list` / `session.get` / `session.create` / `session.update` | Persistent game-session preparation and review: title, number, date, previous/upcoming grouping, prep/running notes, recap, ordered story beats, and NPC/location/faction/thread/item links |
 | `session.references` / `session.backlinks` | GM-only reference lookup: resolve a session's authored links by kind + stable ID with live names and missing-target state, or list the sessions that reference an exact target pair in campaign order |
+| `session.places` / `session.placeBacklinks` | GM-only ordered beat plans and explicit recorded visits, resolved by exact composite map/pin or historical location ID; see [Sessions](sessions.md#planned-places-and-recorded-visits) |
+| `session.visit.record` / `session.visit.update` / `session.visit.remove` / `session.visit.reorder` / `session.beat.setPlace` | Explicit revision-checked session place mutations, undoable and independent of movement, knowledge and Presenter |
 | `map.list` / `map.get` / `map.create` / `map.update` / `map.delete` | GM-only saved map authoring data: artwork, locations/pins, party marker, calibration, grid, snap, tokens and fog/visibility; deletion clears incoming map shortcuts and their old public exposure |
 | `map.fog.paint` / `map.visibility.set` / `map.visibility.setTitle` / `map.visibility.reset` | Revision-checked, undoable terrain reveal/conceal and independent public placement/title settings; never publish unsaved edits |
 | `map.calibrate` / `map.configure` | Revision-checked GM authoring for two-point scale calibration, scale units, grid mode/visibility/size/offset/orientation, and snapping; changes are undoable and never move pins or the party marker |
@@ -791,9 +795,12 @@ whole stream.
 - Campaign packages are folders containing `campaign.sqlite` and `assets/`.
   Turso may leave a `campaign.sqlite-wal` sidecar; keep the entire package
   together. Use the verified Save Copy operation for an open campaign.
-- The Turso adapter reads database versions 1–12 and writes version 12. Missing
+- The Turso adapter reads database versions 1–13 and writes version 13. Missing
   collections default to empty; older packages upgrade on Save or explicit
-  workspace/presentation checkpoint mutation. Version 12 adds map visibility as
+  workspace/presentation checkpoint mutation. Version 13 adds ordered session visits
+  and optional planned beat places in existing `session_record` JSON; earlier rows
+  default to empty visits/absent plans. Legacy snapshots preserve complete persisted
+  native sessions, including omitted records. Version 12 adds map visibility as
   additive `map_record` JSON, defaulting to fully hidden for old maps. Version 11 adds
   `native_workspace_state`, retaining the original Dockview state separately;
   older packages import recognized legacy views lazily when no native row
@@ -881,7 +888,7 @@ outside the source package. Save Copy needs a saved campaign and the current
 campaign revision. An example successful result is:
 
 ```json
-{"revision":12,"copyPath":"/path/to/backup.campaign","assetCount":3,"databaseVersion":12}
+{"revision":12,"copyPath":"/path/to/backup.campaign","assetCount":3,"databaseVersion":13}
 ```
 
 The revision still identifies the unchanged **source** session. Save Copy
@@ -930,7 +937,7 @@ attach to the desktop app.
   errors, no overwrite even when an empty destination appears during staging,
   isolated reopen verification, deterministic post-publication busy/changed
   package rejection with explicit published path, and a real retry/reopen journey;
-- verified committed Save Copy across database versions 1–12 without migration,
+- verified committed Save Copy across database versions 1–13 without migration,
   no overwrite on a destination race, quoted paths, deduplicated references,
   retained images in raw tolerated legacy JSON fields,
   rejected missing/corrupt checkpoint-only images without a destination,
@@ -975,7 +982,11 @@ attach to the desktop app.
   tab/split/position/history, closed-tab restoration, stale request rejection,
   lazy Dockview migration, failed workspace transaction preservation, first
   save atomicity and restore without saving dirty records or changing Live;
-- v1–v12 database reads, v12 writes, v5/v6/v7/v8/v9/v10/v11 upgrades, a complex legacy package
+- explicit session visit recording, correction, reorder/delete/undo, exact
+  composite pin provenance, historical location preservation after relink/removal,
+  GM-only plan/visit backlinks, old update compatibility and legacy snapshot
+  retention, movement/knowledge/Presenter isolation, saved reopen and verified copy;
+- v1–v13 database reads, v13 writes, v5/v6/v7/v8/v9/v10/v11/v12 upgrades, a complex legacy package
   round trip through both adapters after moving the package, FK enforcement,
   transaction rollback, asset hashing/verification, and future-version rejection;
 - JSON-RPC parse/request/method/parameter errors, notifications, CLI exit status,
@@ -989,7 +1000,7 @@ attach to the desktop app.
    hints, tabs/framing, periodic timer checkpoints and full native map/player
    rendering remain separate work. `campaign.inspect`,
    `map.snap`, and `map.measure` are GM-only.
-2. Session visits, puzzles, full bestiary import/provider synchronization,
+2. Native session visits/editor UI, puzzles, full bestiary import/provider synchronization,
    crafting, loot, and other brainstorm-only features are not implemented.
    Campaign-local creature definitions/instances now exist, but there is no
    shared/global library, import UI, conflict merge, update propagation, or
@@ -1009,14 +1020,15 @@ attach to the desktop app.
    GUI wiring remain platform work.
 6. A bounded headless fog/visibility and player-safe map projection is
    implemented. Initiative, attack templates, dynamic lighting/LOS, the native
-   tactical canvas, and session visits remain open. Core/CLI tokens support
+   tactical canvas, and native session-place UI remain open. Core/CLI tokens support
    only one-cell center anchors; multi-cell footprints, token resize/rotate,
    renderer controls, movement budgets, terrain cost, elevation, pathfinding,
    and cross-map transfer remain future work.
 7. NPC/location/faction/story-thread deletion is not implemented. Item and map
    deletion are implemented and undoable.
 8. Reference lookup is session-scoped: `session.backlinks` covers session-owned
-   links only, not NPC/location/thread association lists or arbitrary rich-text
+   links only (plan/visit backlinks use `session.placeBacklinks`), not
+   NPC/location/thread association lists or arbitrary rich-text
    mentions. There is no universal relationship graph, backlink index, or
    player-safe projection of these queries.
 9. Output schemas, subscriptions/event streams, operation cancellation, and
