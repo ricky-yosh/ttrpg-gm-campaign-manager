@@ -20,6 +20,10 @@ use std::{
 mod layers;
 pub(super) use layers::LayerAction;
 use layers::{AvailableView, LayerOutput, Layers};
+#[path = "presenter_tabs.rs"]
+mod tabs;
+pub(super) use tabs::TabsAction;
+use tabs::{Tabs, Viewport};
 
 /// A GM-only instruction; IDs and selections are not part of player output.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -762,6 +766,8 @@ struct SelectedFrame {
     lifecycle_invalidated: bool,
     #[serde(default, skip_serializing_if = "Layers::is_default")]
     layers: Layers,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    viewport: Option<Viewport>,
 }
 
 impl SelectedFrame {
@@ -772,21 +778,27 @@ impl SelectedFrame {
             frame,
             lifecycle_invalidated: false,
             layers: Layers::default(),
+            viewport: None,
         })
     }
 
     fn replace_base(&mut self, mut base: Self) {
+        if base.selection == self.selection {
+            base.viewport = self.viewport;
+        }
         std::mem::swap(&mut base.layers, &mut self.layers);
         *self = base;
         self.layers.retarget_hint(current_view(&self.selection));
     }
 
     fn output(&self) -> Value {
-        self.layers.output(&self.frame)
+        serde_json::to_value(self.layers.public(&self.frame, self.viewport))
+            .expect("player frame serializes")
     }
 
     fn validate_metadata(&self) -> Result<(), String> {
         self.selection.validate_budget()?;
+        Viewport::validate_stored(self.viewport, &self.selection)?;
         if !self.frame.matches(&self.selection) {
             return Err("Checkpoint selection and public frame kinds do not agree.".into());
         }
@@ -815,6 +827,8 @@ pub(super) struct Checkpoint {
     live: SelectedFrame,
     next: SelectedFrame,
     elapsed_ms: u64,
+    #[serde(default, skip_serializing_if = "Tabs::is_default")]
+    tabs: Tabs,
 }
 
 impl Checkpoint {
@@ -846,6 +860,8 @@ impl Checkpoint {
     fn validate_metadata(&self) -> Result<(), String> {
         self.live.validate_metadata()?;
         self.next.validate_metadata()?;
+        self.tabs
+            .validate(&self.next.selection, self.next.viewport)?;
         if !self.paused && self.live != self.next {
             return Err("Non-paused checkpoint must have identical Live and Next.".into());
         }
@@ -895,6 +911,8 @@ impl Checkpoint {
     pub(super) fn validate(&self) -> Result<(), String> {
         self.live.validate()?;
         self.next.validate()?;
+        self.tabs
+            .validate(&self.next.selection, self.next.viewport)?;
         if !self.paused && self.live != self.next {
             return Err("Non-paused checkpoint must have identical Live and Next.".into());
         }
@@ -912,6 +930,7 @@ pub(super) enum Action {
     New,
     Stage,
     Layer(LayerAction),
+    Tabs(TabsAction),
 }
 
 #[derive(Serialize)]
@@ -927,6 +946,8 @@ struct PresenterStatus<'a> {
     next_selection: &'a Selection,
     live: LayerOutput<'a>,
     next: LayerOutput<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tabs: Option<&'a Tabs>,
     #[serde(skip_serializing_if = "Option::is_none")]
     live_layers: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -955,8 +976,15 @@ impl<'a> PresenterStatus<'a> {
             elapsed_ms,
             live_selection: &checkpoint.live.selection,
             next_selection: &checkpoint.next.selection,
-            live: checkpoint.live.layers.public(&checkpoint.live.frame),
-            next: checkpoint.next.layers.public(&checkpoint.next.frame),
+            live: checkpoint
+                .live
+                .layers
+                .public(&checkpoint.live.frame, checkpoint.live.viewport),
+            next: checkpoint
+                .next
+                .layers
+                .public(&checkpoint.next.frame, checkpoint.next.viewport),
+            tabs: (!checkpoint.tabs.is_default()).then_some(&checkpoint.tabs),
             live_layers: configured.then(|| checkpoint.live.layers.controls()),
             next_layers: configured.then(|| checkpoint.next.layers.controls()),
             live_hint_remaining_ms: configured
@@ -1138,6 +1166,33 @@ impl Presenter {
         }
     }
 
+    fn stage_base(
+        &mut self,
+        selection: Selection,
+        tab_viewport: Option<Option<Viewport>>,
+        campaign: &Campaign,
+        folder: &Path,
+    ) -> Result<bool, String> {
+        let changed_base = selection != self.checkpoint.next.selection;
+        let base = SelectedFrame::project(selection, campaign, folder)?;
+        self.checkpoint.next.replace_base(base);
+        if let Some(viewport) = tab_viewport {
+            self.checkpoint.next.viewport = viewport;
+        }
+        let mut fresh_hint = false;
+        if !self.checkpoint.paused {
+            if changed_base {
+                self.checkpoint
+                    .next
+                    .layers
+                    .show_hint(current_view(&self.checkpoint.next.selection));
+                fresh_hint = self.checkpoint.next.layers.hint_remaining_ms(0).is_some();
+            }
+            self.checkpoint.live = self.checkpoint.next.clone();
+        }
+        Ok(fresh_hint)
+    }
+
     /// Semantic update against saved records, never uncommitted authoring edits.
     pub(super) fn transition(
         &self,
@@ -1193,33 +1248,60 @@ impl Presenter {
                     .next
                     .layers
                     .revalidate_for_exposure(campaign);
+                if next.checkpoint.next.selection == next.checkpoint.live.selection {
+                    next.checkpoint.tabs.select(&next.checkpoint.next.selection);
+                    next.checkpoint
+                        .tabs
+                        .set_active_viewport(next.checkpoint.next.viewport);
+                } else {
+                    // Redaction is a safety fallback, never a deliberate
+                    // navigation to another open tab (including Blank).
+                    next.checkpoint.tabs.clear_active();
+                }
             }
             Action::Stop if next.active() => {
                 next.fold_timer(now);
                 next.started = None;
             }
             Action::New => {
-                next.checkpoint = Checkpoint::default();
+                let mut tabs = std::mem::take(&mut next.checkpoint.tabs);
+                tabs.clear_active();
+                next.checkpoint = Checkpoint {
+                    tabs,
+                    ..Checkpoint::default()
+                };
                 if next.active() {
                     next.started = Some(now);
                 }
             }
             Action::Stage => {
                 let selection = selection.ok_or("A stage selection is required.")?;
-                let changed_base = selection != next.checkpoint.next.selection;
-                let base = SelectedFrame::project(selection, campaign, folder)?;
-                next.checkpoint.next.replace_base(base);
-                if !next.checkpoint.paused {
-                    if changed_base {
-                        next.checkpoint
-                            .next
-                            .layers
-                            .show_hint(current_view(&next.checkpoint.next.selection));
-                        fresh_hint = next.checkpoint.next.layers.hint_remaining_ms(0).is_some();
-                    }
-                    next.checkpoint.live = next.checkpoint.next.clone();
-                }
+                let viewport = next.checkpoint.tabs.select(&selection);
+                fresh_hint = next.stage_base(selection, viewport, campaign, folder)?;
             }
+            Action::Tabs(action) => match action {
+                TabsAction::Open { selection } => {
+                    let viewport = next.checkpoint.tabs.open(selection.clone())?;
+                    fresh_hint = next.stage_base(selection, Some(viewport), campaign, folder)?;
+                }
+                TabsAction::Activate { tab_id } => {
+                    let (selection, viewport) = next.checkpoint.tabs.activate(tab_id)?;
+                    fresh_hint = next.stage_base(selection, Some(viewport), campaign, folder)?;
+                }
+                TabsAction::Close { tab_id } => next.checkpoint.tabs.close(tab_id)?,
+                TabsAction::Reorder { tab_ids } => next.checkpoint.tabs.reorder(tab_ids)?,
+                TabsAction::SetViewport { viewport } => {
+                    let viewport = Viewport::normalize(
+                        viewport.into_option(),
+                        &next.checkpoint.next.selection,
+                    )?;
+                    next.checkpoint.next.viewport = viewport;
+                    next.checkpoint.tabs.set_active_viewport(viewport);
+                    if !next.checkpoint.paused {
+                        next.checkpoint.live = next.checkpoint.next.clone();
+                    }
+                }
+            },
             Action::Layer(action) => {
                 let current = current_view(&next.checkpoint.next.selection);
                 let layers = &mut next.checkpoint.next.layers;
@@ -1254,6 +1336,10 @@ impl Presenter {
             Action::Play | Action::Stop => return Ok(next),
             _ => return Err("Action is not available in this presentation state.".into()),
         }
+        next.checkpoint.tabs.reconcile(
+            &next.checkpoint.next.selection,
+            next.checkpoint.next.viewport,
+        );
         let changed = self.active() != next.active()
             || self.checkpoint != next.checkpoint
             || reset
@@ -1309,6 +1395,10 @@ impl Presenter {
             // be safe for the next Play, even if the checkpoint is paused.
             revalidate_for_exposure(&mut next.checkpoint.live, campaign, folder)?;
         }
+        next.checkpoint.tabs.reconcile(
+            &next.checkpoint.next.selection,
+            next.checkpoint.next.viewport,
+        );
         if self.checkpoint != next.checkpoint {
             next.fold_hint(self.hint_elapsed_ms(now));
             next.checkpoint.validate_metadata()?;
@@ -1933,13 +2023,15 @@ mod tests {
             layers:serde_json::from_value(json!({"spotlight":{
                 "selection":{"kind":"npc","npcId":"guide"},
                 "frame":{"kind":"npc","name":"Guide","description":"\u{0001}".repeat(3_900_000),"portrait":null}
-            }})).unwrap()
+            }})).unwrap(),
+            viewport: None,
         };
         let checkpoint = Checkpoint {
             paused: true,
             live: selected.clone(),
             next: selected,
             elapsed_ms: 0,
+            tabs: Tabs::default(),
         };
         checkpoint.validate().unwrap();
         checkpoint.validate_status_budget("campaign").unwrap();

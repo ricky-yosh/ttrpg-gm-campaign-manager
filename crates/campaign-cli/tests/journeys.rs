@@ -5265,7 +5265,7 @@ fn verified_save_copy_preserves_committed_campaign_and_checkpoint_without_touchi
             "revision":revision,
             "copyPath":destination.canonicalize().unwrap(),
             "assetCount":2,
-            "databaseVersion":19
+            "databaseVersion":20
         })
     );
     assert_eq!(client.ok("campaign.inspect", json!({})), state);
@@ -6007,7 +6007,7 @@ fn player_map_fog_visibility_and_frozen_checkpoint_are_private_and_persistent() 
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev}),
         );
-        assert_eq!(result["databaseVersion"], 19);
+        assert_eq!(result["databaseVersion"], 20);
         // Shared original PNG plus frozen partial and fully concealed WebPs.
         assert_eq!(result["assetCount"], 3);
         copy
@@ -6666,7 +6666,7 @@ fn session_places_are_explicit_ordered_historical_and_persistent() {
                 "campaign.saveCopy",
                 json!({"path":copy,"expectedRevision":rev})
             )["databaseVersion"],
-            19
+            20
         );
         copy
     };
@@ -6864,7 +6864,7 @@ fn private_geometric_overlays_are_previewable_retained_and_not_projected() {
                 "campaign.saveCopy",
                 json!({"path":dest,"expectedRevision":rev})
             )["databaseVersion"],
-            19
+            20
         );
         dest
     };
@@ -7095,7 +7095,7 @@ fn persistent_knowledge_directories_are_saved_only_and_never_reexpose_revocation
                 "campaign.saveCopy",
                 json!({"path":dest,"expectedRevision":rev})
             )["databaseVersion"],
-            19
+            20
         );
         dest
     };
@@ -7604,7 +7604,7 @@ fn archive_first_lifecycle_preserves_history_and_requires_confirmed_permanent_de
                 "campaign.saveCopy",
                 json!({"path":copy,"expectedRevision":rev})
             )["databaseVersion"],
-            19
+            20
         );
         copy
     };
@@ -7948,7 +7948,7 @@ fn presenter_layers_are_saved_only_frozen_and_private_with_archive_copy_and_rest
         "campaign.saveCopy",
         json!({"path":copy_path,"expectedRevision":rev}),
     );
-    assert_eq!(copy["databaseVersion"], 19);
+    assert_eq!(copy["databaseVersion"], 20);
     assert_eq!(
         copy["assetCount"], 2,
         "checkpoint-only portrait and authored private portrait must be copied"
@@ -8583,7 +8583,7 @@ fn thread_origin_preserves_exact_session_beat_history_and_dossier_atomicity() {
                 "campaign.saveCopy",
                 json!({"path":dest,"expectedRevision":rev})
             )["databaseVersion"],
-            19
+            20
         );
         dest
     };
@@ -8853,7 +8853,7 @@ fn search_archive_and_creature_definition_workspace_destinations_are_exact_and_i
                 "campaign.saveCopy",
                 json!({"path":copy,"expectedRevision":rev})
             )["databaseVersion"],
-            19
+            20
         );
         copy
     };
@@ -9339,5 +9339,262 @@ fn presenter_heartbeat_commits_elapsed_without_semantic_change_and_survives_abru
     assert_eq!(resumed["status"], "paused");
     assert_eq!(fresh.ok("presentation.live", json!({})), held_live);
     assert!(resumed["elapsedMs"].as_u64().unwrap() >= paused["elapsedMs"].as_u64().unwrap());
+    fresh.close();
+}
+
+fn presenter_tabs_action(client: &mut Client, action: Value) -> Value {
+    let mut params = presenter_params(client);
+    params["action"] = action;
+    client.ok("presentation.tabs.apply", params)
+}
+
+#[test]
+fn presenter_tabs_viewports_are_saved_only_independent_and_frozen_with_exact_resume() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("tabs.campaign");
+    let copy_path = folder.path().join("tabs-copy.campaign");
+    let mut client = Client::new();
+    let (rev, map_id, other_map, _, _) = map_fog_fixture(&mut client);
+    let saved = client.ok("campaign.save", json!({"path":path,"expectedRevision":rev}));
+    let mut rev = revision(&saved);
+    let discovery = client.ok("system.describe", json!({}));
+    assert_eq!(
+        discovery["methods"]["presentation.tabs.apply"]["additionalProperties"],
+        false
+    );
+    let workspace = client.ok("workspace.status", json!({}));
+    let history = client.ok("history.status", json!({}));
+    let map = json!({"kind":"map","mapId":map_id});
+    let inventory = json!({"kind":"inventory"});
+    let map_viewport = json!({"kind":"map","centerX":0.2,"centerY":0.7,"zoom":2.5});
+    let inventory_viewport = json!({"kind":"scroll","position":0.25});
+    let changed_scroll = json!({"kind":"scroll","position":0.85});
+
+    let opened = presenter_tabs_action(&mut client, json!({"kind":"open","selection":map}));
+    let map_tab = opened["tabs"]["activeTabId"].clone();
+    assert_eq!(opened["tabs"]["tabs"][0]["selection"], map);
+    assert_eq!(opened["next"]["kind"], "map"); // default legacy public wire
+    assert!(opened["next"].get("viewport").is_none());
+    presenter_action(&mut client, "presentation.play");
+    let framed = presenter_tabs_action(
+        &mut client,
+        json!({"kind":"setViewport","viewport":map_viewport}),
+    );
+    assert_eq!(framed["live"]["viewport"], map_viewport);
+    assert_eq!(framed["live"]["base"]["kind"], "map");
+    assert_eq!(framed["next"], framed["live"]);
+    let reset = presenter_tabs_action(&mut client, json!({"kind":"setViewport","viewport":null}));
+    assert_eq!(reset["live"]["kind"], "map");
+    assert!(reset["live"].get("viewport").is_none());
+    let default = presenter_tabs_action(
+        &mut client,
+        json!({"kind":"setViewport","viewport":{"kind":"map","centerX":0.5,"centerY":0.5,"zoom":1.0}}),
+    );
+    assert_eq!(
+        default["presentationRevision"],
+        reset["presentationRevision"]
+    );
+    presenter_tabs_action(
+        &mut client,
+        json!({"kind":"setViewport","viewport":map_viewport}),
+    );
+    let held_map = client.ok("presentation.live", json!({}));
+    let wire = held_map.to_string();
+    for canary in [
+        "activeTabId",
+        "tabs",
+        "mapId",
+        "PRIVATE_PIN_HIDDEN",
+        "PRIVATE_HIDDEN_LABEL",
+        "PRIVATE_RIGHT_LABEL",
+    ] {
+        assert!(!wire.contains(canary), "player wire leaked {canary}");
+    }
+    let opened = presenter_tabs_action(&mut client, json!({"kind":"open","selection":inventory}));
+    let inventory_tab = opened["tabs"]["activeTabId"].clone();
+    assert_ne!(map_tab, inventory_tab);
+    assert_eq!(opened["live"]["kind"], "inventory");
+    let scrolled = presenter_tabs_action(
+        &mut client,
+        json!({"kind":"setViewport","viewport":inventory_viewport}),
+    );
+    assert_eq!(scrolled["live"]["viewport"], inventory_viewport);
+    let ordered = presenter_tabs_action(
+        &mut client,
+        json!({"kind":"reorder","tabIds":[inventory_tab,map_tab]}),
+    );
+    assert_eq!(ordered["tabs"]["tabs"][0]["id"], inventory_tab);
+    assert_eq!(ordered["live"], scrolled["live"]);
+    let activated = presenter_tabs_action(&mut client, json!({"kind":"activate","tabId":map_tab}));
+    assert_eq!(activated["tabs"]["activeTabId"], map_tab);
+    assert_eq!(activated["live"], held_map);
+    let before = client.ok("presentation.status", json!({}));
+    let idempotent = presenter_tabs_action(&mut client, json!({"kind":"open","selection":map}));
+    assert_eq!(
+        idempotent["presentationRevision"],
+        before["presentationRevision"]
+    );
+    assert_eq!(idempotent["tabs"], before["tabs"]);
+    for action in [
+        json!({"kind":"setViewport"}),
+        json!({"kind":"setViewport","viewport":{"kind":"scroll","position":0.5}}),
+        json!({"kind":"setViewport","viewport":{"kind":"map","centerX":1.1,"centerY":0.5,"zoom":2.0}}),
+        json!({"kind":"setViewport","viewport":{"kind":"map","centerX":0.5,"centerY":0.5,"zoom":17.0}}),
+        json!({"kind":"setViewport","viewport":{"kind":"map","centerX":0.5,"centerY":0.5,"zoom":2.0,"private":true}}),
+        json!({"kind":"reorder","tabIds":[map_tab,map_tab]}),
+        json!({"kind":"activate","tabId":999}),
+        json!({"kind":"close","tabId":999}),
+        json!({"kind":"open","selection":{"kind":"map","mapId":"missing"}}),
+    ] {
+        let mut params = presenter_params(&mut client);
+        params["action"] = action;
+        assert!(client
+            .request("presentation.tabs.apply", params)
+            .get("error")
+            .is_some());
+        let state = client.ok("presentation.status", json!({}));
+        for key in ["presentationRevision", "live", "next", "tabs"] {
+            assert_eq!(state[key], before[key]);
+        }
+    }
+    let mut params = presenter_params(&mut client);
+    params["expectedPresentationRevision"] = json!(0);
+    params["action"] = json!({"kind":"close","tabId":map_tab});
+    assert_eq!(
+        error_code(&client.request("presentation.tabs.apply", params)),
+        "conflict"
+    );
+    presenter_action(&mut client, "presentation.pause");
+    let staged = presenter_tabs_action(
+        &mut client,
+        json!({"kind":"activate","tabId":inventory_tab}),
+    );
+    assert_eq!(staged["live"], held_map);
+    assert_eq!(staged["next"]["viewport"], inventory_viewport);
+    let staged = presenter_tabs_action(
+        &mut client,
+        json!({"kind":"setViewport","viewport":changed_scroll}),
+    );
+    assert_eq!(staged["next"]["viewport"], changed_scroll);
+    assert_eq!(client.ok("presentation.live", json!({})), held_map);
+    // Compatibility stage uses the matching tab's framing; same tab can stage
+    // a different viewport without mutating the held Live frame.
+    let map_staged = presenter_stage(&mut client, map.clone());
+    assert_eq!(map_staged["tabs"]["activeTabId"], map_tab);
+    assert_eq!(map_staged["next"], held_map);
+    let map2 = json!({"kind":"map","centerX":0.8,"centerY":0.1,"zoom":4.0});
+    presenter_tabs_action(&mut client, json!({"kind":"setViewport","viewport":map2}));
+    assert_eq!(client.ok("presentation.live", json!({})), held_map);
+    let discarded = presenter_action(&mut client, "presentation.discard");
+    assert_eq!(discarded["next"], held_map);
+    assert_eq!(discarded["tabs"]["activeTabId"], map_tab);
+    assert_eq!(discarded["tabs"]["tabs"][1]["viewport"], map_viewport);
+    let staged = presenter_tabs_action(
+        &mut client,
+        json!({"kind":"activate","tabId":inventory_tab}),
+    );
+    assert_eq!(staged["next"]["viewport"], changed_scroll);
+    assert_eq!(staged["live"], held_map);
+    let copy = client.ok(
+        "campaign.saveCopy",
+        json!({"path":copy_path,"expectedRevision":rev}),
+    );
+    assert_eq!(copy["databaseVersion"], 20);
+    let resumed = presenter_action(&mut client, "presentation.resume");
+    assert_eq!(resumed["live"]["viewport"], changed_scroll);
+    assert_eq!(resumed["live"]["base"]["kind"], "inventory");
+    assert_eq!(client.ok("campaign.inspect", json!({})), saved);
+    assert_eq!(client.ok("history.status", json!({})), history);
+    assert_eq!(client.ok("workspace.status", json!({})), workspace);
+
+    // Keep Blank open to prove lifecycle fallback does not navigate to it.
+    let blank = presenter_tabs_action(
+        &mut client,
+        json!({"kind":"open","selection":{"kind":"blank"}}),
+    );
+    let blank_tab = blank["tabs"]["activeTabId"].clone();
+    // A saved public change refreshes the same base without losing viewport.
+    presenter_tabs_action(&mut client, json!({"kind":"activate","tabId":map_tab}));
+    let edited = client.ok(
+        "map.visibility.setTitle",
+        json!({"mapId":map_id,"publicTitle":"Public updated title","expectedRevision":rev}),
+    );
+    rev = revision(&edited);
+    assert_eq!(client.ok("presentation.live", json!({})), held_map);
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    let refreshed = client.ok("presentation.live", json!({}));
+    assert_eq!(refreshed["viewport"], map_viewport);
+    assert_eq!(refreshed["base"]["title"], "Public updated title");
+    presenter_action(&mut client, "presentation.pause");
+    let archived = client.ok(
+        "record.archive",
+        json!({"target":{"kind":"map","id":map_id},"expectedRevision":rev}),
+    );
+    rev = revision(&archived);
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    let invalidated = client.ok("presentation.status", json!({}));
+    assert_eq!(invalidated["live"], refreshed);
+    assert_eq!(invalidated["next"]["kind"], "blank");
+    assert_eq!(invalidated["tabs"]["activeTabId"], Value::Null);
+    assert_eq!(invalidated["tabs"]["tabs"].as_array().unwrap().len(), 3);
+    let mut params = presenter_params(&mut client);
+    params["action"] = json!({"kind":"activate","tabId":map_tab});
+    assert!(client
+        .request("presentation.tabs.apply", params)
+        .get("error")
+        .is_some());
+    assert_eq!(client.ok("presentation.live", json!({})), refreshed);
+    let discarded = presenter_action(&mut client, "presentation.discard");
+    assert_eq!(discarded["next"]["kind"], "blank");
+    assert_eq!(discarded["tabs"]["activeTabId"], Value::Null);
+    assert_eq!(discarded["live"], refreshed);
+    let resumed = presenter_action(&mut client, "presentation.resume");
+    assert_eq!(resumed["live"]["kind"], "blank");
+    presenter_tabs_action(&mut client, json!({"kind":"close","tabId":blank_tab}));
+    presenter_tabs_action(
+        &mut client,
+        json!({"kind":"activate","tabId":inventory_tab}),
+    );
+    let closed = presenter_tabs_action(&mut client, json!({"kind":"close","tabId":inventory_tab}));
+    assert_eq!(closed["tabs"]["activeTabId"], Value::Null);
+    assert_eq!(closed["live"]["viewport"], changed_scroll);
+    let reopened = presenter_tabs_action(&mut client, json!({"kind":"open","selection":inventory}));
+    assert_ne!(reopened["tabs"]["activeTabId"], inventory_tab);
+    assert_eq!(reopened["live"]["kind"], "inventory");
+    let direct = presenter_stage(&mut client, json!({"kind":"map","mapId":other_map}));
+    assert_eq!(direct["tabs"]["activeTabId"], Value::Null);
+    let reset = presenter_action(&mut client, "presentation.new");
+    assert_eq!(reset["tabs"]["tabs"].as_array().unwrap().len(), 2);
+    assert_eq!(reset["tabs"]["activeTabId"], Value::Null);
+    assert_eq!(reset["live"]["kind"], "blank");
+    let reset_tabs = reset["tabs"].clone();
+    let stopped = presenter_action(&mut client, "presentation.stop");
+    assert_eq!(stopped["tabs"], reset_tabs);
+    assert_eq!(client.ok("campaign.inspect", json!({}))["revision"], rev);
+    client.close();
+
+    let mut fresh = Client::new();
+    fresh.ok(
+        "campaign.open",
+        json!({"path":copy_path,"expectedRevision":0}),
+    );
+    let restored = fresh.ok("presentation.status", json!({}));
+    assert_eq!(restored["status"], "stopped");
+    assert_eq!(restored["checkpointPaused"], true);
+    assert_eq!(restored["live"], held_map);
+    assert_eq!(restored["next"]["viewport"], changed_scroll);
+    assert_eq!(restored["tabs"]["activeTabId"], inventory_tab);
+    assert_eq!(fresh.ok("presentation.live", json!({})), Value::Null);
+    let play = presenter_action(&mut fresh, "presentation.play");
+    assert_eq!(play["status"], "paused");
+    assert_eq!(fresh.ok("presentation.live", json!({})), held_map);
+    fresh.close();
+
+    let mut fresh = Client::new();
+    fresh.ok("campaign.open", json!({"path":path,"expectedRevision":0}));
+    assert_eq!(
+        fresh.ok("presentation.status", json!({}))["tabs"],
+        reset_tabs
+    );
     fresh.close();
 }

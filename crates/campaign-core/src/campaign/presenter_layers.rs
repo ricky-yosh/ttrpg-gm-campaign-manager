@@ -6,7 +6,7 @@
 //! caller is responsible for Live/Next selection, revision guards and durable
 //! checkpoint publication.
 
-use super::{Campaign, Frame, FrameImage, PublicFrame, Selection};
+use super::{Campaign, Frame, FrameImage, PublicFrame, Selection, Viewport};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -537,6 +537,8 @@ pub(super) enum LayerOutput<'a> {
         spotlight: Option<PublicFrame<'a>>,
         presence: Option<PublicPresence<'a>>,
         hint: Option<PublicViewHint<'a>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        viewport: Option<Viewport>,
     },
 }
 
@@ -780,9 +782,17 @@ impl Layers {
 
     /// Only this value is appropriate for the independent player window. The
     /// base wire shape remains unchanged when there are no visible overlays.
-    pub(super) fn public<'a>(&'a self, base: &'a Frame) -> LayerOutput<'a> {
+    pub(super) fn public<'a>(
+        &'a self,
+        base: &'a Frame,
+        viewport: Option<Viewport>,
+    ) -> LayerOutput<'a> {
         let presence = self.presence.output();
-        if self.spotlight.is_none() && presence.is_none() && self.hint.is_none() {
+        if self.spotlight.is_none()
+            && presence.is_none()
+            && self.hint.is_none()
+            && viewport.is_none()
+        {
             return LayerOutput::Base(base.public());
         }
         LayerOutput::Composition {
@@ -794,11 +804,13 @@ impl Layers {
                 .map(|spotlight| spotlight.frame.public()),
             presence,
             hint: self.hint.as_ref().map(ViewHint::output),
+            viewport,
         }
     }
 
+    #[cfg(test)]
     pub(super) fn output(&self, base: &Frame) -> Value {
-        serde_json::to_value(self.public(base)).expect("player layers serialize")
+        serde_json::to_value(self.public(base, None)).expect("player layers serialize")
     }
 }
 

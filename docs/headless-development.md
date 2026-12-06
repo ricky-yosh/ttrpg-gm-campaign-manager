@@ -444,7 +444,65 @@ guarded heartbeat for periodic persistence:
   recovers the last committed heartbeat or semantic checkpoint, not uncommitted
   time after that sample.
 
-The headless state machine and safe composition do not implement native rendering, Presenter tabs/framing, native periodic heartbeat scheduling, or event streams. Those remain separate acceptance requirements; a passing CLI journey is not GUI or full Presenter parity.
+The headless state machine and safe composition do not implement native rendering, native Presenter tab/framing controls, native periodic heartbeat scheduling, or event streams. Those remain separate acceptance requirements; a passing CLI journey is not GUI or full Presenter parity.
+
+### Independent Presenter tabs and normalized viewport
+
+The Presenter checkpoint now stores bounded GM-only open view tabs separately
+from the ordinary GM workspace. Each tab has a stable positive monotonic ID,
+an exact typed selection and optional normalized viewport. The current
+`activeTabId` is the active staged **Next** tab, not an instruction to
+reconstruct the frozen Live frame. The checkpoint owns Live and Next viewport
+state independently. Tabs hold no authoring records, artwork, or projected
+snapshots; an activation always projects the saved campaign.
+
+Use guarded `presentation.tabs.apply {campaignId,expectedPresentationRevision,action}`:
+
+- `{kind:"open",selection}` opens or activates the matching exact selection;
+  new tabs start at default framing. `{kind:"activate",tabId}` deliberately
+  stages that tab's saved selection and retained viewport. This immediately
+  changes Live only while unpaused. While paused, it changes Next exclusively.
+- `{kind:"close",tabId}` removes an open tab; closing the active tab clears
+  the association but never implicitly selects another tab or changes output.
+  `{kind:"reorder",tabIds:[...]}` requires an exact permutation of all
+  open IDs and does not change the public image.
+- `{kind:"setViewport",viewport:...}` changes the staged view, and stores
+  its viewport in the active tab when associated. Pass literal `null` to
+  reset; omission is invalid. Map viewport is
+  `{kind:"map",centerX,centerY,zoom}`, with finite normalized coordinates
+  in [0,1] and finite relative zoom in [1,16]. Other card/directory/inventory
+  views accept `{kind:"scroll",position}`, with finite [0,1] vertical scroll
+  fraction. Blank accepts only the default. Map default center (0.5,0.5) at
+  zoom 1 and scroll 0 normalize to absent metadata. The native renderer owns
+  device pixels, aspect/letterboxing and viewport clipping; no raw private
+  map source or GM workspace state is transferred.
+
+Up to 32 unique exact selections are retained, with an aggregate 1 MiB
+serialized tab-state limit and no ID reuse. A nondefault viewport uses the
+existing public composition envelope with an additional optional
+`viewport` field; unframed base-only and ordinary layer composition retain
+their previous wire shapes. Only finite public coordinates/zoom/scroll enter
+that field. All tab IDs, selections and order remain GM-only in
+`presentation.status.tabs` (omitted when default).
+
+Existing explicit `presentation.stage` selects a matching tab if open,
+otherwise clears its active association without opening a tab. The same-view
+saved public refresh preserves viewport, unlike selecting a different view
+without a saved tab preference. Paused Live remains exact; Discard restores
+Next and any matching open tab to Live's held viewport. If archive/deletion
+makes a saved selection unavailable, re-exposure blanks it safely and clears
+an incompatible active pointer; the historical tab stays open but cannot be
+activated until its selection exists and is active. New Presentation resets
+output/timer/layers and active association but retains the open tabs and
+their preferences.
+
+v20 uses additive checkpoint JSON fields in the existing row; v19 and earlier
+fields default absent, and opening alone does not migrate. Explicit successful
+checkpoint mutation upgrades the database atomically. Failed writes preserve
+the old version and checkpoint. Legacy reference saves and verified Save Copy
+preserve the typed tab/viewport checkpoint. The native Presenter tab strip,
+framing gestures, normalized viewport renderer and mode restoration are
+separate native integration work; no new scene/crafting projection is implied.
 
 ### Native GM workspace checkpoints
 
@@ -1178,9 +1236,9 @@ whole stream.
 - Campaign packages are folders containing `campaign.sqlite` and `assets/`.
   Turso may leave a `campaign.sqlite-wal` sidecar; keep the entire package
   together. Use the verified Save Copy operation for an open campaign.
-- The Turso adapter reads database versions 1–19 and writes version 19. Missing
+- The Turso adapter reads database versions 1–20 and writes version 20. Missing
   collections default to empty; older packages upgrade on Save or explicit
-  workspace/presentation checkpoint mutation. Version 19 adds typed Search/Archive directory and CreatureDefinition workspace destinations without changing existing destination meanings or record tables. Version 18 adds optional typed session/beat origin references in existing story_thread JSON. Version 17 adds default-empty independent layer composition within the existing presentation checkpoint JSON; Version 16 adds the lifecycle singleton; Version 15 adds the campaign-level party_knowledge table (NPC/faction IDs); existing location classifications are preserved. Version 14 adds default-empty retained geometric overlays in existing map_record JSON. Version 13 adds ordered session visits
+  workspace/presentation checkpoint mutation. Version 20 adds default-empty private Presenter tabs and optional normalized Live/Next viewport in the existing checkpoint JSON. Version 19 adds typed Search/Archive directory and CreatureDefinition workspace destinations without changing existing destination meanings or record tables. Version 18 adds optional typed session/beat origin references in existing story_thread JSON. Version 17 adds default-empty independent layer composition within the existing presentation checkpoint JSON; Version 16 adds the lifecycle singleton; Version 15 adds the campaign-level party_knowledge table (NPC/faction IDs); existing location classifications are preserved. Version 14 adds default-empty retained geometric overlays in existing map_record JSON. Version 13 adds ordered session visits
   and optional planned beat places in existing `session_record` JSON; earlier rows
   default to empty visits/absent plans. Legacy snapshots preserve complete persisted
   native sessions, including omitted records. Version 12 adds map visibility as
@@ -1412,7 +1470,7 @@ attach to the desktop app.
   composite pin provenance, historical location preservation after relink/removal,
   GM-only plan/visit backlinks, old update compatibility and legacy snapshot
   retention, movement/knowledge/Presenter isolation, saved reopen and verified copy;
-- v1–v19 database reads, v19 writes, v5/v6/v7/v8/v9/v10/v11/v12/v13/v14/v15/v16/v17/v18 upgrades, a complex legacy package
+- v1–v20 database reads, v20 writes, v5/v6/v7/v8/v9/v10/v11/v12/v13/v14/v15/v16/v17/v18/v19 upgrades, a complex legacy package
   round trip through both adapters after moving the package, FK enforcement,
   transaction rollback, asset hashing/verification, and future-version rejection;
 - JSON-RPC parse/request/method/parameter errors, notifications, CLI exit status,
@@ -1423,7 +1481,7 @@ attach to the desktop app.
 1. Player-safe projection and persisted playback cover GM-selected NPC,
    location, and faction cards, party inventory and selected saved maps with
    redacted fog/markers, known-record directories and persisted spotlight/presence/hint composition. Native composition controls/rendering,
-   hint timer wiring, tabs/framing, periodic timer checkpoints and full native map/player
+   native tabs/framing controls, periodic heartbeat scheduling and full native map/player
    rendering remain separate work. `campaign.inspect`,
    `map.snap`, and `map.measure` are GM-only.
 2. Native session visits/editor UI, puzzles, full bestiary import/provider synchronization,

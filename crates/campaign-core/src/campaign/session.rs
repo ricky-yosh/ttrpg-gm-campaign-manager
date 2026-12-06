@@ -834,6 +834,14 @@ struct StagePresenter {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PresenterTabsInput {
+    expected_presentation_revision: u64,
+    campaign_id: String,
+    action: presenter::TabsAction,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PresenterLayersInput {
     expected_presentation_revision: u64,
     campaign_id: String,
@@ -949,6 +957,7 @@ impl Session {
         method!("presentation.live" => Empty);
         method!("presentation.stage" => StagePresenter);
         method!("presentation.layers.apply" => PresenterLayersInput);
+        method!("presentation.tabs.apply" => PresenterTabsInput);
         method!("presentation.play" => PresenterInput);
         method!("presentation.pause" => PresenterInput);
         method!("presentation.resume" => PresenterInput);
@@ -1045,7 +1054,7 @@ impl Session {
             ],
             "mutations": [
                 "campaign.new", "campaign.open", "campaign.save", "campaign.saveCopy", "recovery.checkpoint", "recovery.restore", "workspace.apply", "asset.import",
-                "presentation.stage", "presentation.layers.apply", "presentation.play", "presentation.pause",
+                "presentation.stage", "presentation.layers.apply", "presentation.tabs.apply", "presentation.play", "presentation.pause",
                 "presentation.resume", "presentation.discard", "presentation.stop", "presentation.new", "presentation.heartbeat",
                 "npc.create", "npc.update", "npc.undo", "npc.redo",
                 "location.create", "location.update", "knowledge.set",
@@ -1069,11 +1078,11 @@ impl Session {
                 "campaign.inspect returns complete GM data and is not a player-safe endpoint.",
                 "Records archive by default. Archived records are read-only until restoration; historical links remain. Permanent deletion is an undoable destructive edit and requires explicit confirmation, not a privacy purge. Deprecated item.delete/map.delete require confirmed:true; prefer record.deletePreview and record.deletePermanent.",
                 "Map calibration, grids, movement previews and raw map records are GM-only. Fog uses a normalized 256×256 mask; visibility and public labels are explicit, private by default. The Presenter publishes saved maps using fresh redacted raster images and visible generic markers only. Private geometric circle/sector overlay previews and retained edits do not target actors, publish player data, or apply any game rules. No combat engine or map renderer is implemented.",
-                "Stateless presentation cards project explicitly selected NPC, location, and faction cards and party inventory from the working copy; they do not publish or alter party knowledge. Stateful playback publishes saved records only and checkpoints Live/Next, pause, elapsed time, independent spotlight/presence and opt-in available-view hints. Hint expiry requires an explicit guarded tick. Active elapsed time checkpoints through guarded heartbeat at a five-second minimum cadence, without a semantic revision or frame change. The host must stay under GM control; forward only presentation.live to the player.",
+                "Stateless presentation cards project explicitly selected NPC, location, and faction cards and party inventory from the working copy; they do not publish or alter party knowledge. Stateful playback publishes saved records only and checkpoints Live/Next, pause, elapsed time, independent spotlight/presence and opt-in available-view hints, private view tabs and normalized public viewport framing. Hint expiry requires an explicit guarded tick. Active elapsed time checkpoints through guarded heartbeat at a five-second minimum cadence, without a semantic revision or frame change. The host must stay under GM control; forward only presentation.live to the player.",
                 "First campaign.save verifies a privately staged package, publishes without replacement, and adopts it under a writer lock. published_not_adopted reports a publishedPath when adoption fails; the draft remains unsaved.",
                 "campaign.saveCopy creates a verified copy of the last committed database and referenced assets, including committed workspace and presentation checkpoints. Unsaved authoring changes are excluded; the source session is unchanged.",
                 "workspace.apply manages typed single-window GM layouts, tabs, view positions, and navigation. Saved-package changes checkpoint immediately without saving authoring edits or publishing to the projector; legacy Dockview state is preserved separately.",
-                "Game-session preparation, explicit visits and planned beat places are persistent GM data. Movement, navigation and playback never record visits. Presenter tabs, framing, automatic crash recovery and remaining native UI integration are deferred.",
+                "Game-session preparation, explicit visits and planned beat places are persistent GM data. Movement, navigation and playback never record visits. Automatic crash recovery and remaining native UI integration are deferred.",
                 "recovery.checkpoint explicitly captures accepted dirty GM authoring and workspace state to a verified immutable portable file outside campaign packages. recovery.inspect verifies and summarizes it. recovery.restore creates a new unsaved campaign identity with no history, saved package or Presenter state; it never opens or merges the source. No automatic recovery, retention or deletion.",
                 "asset.prepareImage validates and converts compact base64 PNG/JPEG/still WebP input, returns a WebP data URL and actual output dimensions, requires no campaign and does not write anything. asset.import installs already-encoded PNG/JPEG/WebP data URLs into an open saved package; no expectedRevision or conversion.",
                 "Output schemas are not generated; inspect the result of a successful action for its shape."
@@ -1317,6 +1326,18 @@ impl Session {
                         campaign_id: stage.campaign_id,
                     },
                     Some(stage.selection),
+                )
+                .await
+            }
+            "presentation.tabs.apply" => {
+                let input = parse::<PresenterTabsInput>(params)?;
+                self.presenter_action(
+                    presenter::Action::Tabs(input.action),
+                    PresenterInput {
+                        campaign_id: input.campaign_id,
+                        expected_presentation_revision: input.expected_presentation_revision,
+                    },
+                    None,
                 )
                 .await
             }
