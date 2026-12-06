@@ -5,7 +5,7 @@ use super::map_geometry::{self, image_point, GridCell, Measurement, MeasurementM
 use super::*;
 use schemars::{schema_for, JsonSchema};
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Instant};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -556,9 +556,28 @@ struct MoveToken {
 #[serde(deny_unknown_fields)]
 struct Empty {}
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PresenterInput {
+    expected_presentation_revision: u64,
+    campaign_id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StagePresenter {
+    expected_presentation_revision: u64,
+    campaign_id: String,
+    selection: presenter::Selection,
+}
+
 /// One campaign per host. Revision is monotonic across campaign switches.
 pub struct Session {
     campaign: Option<Campaign>,
+    // Distinct committed snapshot: authoring edits and undo cannot accidentally
+    // publish data that has not been successfully saved.
+    saved_campaign: Option<Campaign>,
+    presenter: presenter::Presenter,
     storage: Option<storage::Storage>,
     history: CampaignHistory,
     revision: u64,
@@ -577,6 +596,8 @@ impl Session {
     pub fn with_dependencies(clock: Box<dyn Clock>, ids: Box<dyn IdSource>) -> Self {
         Self {
             campaign: None,
+            saved_campaign: None,
+            presenter: presenter::Presenter::default(),
             storage: None,
             history: CampaignHistory::default(),
             revision: 0,
@@ -621,6 +642,15 @@ impl Session {
         method!("faction.update" => UpdateFaction);
         method!("inventory.get" => Empty);
         method!("presentation.inventory" => Empty);
+        method!("presentation.status" => Empty);
+        method!("presentation.live" => Empty);
+        method!("presentation.stage" => StagePresenter);
+        method!("presentation.play" => PresenterInput);
+        method!("presentation.pause" => PresenterInput);
+        method!("presentation.resume" => PresenterInput);
+        method!("presentation.discard" => PresenterInput);
+        method!("presentation.stop" => PresenterInput);
+        method!("presentation.new" => PresenterInput);
         method!("inventory.update" => UpdateInventory);
         method!("item.list" => Empty);
         method!("item.get" => GetItem);
@@ -669,6 +699,7 @@ impl Session {
                 "system.describe", "campaign.inspect", "npc.list", "npc.get", "presentation.npc",
                 "location.list", "location.get", "presentation.location",
                 "faction.list", "faction.get", "presentation.faction",
+                "presentation.status", "presentation.live",
                 "inventory.get", "presentation.inventory", "item.list", "item.get", "thread.list", "thread.get",
                 "session.list", "session.get", "session.references", "session.backlinks",
                 "map.list", "map.get", "map.snap", "map.measure",
@@ -679,6 +710,8 @@ impl Session {
             ],
             "mutations": [
                 "campaign.new", "campaign.open", "campaign.save", "asset.import",
+                "presentation.stage", "presentation.play", "presentation.pause",
+                "presentation.resume", "presentation.discard", "presentation.stop", "presentation.new",
                 "npc.create", "npc.update", "npc.undo", "npc.redo",
                 "location.create", "location.update",
                 "faction.create", "faction.update", "inventory.update",
@@ -696,9 +729,9 @@ impl Session {
                 "Explicit save, no autosave. EOF discards unsaved work.",
                 "Edit history is one in-memory stream per campaign session, bounded to 100 entries and 16 MiB; it is not persisted.",
                 "campaign.inspect returns complete GM data and is not a player-safe endpoint.",
-                "Map calibration, grids, snapping previews, measurement, creature identities, tokens, and movement previews are GM inspection/authoring only; no fog, templates, combat engine, player projection, or renderer is implemented.",
-                "Presentation queries project explicitly selected NPC, location, and faction cards and party inventory. They neither publish nor alter party knowledge. The host also exposes private authoring actions and must stay under GM control.",
-                "Game-session preparation and review are persistent. Presentation playback, backup/save-copy, Rune, and frontend workspace actions are deferred.",
+                "Map calibration, grids, snapping previews, measurement, creature identities, tokens, and movement previews are GM inspection/authoring only; no fog, templates, combat engine, player map projection, or renderer is implemented.",
+                "Stateless presentation cards project explicitly selected NPC, location, and faction cards and party inventory from the working copy; they do not publish or alter party knowledge. Stateful playback publishes saved records only and checkpoints Live/Next, pause, and elapsed time. The host must stay under GM control; forward only presentation.live to the player.",
+                "Game-session preparation and review are persistent. Presenter maps, presence, hints, tabs, framing, native windows, backup/save-copy, Rune, and frontend workspace actions are deferred.",
                 "asset.import is preparation-only, requires an open saved package, and accepts only already-encoded PNG/JPEG/WebP data URLs; it does not require expectedRevision and does not perform WebP conversion.",
                 "Output schemas are not generated; inspect the result of a successful action for its shape."
             ]
@@ -839,6 +872,12 @@ impl Session {
     }
 
     fn check_switch(&self, discard: bool) -> Result<(), CoreError> {
+        if self.presenter.active() {
+            return Err(CoreError::new(
+                "presentation_active",
+                "Stop the presentation before switching campaigns.",
+            ));
+        }
         if self.dirty && !discard {
             return Err(CoreError::new(
                 "unsaved_changes",
@@ -905,6 +944,43 @@ impl Session {
             "campaign.inspect" => {
                 parse::<Empty>(params)?;
                 Ok(self.inspect())
+            }
+            "presentation.status" => {
+                parse::<Empty>(params)?;
+                self.presenter_status()
+            }
+            "presentation.live" => {
+                parse::<Empty>(params)?;
+                Ok(self.presenter.live())
+            }
+            "presentation.stage" => {
+                let stage = parse::<StagePresenter>(params)?;
+                self.presenter_action(
+                    presenter::Action::Stage,
+                    PresenterInput {
+                        expected_presentation_revision: stage.expected_presentation_revision,
+                        campaign_id: stage.campaign_id,
+                    },
+                    Some(stage.selection),
+                )
+                .await
+            }
+            "presentation.play"
+            | "presentation.pause"
+            | "presentation.resume"
+            | "presentation.discard"
+            | "presentation.stop"
+            | "presentation.new" => {
+                let action = match method {
+                    "presentation.play" => presenter::Action::Play,
+                    "presentation.pause" => presenter::Action::Pause,
+                    "presentation.resume" => presenter::Action::Resume,
+                    "presentation.discard" => presenter::Action::Discard,
+                    "presentation.stop" => presenter::Action::Stop,
+                    _ => presenter::Action::New,
+                };
+                self.presenter_action(action, parse::<PresenterInput>(params)?, None)
+                    .await
             }
             "campaign.new" => self.campaign_new(parse::<NewCampaign>(params)?),
             "campaign.open" => self.campaign_open(parse::<OpenCampaign>(params)?).await,
@@ -1074,6 +1150,8 @@ impl Session {
             .validate()
             .map_err(|error| CoreError::new("validation", error))?;
         self.storage = None;
+        self.saved_campaign = None;
+        self.presenter.restore(presenter::Checkpoint::default());
         self.replace(campaign);
         self.dirty = true;
         Ok(self.inspect())
@@ -1085,6 +1163,9 @@ impl Session {
         // Build and validate before replacing any working state or history.
         let storage = storage::Storage::open(&input.path, false).await?;
         let campaign = storage.load().await?;
+        let checkpoint = storage.load_checkpoint(&campaign.id).await?;
+        self.saved_campaign = Some(campaign.clone());
+        self.presenter.restore(checkpoint);
         self.storage = Some(storage);
         self.replace(campaign);
         self.dirty = false;
@@ -1107,7 +1188,23 @@ impl Session {
                     ));
                 }
             }
-            storage.save(&campaign).await?;
+            // Project only changed public fields, and write the candidate
+            // checkpoint in the SAME transaction as its source record save.
+            let previous = self
+                .saved_campaign
+                .as_ref()
+                .ok_or_else(|| CoreError::new("internal", "Open storage has no saved campaign."))?;
+            let candidate =
+                self.presenter
+                    .refresh(previous, &campaign, &storage.folder, Instant::now());
+            let checkpoint_changed = candidate.revision != self.presenter.revision;
+            storage
+                .save_with_checkpoint(
+                    &campaign,
+                    checkpoint_changed.then(|| candidate.checkpoint()),
+                )
+                .await?;
+            self.presenter = candidate;
         } else {
             let path = input
                 .path
@@ -1116,9 +1213,66 @@ impl Session {
             storage.save(&campaign).await?;
             self.storage = Some(storage);
         }
+        self.saved_campaign = Some(campaign);
         self.dirty = false;
         self.revision += 1;
         Ok(self.inspect())
+    }
+
+    fn presenter_status(&self) -> Result<Value, CoreError> {
+        let campaign = self.campaign()?;
+        let mut status = self.presenter.status(Instant::now());
+        status["campaignId"] = json!(campaign.id);
+        Ok(status)
+    }
+
+    async fn presenter_action(
+        &mut self,
+        action: presenter::Action,
+        input: PresenterInput,
+        selection: Option<presenter::Selection>,
+    ) -> Result<Value, CoreError> {
+        let active_campaign_id = &self.campaign()?.id;
+        if *active_campaign_id != input.campaign_id {
+            return Err(CoreError::new(
+                "conflict",
+                "Presentation belongs to a different campaign.",
+            ));
+        }
+        if self.presenter.revision != input.expected_presentation_revision {
+            return Err(CoreError::with_revisions(
+                "conflict",
+                "Presentation revision does not match.",
+                input.expected_presentation_revision,
+                self.presenter.revision,
+            ));
+        }
+        let campaign = self
+            .saved_campaign
+            .as_ref()
+            .ok_or_else(|| CoreError::new("no_storage", "Save the campaign before presenting."))?;
+        let storage = self
+            .storage
+            .as_mut()
+            .ok_or_else(|| CoreError::new("no_storage", "Save the campaign before presenting."))?;
+        let candidate = self
+            .presenter
+            .transition(action, selection, campaign, &storage.folder, Instant::now())
+            .map_err(|error| {
+                let code = if error.ends_with("not found in saved campaign.") {
+                    "not_found"
+                } else {
+                    "validation"
+                };
+                CoreError::new(code, error)
+            })?;
+        if candidate.revision != self.presenter.revision {
+            storage
+                .save_checkpoint(&campaign.id, candidate.checkpoint())
+                .await?;
+            self.presenter = candidate;
+        }
+        self.presenter_status()
     }
 
     fn asset_import(&mut self, input: AssetImport) -> Result<Value, CoreError> {

@@ -68,10 +68,10 @@ impl Storage {
             folder,
         };
         let version = storage.version().await?;
-        if (create && version != 0) || (!create && !(1..=9).contains(&version)) {
+        if (create && version != 0) || (!create && !(1..=10).contains(&version)) {
             return Err(format!("Unsupported campaign database version {version}."));
         }
-        // Existing packages are only migrated on explicit Save.
+        // Existing packages are migrated on explicit Save or checkpoint mutation.
         if create {
             storage.migrate().await?;
         }
@@ -108,13 +108,24 @@ impl Storage {
     }
 
     pub async fn save(&mut self, campaign: &Campaign) -> Result<()> {
+        self.save_with_checkpoint(campaign, None).await
+    }
+
+    pub async fn save_with_checkpoint(
+        &mut self,
+        campaign: &Campaign,
+        checkpoint: Option<&presenter::Checkpoint>,
+    ) -> Result<()> {
+        let checkpoint = checkpoint
+            .map(|checkpoint| self.prepare_checkpoint(checkpoint))
+            .transpose()?;
         campaign.validate()?;
         let mut document = serde_json::to_value(campaign).map_err(|e| e.to_string())?;
         assets::prepare_asset_directory(&self.folder)?;
         transform_images(&mut document, &self.folder, true)?;
         let campaign: Campaign = serde_json::from_value(document).map_err(|e| e.to_string())?;
         let version = self.version().await?;
-        if !(1..=9).contains(&version) {
+        if !(1..=10).contains(&version) {
             return Err(format!("Unsupported campaign database version {version}."));
         }
         let tx = self
@@ -129,7 +140,11 @@ impl Storage {
             {
                 tx.execute(sql, ()).await.map_err(|e| e.to_string())?;
             }
-            write(&tx, &campaign).await
+            write(&tx, &campaign).await?;
+            if let Some(checkpoint) = checkpoint {
+                Self::write_checkpoint(&tx, &campaign.id, checkpoint).await?;
+            }
+            Ok::<(), String>(())
         }
         .await;
         match result {
@@ -141,6 +156,86 @@ impl Storage {
                 Err(error)
             }
         }
+    }
+
+    fn prepare_checkpoint(&self, checkpoint: &presenter::Checkpoint) -> Result<String> {
+        checkpoint.validate()?;
+        let mut document = serde_json::to_value(checkpoint).map_err(|error| error.to_string())?;
+        transform_images(&mut document, &self.folder, true)?;
+        serde_json::to_string(&document).map_err(|error| error.to_string())
+    }
+
+    async fn write_checkpoint(
+        connection: &Connection,
+        campaign_id: &str,
+        document: String,
+    ) -> Result<()> {
+        connection
+            .execute(
+                "INSERT INTO presentation_checkpoint(campaign_id,checkpoint_json) VALUES (?1,?2)
+             ON CONFLICT(campaign_id) DO UPDATE SET checkpoint_json=excluded.checkpoint_json",
+                params![campaign_id.to_owned(), document],
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    /// Save presentation state without saving dirty campaign authoring changes.
+    pub async fn save_checkpoint(
+        &mut self,
+        campaign_id: &str,
+        checkpoint: &presenter::Checkpoint,
+    ) -> Result<()> {
+        let version = self.version().await?;
+        if !(1..=10).contains(&version) {
+            return Err(format!("Unsupported campaign database version {version}."));
+        }
+        let document = self.prepare_checkpoint(checkpoint)?;
+        let tx = self
+            .connection
+            .transaction()
+            .await
+            .map_err(|error| error.to_string())?;
+        let result = async {
+            // As with campaign.save, an explicit mutation upgrades older packages.
+            for sql in include_str!("schema.sql")
+                .split(';')
+                .filter(|sql| !sql.trim().is_empty())
+            {
+                tx.execute(sql, ())
+                    .await
+                    .map_err(|error| error.to_string())?;
+            }
+            Self::write_checkpoint(&tx, campaign_id, document).await
+        }
+        .await;
+        match result {
+            Ok(()) => tx.commit().await.map_err(|error| error.to_string()),
+            Err(error) => {
+                tx.rollback()
+                    .await
+                    .map_err(|rollback| format!("{error}; rollback failed: {rollback}"))?;
+                Err(error)
+            }
+        }
+    }
+
+    pub async fn load_checkpoint(&self, campaign_id: &str) -> Result<presenter::Checkpoint> {
+        let checkpoint: Option<presenter::Checkpoint> = self
+            .json_row("presentation_checkpoint", "checkpoint_json", campaign_id)
+            .await?;
+        let Some(checkpoint) = checkpoint else {
+            return Ok(presenter::Checkpoint::default());
+        };
+        // Decode typed data before hydrating assets. Only recognized image
+        // fields are read; externally supplied URLs cannot bypass verification.
+        let mut document = serde_json::to_value(checkpoint).map_err(|error| error.to_string())?;
+        transform_images(&mut document, &self.folder, false)?;
+        let checkpoint: presenter::Checkpoint =
+            serde_json::from_value(document).map_err(|error| error.to_string())?;
+        checkpoint.validate()?;
+        Ok(checkpoint)
     }
 
     pub async fn load(&self) -> Result<Campaign> {
@@ -509,6 +604,143 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn checkpoint_failure_rolls_back_campaign_and_previous_checkpoint() {
+        use std::time::Instant;
+
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("checkpoint-rollback.campaign");
+        let mut storage = Storage::open(&path, true).await.unwrap();
+        let original = example().await;
+        storage.save(&original).await.unwrap();
+        let now = Instant::now();
+        let initial = presenter::Presenter::default()
+            .transition(
+                presenter::Action::Stage,
+                Some(presenter::Selection::Npc {
+                    npc_id: original.npcs[0].id.clone(),
+                }),
+                &original,
+                &path,
+                now,
+            )
+            .unwrap();
+        storage
+            .save_checkpoint(&original.id, initial.checkpoint())
+            .await
+            .unwrap();
+        storage.connection.execute(
+            "CREATE TRIGGER fail_checkpoint BEFORE UPDATE ON presentation_checkpoint BEGIN SELECT RAISE(ABORT, 'fixture checkpoint failure'); END",
+            (),
+        ).await.unwrap();
+        let mut changed = original.clone();
+        changed.npcs[0].name = "Must roll back".into();
+        let candidate = initial
+            .transition(
+                presenter::Action::Stage,
+                Some(presenter::Selection::Npc {
+                    npc_id: original.npcs[0].id.clone(),
+                }),
+                &changed,
+                &path,
+                now,
+            )
+            .unwrap();
+        assert_ne!(candidate.checkpoint(), initial.checkpoint());
+        assert!(storage
+            .save_with_checkpoint(&changed, Some(candidate.checkpoint()))
+            .await
+            .is_err());
+        assert_eq!(
+            storage.load().await.unwrap().npcs[0].name,
+            original.npcs[0].name
+        );
+        assert_eq!(
+            storage.load_checkpoint(&original.id).await.unwrap(),
+            *initial.checkpoint()
+        );
+
+        storage
+            .connection
+            .execute("DROP TRIGGER fail_checkpoint", ())
+            .await
+            .unwrap();
+        storage
+            .save_with_checkpoint(&changed, Some(candidate.checkpoint()))
+            .await
+            .unwrap();
+        assert_eq!(
+            storage.load().await.unwrap().npcs[0].name,
+            changed.npcs[0].name
+        );
+        assert_eq!(
+            storage.load_checkpoint(&original.id).await.unwrap(),
+            *candidate.checkpoint()
+        );
+    }
+
+    #[cfg(feature = "legacy-sqlite")]
+    #[tokio::test]
+    async fn historical_checkpoint_migrates_and_survives_legacy_adapter_save() {
+        use std::time::Instant;
+
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("checkpoint-legacy.campaign");
+        let mut storage = Storage::open(&path, true).await.unwrap();
+        let mut original = example().await;
+        original.npcs[0].presentation.portrait = Some(NpcImage {
+            kind: "img".into(),
+            url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=".into(),
+        });
+        storage.save(&original).await.unwrap();
+        storage
+            .connection
+            .execute("DROP TABLE presentation_checkpoint", ())
+            .await
+            .unwrap();
+        storage
+            .connection
+            .execute("PRAGMA user_version=9", ())
+            .await
+            .unwrap();
+        assert_eq!(
+            storage.load_checkpoint(&original.id).await.unwrap(),
+            presenter::Checkpoint::default()
+        );
+        let now = Instant::now();
+        let selected = presenter::Presenter::default()
+            .transition(
+                presenter::Action::Stage,
+                Some(presenter::Selection::Npc {
+                    npc_id: original.npcs[0].id.clone(),
+                }),
+                &original,
+                &path,
+                now,
+            )
+            .unwrap();
+        storage
+            .save_checkpoint(&original.id, selected.checkpoint())
+            .await
+            .unwrap();
+        assert_eq!(storage.version().await.unwrap(), 10);
+        drop(storage);
+
+        // The reference adapter can read/write campaign records without
+        // knowing presentation runtime state; it must preserve the table.
+        let mut legacy = CampaignRepository::load(&path).unwrap();
+        legacy.npcs[0].presentation.portrait = None;
+        legacy.npcs[0].name = "Legacy edit".into();
+        CampaignRepository::save(&path, legacy).unwrap();
+        let storage = Storage::open(&path, false).await.unwrap();
+        assert_eq!(storage.version().await.unwrap(), 10);
+        assert_eq!(storage.load().await.unwrap().npcs[0].name, "Legacy edit");
+        assert_eq!(
+            storage.load_checkpoint(&original.id).await.unwrap(),
+            *selected.checkpoint()
+        );
+    }
+
+    #[tokio::test]
     async fn failed_write_rolls_back_and_next_save_can_succeed() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("rollback.campaign");
@@ -695,7 +927,7 @@ mod tests {
         let original = session_campaign();
         let mut storage = Storage::open(&path, true).await.unwrap();
         storage.save(&original).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 9);
+        assert_eq!(storage.version().await.unwrap(), 10);
         // Thread, item, and session summary images.
         assert_eq!(fs::read_dir(path.join("assets")).unwrap().count(), 3);
         let loaded = storage.load().await.unwrap();
@@ -715,7 +947,7 @@ mod tests {
         let mut storage = Storage::open(&moved, false).await.unwrap();
         let loaded = storage.load().await.unwrap();
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 9);
+        assert_eq!(storage.version().await.unwrap(), 10);
 
         // A v7 package has no session table and loads with an empty collection.
         let v7_path = temp.path().join("v7-no-sessions.campaign");
@@ -733,7 +965,7 @@ mod tests {
         let mut v7 = Storage::open(&v7_path, false).await.unwrap();
         assert!(v7.load().await.unwrap().sessions.is_empty());
         v7.save(&version_seven_campaign()).await.unwrap();
-        assert_eq!(v7.version().await.unwrap(), 9);
+        assert_eq!(v7.version().await.unwrap(), 10);
         assert!(v7.table_exists("session_record").await.unwrap());
     }
 
@@ -766,7 +998,7 @@ mod tests {
         assert!(loaded.sessions.is_empty());
         assert_eq!(loaded.threads.len(), 1);
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 9);
+        assert_eq!(storage.version().await.unwrap(), 10);
         assert!(storage.table_exists("item_catalog").await.unwrap());
         assert!(storage.table_exists("session_record").await.unwrap());
     }
@@ -792,7 +1024,7 @@ mod tests {
         assert!(loaded.items.is_empty());
         assert!(loaded.sessions.is_empty());
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 9);
+        assert_eq!(storage.version().await.unwrap(), 10);
     }
 
     #[cfg(feature = "legacy-sqlite")]
@@ -1175,7 +1407,7 @@ mod compatibility_fixture {
             serde_json::from_value(session.inspect()["campaign"].clone()).unwrap();
         let mut storage = Storage::open(&path, true).await.unwrap();
         storage.save(&original).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 9);
+        assert_eq!(storage.version().await.unwrap(), 10);
         assert!(storage.table_exists("creature_catalog").await.unwrap());
         assert!(fs::read_dir(path.join("assets")).unwrap().count() >= 3);
         drop(storage);
@@ -1285,7 +1517,11 @@ mod historical_versions {
         let original = historical_campaign();
         let mut storage = Storage::open(&path, true).await.unwrap();
         storage.save(&original).await.unwrap();
-        for table in drops {
+        for table in drops
+            .iter()
+            .copied()
+            .chain(std::iter::once("presentation_checkpoint"))
+        {
             storage
                 .connection
                 .execute(&format!("DROP TABLE {table}"), ())
@@ -1343,7 +1579,7 @@ mod historical_versions {
         assert!(loaded.creature_instances.is_empty());
         assert!(loaded.maps.iter().all(|map| map.tokens.is_empty()));
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 9);
+        assert_eq!(storage.version().await.unwrap(), 10);
         assert!(storage.table_exists("item_catalog").await.unwrap());
         assert!(storage.table_exists("story_thread").await.unwrap());
         assert!(storage.table_exists("session_record").await.unwrap());
@@ -1407,5 +1643,6 @@ mod historical_versions {
         )
         .await;
         assert_version_round_trip(8, &["creature_catalog"]).await;
+        assert_version_round_trip(9, &[]).await;
     }
 }

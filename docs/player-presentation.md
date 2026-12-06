@@ -89,6 +89,16 @@ When players ask what they know about an NPC, the GM can open a larger **NPC car
 
 The headless core provides a [player-facing NPC card](headless-development.md#player-facing-npc-card) for one NPC explicitly selected by the GM. Its payload contains the NPC name, player description, and optional portrait. The same core also projects explicitly selected location and faction cards and the player-facing party inventory. These are read-only projections, not publication or changes to party knowledge. Private catalog and story-thread data are not included. The Presenter remains responsible for choosing when to send a projection to the player surface.
 
+**Headless playback milestone:** The core also has a persistent typed
+[Live/Next presenter contract](headless-development.md#persistent-livenext-presenter)
+for explicitly selected saved NPC, location and faction cards, party inventory
+and blank output. Play/Pause/Resume/Discard/Stop/New, separate presentation
+revisions, saved-public refresh and frozen checkpoint restoration are
+implemented and tested through JSON-RPC. This is the headless state machine
+only: map fog/publication, known-record directories, NPC presence, spotlights,
+hints, tabs/framing, native projector window controls and monitor selection
+still require their own implementation and acceptance evidence.
+
 ## Presentation safety
 
 The player window should receive an explicit player-safe **Live** state assembled by the GM app. Private fields must be excluded from that state rather than merely hidden by styling. The GM's single preview should render either Live or a separately assembled, player-safe Next state, with a clear label. Ordinary GM navigation and private edits are never mirrored to the player window; deliberate Presenter tab selection while running is a live cue.

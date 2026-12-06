@@ -10,6 +10,7 @@ use items::{CampaignItem, ItemFieldDefinition};
 #[cfg(feature = "legacy-sqlite")]
 mod migrations;
 pub mod presentation;
+mod presenter;
 #[cfg(feature = "legacy-sqlite")]
 mod repository;
 pub mod service;
@@ -675,7 +676,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            9
+            10
         );
         assert!(table_exists(&db, "item_catalog").unwrap());
     }
@@ -774,7 +775,7 @@ mod tests {
             database
                 .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            9
+            10
         );
     }
 
@@ -871,7 +872,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            9
+            10
         );
     }
 
@@ -1106,7 +1107,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            9
+            10
         );
         assert!(table_exists(&db, "location").unwrap());
     }
@@ -1283,7 +1284,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            9
+            10
         );
         assert!(table_exists(&db, "faction").unwrap());
     }
@@ -1438,7 +1439,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            9
+            10
         );
     }
 }

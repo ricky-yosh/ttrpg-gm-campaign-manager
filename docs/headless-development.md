@@ -154,10 +154,11 @@ generated from the decoding types.
 
 ## Implemented contract
 
-All campaign-state mutations require `expectedRevision` and return the accepted
+Campaign-record mutations require `expectedRevision` and return the accepted
 `revision`; `asset.import` is preparation-only and intentionally does not.
-Success means **applied in memory**, except Save, which means the database
-transaction committed. There is no autosave: EOF releases the package lock and
+Presentation mutations use a separate `expectedPresentationRevision` and
+`campaignId`. Success means **applied in memory**, except Save and semantic
+presentation mutations, which mean the database transaction committed. There is no autosave: EOF releases the package lock and
 discards unsaved work. `campaign.inspect` returns complete GM data; it is not a
 player-safe endpoint. `session.references` and `session.backlinks` are also GM
 inspection queries, not player-safe projections.
@@ -171,7 +172,9 @@ inspection queries, not player-safe projections.
 | `campaign.inspect` | Revision, dirty flag, selected package path, complete GM campaign |
 | `asset.import` | Content-hashes an already-encoded PNG/JPEG/WebP data URL into an open package; preparation only, no revision/history |
 | `npc.list` / `npc.get` / `npc.create` / `npc.update` | Inspect and author the full saved NPC dossier: Plate notes, banner/portrait/token, player description, GM reference, statblock, relationships, location/faction links |
-| `presentation.npc` / `presentation.location` / `presentation.faction` / `presentation.inventory` | Build typed player-safe selected cards and party inventory; preview only, no publication or change to party knowledge |
+| `presentation.npc` / `presentation.location` / `presentation.faction` / `presentation.inventory` | Build typed player-safe selected cards and party inventory from the working copy; GM preview only, no publication or change to party knowledge |
+| `presentation.status` / `presentation.live` | GM checkpoint/status and separate current published player frame (null while stopped) |
+| `presentation.stage` / `presentation.play` / `presentation.pause` / `presentation.resume` / `presentation.discard` / `presentation.stop` / `presentation.new` | Explicit revision-checked playback of saved public fields; persist Live/Next and elapsed time without saving unsaved campaign edits |
 | `npc.undo` / `npc.redo` | Compatibility views over the campaign history; require the latest edit to target that NPC |
 | `location.list` / `location.get` / `location.create` / `location.update` | Saved locations, hierarchy, dossier fields, images, association lists |
 | `faction.list` / `faction.get` / `faction.create` / `faction.update` | Saved factions with images and private notes; NPC affiliations live on the NPC |
@@ -191,7 +194,7 @@ inspection queries, not player-safe projections.
 
 Application failures use JSON-RPC code `-32000` with a stable `error.data.code`
 (`validation`, `conflict`, `not_found`, `storage`, `unsaved_changes`,
-`no_campaign`, `no_storage`) plus the action and, for revision conflicts, the
+`no_campaign`, `no_storage`, `presentation_active`) plus the action and, for revision conflicts, the
 expected and actual revisions. Standard parse/request/method/parameter errors use
 standard JSON-RPC codes. Notifications run without responses. Batch requests are
 not supported. Input lines are limited to 16 MiB.
@@ -220,16 +223,90 @@ memory. The portrait is an embedded image URL, or `null` for a display fallback.
 Package-relative portrait assets are read and verified before embedding. The
 query leaves campaign revision, dirty state, and undo/redo history intact.
 
-The GM chooses which card to preview or present and sends only this result to
-the player surface. Keep the JSON-RPC host under GM control because its other
-operations expose private campaign data. Party knowledge tracking, the player
-directory, and Live/Next playback are deferred.
+The GM uses these queries for a safe, private preview, not publication.
+The player surface must consume only the stateful `presentation.live` result
+described below. Keep the JSON-RPC host under GM control because its other
+operations expose private campaign data. Party knowledge tracking and the player
+directory are deferred.
 
 The same read-only contract provides `presentation.location` (locationId: name,
 public description and scene image), `presentation.faction` (factionId: name,
 public description and image), and `presentation.inventory` (no parameters: gold
 and public entry ID/name/kind/quantity/note). Location hierarchy, links, banners,
 GM notes, item-catalog data and story-thread details are not returned.
+
+### Persistent Live/Next presenter
+
+A campaign must be saved or opened before using playback. The host owns an
+independent in-memory presentation revision, monotonic across campaign switches;
+it is not a campaign-record revision or undo entry. Every mutating
+presentation request carries `campaignId` and
+`expectedPresentationRevision`, obtained from `presentation.status`. A stale
+revision or mismatched campaign is a conflict, and an active presentation must
+be stopped before switching or creating another campaign.
+
+For example, after retrieving the actual IDs and revision with
+`presentation.status` and `npc.list`:
+
+```json
+{"method":"presentation.stage","params":{"campaignId":"<campaign id>","expectedPresentationRevision":1,"selection":{"kind":"npc","npcId":"<npc id>"}}}
+```
+
+Use the returned revision for the next mutation. Supported selection kinds are
+`blank`, `npc` (`npcId`), `location` (`locationId`), `faction`
+(`factionId`), and `inventory`, with no additional fields. Selection is an
+explicit GM instruction; it does not change party knowledge. Unlike the
+stateless previews, these selections resolve **saved** records only.
+
+- `presentation.stage` prepares the selected frame while stopped, publishes it
+  immediately while live, and updates Next only while paused.
+- `presentation.play` restores the checkpoint and starts elapsed time;
+  without a checkpoint the output is blank. Play while already active is a
+  no-op.
+- `presentation.pause` freezes the owned Live frame, setting Next initially
+  to that frame. `presentation.resume` validates Next's selection and promotes
+  Next atomically; `presentation.discard` sets Next back to the exact held
+  Live frame.
+- `presentation.stop` ends output and retains both frames, pause state and
+  elapsed time; stopping an already stopped presenter is a no-op. A stopped
+  checkpoint remains available to the GM. `presentation.new` deliberately
+  resets it to blank and zero elapsed time, retaining whether output is active.
+- `presentation.status` is GM-only and returns `campaignId`,
+  `presentationRevision`, `status` (`stopped`, `live`, `paused`),
+  `checkpointPaused`, `elapsedMs`, both GM selectors, and both public frames.
+  `presentation.live` takes no parameters and returns only the current player
+  frame (same card/inventory shape as the corresponding stateless projection),
+  `{"kind":"blank"}` for active blank output, or JSON `null` while stopped.
+  Forward only this result to the player renderer, never GM status or the
+  general RPC connection.
+
+Accepted but unsaved record edits, history actions, private-only saves, and
+unrelated record saves never implicitly publish or switch the frame. Successful
+saved changes to the displayed public record refresh its content while live,
+or the selected Next frame while paused, in the same database transaction as
+the campaign save. The stopped checkpoint is held until Play or explicit
+selection. If a future deletion operation removes a selected record, refresh
+clears the affected selection to blank rather than exposing a fallback private
+record. Resume preserves deliberate Discard's held frame after validation.
+
+The v10 `presentation_checkpoint` table stores typed public snapshots and
+their GM selectors independently from campaign-record history. It uses immutable
+content-hashed image references, including images no longer used by current
+records, and rehydrates those references on open. Images in stateful frames
+must have raster PNG/JPEG/WebP signatures and bounded encoded length;
+unsupported images are omitted, not exposed as raw URLs. The normal import and
+native renderer are responsible for full decoding limits. An asset or database
+write failure leaves the previous frame, revision and campaign state intact.
+Opening a campaign restores the checkpoint as stopped, not automatically
+publishing it; Play explicitly restores held pause and frame. Stopped duration
+does not contribute to the monotonic elapsed timer. A terminated process
+restores the last **committed** elapsed value; a periodic native heartbeat is
+not yet implemented.
+
+This slice has no native player window, map projection/visibility, layered
+spotlight or presence, available-view hint, Presenter tabs/framing, events, or
+known-record navigation. Those remain separate acceptance requirements; a
+passing CLI journey is not GUI or full Presenter parity.
 
 ### Map calibration, grids, snapping, and measurement
 
@@ -516,8 +593,11 @@ whole stream.
 - Campaign packages are folders containing `campaign.sqlite` and `assets/`.
   Turso may leave a `campaign.sqlite-wal` sidecar; keep the entire package
   together. Save Copy/backup is not implemented.
-- The Turso adapter reads database versions 1–9 and writes version 9. Missing
-  collections default to empty; older packages upgrade on Save. Unknown or
+- The Turso adapter reads database versions 1–10 and writes version 10. Missing
+  collections default to empty; older packages upgrade on Save or explicit
+  presentation checkpoint mutation. Version 10 adds `presentation_checkpoint`;
+  v1–v9 packages default to a blank stopped presentation. The updated legacy
+  adapter preserves this table on campaign-record saves. Unknown or
   future versions are rejected without replacing the active campaign. Version 9
   adds `creature_catalog` for local definitions/instances; v1–v8 packages open
   with empty catalogs. Map calibration/grid/snap preference and token placements
@@ -577,7 +657,11 @@ attach to the desktop app.
   equal/alternating square-diagonal and hex-step metrics, visibility/snap
   independence, unchanged pins/party markers, read-only state/file preservation,
   undo/redo, save/reopen, and active-campaign isolation;
-- v1–v9 database reads, v9 writes, v5/v6/v7/v8 upgrades, a complex legacy package
+- player-safe Live/Next transitions, saved-only refresh, pause/discard/resume,
+  stopping and restarting a moved package with frozen old portrait, revision
+  and campaign ownership, timer semantics, checkpoint asset rejection and
+  transactional rollback, and legacy checkpoint preservation;
+- v1–v10 database reads, v10 writes, v5/v6/v7/v8/v9 upgrades, a complex legacy package
   round trip through both adapters after moving the package, FK enforcement,
   transaction rollback, asset hashing/verification, and future-version rejection;
 - JSON-RPC parse/request/method/parameter errors, notifications, CLI exit status,
@@ -585,9 +669,10 @@ attach to the desktop app.
 
 **Known limitations / deferred work:**
 
-1. Player-safe projection covers GM-selected NPC, location, and faction cards
-   and party inventory. Presentation playback, known-record directories, and
-   player-safe maps are still deferred. `campaign.inspect`,
+1. Player-safe projection and persisted playback cover GM-selected NPC,
+   location, and faction cards and party inventory. Known-record directories,
+   player-safe maps, presentation overlays/presence, hints, tabs/framing,
+   periodic timer checkpoints, and native windows are still deferred. `campaign.inspect`,
    `map.snap`, and `map.measure` are GM-only.
 2. Session visits, puzzles, full bestiary import/provider synchronization,
    crafting, loot, and other brainstorm-only features are not implemented.

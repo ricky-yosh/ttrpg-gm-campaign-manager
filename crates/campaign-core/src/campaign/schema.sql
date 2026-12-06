@@ -74,4 +74,8 @@ CREATE TABLE IF NOT EXISTS creature_catalog (
     definitions_json TEXT NOT NULL,
     instances_json TEXT NOT NULL
 );
-PRAGMA user_version = 9;
+CREATE TABLE IF NOT EXISTS presentation_checkpoint (
+    campaign_id TEXT PRIMARY KEY NOT NULL REFERENCES campaign(id) ON DELETE CASCADE,
+    checkpoint_json TEXT NOT NULL
+);
+PRAGMA user_version = 10;

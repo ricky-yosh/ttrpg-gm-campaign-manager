@@ -4682,3 +4682,359 @@ fn creature_tokens_and_movement_resolve_through_the_cli() {
     );
     reopened.close();
 }
+
+fn presenter_params(client: &mut Client) -> Value {
+    let status = client.ok("presentation.status", json!({}));
+    json!({
+        "campaignId":status["campaignId"],
+        "expectedPresentationRevision":status["presentationRevision"]
+    })
+}
+
+fn presenter_action(client: &mut Client, method: &str) -> Value {
+    let params = presenter_params(client);
+    client.ok(method, params)
+}
+
+fn presenter_stage(client: &mut Client, selection: Value) -> Value {
+    let mut params = presenter_params(client);
+    params["selection"] = selection;
+    client.ok("presentation.stage", params)
+}
+
+#[test]
+fn presentation_live_next_checkpoint_restore_is_saved_only_and_player_safe() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("presenter.campaign");
+    let mut client = Client::new();
+    let methods = client.ok("system.describe", json!({}));
+    for method in [
+        "presentation.stage",
+        "presentation.play",
+        "presentation.pause",
+        "presentation.resume",
+        "presentation.discard",
+        "presentation.stop",
+        "presentation.new",
+        "presentation.status",
+        "presentation.live",
+    ] {
+        assert!(methods["methods"][method].is_object(), "{method}");
+    }
+    assert!(client.ok("presentation.live", json!({})).is_null());
+    let created = client.ok(
+        "campaign.new",
+        json!({"name":"Presenter","expectedRevision":0}),
+    );
+    let params = presenter_params(&mut client);
+    assert_eq!(
+        error_code(&client.request("presentation.play", params)),
+        "no_storage"
+    );
+
+    let npc = client.ok(
+        "npc.create",
+        json!({"name":"Niya","expectedRevision":revision(&created)}),
+    );
+    let npc_id = npc["npc"]["id"].as_str().unwrap();
+    let selection = json!({"kind":"npc","npcId":npc_id});
+    let location = client.ok(
+        "location.create",
+        json!({"name":"Harbor","expectedRevision":revision(&npc)}),
+    );
+    let faction = client.ok(
+        "faction.create",
+        json!({"name":"Wardens","expectedRevision":revision(&location)}),
+    );
+    let portrait = concat!(
+        "data:image/png;base64,",
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+    );
+    let mut dossier = npc["npc"]["presentation"].clone();
+    dossier["playerDescription"] = json!("A courier.");
+    dossier["portrait"] = json!({"type":"img","url":portrait});
+    dossier["banner"] = json!({"type":"img","url":"data:image/png;base64,cHJpdmF0ZS1iYW5uZXI="});
+    dossier["gmReference"] = gm_reference();
+    dossier["statblock"]["data"] = json!({"armorClass":19});
+    let updated = client.ok(
+        "npc.update",
+        json!({
+            "npcId":npc_id,"presentation":dossier,
+            "notes":[{"type":"p","children":[{"text":"PRIVATE SECRET"}]}],
+            "expectedRevision":revision(&faction)
+        }),
+    );
+    let saved = client.ok(
+        "campaign.save",
+        json!({"path":path,"expectedRevision":revision(&updated)}),
+    );
+    let state = client.ok("campaign.inspect", json!({}));
+    let history = client.ok("history.status", json!({}));
+    let first =
+        json!({"kind":"npc","name":"Niya","description":"A courier.","portraitUrl":portrait});
+
+    let staged = presenter_stage(&mut client, selection.clone());
+    assert_eq!(staged["status"], "stopped");
+    assert_eq!(staged["live"], first);
+    assert!(client.ok("presentation.live", json!({})).is_null());
+    let stale = presenter_params(&mut client);
+    let playing = presenter_action(&mut client, "presentation.play");
+    assert_eq!(playing["status"], "live");
+    assert_eq!(client.ok("presentation.live", json!({})), first);
+    assert_eq!(
+        error_code(&client.request("presentation.pause", stale)),
+        "conflict"
+    );
+    let mut wrong_campaign = presenter_params(&mut client);
+    wrong_campaign["campaignId"] = json!("another-campaign");
+    assert_eq!(
+        error_code(&client.request("presentation.stop", wrong_campaign)),
+        "conflict"
+    );
+    let mut invalid = presenter_params(&mut client);
+    invalid["selection"] = json!({"kind":"npc","npcId":"missing"});
+    assert_eq!(
+        error_code(&client.request("presentation.stage", invalid)),
+        "not_found"
+    );
+    let mut unsafe_params = presenter_params(&mut client);
+    unsafe_params["selection"] = json!({"kind":"npc","npcId":npc_id,"includeNotes":true});
+    assert_eq!(
+        error_code(&client.request("presentation.stage", unsafe_params)),
+        "invalid_params"
+    );
+    assert_eq!(client.ok("presentation.live", json!({})), first);
+    assert_eq!(client.ok("campaign.inspect", json!({})), state);
+    assert_eq!(client.ok("history.status", json!({})), history);
+
+    // Authoring, including the stateless preview, cannot directly publish.
+    dossier["playerDescription"] = json!("A trusted courier.");
+    let edited = client.ok(
+        "npc.update",
+        json!({"npcId":npc_id,"presentation":dossier,
+        "expectedRevision":revision(&saved)}),
+    );
+    assert_eq!(
+        client.ok("presentation.npc", json!({"npcId":npc_id}))["description"],
+        "A trusted courier."
+    );
+    assert_eq!(client.ok("presentation.live", json!({})), first);
+    let saved = client.ok(
+        "campaign.save",
+        json!({"expectedRevision":revision(&edited)}),
+    );
+    let second = json!({"kind":"npc","name":"Niya","description":"A trusted courier.","portraitUrl":portrait});
+    assert_eq!(client.ok("presentation.live", json!({})), second);
+    let before_private =
+        client.ok("presentation.status", json!({}))["presentationRevision"].clone();
+    let private_edit = client.ok(
+        "npc.update",
+        json!({"npcId":npc_id,
+        "notes":[{"type":"p","children":[{"text":"Changed PRIVATE SECRET"}]}],
+        "expectedRevision":revision(&saved)}),
+    );
+    let saved = client.ok(
+        "campaign.save",
+        json!({"expectedRevision":revision(&private_edit)}),
+    );
+    assert_eq!(
+        client.ok("presentation.status", json!({}))["presentationRevision"],
+        before_private
+    );
+    assert_eq!(client.ok("presentation.live", json!({})), second);
+
+    let paused = presenter_action(&mut client, "presentation.pause");
+    assert_eq!(paused["status"], "paused");
+    assert_eq!(paused["live"], second);
+    assert_eq!(paused["next"], second);
+    dossier["playerDescription"] = json!("A former courier.");
+    dossier["portrait"] = Value::Null;
+    let edited = client.ok(
+        "npc.update",
+        json!({"npcId":npc_id,"presentation":dossier,
+        "expectedRevision":revision(&saved)}),
+    );
+    assert_eq!(client.ok("presentation.status", json!({}))["next"], second);
+    let saved = client.ok(
+        "campaign.save",
+        json!({"expectedRevision":revision(&edited)}),
+    );
+    let third =
+        json!({"kind":"npc","name":"Niya","description":"A former courier.","portraitUrl":null});
+    assert_eq!(client.ok("presentation.status", json!({}))["next"], third);
+    assert_eq!(client.ok("presentation.live", json!({})), second);
+
+    // Discard really restores the held, old frame. An unrelated saved edit
+    // cannot reconstruct it using the newer source record.
+    let discarded = presenter_action(&mut client, "presentation.discard");
+    assert_eq!(discarded["next"], second);
+    let inventory = json!({"gold":7,"entries":[{"id":"loot","name":"Rope","kind":"item","quantity":1,"note":"Public"}]});
+    let inv_edit = client.ok(
+        "inventory.update",
+        json!({"inventory":inventory,
+        "expectedRevision":revision(&saved)}),
+    );
+    let saved = client.ok(
+        "campaign.save",
+        json!({"expectedRevision":revision(&inv_edit)}),
+    );
+    assert_eq!(client.ok("presentation.status", json!({}))["next"], second);
+    assert_eq!(
+        presenter_action(&mut client, "presentation.resume")["live"],
+        second
+    );
+    presenter_action(&mut client, "presentation.pause");
+    let location_frame = presenter_stage(
+        &mut client,
+        json!({"kind":"location","locationId":location["location"]["id"]}),
+    );
+    assert_eq!(
+        location_frame["next"],
+        json!({"kind":"location","name":"Harbor","description":"","imageUrl":null})
+    );
+    let faction_frame = presenter_stage(
+        &mut client,
+        json!({"kind":"faction","factionId":faction["faction"]["id"]}),
+    );
+    assert_eq!(
+        faction_frame["next"],
+        json!({"kind":"faction","name":"Wardens","description":"","imageUrl":null})
+    );
+    let inv_frame = json!({"kind":"inventory","inventory":inventory});
+    assert_eq!(
+        presenter_stage(&mut client, json!({"kind":"inventory"}))["next"],
+        inv_frame
+    );
+    assert_eq!(client.ok("presentation.live", json!({})), second);
+    assert_eq!(
+        error_code(&client.request(
+            "campaign.new",
+            json!({"name":"Another","expectedRevision":revision(&saved)})
+        )),
+        "presentation_active"
+    );
+
+    // The process closes without stopping; only the last committed checkpoint
+    // survives. Its old portrait is no longer referenced by the NPC record.
+    client.close();
+    let moved = folder.path().join("moved-presenter.campaign");
+    std::fs::rename(path, &moved).unwrap();
+    let mut reopened = Client::new();
+    let opened = reopened.ok("campaign.open", json!({"path":moved,"expectedRevision":0}));
+    let restored = reopened.ok("presentation.status", json!({}));
+    assert_eq!(restored["status"], "stopped");
+    assert_eq!(restored["checkpointPaused"], true);
+    assert_eq!(restored["live"], second);
+    assert_eq!(restored["next"], inv_frame);
+    assert!(reopened.ok("presentation.live", json!({})).is_null());
+    let restored_play = presenter_action(&mut reopened, "presentation.play");
+    assert_eq!(restored_play["status"], "paused");
+    assert_eq!(reopened.ok("presentation.live", json!({})), second);
+    let resumed = presenter_action(&mut reopened, "presentation.resume");
+    assert_eq!(resumed["status"], "live");
+    assert_eq!(reopened.ok("presentation.live", json!({})), inv_frame);
+    assert_eq!(
+        presenter_action(&mut reopened, "presentation.stop")["status"],
+        "stopped"
+    );
+    assert!(reopened.ok("presentation.live", json!({})).is_null());
+    assert_eq!(
+        presenter_action(&mut reopened, "presentation.play")["live"],
+        inv_frame
+    );
+    let reset = presenter_action(&mut reopened, "presentation.new");
+    assert_eq!(reset["status"], "live");
+    assert_eq!(reset["live"], json!({"kind":"blank"}));
+    presenter_action(&mut reopened, "presentation.stop");
+    let old_params = presenter_params(&mut reopened);
+    reopened.ok(
+        "campaign.new",
+        json!({"name":"Another","expectedRevision":revision(&opened)}),
+    );
+    assert_eq!(
+        error_code(&reopened.request("presentation.play", old_params)),
+        "conflict"
+    );
+    assert!(reopened.ok("presentation.live", json!({})).is_null());
+    assert_eq!(
+        reopened.ok("presentation.status", json!({}))["live"],
+        json!({"kind":"blank"})
+    );
+    reopened.close();
+}
+
+#[test]
+fn failed_presentation_checkpoint_write_preserves_live_and_authoring() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("failed-checkpoint.campaign");
+    let mut client = Client::new();
+    client.ok(
+        "campaign.new",
+        json!({"name":"Presenter","expectedRevision":0}),
+    );
+    let saved = client.ok("campaign.save", json!({"path":path,"expectedRevision":1}));
+    let npc = client.ok(
+        "npc.create",
+        json!({"name":"Courier","expectedRevision":revision(&saved)}),
+    );
+    let npc_id = npc["npc"]["id"].as_str().unwrap();
+    let portrait = concat!(
+        "data:image/png;base64,",
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+    );
+    let asset = client.ok("asset.import", json!({"data":portrait}));
+    let mut dossier = npc["npc"]["presentation"].clone();
+    dossier["portrait"] = json!({"type":"img","url":asset["url"]});
+    let updated = client.ok(
+        "npc.update",
+        json!({"npcId":npc_id,"presentation":dossier,
+        "expectedRevision":revision(&npc)}),
+    );
+    client.ok(
+        "campaign.save",
+        json!({"expectedRevision":revision(&updated)}),
+    );
+    presenter_stage(&mut client, json!({"kind":"npc","npcId":npc_id}));
+    presenter_action(&mut client, "presentation.play");
+    let before = client.ok("presentation.status", json!({}));
+    let state = client.ok("campaign.inspect", json!({}));
+    let history = client.ok("history.status", json!({}));
+    let file = path.join(asset["url"].as_str().unwrap());
+    let bytes = std::fs::read(&file).unwrap();
+    std::fs::write(&file, b"corrupted asset").unwrap();
+
+    // Attempting to checkpoint the same frozen image must detect the hash
+    // mismatch before changing the in-memory presentation.
+    let params = presenter_params(&mut client);
+    assert_eq!(
+        error_code(&client.request("presentation.pause", params)),
+        "storage"
+    );
+    let after = client.ok("presentation.status", json!({}));
+    assert_eq!(after["status"], "live");
+    assert_eq!(
+        after["presentationRevision"],
+        before["presentationRevision"]
+    );
+    assert_eq!(after["live"], before["live"]);
+    assert_eq!(after["next"], before["next"]);
+    assert_eq!(client.ok("campaign.inspect", json!({})), state);
+    assert_eq!(client.ok("history.status", json!({})), history);
+    assert_eq!(client.ok("presentation.live", json!({})), before["live"]);
+
+    std::fs::write(file, bytes).unwrap();
+    presenter_action(&mut client, "presentation.pause");
+    presenter_action(&mut client, "presentation.stop");
+    client.close();
+    let mut reopened = Client::new();
+    reopened.ok("campaign.open", json!({"path":path,"expectedRevision":0}));
+    assert_eq!(
+        presenter_action(&mut reopened, "presentation.play")["live"],
+        before["live"]
+    );
+    assert_eq!(
+        reopened.ok("presentation.status", json!({}))["status"],
+        "paused"
+    );
+    reopened.close();
+}
