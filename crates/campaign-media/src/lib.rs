@@ -1,10 +1,12 @@
 //! UI-independent image preparation; no filesystem or campaign mutations.
+mod redact;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use image::{
     codecs::{jpeg::JpegDecoder, png::PngDecoder, webp::WebPDecoder},
     DynamicImage, ImageDecoder, ImageFormat, Limits,
 };
-use std::{io::Cursor, sync::Mutex};
+pub use redact::redact_map_image_base64;
+use std::{borrow::Cow, io::Cursor, sync::Mutex};
 
 static CONVERSION_LOCK: Mutex<()> = Mutex::new(());
 
@@ -21,6 +23,184 @@ fn decode_error(error: image::ImageError) -> String {
         }
         _ => "This image is invalid or could not be decoded. Try another file.".into(),
     }
+}
+
+/// Validate the actual still-WebP container and coded-frame dimensions
+/// before constructing a decoder or reading metadata. RIFF chunk lengths must
+/// fit the supplied bounded file, and an extended canvas must agree with its
+/// image frame. This avoids relying on decoder allocation hints for metadata.
+struct WebpLayout {
+    lossless_alpha_offset: Option<usize>,
+    extended_flags_offset: Option<usize>,
+}
+
+impl WebpLayout {
+    /// VP8L's alpha-used bit is only a hint. For player raster compositing,
+    /// decode a private copy as RGBA even when the source hints are false,
+    /// rather than accidentally discarding transparency before redaction.
+    fn rgba_input<'a>(&self, bytes: &'a [u8]) -> Cow<'a, [u8]> {
+        let Some(lossless) = self.lossless_alpha_offset else {
+            return Cow::Borrowed(bytes);
+        };
+        let extended = self.extended_flags_offset;
+        if bytes[lossless] & 0x10 != 0 && extended.is_none_or(|offset| bytes[offset] & 0x10 != 0) {
+            return Cow::Borrowed(bytes);
+        }
+        let mut copy = bytes.to_vec();
+        copy[lossless] |= 0x10;
+        if let Some(offset) = extended {
+            copy[offset] |= 0x10;
+        }
+        Cow::Owned(copy)
+    }
+}
+
+fn validate_webp_container(bytes: &[u8]) -> Result<WebpLayout, String> {
+    let invalid = || "Invalid or incomplete WebP image container.".to_string();
+    if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+        return Err(invalid());
+    }
+    let declared = u32::from_le_bytes(bytes[4..8].try_into().map_err(|_| invalid())?);
+    let end = usize::try_from(declared)
+        .ok()
+        .and_then(|size| size.checked_add(8))
+        .filter(|size| *size == bytes.len())
+        .ok_or_else(invalid)?;
+    let checked_dimensions = |width: u32, height: u32| {
+        if width == 0
+            || height == 0
+            || width > MAX_DIMENSION
+            || height > MAX_DIMENSION
+            || u64::from(width) * u64::from(height) > MAX_PIXELS
+        {
+            Err("Image exceeds the decoding dimension or pixel limit.".to_string())
+        } else {
+            Ok((width, height))
+        }
+    };
+    let mut offset = 12usize;
+    let mut canvas = None;
+    let mut frame = None;
+    let mut extended_flags = 0u8;
+    let mut metadata_flags = 0u8;
+    let mut alpha_chunk = false;
+    let mut layout = WebpLayout {
+        lossless_alpha_offset: None,
+        extended_flags_offset: None,
+    };
+    while offset < end {
+        let header_end = offset
+            .checked_add(8)
+            .filter(|size| *size <= end)
+            .ok_or_else(invalid)?;
+        let kind = &bytes[offset..offset + 4];
+        let length = u32::from_le_bytes(
+            bytes[offset + 4..header_end]
+                .try_into()
+                .map_err(|_| invalid())?,
+        );
+        let length = usize::try_from(length).map_err(|_| invalid())?;
+        let chunk_end = header_end
+            .checked_add(length)
+            .filter(|size| *size <= end)
+            .ok_or_else(invalid)?;
+        let chunk = &bytes[header_end..chunk_end];
+        offset = chunk_end
+            .checked_add(length & 1)
+            .filter(|size| *size <= end)
+            .ok_or_else(invalid)?;
+        match kind {
+            b"VP8X" => {
+                // Extended format must begin with VP8X, with no reserved bits.
+                if header_end != 20
+                    || chunk.len() != 10
+                    || canvas.is_some()
+                    || chunk[0] & 0xc1 != 0
+                    || chunk[1..4] != [0, 0, 0]
+                {
+                    return Err(invalid());
+                }
+                extended_flags = chunk[0];
+                layout.extended_flags_offset = Some(header_end);
+                if chunk[0] & 0x02 != 0 {
+                    return Err("Animated images are not supported. Choose a still image.".into());
+                }
+                let dimension = |values: &[u8]| {
+                    u32::from(values[0])
+                        | (u32::from(values[1]) << 8)
+                        | (u32::from(values[2]) << 16)
+                };
+                canvas = Some(checked_dimensions(
+                    dimension(&chunk[4..7]) + 1,
+                    dimension(&chunk[7..10]) + 1,
+                )?);
+            }
+            b"VP8 " => {
+                if frame.is_some()
+                    || chunk.len() < 10
+                    || chunk[0] & 1 != 0
+                    || chunk[3..6] != [0x9d, 0x01, 0x2a]
+                {
+                    return Err(invalid());
+                }
+                let width = u32::from(u16::from_le_bytes([chunk[6], chunk[7]]) & 0x3fff);
+                let height = u32::from(u16::from_le_bytes([chunk[8], chunk[9]]) & 0x3fff);
+                frame = Some(checked_dimensions(width, height)?);
+            }
+            b"VP8L" => {
+                if frame.is_some() || chunk.len() < 5 || chunk[0] != 0x2f {
+                    return Err(invalid());
+                }
+                let bits = u32::from_le_bytes(chunk[1..5].try_into().map_err(|_| invalid())?);
+                if bits >> 29 != 0 {
+                    return Err(invalid());
+                }
+                frame = Some(checked_dimensions(
+                    (bits & 0x3fff) + 1,
+                    ((bits >> 14) & 0x3fff) + 1,
+                )?);
+                layout.lossless_alpha_offset = Some(header_end + 4);
+                if alpha_chunk
+                    || (canvas.is_some() && (extended_flags & 0x10 != 0) != (bits & (1 << 28) != 0))
+                {
+                    return Err("WebP transparency metadata does not agree.".into());
+                }
+            }
+            b"ALPH" => {
+                if alpha_chunk || canvas.is_none() || frame.is_some() || extended_flags & 0x10 == 0
+                {
+                    return Err("Invalid WebP transparency metadata.".into());
+                }
+                alpha_chunk = true;
+            }
+            b"ICCP" | b"EXIF" | b"XMP " => {
+                let flag = match kind {
+                    b"ICCP" => 0x20,
+                    b"EXIF" => 0x08,
+                    _ => 0x04,
+                };
+                if canvas.is_none() || metadata_flags & flag != 0 || extended_flags & flag == 0 {
+                    return Err("Ambiguous WebP metadata.".into());
+                }
+                metadata_flags |= flag;
+            }
+            b"ANIM" | b"ANMF" => {
+                return Err("Animated images are not supported. Choose a still image.".into());
+            }
+            // Unknown and ancillary chunks remain bounded by the file extent.
+            _ => {}
+        }
+    }
+    let frame = frame.ok_or_else(invalid)?;
+    if extended_flags & 0x2c != metadata_flags
+        || (layout.lossless_alpha_offset.is_none() && (extended_flags & 0x10 != 0) != alpha_chunk)
+    {
+        return Err("WebP metadata flags do not agree with its chunks.".into());
+    }
+    if canvas.is_some_and(|canvas| canvas != frame) {
+        return Err("WebP canvas and image frame dimensions do not agree.".into());
+    }
+    Ok(layout)
 }
 
 /// Pure conversion operation: no campaign changes, asset writes, or history entries.
@@ -45,6 +225,7 @@ fn convert_image(bytes: &[u8]) -> Result<Vec<u8>, String> {
         }
         ImageFormat::Jpeg => Box::new(JpegDecoder::new(cursor).map_err(decode_error)?),
         ImageFormat::WebP => {
+            validate_webp_container(bytes)?;
             let decoder = WebPDecoder::new(cursor).map_err(decode_error)?;
             if decoder.has_animation() {
                 return Err("Animated images are not supported. Choose a still image.".into());
@@ -224,6 +405,29 @@ mod tests {
         let mut truncated = png();
         truncated.truncate(truncated.len() / 2);
         assert!(convert_image(&truncated).is_err());
+    }
+
+    #[test]
+    fn validates_webp_container_before_reading_metadata() {
+        let webp = convert_image(&png()).unwrap();
+        assert!(validate_webp_container(&webp).is_ok());
+        let rgb = vec![90; 7 * 3 * 3];
+        for lossless in [false, true] {
+            let simple = webp::Encoder::from_rgb(&rgb, 7, 3)
+                .encode_simple(lossless, 82.0)
+                .unwrap()
+                .to_vec();
+            assert!(validate_webp_container(&simple).is_ok());
+            assert_eq!(convert_image(&simple).unwrap(), simple);
+        }
+        for end in [0, 4, 11, webp.len() - 1] {
+            assert!(validate_webp_container(&webp[..end]).is_err());
+            assert!(convert_image(&webp[..end]).is_err());
+        }
+        let mut trailing = webp.clone();
+        trailing.push(0);
+        assert!(validate_webp_container(&trailing).is_err());
+        assert!(convert_image(&trailing).is_err());
     }
 
     #[test]

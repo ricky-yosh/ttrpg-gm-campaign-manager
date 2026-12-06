@@ -62,3 +62,21 @@ Saving converted assets is persistence work and adds no undo entry. Undo changes
 - Manually check NPC uploads and map preview/pins in the desktop app, and verify builds on each supported desktop target. The initial native build is checked on macOS; other operating systems still need verification.
 
 References: [Tauri commands](https://v2.tauri.app/develop/calling-rust/), [image decoding limits](https://docs.rs/image/latest/image/struct.ImageReader.html), [WebP encoder](https://docs.rs/webp/latest/webp/struct.Encoder.html).
+
+## Player map raster preparation
+
+The shared `campaign-media::redact_map_image_base64` service creates a fresh,
+bounded lossless WebP from actual decoded still artwork and a normalized
+reveal mask. Concealed pixel footprints are replaced with an opaque neutral
+color before encoding; transparent visible pixels are composited over the same
+neutral background. Lossless WebP input is decoded with actual RGBA channels,
+even when its alpha hint would otherwise discard transparency. No source
+bytes, metadata, or raw-image fallback are returned.
+
+Map projection rejects inconsistent declared dimensions and nonidentity
+EXIF orientation rather than silently reinterpreting existing authored map
+coordinates. Use explicitly normalized map artwork for the first player-safe
+map slice. The native renderer must use the same coordinate policy; large-map
+codec memory/performance and the 10 MiB output cap remain feasibility checks.
+This service is separately tested; the authoritative fog/marker and Presenter
+integration is a subsequent slice.
