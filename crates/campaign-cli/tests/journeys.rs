@@ -10412,3 +10412,44 @@ fn guarded_campaign_close_releases_writer_without_saving_and_keeps_host_alive() 
     first.close();
     second.close();
 }
+
+#[test]
+fn normalized_map_coordinates_roundtrip_exactly_through_cli_and_storage() {
+    // These arbitrary normalized f64s reproduce a one-ULP parse drift with
+    // serde_json's default non-roundtrip parser.
+    let x = f64::from_bits(0x3fdeb851eb851eb9);
+    let y = f64::from_bits(0x3fb7be310c285d48);
+    let point = json!({"x":x,"y":y});
+    let assert_exact = |value: &Value| {
+        assert_eq!(value["x"].as_f64().unwrap().to_bits(), x.to_bits());
+        assert_eq!(value["y"].as_f64().unwrap().to_bits(), y.to_bits());
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("numeric-roundtrip.campaign");
+    let mut client = Client::new();
+    let new = client.ok(
+        "campaign.new",
+        json!({"name":"Exact normalized coordinates","expectedRevision":0}),
+    );
+    let created = client.ok(
+        "map.create",
+        json!({"name":"Map","kind":"World","image":{"type":"img","url":MAP_FOG_FIXTURE},
+        "width":4,"height":4,"party":point,"expectedRevision":revision(&new)}),
+    );
+    let id = created["map"]["id"].clone();
+    assert_exact(&created["map"]["party"]);
+    let preview = client.ok("map.snap", json!({"mapId":id,"point":point,"snap":false}));
+    assert_exact(&preview["requested"]);
+    assert_exact(&preview["effective"]);
+    assert_eq!(preview["snapped"], false);
+    client.ok(
+        "campaign.save",
+        json!({"path":path,"expectedRevision":revision(&created)}),
+    );
+    client.close();
+    let mut fresh = Client::new();
+    fresh.ok("campaign.open", json!({"path":path,"expectedRevision":0}));
+    let record = fresh.ok("map.get", json!({"mapId":id}));
+    assert_exact(&record["map"]["party"]);
+    fresh.close();
+}

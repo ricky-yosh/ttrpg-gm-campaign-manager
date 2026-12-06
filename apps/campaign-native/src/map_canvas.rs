@@ -1143,6 +1143,26 @@ mod tests {
     use rune::{Cx, Env, Key, KeyEvent, Mods, Runtime};
     use serde_json::json;
 
+    #[test]
+    fn normalized_point_json_roundtrip_preserves_exact_bits() {
+        // Exact arbitrary normalized positions from an actual core/CLI
+        // one-ULP parser regression, not decimal rounding tolerances.
+        let point = Point::new(
+            f64::from_bits(0x3fdeb851eb851eb9),
+            f64::from_bits(0x3fb7be310c285d48),
+        );
+        // Match native JSON-RPC's Value envelope then typed DTO decoding.
+        let wire = serde_json::to_vec(&json!({"point":point})).unwrap();
+        let envelope: serde_json::Value = serde_json::from_slice(&wire).unwrap();
+        let decoded: Point = serde_json::from_value(envelope["point"].clone()).unwrap();
+        assert_eq!(decoded.x.to_bits(), point.x.to_bits());
+        assert_eq!(decoded.y.to_bits(), point.y.to_bits());
+        let typed_wire = serde_json::to_string(&point).unwrap();
+        let decoded: Point = serde_json::from_str(&typed_wire).unwrap();
+        assert_eq!(decoded.x.to_bits(), point.x.to_bits());
+        assert_eq!(decoded.y.to_bits(), point.y.to_bits());
+    }
+
     fn close(actual: f64, expected: f64) {
         assert!((actual - expected).abs() < 1e-8, "{actual} != {expected}");
     }

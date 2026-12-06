@@ -671,6 +671,12 @@ convention as saved pins and party markers. A point converts to image pixels as
 image or physical distances on a non-square map. Grid `size` and `offset` values
 are **image pixels**, not normalized coordinates or cell counts.
 
+The Rust JSON boundaries use Serde JSON's `float_roundtrip` parsing feature
+so arbitrary finite normalized coordinates survive serialize/parse, host
+acknowledgements and package reopen at the exact `f64` value, rather than
+drifting by one ULP. This is a numeric wire fidelity correction, not additional
+snapping, rounding, or a map schema change.
+
 Calibrate from two distinct normalized points and a positive known distance:
 
 ```json
