@@ -9,6 +9,7 @@
 use super::{Campaign, Frame, FrameImage, PublicFrame, Selection, Viewport};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use serde_json::{json, Value};
 use std::{
     collections::HashSet,
@@ -618,6 +619,15 @@ pub(super) enum LayerOutput<'a> {
     Composition(PublicComposition<'a>),
 }
 
+/// Typed GM-only controls serialized by the Presenter status result.
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct LayerControls<'a> {
+    spotlight_selection: Option<&'a SpotlightSelection>,
+    presence: PresenceSettings,
+    enabled_views: &'a [AvailableView],
+}
+
 impl Layers {
     pub(super) fn is_default(&self) -> bool {
         *self == Self::default()
@@ -848,12 +858,15 @@ impl Layers {
 
     /// GM-only metadata for composing layers. Do not send this to a player;
     /// selectors include the underlying identity of anonymous silhouettes.
-    pub(super) fn controls(&self) -> Value {
-        json!({
-            "spotlightSelection": self.spotlight.as_ref().map(|spotlight| &spotlight.selection),
-            "presence": self.presence.settings(),
-            "enabledViews": self.enabled_views,
-        })
+    pub(super) fn controls(&self) -> LayerControls<'_> {
+        LayerControls {
+            spotlight_selection: self
+                .spotlight
+                .as_ref()
+                .map(|spotlight| &spotlight.selection),
+            presence: self.presence.settings(),
+            enabled_views: &self.enabled_views,
+        }
     }
 
     /// Only this value is appropriate for the independent player window. The
@@ -969,7 +982,7 @@ mod tests {
             assert!(!text.contains(private));
         }
         assert_eq!(
-            layers.controls()["presence"]["entries"][0]["npcId"],
+            serde_json::to_value(layers.controls()).unwrap()["presence"]["entries"][0]["npcId"],
             PRIVATE_ID
         );
         let checkpoint = serde_json::to_value(&layers).unwrap();
@@ -981,7 +994,7 @@ mod tests {
         layers.set_presence(hidden, &campaign, folder).unwrap();
         assert_eq!(layers.output(&base), base.output());
         assert_eq!(
-            layers.controls()["presence"]["entries"]
+            serde_json::to_value(layers.controls()).unwrap()["presence"]["entries"]
                 .as_array()
                 .unwrap()
                 .len(),

@@ -974,8 +974,14 @@ impl Checkpoint {
             "Presenter campaign ID exceeds the 1 MiB serialized byte limit.",
         )
         .charge(&campaign_id)?;
-        let status =
-            PresenterStatus::new(self, Some(campaign_id), u64::MAX, "stopped", u64::MAX, 0);
+        let status = PresenterStatus::new(
+            self,
+            campaign_id,
+            u64::MAX,
+            PlaybackStatus::Stopped,
+            u64::MAX,
+            0,
+        );
         JsonBudget::new(
             MAX_STATUS_JSON_BYTES,
             "Presenter status exceeds the 127 MiB serialized response limit.",
@@ -1017,13 +1023,23 @@ pub(super) enum Action {
     Tabs(TabsAction),
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-struct PresenterStatus<'a> {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    campaign_id: Option<&'a str>,
+enum PlaybackStatus {
+    Stopped,
+    Paused,
+    Live,
+}
+
+/// Successful GM-only status and mutation result. Public Live/Next frames
+/// retain the independent public renderer contract; selectors and controls
+/// are available only in the GM envelope.
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct PresenterStatus<'a> {
+    campaign_id: &'a str,
     presentation_revision: u64,
-    status: &'static str,
+    status: PlaybackStatus,
     checkpoint_paused: bool,
     elapsed_ms: u64,
     live_selection: &'a Selection,
@@ -1031,11 +1047,14 @@ struct PresenterStatus<'a> {
     live: LayerOutput<'a>,
     next: LayerOutput<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Tabs")]
     tabs: Option<&'a Tabs>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    live_layers: Option<Value>,
+    #[schemars(with = "layers::LayerControls<'static>")]
+    live_layers: Option<layers::LayerControls<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    next_layers: Option<Value>,
+    #[schemars(with = "layers::LayerControls<'static>")]
+    next_layers: Option<layers::LayerControls<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     live_hint_remaining_ms: Option<Option<u64>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1044,9 +1063,9 @@ struct PresenterStatus<'a> {
 impl<'a> PresenterStatus<'a> {
     fn new(
         checkpoint: &'a Checkpoint,
-        campaign_id: Option<&'a str>,
+        campaign_id: &'a str,
         revision: u64,
-        status: &'static str,
+        status: PlaybackStatus,
         elapsed_ms: u64,
         hint_elapsed: u64,
     ) -> Self {
@@ -1202,21 +1221,17 @@ impl Presenter {
         &self.checkpoint
     }
 
-    fn status_view<'a>(
-        &'a self,
-        campaign_id: Option<&'a str>,
-        now: Instant,
-    ) -> PresenterStatus<'a> {
+    fn status_view<'a>(&'a self, campaign_id: &'a str, now: Instant) -> PresenterStatus<'a> {
         PresenterStatus::new(
             &self.checkpoint,
             campaign_id,
             self.revision,
             if !self.active() {
-                "stopped"
+                PlaybackStatus::Stopped
             } else if self.checkpoint.paused {
-                "paused"
+                PlaybackStatus::Paused
             } else {
-                "live"
+                PlaybackStatus::Live
             },
             self.elapsed_ms(now),
             self.hint_elapsed_ms(now),
@@ -1225,7 +1240,8 @@ impl Presenter {
 
     #[cfg(test)]
     pub(super) fn status(&self, now: Instant) -> Value {
-        serde_json::to_value(self.status_view(None, now)).expect("Presenter status serializes")
+        serde_json::to_value(self.status_view("test-campaign", now))
+            .expect("Presenter status serializes")
     }
 
     pub(super) fn status_for_campaign(
@@ -1233,7 +1249,7 @@ impl Presenter {
         campaign_id: &str,
         now: Instant,
     ) -> Result<Value, String> {
-        let status = self.status_view(Some(campaign_id), now);
+        let status = self.status_view(campaign_id, now);
         JsonBudget::new(
             MAX_STATUS_JSON_BYTES,
             "Presenter status exceeds the 127 MiB serialized response limit.",
@@ -2142,9 +2158,9 @@ mod tests {
         checkpoint.validate_status_budget("campaign").unwrap();
         let status = PresenterStatus::new(
             &checkpoint,
-            Some("campaign"),
+            "campaign",
             u64::MAX,
-            "stopped",
+            PlaybackStatus::Stopped,
             u64::MAX,
             0,
         );

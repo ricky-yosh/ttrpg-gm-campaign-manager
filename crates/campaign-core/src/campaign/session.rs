@@ -1118,17 +1118,17 @@ impl Session {
         method!("faction.update" => UpdateFaction);
         method!("inventory.get" => Empty);
         method!("presentation.inventory" => Empty);
-        method!("presentation.status" => Empty);
+        method!("presentation.status" => Empty, presenter::PresenterStatus<'static>);
         method!("presentation.live" => Empty, presenter::LiveResult<'static>);
-        method!("presentation.stage" => StagePresenter);
-        method!("presentation.layers.apply" => PresenterLayersInput);
-        method!("presentation.tabs.apply" => PresenterTabsInput);
-        method!("presentation.play" => PresenterInput);
-        method!("presentation.pause" => PresenterInput);
-        method!("presentation.resume" => PresenterInput);
-        method!("presentation.discard" => PresenterInput);
-        method!("presentation.stop" => PresenterInput);
-        method!("presentation.new" => PresenterInput);
+        method!("presentation.stage" => StagePresenter, presenter::PresenterStatus<'static>);
+        method!("presentation.layers.apply" => PresenterLayersInput, presenter::PresenterStatus<'static>);
+        method!("presentation.tabs.apply" => PresenterTabsInput, presenter::PresenterStatus<'static>);
+        method!("presentation.play" => PresenterInput, presenter::PresenterStatus<'static>);
+        method!("presentation.pause" => PresenterInput, presenter::PresenterStatus<'static>);
+        method!("presentation.resume" => PresenterInput, presenter::PresenterStatus<'static>);
+        method!("presentation.discard" => PresenterInput, presenter::PresenterStatus<'static>);
+        method!("presentation.stop" => PresenterInput, presenter::PresenterStatus<'static>);
+        method!("presentation.new" => PresenterInput, presenter::PresenterStatus<'static>);
         method!("presentation.heartbeat" => PresenterInput, HeartbeatResult<'static>);
         method!("inventory.update" => UpdateInventory);
         method!("item.list" => Empty);
@@ -7015,6 +7015,16 @@ mod discovery_tests {
             "presentation.heartbeat",
             "thread.origin.get",
             "presentation.live",
+            "presentation.status",
+            "presentation.stage",
+            "presentation.layers.apply",
+            "presentation.tabs.apply",
+            "presentation.play",
+            "presentation.pause",
+            "presentation.resume",
+            "presentation.discard",
+            "presentation.stop",
+            "presentation.new",
         ];
         assert_eq!(outputs.len(), expected.len());
         for method in expected {
@@ -7034,8 +7044,6 @@ mod discovery_tests {
             "campaign.open",
             "campaign.save",
             "recovery.restore",
-            "presentation.status",
-            "presentation.stage",
         ] {
             assert!(methods.contains_key(untyped));
             assert!(
@@ -7052,6 +7060,87 @@ mod discovery_tests {
                 "{field}: {schema}"
             );
         };
+        let status = &outputs["presentation.status"];
+        for method in [
+            "presentation.stage",
+            "presentation.layers.apply",
+            "presentation.tabs.apply",
+            "presentation.play",
+            "presentation.pause",
+            "presentation.resume",
+            "presentation.discard",
+            "presentation.stop",
+            "presentation.new",
+        ] {
+            assert_eq!(&outputs[method], status);
+        }
+        for field in [
+            "campaignId",
+            "presentationRevision",
+            "status",
+            "checkpointPaused",
+            "elapsedMs",
+            "liveSelection",
+            "nextSelection",
+            "live",
+            "next",
+        ] {
+            assert_required(status, field);
+        }
+        for field in [
+            "tabs",
+            "liveLayers",
+            "nextLayers",
+            "liveHintRemainingMs",
+            "nextHintRemainingMs",
+        ] {
+            assert!(!status["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(field)));
+        }
+        assert_eq!(status["properties"]["tabs"], json!({"$ref":"#/$defs/Tabs"}));
+        for field in ["liveLayers", "nextLayers"] {
+            assert_eq!(
+                status["properties"][field],
+                json!({"$ref":"#/$defs/LayerControls"})
+            );
+        }
+        for field in ["liveHintRemainingMs", "nextHintRemainingMs"] {
+            assert!(status["properties"][field]["type"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("null")));
+        }
+        let tabs = &status["$defs"]["Tabs"];
+        assert_required(tabs, "activeTabId");
+        assert!(tabs["properties"]["activeTabId"]["type"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("null")));
+        let controls = &status["$defs"]["LayerControls"];
+        assert_required(controls, "spotlightSelection");
+        assert!(controls["properties"]["spotlightSelection"]["anyOf"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"type":"null"})));
+        let tab = &status["$defs"]["Tab"];
+        assert!(!tab["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("viewport")));
+        assert_eq!(
+            tab["properties"]["viewport"],
+            json!({"$ref":"#/$defs/Viewport"})
+        );
+        assert_eq!(
+            status["properties"]["live"],
+            json!({"$ref":"#/$defs/LayerOutput"})
+        );
+        assert_eq!(
+            status["properties"]["next"],
+            json!({"$ref":"#/$defs/LayerOutput"})
+        );
         let live = &outputs["presentation.live"];
         assert!(live["anyOf"]
             .as_array()

@@ -29,6 +29,9 @@ EXPECTED = {
     "record.archive", "record.restore", "record.deletePreview",
     "record.deletePermanent", "item.delete", "map.delete", "history.status",
     "presentation.heartbeat", "thread.origin.get", "presentation.live",
+    "presentation.status", "presentation.stage", "presentation.layers.apply",
+    "presentation.tabs.apply", "presentation.play", "presentation.pause",
+    "presentation.resume", "presentation.discard", "presentation.stop", "presentation.new",
 }
 
 
@@ -84,8 +87,7 @@ class Client:
         assert set(schemas) == EXPECTED
         assert set(schemas) <= set(description["methods"])
         assert set(description["methods"]) == set(description["queries"]) | set(description["mutations"])
-        for name in ("campaign.inspect", "campaign.save", "recovery.restore",
-                     "presentation.status",):
+        for name in ("campaign.inspect", "campaign.save", "recovery.restore"):
             assert name in description["methods"] and name not in schemas
         for name, schema in schemas.items():
             local_refs(schema)
@@ -227,6 +229,23 @@ def main():
                 action("presentation.stage", selection=selection)
                 return c.call("presentation.live")
 
+            default = c.call("presentation.status")
+            assert default == {
+                "campaignId": new["campaign"]["id"], "presentationRevision": default["presentationRevision"],
+                "status": "stopped", "checkpointPaused": False, "elapsedMs": 0,
+                "liveSelection": {"kind": "blank"}, "nextSelection": {"kind": "blank"},
+                "live": {"kind": "blank"}, "next": {"kind": "blank"}}
+            for mutate in (
+                lambda v: v.pop("campaignId"),
+                lambda v: v.update(status="unknown"),
+                lambda v: v.update(tabs=None),
+                lambda v: v.update(liveLayers=None),
+                lambda v: v.update(rawCheckpoint={}),
+                lambda v: v.update(live=None),
+            ):
+                malformed = copy.deepcopy(default)
+                mutate(malformed)
+                c.reject("presentation.status", malformed)
             assert c.call("presentation.live") is None
             assert not action("presentation.heartbeat")["checkpointed"]
             action("presentation.play")
@@ -265,8 +284,21 @@ def main():
                 "imageUrl": image["dataUrl"]}
             inventory = stage({"kind": "inventory"})
             assert inventory == {"kind": "inventory", "inventory": inventory_value}
-            action("presentation.layers.apply", action={"kind": "setSpotlight",
+            opened = action("presentation.tabs.apply", action={"kind": "open", "selection": {"kind": "inventory"}})
+            assert opened["tabs"] == {
+                "nextId": 2, "activeTabId": 1,
+                "tabs": [{"id": 1, "selection": {"kind": "inventory"}}]}
+            malformed = copy.deepcopy(opened)
+            malformed["tabs"]["tabs"][0]["viewport"] = None
+            c.reject("presentation.status", malformed)
+            spotlight_status = action("presentation.layers.apply", action={"kind": "setSpotlight",
                    "selection": {"kind": "npc", "npcId": npc}})
+            assert spotlight_status["liveLayers"] == {
+                "spotlightSelection": {"kind": "npc", "npcId": npc},
+                "presence": {"visible": False, "placement": "bottom", "entries": []},
+                "enabledViews": []}
+            assert spotlight_status["liveHintRemainingMs"] is None
+            assert spotlight_status["nextHintRemainingMs"] is None
             overlay = c.call("presentation.live")
             assert overlay == {"kind": "composition", "base": inventory,
                                "spotlight": npc_frame, "presence": None, "hint": None}
@@ -295,12 +327,40 @@ def main():
                 malformed = copy.deepcopy(held)
                 mutate(malformed)
                 c.reject("presentation.live", malformed)
-            action("presentation.pause")
+            paused = action("presentation.pause")
+            assert paused["status"] == "paused" and paused["checkpointPaused"]
+            assert paused["live"] == held and paused["next"] == held
+            assert paused["liveLayers"]["presence"]["entries"] == [
+                {"npcId": second["npc"]["id"], "identity": "unknown", "speaking": True},
+                {"npcId": npc, "identity": "public", "speaking": False}]
+            assert paused["tabs"]["tabs"][0]["viewport"] == {"kind": "scroll", "position": 0.25}
+            assert isinstance(paused["liveHintRemainingMs"], int)
+            for mutate in (
+                lambda v: v["liveLayers"]["presence"]["entries"][0].pop("identity"),
+                lambda v: v["liveLayers"]["presence"].pop("visible"),
+                lambda v: v["liveLayers"].pop("spotlightSelection"),
+                lambda v: v["liveLayers"].update(spotlightSelection={"kind": "inventory"}),
+                lambda v: v["tabs"].pop("activeTabId"),
+                lambda v: v["tabs"]["tabs"][0].update(privateNotes="PRIVATE"),
+                lambda v: v["live"]["presence"]["entries"][0].update(npcId="PRIVATE"),
+                lambda v: v["next"]["presence"]["entries"][0].update(npcId="PRIVATE"),
+            ):
+                malformed = copy.deepcopy(paused)
+                mutate(malformed)
+                c.reject("presentation.status", malformed)
+            c.reject("presentation.live", paused)
+            assert stage({"kind": "blank"}) == held
+            discarded = action("presentation.discard")
+            assert discarded["next"] == held
             assert stage({"kind": "blank"}) == held
             action("presentation.resume")
             assert c.call("presentation.live")["base"] == {"kind": "blank"}
             action("presentation.stop")
             assert c.call("presentation.live") is None
+            reset = action("presentation.new")
+            assert reset["live"] == {"kind": "blank"} and reset["next"] == {"kind": "blank"}
+            assert "liveLayers" not in reset and "nextLayers" not in reset
+            assert "liveHintRemainingMs" not in reset and "nextHintRemainingMs" not in reset
 
             rev = c.call("npc.update", npcId=npc, name="Guide changed", expectedRevision=rev)["revision"]
             saved_draft = c.call("recovery.checkpoint", path=saved_draft_path, expectedRevision=rev)

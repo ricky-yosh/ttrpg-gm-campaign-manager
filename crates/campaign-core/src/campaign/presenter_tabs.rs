@@ -87,16 +87,17 @@ impl Viewport {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Tab {
     id: TabId,
     selection: Selection,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Viewport")]
     viewport: Option<Viewport>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Tabs {
     next_id: TabId,

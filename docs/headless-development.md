@@ -1341,10 +1341,22 @@ base-frame variants or a composition with independently typed spotlight,
 presence, hint and optional viewport. A composition always has nullable
 spotlight, presence and hint fields, and omits an unset viewport altogether.
 The schema is generated from the same borrowed serialization DTOs, with no
-GM selectors or checkpoint records. Unmigrated methods are absent rather
-than advertising permissive placeholder schemas. Full campaign aggregates,
-GM Presenter status/actions and other results remain subsequent typed-DTO
-work. No database or result wire shape changes are introduced.
+GM selectors or checkpoint records. The third batch advertises the typed
+GM-only `presentation.status` and equivalent mutation results
+(`presentation.stage`, `presentation.layers.apply`, `presentation.tabs.apply`,
+`presentation.play`, `presentation.pause`, `presentation.resume`,
+`presentation.discard`, `presentation.stop`, `presentation.new`).
+Their status envelope requires campaign identity, semantic revision, playback
+state, elapsed time, checkpoint pause flag, private selectors, and the same
+strictly public Live/Next frame types. Default tabs and layer controls remain
+omitted; when emitted, tab viewport is optional/non-null and active tab ID
+and spotlight selector are required nullable. Configured layer controls
+always include both hint timers, nullable if no hint is active. These
+schemas describe result structure; cross-field timing/selection and
+checkpoint invariants remain enforced by the core. This GM status envelope
+must not be sent to a player. Unmigrated methods are absent rather than
+advertising permissive placeholder schemas. Full campaign aggregates and
+other results remain subsequent typed-DTO work. No database or result wire shape changes are introduced.
 
 The Cargo registry regression checks exact coverage and required-nullable
 fields. For standards-based consumer validation against a real default CLI
@@ -1362,7 +1374,9 @@ recovery source and origin, archived and historical unavailable records, and
 actual public Live stopped null, every base-frame variant, all map marker
 kinds, nonempty directory and inventory, both viewport kinds, spotlight,
 anonymous/revealed presence, visible hint and exact paused hold/resume.
-Malformed consumer mutations remove required nullable fields, add private
+It also validates equivalent GM status and all semantic Presenter mutation
+results, default omission versus configured nullable timers, tab controls,
+and the nested shared public boundary. Malformed consumer mutations remove required nullable fields, add private
 data, change closed discriminants, use non-card spotlight or insert a null
 viewport. The discovery map remains a partial contract until the
 remaining actual output DTOs are migrated.
