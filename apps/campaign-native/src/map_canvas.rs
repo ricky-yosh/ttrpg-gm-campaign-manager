@@ -10,7 +10,35 @@ use rune::{
     text,
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, rc::Rc};
+use std::{
+    collections::HashSet,
+    rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+static NEXT_DISPLAY_GESTURE: AtomicU64 = AtomicU64::new(1);
+fn display_gesture_id(drag: &mut Drag) -> Option<u64> {
+    if drag.phase == Phase::Down {
+        let id = NEXT_DISPLAY_GESTURE.fetch_add(1, Ordering::Relaxed);
+        // Rune's drag scratch is retained with the actual pointer claim
+        // across frames/handler rerenders. Four exact 16-bit components
+        // preserve the full gesture ID, rather than a renderer-local float.
+        drag.set_data_rect(std::array::from_fn(|i| ((id >> (i * 16)) & 0xffff) as f32));
+        return Some(id);
+    }
+    let parts = drag.data_rect();
+    if parts
+        .iter()
+        .any(|v| !v.is_finite() || *v < 0. || *v > 65535. || v.fract() != 0.)
+    {
+        return None;
+    }
+    let id = parts
+        .into_iter()
+        .enumerate()
+        .fold(0u64, |id, (i, v)| id | ((v as u64) << (i * 16)));
+    (id != 0).then_some(id)
+}
 
 const MIN_ZOOM: f64 = 0.2;
 const MAX_ZOOM: f64 = 12.0;
@@ -393,6 +421,12 @@ pub struct AnchorMove {
     pub destination: Point,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisplayPhase {
+    Down,
+    Move,
+    Up,
+}
 #[derive(Debug, Clone, PartialEq)]
 pub enum CanvasEvent {
     CameraChanged(Camera),
@@ -403,6 +437,12 @@ pub enum CanvasEvent {
     AnchorMoveRequested(AnchorMove),
     /// Armed authoring tool, actual viewport-local click only (not a drag).
     PlacementClicked(Point),
+    DisplayGesture {
+        gesture_id: u64,
+        phase: DisplayPhase,
+        point: Point,
+        cancelled: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -965,18 +1005,39 @@ pub fn map_canvas_view<S: 'static>(
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut MapCanvas + 'static,
     on_event: impl Fn(&mut S, CanvasEvent) + 'static,
 ) -> El {
-    map_canvas_authoring_view(state, image, key, false, None, lens, on_event)
+    map_canvas_authoring_view(
+        state,
+        image,
+        key,
+        CanvasDecorations::default(),
+        lens,
+        on_event,
+    )
 }
 
+#[derive(Default)]
+pub struct CanvasDecorations<'a> {
+    pub placement_armed: bool,
+    pub authoring_ghost: Option<Point>,
+    pub display_armed: bool,
+    pub display_shape: Option<Shape>,
+    pub fog_overlay: Option<&'a Pixels>,
+}
 pub fn map_canvas_authoring_view<S: 'static>(
     state: &MapCanvas,
     image: Option<&Pixels>,
     key: &str,
-    placement_armed: bool,
-    authoring_ghost: Option<Point>,
+    decorations: CanvasDecorations<'_>,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut MapCanvas + 'static,
     on_event: impl Fn(&mut S, CanvasEvent) + 'static,
 ) -> El {
+    let CanvasDecorations {
+        placement_armed,
+        authoring_ghost,
+        display_armed,
+        display_shape,
+        fog_overlay,
+    } = decorations;
     let lens = Rc::new(lens);
     let on_event = Rc::new(on_event);
     let layout_lens = lens.clone();
@@ -999,6 +1060,26 @@ pub fn map_canvas_authoring_view<S: 'static>(
         .pointer_buttons([PointerButton::Primary, PointerButton::Middle])
         .on_drag(move |app: &mut S, drag: &mut Drag, tx: &mut Tx| {
             let pointer = Point::new(f64::from(drag.x), f64::from(drag.y));
+            if display_armed && tx.button() != PointerButton::Middle {
+                let Some(gesture_id) = display_gesture_id(drag) else {
+                    return;
+                };
+                let phase = match drag.phase {
+                    Phase::Down => DisplayPhase::Down,
+                    Phase::Move => DisplayPhase::Move,
+                    Phase::Up => DisplayPhase::Up,
+                };
+                on_event(
+                    app,
+                    CanvasEvent::DisplayGesture {
+                        gesture_id,
+                        phase,
+                        point: pointer,
+                        cancelled: drag.cancelled(),
+                    },
+                );
+                return;
+            }
             let event = {
                 let canvas = lens(app);
                 match drag.phase {
@@ -1079,7 +1160,27 @@ pub fn map_canvas_authoring_view<S: 'static>(
                 .fill(circle(center, 11.0), color.alpha(0.3))
                 .stroke(outline, 2.0, color);
         }
-        view = view.child(artwork).child(
+        view = view.child(artwork);
+        if let Some(fog) = fog_overlay.filter(|p| p.size() == (256, 256)) {
+            view = view.child(
+                el().key(format!("{key}-gm-fog"))
+                    .absolute(rect[0] as f32, rect[1] as f32)
+                    .size(rect[2] as f32, rect[3] as f32)
+                    .pixels(fog),
+            );
+        }
+        if let Some(display) = display_shape {
+            view = view.child(
+                canvas(display)
+                    .key(format!("{key}-display-overlay"))
+                    .absolute(0., 0.)
+                    .size(
+                        geometry.viewport.width as f32,
+                        geometry.viewport.height as f32,
+                    ),
+            );
+        }
+        view = view.child(
             canvas(shapes)
                 .key(format!("{key}-anchors"))
                 .absolute(0.0, 0.0)

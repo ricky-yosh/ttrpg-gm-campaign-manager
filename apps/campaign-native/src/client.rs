@@ -694,6 +694,8 @@ impl Client {
                 | "history.redo"
                 | "map.create"
                 | "map.update"
+                | "map.configure"
+                | "map.calibrate"
                 | "map.fog.paint"
                 | "map.visibility.set"
                 | "presentation.play"
@@ -1066,6 +1068,21 @@ impl Client {
         self.call(
             if redo { "history.redo" } else { "history.undo" },
             json!({"expectedRevision":revision}),
+        )
+    }
+    pub fn map_display_edit(
+        &mut self,
+        submission: &crate::map_display_tools::Submission,
+    ) -> Result<MapResponse, String> {
+        self.call(submission.command.method(), submission.command.params())
+    }
+    pub fn map_measure_display(
+        &mut self,
+        request: &crate::map_display_tools::MeasureRequest,
+    ) -> Result<crate::map_display_tools::MeasureResult, String> {
+        self.call(
+            crate::map_display_tools::MeasureRequest::METHOD,
+            &request.params,
         )
     }
     pub fn prepare_map_image(&mut self, base64: String) -> Result<PreparedImage, String> {

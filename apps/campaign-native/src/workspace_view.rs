@@ -486,7 +486,19 @@ fn title(state: &State, destination: &Destination) -> String {
 }
 
 pub fn recovery_editor(state: &State, kit: &Kit) -> El {
-    let content = if state.map_create.is_dirty() {
+    let content = if state.map_tools.is_dirty() {
+        crate::map_display_tools::display_tools_view(
+            &state.map_tools,
+            kit,
+            "retained-map-tools",
+            State::map_tools_lens,
+            crate::map_display_tools::Actions::<State> {
+                confirm: State::confirm_map_tools,
+                measure: State::read_map_ruler,
+                discard: State::discard_external_draft,
+            },
+        )
+    } else if state.map_create.is_dirty() {
         crate::map_view::create_map_panel(state, kit)
     } else if state.map_editor.is_dirty() {
         crate::map_authoring::edit_view(

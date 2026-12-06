@@ -15,7 +15,12 @@ use crate::{
         self, CanvasScope, CreateSubmission as MapCreateSubmission, MapCreateEditor, MapEditor,
         PlacementMode, PrepareTicket, PreparedImage, UpdateSubmission as MapUpdateSubmission,
     },
-    map_canvas::{Camera, CanvasEvent, MapCanvas, Point, Scene},
+    map_canvas::{Camera, CanvasEvent, DisplayPhase, MapCanvas, Point, Scene},
+    map_display_tools::{
+        GestureScope as DisplayScope, MapDisplayTools, MeasureRequest as RulerRequest,
+        MeasureResult as RulerResult, StrokeTicket, Submission as DisplaySubmission,
+        Tool as DisplayTool,
+    },
     maps::{
         self, ActiveMap, FogMode, FogRect, MapResponse, MapSummary, PublicMapRaster,
         VisibilityTarget,
@@ -241,6 +246,7 @@ fn blank_note_document() -> RichNoteDocument {
 }
 #[derive(Clone, Debug)]
 enum EditorSubmission {
+    MapDisplay(Box<DisplaySubmission>),
     Map(Box<MapUpdateSubmission>),
     Npc(NpcSubmission),
     Session(SessionSubmission),
@@ -252,6 +258,7 @@ enum EditorSubmission {
 impl EditorSubmission {
     fn campaign_id(&self) -> &str {
         match self {
+            Self::MapDisplay(s) => &s.identity.campaign_id,
             Self::Map(s) => &s.identity.campaign_id,
             Self::Npc(s) => &s.campaign_id,
             Self::Session(s) => s.campaign_id(),
@@ -263,6 +270,7 @@ impl EditorSubmission {
     }
     fn revision(&self) -> u64 {
         match self {
+            Self::MapDisplay(s) => s.identity.revision,
             Self::Map(s) => s.identity.expected_revision,
             Self::Npc(s) => s.expected_revision,
             Self::Session(s) => s.expected_revision(),
@@ -274,6 +282,9 @@ impl EditorSubmission {
     }
     fn target(&self) -> Result<EditorTarget, String> {
         Ok(match self {
+            Self::MapDisplay(s) => EditorTarget::Map {
+                id: s.identity.map_id.clone(),
+            },
             Self::Map(s) => EditorTarget::Map {
                 id: s.identity.map_id.clone(),
             },
@@ -315,13 +326,18 @@ impl EditorSubmission {
         })
     }
     fn matches_ack(&self, response: &AcceptedEditor) -> bool {
+        if let Self::MapDisplay(s) = self {
+            return self.target().is_ok_and(|t| t == response.target)
+                && response.item_fields.is_none()
+                && s.matches_ack(&response.campaign_id, response.revision, &response.record);
+        }
         if let Self::Map(s) = self {
             return self.target().is_ok_and(|t| t == response.target)
                 && response.item_fields.is_none()
                 && s.matches_ack(&response.campaign_id, response.revision, &response.record);
         }
         let mut expected = match self {
-            Self::Map(_) => unreachable!(),
+            Self::Map(_) | Self::MapDisplay(_) => unreachable!(),
             Self::Npc(s) => {
                 let Ok(mut value) = serde_json::to_value(&s.original) else {
                     return false;
@@ -343,7 +359,7 @@ impl EditorSubmission {
             }
         };
         match self {
-            Self::Map(_) => unreachable!(),
+            Self::Map(_) | Self::MapDisplay(_) => unreachable!(),
             Self::Npc(_) | Self::Dossier(_) | Self::Item(_) => trim(&mut expected, "name"),
             Self::Thread(_) => trim(&mut expected, "title"),
             Self::Session(_) => {
@@ -433,6 +449,7 @@ pub struct Model {
     pub(crate) read_only_record: Option<ReadOnlyRecord>,
     search_ack: Option<(SearchCommand, SearchPage)>,
     editor_ack: Option<EditorAck>,
+    map_measure_ack: Option<(RulerRequest, RulerResult)>,
     map_prepared: Option<(PrepareTicket, PreparedImage)>,
     map_created: Option<(MapCreateSubmission, u64, serde_json::Value)>,
     editor_discarded: bool,
@@ -482,6 +499,7 @@ impl Model {
             read_only_record: None,
             search_ack: None,
             editor_ack: None,
+            map_measure_ack: None,
             map_prepared: None,
             map_created: None,
             editor_discarded: false,
@@ -531,6 +549,7 @@ impl Model {
             read_only_record: self.read_only_record.clone(),
             search_ack: None,
             editor_ack: None,
+            map_measure_ack: None,
             map_prepared: None,
             map_created: None,
             editor_discarded: false,
@@ -1500,6 +1519,17 @@ impl Model {
             );
         }
         let response = match &submission {
+            EditorSubmission::MapDisplay(s) => {
+                if self.map_label_dirty() {
+                    return Err("Apply or discard public marker label before map editing.".into());
+                }
+                let result = self.host()?.map_display_edit(s)?;
+                EditorRecord {
+                    revision: result.revision,
+                    record: result.raw_map,
+                    item_fields: None,
+                }
+            }
             EditorSubmission::Map(s) => {
                 if self.map_label_dirty() {
                     return Err("Apply or discard public marker label before map editing.".into());
@@ -1815,6 +1845,33 @@ impl Model {
             pane_id: None,
         })?;
         self.status = "Record created. Save before staging it in Presenter.".into();
+        Ok(())
+    }
+
+    fn query_map_ruler(&mut self, request: RulerRequest) -> Result<(), String> {
+        let id = &request.identity;
+        if self
+            .campaign
+            .as_ref()
+            .is_none_or(|c| c.id != id.campaign_id || c.is_archived("map", &id.map_id))
+            || self.revision != id.revision
+            || self.focused_editor_target()
+                != Some(EditorTarget::Map {
+                    id: id.map_id.clone(),
+                })
+            || self.active_map.as_ref().is_none_or(|m| {
+                m.record.id != id.map_id || m.canvas.scene().revision() != id.revision
+            })
+        {
+            return Err("Ruler map identity or revision changed.".into());
+        }
+        let result = self.host()?.map_measure_display(&request)?;
+        if !request.matches(&id.campaign_id, &result) {
+            return Err("Unexpected ruler response; no authoring change.".into());
+        }
+        self.map_measure_ack = Some((request, result));
+        self.status =
+            "Read-only artwork ruler measured by the host; no campaign or Presenter change.".into();
         Ok(())
     }
 
@@ -2160,7 +2217,9 @@ impl Model {
                 self.status = "Movement preview verified by host; no token moved yet.".into();
                 Ok(())
             }
-            CanvasEvent::AnchorMoveRequested(_) | CanvasEvent::PlacementClicked(_) => {
+            CanvasEvent::AnchorMoveRequested(_)
+            | CanvasEvent::PlacementClicked(_)
+            | CanvasEvent::DisplayGesture { .. } => {
                 Err("Use explicit map authoring placement tools.".into())
             }
         }
@@ -3058,6 +3117,16 @@ struct Outcome {
 
 /// Rune owns only UI handles and the last acknowledged model. No host or
 /// decoder is called from this state on the UI thread.
+enum DisplayPointerKind {
+    Click { start: Point, moved: bool },
+    Fog(StrokeTicket),
+}
+struct DisplayPointer {
+    gesture_id: u64,
+    scope: DisplayScope,
+    kind: DisplayPointerKind,
+}
+
 pub struct State {
     model: Model,
     file_picker: FilePicker,
@@ -3066,6 +3135,11 @@ pub struct State {
     pub(crate) record_search: SearchPanel,
     pub show_copy_controls: bool,
     pub map_editor: MapEditor,
+    pub map_tools: MapDisplayTools,
+    pub show_map_tools: bool,
+    pub show_gm_fog: bool,
+    display_pointer: Option<DisplayPointer>,
+    last_display_gesture_id: u64,
     pub map_create: MapCreateEditor,
     pub map_image_path: TextEdit,
     stale_image_path: TextEdit,
@@ -3136,6 +3210,11 @@ impl State {
             record_search: SearchPanel::new(SearchContext::new("no-campaign", 0).unwrap()),
             show_copy_controls: false,
             map_editor: MapEditor::default(),
+            map_tools: MapDisplayTools::default(),
+            show_map_tools: false,
+            show_gm_fog: false,
+            display_pointer: None,
+            last_display_gesture_id: 0,
             map_create: MapCreateEditor::default(),
             map_image_path: TextEdit::new(""),
             stale_image_path: TextEdit::new(""),
@@ -3383,6 +3462,7 @@ impl State {
             || self.thread_editor.is_dirty()
             || self.item_editor.is_dirty()
             || self.map_editor.is_dirty()
+            || self.map_tools.is_dirty()
             || self.map_create.is_dirty()
     }
     pub fn draft_dirty(&self) -> bool {
@@ -3530,6 +3610,210 @@ impl State {
                 .collect(),
         }
     }
+    pub fn map_tools_lens(&mut self) -> &mut MapDisplayTools {
+        self.cancel_display_pointer();
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        if let Some(map) = self.model.active_map.as_mut() {
+            map.canvas.cancel();
+        }
+        &mut self.map_tools
+    }
+    pub fn toggle_map_tools(&mut self) {
+        if self.blocked() {
+            return;
+        }
+        if self.map_label_dirty() || self.map_editor.is_dirty() || self.map_tools.is_dirty() {
+            self.model.status =
+                "Confirm or discard the current map draft before changing tools.".into();
+            return;
+        }
+        self.cancel_display_pointer();
+        self.map_tools.discard();
+        self.show_map_tools = !self.show_map_tools;
+        if self.show_map_tools {
+            self.show_map_authoring = false;
+            self.map_editor.cancel_placement();
+        }
+        if let Some(map) = self.active_map.as_mut() {
+            map.canvas.cancel();
+        }
+    }
+    pub fn toggle_gm_fog_overlay(&mut self) {
+        if !self.blocked() {
+            self.show_gm_fog = !self.show_gm_fog;
+        }
+    }
+    pub fn discard_map_tools(&mut self) {
+        if self.blocked() {
+            return;
+        }
+        self.cancel_display_pointer();
+        self.map_tools.discard();
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        self.model.external_draft_dirty = self.external_dirty();
+        self.model.status =
+            "Display-tool draft discarded; accepted map and player visibility unchanged.".into();
+    }
+    pub fn confirm_map_tools(&mut self) {
+        if self.blocked() || !self.map_tools.is_dirty() {
+            return;
+        }
+        self.cancel_display_pointer();
+        self.apply_external_draft();
+    }
+    pub fn read_map_ruler(&mut self) {
+        if self.blocked() || self.map_tools.tool() != DisplayTool::Ruler {
+            return;
+        }
+        match self.map_tools.measure_request() {
+            Ok(request) => {
+                if let Err(error) =
+                    self.submit_inner(Box::new(move |m| m.query_map_ruler(request)), false, false)
+                {
+                    self.model.status = error;
+                }
+            }
+            Err(error) => self.model.status = error,
+        }
+    }
+    fn cancel_display_pointer(&mut self) {
+        if let Some(pointer) = self.display_pointer.take()
+            && let DisplayPointerKind::Fog(ticket) = pointer.kind
+        {
+            let _ = self.map_tools.finish_stroke(&ticket, &pointer.scope, true);
+        }
+    }
+    fn display_scope_is_current(&self, scope: &DisplayScope) -> bool {
+        self.map_tools.identity().is_some_and(|id| {
+            self.model
+                .campaign
+                .as_ref()
+                .is_some_and(|c| c.id == id.campaign_id && !c.is_archived("map", &id.map_id))
+                && self.revision == id.revision
+                && self.active_map.as_ref().is_some_and(|map| {
+                    map.record.id == id.map_id
+                        && map.canvas.scene().revision() == id.revision
+                        && scope.matches(id, map.canvas.viewport(), map.canvas.camera())
+                })
+        })
+    }
+    fn display_gesture(
+        &mut self,
+        scope: Option<&DisplayScope>,
+        gesture_id: u64,
+        phase: DisplayPhase,
+        point: Point,
+        cancelled: bool,
+    ) {
+        if phase != DisplayPhase::Down
+            && self
+                .display_pointer
+                .as_ref()
+                .is_none_or(|p| p.gesture_id != gesture_id)
+        {
+            return;
+        }
+        if self.blocked() || !self.show_map_tools || self.map_editor.is_dirty() {
+            if self
+                .display_pointer
+                .as_ref()
+                .is_some_and(|p| p.gesture_id == gesture_id)
+            {
+                self.cancel_display_pointer();
+            }
+            return;
+        }
+        let Some(scope) = scope.filter(|s| self.display_scope_is_current(s)) else {
+            if self.display_pointer.as_ref().is_some_and(|p| {
+                p.gesture_id == gesture_id || !self.display_scope_is_current(&p.scope)
+            }) {
+                self.cancel_display_pointer();
+                self.model.status = "Map view changed; local display gesture canceled.".into();
+            }
+            return;
+        };
+        if cancelled {
+            self.cancel_display_pointer();
+            self.model.status = "Display gesture canceled; no map change.".into();
+            return;
+        }
+        if phase == DisplayPhase::Down {
+            if gesture_id <= self.last_display_gesture_id {
+                return;
+            }
+            self.last_display_gesture_id = gesture_id;
+            self.cancel_display_pointer();
+            let kind = match self.map_tools.tool() {
+                DisplayTool::Calibrate | DisplayTool::Ruler => DisplayPointerKind::Click {
+                    start: point,
+                    moved: false,
+                },
+                DisplayTool::FogReveal | DisplayTool::FogConceal => {
+                    match self.map_tools.begin_stroke(scope, point, 0.035) {
+                        Ok(ticket) => DisplayPointerKind::Fog(ticket),
+                        Err(error) => {
+                            self.model.status = error;
+                            return;
+                        }
+                    }
+                }
+                _ => return,
+            };
+            self.display_pointer = Some(DisplayPointer {
+                gesture_id,
+                scope: scope.clone(),
+                kind,
+            });
+            self.editor_generation = self.editor_generation.wrapping_add(1);
+            return;
+        }
+        let Some(mut pointer) = self.display_pointer.take() else {
+            return;
+        };
+        if !self.display_scope_is_current(&pointer.scope) {
+            if let DisplayPointerKind::Fog(ticket) = pointer.kind {
+                let _ = self.map_tools.finish_stroke(&ticket, scope, true);
+            }
+            self.model.status = "Map view changed; local display gesture canceled.".into();
+            return;
+        }
+        match &mut pointer.kind {
+            DisplayPointerKind::Click { start, moved } => {
+                *moved |= (point.x - start.x).hypot(point.y - start.y) >= 4.;
+                if phase == DisplayPhase::Up && !*moved {
+                    match self.map_tools.click(&pointer.scope, point) {
+                        Ok(()) => {
+                            self.model.status = "Artwork reference point selected locally.".into()
+                        }
+                        Err(error) => self.model.status = error,
+                    }
+                }
+            }
+            DisplayPointerKind::Fog(ticket) => {
+                if let Err(error) = self.map_tools.sample_stroke(ticket, scope, point) {
+                    let _ = self.map_tools.finish_stroke(ticket, scope, true);
+                    self.model.status = error;
+                    return;
+                }
+                if phase == DisplayPhase::Up {
+                    match self.map_tools.finish_stroke(ticket, scope, false) {
+                        Ok(()) => {
+                            self.model.status = format!(
+                                "{} fog rectangles staged locally; Confirm or Cancel explicitly.",
+                                self.map_tools.stroke_preview().len()
+                            )
+                        }
+                        Err(error) => self.model.status = error,
+                    }
+                }
+            }
+        }
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        if phase != DisplayPhase::Up {
+            self.display_pointer = Some(pointer);
+        }
+    }
+
     pub fn map_editor_lens(&mut self) -> &mut MapEditor {
         if let Some(map) = self.model.active_map.as_mut() {
             map.canvas.cancel();
@@ -3647,6 +3931,10 @@ impl State {
         self.model.status = "Placement canceled; accepted map unchanged.".into();
     }
     pub fn toggle_map_authoring(&mut self) {
+        if self.map_tools.is_dirty() {
+            self.model.status = "Confirm or discard display tools first.".into();
+            return;
+        }
         if self.blocked() {
             return;
         }
@@ -3659,6 +3947,9 @@ impl State {
                 "Confirm or discard map authoring before leaving the editor.".into();
             return;
         }
+        self.cancel_display_pointer();
+        self.map_tools.discard();
+        self.show_map_tools = false;
         self.show_map_authoring = !self.show_map_authoring;
         if !self.show_map_authoring {
             self.map_editor.cancel_placement();
@@ -3695,6 +3986,7 @@ impl State {
         tab: Id,
         layout: Id,
         scope: Option<&CanvasScope>,
+        display_scope: Option<&DisplayScope>,
         event: CanvasEvent,
     ) {
         if self.blocked()
@@ -3712,6 +4004,18 @@ impl State {
             return;
         };
         match event {
+            CanvasEvent::DisplayGesture {
+                gesture_id,
+                phase,
+                point,
+                cancelled,
+            } => {
+                self.display_gesture(display_scope, gesture_id, phase, point, cancelled);
+            }
+            CanvasEvent::CameraChanged(_) => {
+                self.cancel_display_pointer();
+                self.map_event(event);
+            }
             CanvasEvent::PlacementClicked(point) => {
                 if self.map_label_dirty() {
                     self.model.status = "Apply or discard the public marker label first.".into();
@@ -3736,6 +4040,10 @@ impl State {
                 }
             }
             CanvasEvent::AnchorMoveRequested(movement) => {
+                if self.show_map_tools || self.map_tools.is_dirty() {
+                    self.model.status = "Close display tools before moving map markers.".into();
+                    return;
+                }
                 if self.map_label_dirty() {
                     self.model.status = "Apply or discard public marker label first.".into();
                     return;
@@ -3772,6 +4080,8 @@ impl State {
             }
             CanvasEvent::TokenPreviewRequested(_)
                 if self.map_editor.is_dirty()
+                    || self.show_map_tools
+                    || self.map_tools.is_dirty()
                     || self.map_editor.mode() != PlacementMode::Select =>
             {
                 if let Some(map) = self.active_map.as_mut() {
@@ -3858,6 +4168,7 @@ impl State {
             self.thread_editor.is_dirty(),
             self.item_editor.is_dirty(),
             self.map_editor.is_dirty(),
+            self.map_tools.is_dirty(),
         ];
         let count = kinds.into_iter().filter(|dirty| *dirty).count();
         if count == 0 {
@@ -3898,7 +4209,11 @@ impl State {
                 epoch: self.npc_epoch,
             })));
         }
-        if self.map_editor.is_dirty() {
+        if self.map_tools.is_dirty() {
+            Ok(Some(EditorSubmission::MapDisplay(Box::new(
+                self.map_tools.candidate(campaign_id, self.revision)?,
+            ))))
+        } else if self.map_editor.is_dirty() {
             Ok(Some(EditorSubmission::Map(Box::new(
                 self.map_editor
                     .candidate(campaign_id, self.revision, &self.map_catalog())?,
@@ -3941,6 +4256,11 @@ impl State {
         }
     }
     pub fn save_with_draft(&mut self) {
+        if self.map_tools.is_dirty() {
+            self.model.status =
+                "Confirm or cancel the display-tool draft explicitly before Save.".into();
+            return;
+        }
         if self.map_editor.ghost().is_some() {
             self.model.status =
                 "Confirm or cancel the map placement ghost explicitly before Save.".into();
@@ -3976,6 +4296,11 @@ impl State {
         self.session_editor.discard();
         self.thread_editor.discard();
         self.item_editor.discard();
+        self.cancel_display_pointer();
+        self.map_tools.discard();
+        let _ = self.map_tools.clear();
+        self.show_map_tools = false;
+        self.show_gm_fog = false;
         self.map_editor.discard();
         let _ = self.map_editor.clear();
         self.map_create.discard();
@@ -4017,9 +4342,22 @@ impl State {
             ..
         } = ack.accepted.clone();
         match &ack.submission {
-            EditorSubmission::Map(s) => {
+            EditorSubmission::MapDisplay(s) => {
+                self.map_tools
+                    .accept(s, &campaign_id, revision, record.clone())?;
                 self.map_editor
-                    .accept(s, &campaign_id, revision, record, &self.map_catalog())?
+                    .rebase_clean(&campaign_id, revision, record)?;
+            }
+            EditorSubmission::Map(s) => {
+                self.map_editor.accept(
+                    s,
+                    &campaign_id,
+                    revision,
+                    record.clone(),
+                    &self.map_catalog(),
+                )?;
+                self.map_tools
+                    .rebase_clean(&campaign_id, revision, record)?;
             }
             EditorSubmission::Npc(s) => {
                 let same = self.loaded_editor.as_ref().is_some_and(|old| {
@@ -4105,6 +4443,10 @@ impl State {
             accepted.as_ref().map(|r| &r.target),
             Some(EditorTarget::Map { .. })
         ) {
+            self.cancel_display_pointer();
+            self.map_tools.clear()?;
+            self.show_map_tools = false;
+            self.show_gm_fog = false;
             self.map_editor.clear()?;
             self.show_map_authoring = false;
         }
@@ -4152,9 +4494,13 @@ impl State {
             match &record.target {
                 EditorTarget::Map { .. } => {
                     if same {
-                        self.map_editor.rebase_clean(id, rev, raw)?;
+                        self.map_editor.rebase_clean(id, rev, raw.clone())?;
+                        self.map_tools.rebase_clean(id, rev, raw)?;
                     } else {
-                        self.map_editor.open(id, rev, raw)?;
+                        self.map_editor.open(id, rev, raw.clone())?;
+                        self.map_tools.open(id, rev, raw)?;
+                        self.show_map_tools = false;
+                        self.show_gm_fog = false;
                         self.show_map_authoring = false;
                     }
                 }
@@ -4226,6 +4572,11 @@ impl State {
                         i.campaign_id == r.campaign_id
                             && i.map_id == *id
                             && i.expected_revision == self.revision
+                            && self.map_tools.identity().is_some_and(|d| {
+                                d.campaign_id == r.campaign_id
+                                    && d.map_id == *id
+                                    && d.revision == self.revision
+                            })
                             && self.active_map.as_ref().is_some_and(|map| {
                                 map.record.id == *id
                                     && map.canvas.scene().revision() == self.revision
@@ -4726,6 +5077,7 @@ impl State {
         }
     }
     fn request_stop(&mut self) {
+        self.cancel_display_pointer();
         self.heartbeat.sync(None, Instant::now());
         self.picker_epoch = self.picker_epoch.wrapping_add(1);
         self.close_player_ui();
@@ -4767,6 +5119,10 @@ impl State {
         }
     }
     pub fn confirm_pending(&mut self, decision: Decision) {
+        if matches!(decision, Decision::Save) && self.map_tools.is_dirty() {
+            self.model.status = "Confirm or cancel the display-tool draft before saving.".into();
+            return;
+        }
         if matches!(decision, Decision::Save) && self.map_editor.ghost().is_some() {
             self.model.status =
                 "Confirm or cancel the map placement explicitly before saving.".into();
@@ -5111,6 +5467,7 @@ impl State {
             outcome.model.preview_mode = prior_preview;
         }
         let ack = outcome.model.editor_ack.take();
+        let measure_ack = outcome.model.map_measure_ack.take();
         let prepared = outcome.model.map_prepared.take();
         let map_created = outcome.model.map_created.take();
         let discarded = outcome.model.editor_discarded
@@ -5129,12 +5486,16 @@ impl State {
         if prior_path.is_some()
             && prior_path != self.model.active_path
             && !self.map_editor.is_dirty()
+            && !self.map_tools.is_dirty()
             && !self.map_create.is_dirty()
             && self
                 .loaded_editor
                 .as_ref()
                 .is_some_and(|r| matches!(r.target, EditorTarget::Map { .. }))
         {
+            let _ = self.map_tools.clear();
+            self.show_map_tools = false;
+            self.show_gm_fog = false;
             let _ = self.map_editor.clear();
             self.loaded_editor = None;
         }
@@ -5248,6 +5609,17 @@ impl State {
         {
             self.editor_conflict = Some(error.clone());
             self.model.status = error;
+        }
+        if let Some((request, result)) = measure_ack
+            && (!same_campaign
+                || !self.show_map_tools
+                || self
+                    .map_tools
+                    .accept_measure(&request, &request.identity.campaign_id, result)
+                    .is_err())
+            && self.editor_conflict.is_none()
+        {
+            self.model.status = "Stale ruler result ignored; no campaign change.".into();
         }
         self.model.external_draft_dirty = self.external_dirty() || self.recovery_draft.is_some();
         if (self.draft_dirty() || self.recovery_draft.is_some())
@@ -5380,6 +5752,19 @@ impl State {
         self.model.workspace_clock = now;
         let mut changed = false;
         if self
+            .display_pointer
+            .as_ref()
+            .is_some_and(|p| self.blocked() || !self.display_scope_is_current(&p.scope))
+        {
+            let preserve_status = self.blocked();
+            self.cancel_display_pointer();
+            if !preserve_status {
+                self.model.status =
+                    "Local display gesture canceled because the map view changed.".into();
+            }
+            changed = true;
+        }
+        if self
             .player_window
             .as_ref()
             .is_some_and(|p| p.closed.load(Ordering::Acquire))
@@ -5448,7 +5833,7 @@ impl State {
         self.sync_heartbeat(Instant::now());
         // The worker wake callback schedules adoption when ready; do not
         // poll continuously or keep idle native windows drawing.
-        if self.busy() {
+        if self.busy() || self.display_pointer.is_some() {
             return changed;
         }
         if !self.blocked() {
@@ -6649,5 +7034,125 @@ reply 9 null
             )
             .is_err()
         );
+    }
+    #[test]
+    fn display_gesture_ids_view_changes_and_stop_never_apply_fog_implicitly() {
+        use crate::map_canvas::Viewport;
+        use base64::Engine as _;
+        use serde_json::json;
+        let mut s = State::new();
+        s.starting = false;
+        s.model.campaign=Some(serde_json::from_value(json!({"id":"synthetic-display","name":"Display fixture","npcs":[],"maps":[{"id":"map","name":"Garden"}]})).unwrap());
+        s.model.revision = 3;
+        let raw = json!({"id":"map","name":"Garden","kind":"Region","image":{"type":"img","url":"invalid-test-image"},"width":400,"height":300,
+          "locationIds":[],"pins":[],"party":null,"calibration":null,
+          "grid":{"mode":"none","visible":false,"size":64.0,"offsetX":0.0,"offsetY":0.0,"orientation":"pointy"},"snap":false,"tokens":[],"templates":[],
+          "visibility":{"fog":{"revealed":base64::engine::general_purpose::STANDARD.encode([0u8;8192])},"pins":{},"tokens":{},"partyVisible":false,"publicTitle":null}});
+        let response: MapResponse =
+            serde_json::from_value(json!({"revision":3,"map":raw.clone()})).unwrap();
+        let tokens: crate::maps::TokenList =
+            serde_json::from_value(json!({"revision":3,"mapId":"map","tokens":[]})).unwrap();
+        s.model.active_map = Some(ActiveMap::new(3, 1, response, tokens, None, None).unwrap());
+        s.model
+            .active_map
+            .as_mut()
+            .unwrap()
+            .canvas
+            .set_viewport(Viewport::new(400., 300.));
+        s.map_tools
+            .open("synthetic-display", 3, raw.clone())
+            .unwrap();
+        s.map_editor
+            .open("synthetic-display", 3, raw.clone())
+            .unwrap();
+        s.show_map_tools = true;
+        s.map_tools.begin(DisplayTool::FogReveal).unwrap();
+        let scope = s
+            .map_tools
+            .scope(Viewport::new(400., 300.), Camera::default())
+            .unwrap();
+        s.display_gesture(
+            Some(&scope),
+            101,
+            DisplayPhase::Down,
+            Point::new(100., 100.),
+            false,
+        );
+        assert_eq!(s.map_tools.stroke_preview().len(), 1);
+        s.display_gesture(
+            Some(&scope),
+            100,
+            DisplayPhase::Down,
+            Point::new(200., 200.),
+            false,
+        );
+        s.display_gesture(
+            Some(&scope),
+            100,
+            DisplayPhase::Up,
+            Point::new(200., 200.),
+            false,
+        );
+        assert_eq!(s.map_tools.stroke_preview().len(), 1);
+        s.display_gesture(
+            Some(&scope),
+            101,
+            DisplayPhase::Move,
+            Point::new(110., 100.),
+            false,
+        );
+        s.display_gesture(
+            Some(&scope),
+            101,
+            DisplayPhase::Up,
+            Point::new(110., 100.),
+            false,
+        );
+        assert!(s.map_tools.can_confirm());
+        s.save_with_draft();
+        assert!(s.status.contains("Confirm or cancel"));
+        assert_eq!(s.model.active_map.as_ref().unwrap().raw_record, raw);
+        s.discard_map_tools();
+        s.map_tools.begin(DisplayTool::FogReveal).unwrap();
+        let scope = s
+            .map_tools
+            .scope(Viewport::new(400., 300.), Camera::default())
+            .unwrap();
+        s.display_gesture(
+            Some(&scope),
+            102,
+            DisplayPhase::Down,
+            Point::new(100., 100.),
+            false,
+        );
+        s.model
+            .active_map
+            .as_mut()
+            .unwrap()
+            .canvas
+            .set_viewport(Viewport::new(500., 300.));
+        s.display_gesture(
+            Some(&scope),
+            102,
+            DisplayPhase::Up,
+            Point::new(100., 100.),
+            false,
+        );
+        assert!(s.map_tools.stroke_preview().is_empty() && !s.map_tools.can_confirm());
+        let current = s
+            .map_tools
+            .scope(Viewport::new(500., 300.), Camera::default())
+            .unwrap();
+        s.display_gesture(
+            Some(&current),
+            103,
+            DisplayPhase::Down,
+            Point::new(150., 100.),
+            false,
+        );
+        assert!(!s.map_tools.stroke_preview().is_empty());
+        s.request_stop();
+        assert!(s.display_pointer.is_none() && !s.map_tools.can_confirm());
+        assert_eq!(s.model.active_map.as_ref().unwrap().raw_record, raw);
     }
 }

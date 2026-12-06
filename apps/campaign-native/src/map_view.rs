@@ -4,7 +4,8 @@ use crate::{
     client::PublicMarker,
     heading, input,
     map_authoring::{self, PlacementMode},
-    map_canvas::{Camera, Geometry, Point, Viewport, map_canvas_authoring_view},
+    map_canvas::{Camera, CanvasDecorations, Geometry, Point, Viewport, map_canvas_authoring_view},
+    map_display_tools::{self, Tool as DisplayTool},
     maps::FogMode,
     muted,
     state::{Model, State},
@@ -41,6 +42,17 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                     },
                     false,
                     State::toggle_map_authoring,
+                ))
+                .child(action_button(
+                    kit,
+                    "toggle-map-tools",
+                    if state.show_map_tools {
+                        "Close display tools"
+                    } else {
+                        "Display tools"
+                    },
+                    false,
+                    State::toggle_map_tools,
                 )),
         )
         .child(muted(format!(
@@ -91,6 +103,25 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
             .map_editor
             .canvas_scope(map.canvas.viewport(), map.canvas.camera())
             .ok();
+        let display_scope = state
+            .map_tools
+            .scope(map.canvas.viewport(), map.canvas.camera())
+            .ok();
+        let overlay = display_scope
+            .as_ref()
+            .and_then(|scope| state.map_tools.geometry_overlay(scope).ok());
+        let grid_error = overlay
+            .as_ref()
+            .and_then(|o| o.grid_error.as_deref())
+            .map(str::to_owned);
+        let show_fog = state.show_gm_fog
+            || matches!(
+                state.map_tools.tool(),
+                DisplayTool::FogReveal | DisplayTool::FogConceal
+            );
+        let display_needed = state.map_tools.accepted_grid().is_some_and(|g| g.visible)
+            || !state.map_tools.points().is_empty()
+            || !state.map_tools.stroke_preview().is_empty();
         let lens_identity = identity.clone();
         let tab = map.tab_id;
         let layout = map.layout_id;
@@ -111,11 +142,31 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                         &map.canvas,
                         map.image.as_ref(),
                         "gm-map-canvas",
-                        placement_armed,
-                        state.map_editor.ghost().and_then(|g| g.point()),
+                        CanvasDecorations {
+                            placement_armed,
+                            authoring_ghost: state.map_editor.ghost().and_then(|g| g.point()),
+                            display_armed: state.show_map_tools,
+                            display_shape: if display_needed {
+                                overlay.map(|o| o.shape)
+                            } else {
+                                None
+                            },
+                            fog_overlay: if show_fog {
+                                state.map_tools.accepted_fog_overlay()
+                            } else {
+                                None
+                            },
+                        },
                         move |s: &mut State| s.map_canvas_lens(&lens_identity, tab, layout),
                         move |s, event| {
-                            s.map_canvas_event(&identity, tab, layout, scope.as_ref(), event)
+                            s.map_canvas_event(
+                                &identity,
+                                tab,
+                                layout,
+                                scope.as_ref(),
+                                display_scope.as_ref(),
+                                event,
+                            )
                         },
                     )
                     .h(270.0)
@@ -123,6 +174,34 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                     .max_h(270.0),
                 ),
         );
+        if let Some(error) = grid_error {
+            pane = pane.child(muted(error));
+        }
+    }
+    if state.show_map_tools {
+        return pane
+            .child(action_button(
+                kit,
+                "map-toggle-gm-fog",
+                if state.show_gm_fog {
+                    "Hide accepted fog overlay"
+                } else {
+                    "Show accepted fog overlay"
+                },
+                false,
+                State::toggle_gm_fog_overlay,
+            ))
+            .child(map_display_tools::display_tools_view(
+                &state.map_tools,
+                kit,
+                "map-tools",
+                State::map_tools_lens,
+                map_display_tools::Actions::<State> {
+                    confirm: State::confirm_map_tools,
+                    measure: State::read_map_ruler,
+                    discard: State::discard_map_tools,
+                },
+            ));
     }
     if let Some(pin) = state.map_editor.selected_pin()
         && let Some(identity) = state.map_editor.identity().cloned()

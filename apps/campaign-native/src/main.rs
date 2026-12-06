@@ -12,6 +12,7 @@ mod item_editor;
 mod location_faction;
 mod map_authoring;
 mod map_canvas;
+mod map_display_tools;
 mod map_view;
 mod maps;
 mod player_layers_view;
