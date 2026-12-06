@@ -300,3 +300,68 @@ persistent docked workspace, asynchronous IPC/recovery and physical
 monitor targeting remain distinct milestones. Rune's measured debug
 main-thread blocking warnings on synchronous save/presentation requests
 are retained as a production limitation.
+
+## Native GM workspace increment
+
+The native GUI now uses typed `workspace.status` / `workspace.apply` from
+the standalone core. The accepted semantic tree, tab/pane IDs, layout names,
+focus, history and checkpoint state originate in the backend; the frontend
+does not serialize or overwrite a complete layout snapshot. Rune-kit
+`TabStrip` renders semantic tabs and supplies actual reorder/selection/close
+gestures. Recursive `SplitPane` instances render the accepted horizontal or
+vertical tree. Divider moves provide local visual feedback and coalesce
+a burst into an idle-delayed semantic Resize (150 ms); pending resize is
+flushed before another workspace mutation/save/switch/exit. A saved package
+checkpoints these actions independently of dirty authoring edits.
+
+The initial native layout manager offers create/save/save-as/rename/switch,
+explicit save/discard/keep-editing choices for dirty switches, and
+confirmation before replacing/reverting/deleting a named layout. Explicit
+split/move controls supplement the tab strip. Focus derives from the backend
+returned active tab; only that NPC has an editable description, while
+background panes show read-only record summaries. A local dirty description
+rejects focus-changing workspace actions before submission. Ordinary GM
+navigation never stages or publishes anything and does not query or mutate
+Presenter state.
+
+Evidence:
+- Default and fixture GUI builds, default and all-feature tests (8 passed
+  each), and Clippy with all targets/features and warnings denied exited 0.
+  Both the new workspace verifier and the existing lifecycle/Presenter
+  headless verifier exited 0.
+- Backend-integrated application tests assert that a local draft and
+  workspace revision survive rejected focus, Back/Forward restore the
+  intended characters, Presenter Live and presentation revision are
+  unchanged, and an independently reopened package retains the named split,
+  ratio and focus.
+- The native [workspace verifier](../apps/campaign-native/scripts/verify-workspace.sh)
+  drives tabs, divider drag, Back/Forward, dirty draft rejection, close/reopen,
+  named layout save/switch confirmation and sidebar hiding. Its independent
+  CLI readback verifies persisted split geometry and layout/focus/sidebar
+  state; a fresh ordinary GUI Open renders the same arrangement, with the
+  player window still stopped. A separate player capture stays on the
+  originally staged Ivo while the GM focuses Mira and switches layouts.
+- Actual isolated X11 pointer input selected Ivo, made a split, dragged its
+  divider and focused Mira. The resulting
+  [native screenshot](../apps/campaign-native/evidence/workspace-x11-split.png)
+  was inspected, then a standard OS close and separate CLI reopen verified
+  the horizontal split ratio `0.6071428656578064`, focused pane and persisted
+  checkpoint.
+- TabStrip drag reorder was independently observed in the persisted package:
+  stable tab order changed from `[3,4,5]` to `[4,5,3]`.
+
+Additional captures:
+[guarded draft](../apps/campaign-native/evidence/workspace-draft-guard.png),
+[named layout choice](../apps/campaign-native/evidence/workspace-layout-confirmation.png),
+[vertical workspace with independent live Presenter](../apps/campaign-native/evidence/workspace-final.png),
+and [fresh reopen](../apps/campaign-native/evidence/workspace-restored.png).
+
+This is a functional initial workspace slice, not full documented UX parity.
+The compact searchable topbar layout switcher, platform shortcuts, tab
+drag-to-edge/center cross-pane docking, sidebar divider resize, rendering
+stored scroll/camera positions, distinct editable drafts per pane, full
+record editors and separate Presenter-mode workspace remain future work.
+Explicit split and move actions currently cover actual pane tree mutations;
+background panes are read-only until focused. Ordinary workspace commands
+remain synchronous host RPC; coalesced resize reduces pointer-loop writes,
+but production async transport/disconnection recovery are still needed.

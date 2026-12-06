@@ -17,6 +17,18 @@ Tauri runtime is required by this nested workspace.
 - **NPC authoring:** create/select NPCs, edit public descriptions, apply to the
   working copy or discard drafts, and save. The backend validates revisions.
   The GM-only notes excerpt is read-only in this slice.
+- **GM workspace:** the host's semantic tab and pane tree is rendered with
+  Rune-kit TabStrip and recursive SplitPane. Open NPCs and the Characters
+  directory, select tabs, drag to reorder, split the active tab horizontally
+  or vertically, drag dividers, move tabs between panes, close/reopen, and
+  use Back/Forward. Named arrangements support create/save/save-as/rename,
+  switching with Save/Discard/Keep Editing, and confirmed revert/delete.
+  Working layout changes checkpoint separately from campaign authoring.
+  Reopening restores the accepted working arrangement and focused tab.
+  The focused NPC editor owns the current draft; other split panes show
+  read-only summaries. A dirty description blocks focus-changing workspace
+  actions until applied/discarded, and ordinary workspace navigation never
+  changes the Presenter.
 - **Presenter:** save the campaign, explicitly stage the selected **saved NPC**
   or a blank frame, and Play to open a separate independent player window.
   Pause freezes Live while staged changes and saved edits update Next. The GM
@@ -62,13 +74,17 @@ default-off feature:
 ```sh
 cargo build --manifest-path apps/campaign-native/Cargo.toml --locked --features development-fixture
 apps/campaign-native/scripts/verify-headless.sh
+apps/campaign-native/scripts/verify-workspace.sh
 ```
 
 The feature does not seed unless `CAMPAIGN_DEVELOPMENT_FIXTURE_PATH` explicitly
 names a **new, unused** synthetic package folder. Existing paths are rejected.
 Do not enable the feature in distributed builds. The headless verifier
 creates its own separate temporary packages and exercises both ordinary
-New/Save/Open input and the saved synthetic Presenter journey.
+New/Save/Open input, the saved synthetic Presenter journey, and the actual
+workspace split/reorder/navigation/restore journey. The workspace verifier
+also opens its disposable packages in an independent CLI process to assert
+the checkpoint tree and split ratio, rather than trusting rendered state.
 
 Set `CAMPAIGN_NATIVE_BIN` if the GUI is built elsewhere. The verifier requires
 Python 3 and a functioning Rune graphics adapter (Linux Mesa software Vulkan
@@ -86,7 +102,13 @@ Actual screenshots from the current slice:
 [held player frame](evidence/presenter-paused-player.png),
 [resumed player frame](evidence/presenter-resumed-player.png),
 and [native X11 OS-close result](evidence/presenter-x11-closed-gm.png).
-The earlier feasibility captures remain as historical evidence.
+Workspace captures:
+[actual native X11 split and resized focus](evidence/workspace-x11-split.png),
+[dirty draft guarded during tab navigation](evidence/workspace-draft-guard.png),
+[named layout switch confirmation](evidence/workspace-layout-confirmation.png),
+[vertical layout with independent live Presenter](evidence/workspace-final.png),
+and [fresh GUI reopen](evidence/workspace-restored.png).
+The earlier feasibility captures remain historical evidence.
 
 ## Explicit limits
 
@@ -95,7 +117,9 @@ and host-disconnect/timeout recovery: this increment uses synchronous local
 JSON-RPC and Rune reports measurable blocking in startup and save/presentation
 operations. Path inputs are the initial lifecycle UI, not native file pickers.
 There is no full rich-note editor, asset/portrait renderer, complete linked
-record authoring, campaign workspace docking, map UI, physical monitor targeting
+record authoring, drag-to-edge/center cross-pane docking, native compact searchable
+layout switcher and shortcuts, persisted view scroll/camera rendering, sidebar
+resize and independent Presenter-mode workspace, map UI, physical monitor targeting
 or complete Presenter map/presence workflow yet. Do not retire the existing
 reference frontend until documented parity gates pass.
 

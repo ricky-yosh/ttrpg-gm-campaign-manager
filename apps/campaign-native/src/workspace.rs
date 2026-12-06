@@ -1,0 +1,354 @@
+//! Typed semantic GM workspace protocol and renderer helpers.
+//! The host owns the tree, identities, history, layout decisions and persistence.
+//! No complete layout snapshot is written by the native UI.
+
+use serde::{Deserialize, Serialize};
+
+pub type Id = u32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RecordKind {
+    Npc,
+    Creature,
+    Location,
+    Faction,
+    Map,
+    Item,
+    Thread,
+    Session,
+}
+
+impl RecordKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Npc => "NPC",
+            Self::Creature => "Creature",
+            Self::Location => "Location",
+            Self::Faction => "Faction",
+            Self::Map => "Map",
+            Self::Item => "Item",
+            Self::Thread => "Story thread",
+            Self::Session => "Session",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DirectoryKind {
+    Characters,
+    Locations,
+    Factions,
+    Maps,
+    Items,
+    Threads,
+    Sessions,
+    Puzzles,
+}
+
+impl DirectoryKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Characters => "Characters",
+            Self::Locations => "Locations",
+            Self::Factions => "Factions",
+            Self::Maps => "Maps",
+            Self::Items => "Items",
+            Self::Threads => "Story threads",
+            Self::Sessions => "Sessions",
+            Self::Puzzles => "Puzzles",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Destination {
+    Record {
+        record_kind: RecordKind,
+        record_id: String,
+    },
+    Directory {
+        directory: DirectoryKind,
+    },
+    Inventory {},
+    Settings {},
+}
+
+impl Destination {
+    pub fn npc(id: String) -> Self {
+        Self::Record {
+            record_kind: RecordKind::Npc,
+            record_id: id,
+        }
+    }
+
+    pub fn npc_id(&self) -> Option<&str> {
+        match self {
+            Self::Record {
+                record_kind: RecordKind::Npc,
+                record_id,
+            } => Some(record_id),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Tab {
+    pub id: Id,
+    pub destination: Destination,
+    // View position is maintained by the host. This first native renderer
+    // does not edit it; unknown/unrendered position fields are not rewritten.
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Axis {
+    Horizontal,
+    Vertical,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Side {
+    After,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Node {
+    Pane {
+        id: Id,
+        tabs: Vec<Tab>,
+        active_tab: Option<Id>,
+    },
+    Split {
+        id: Id,
+        axis: Axis,
+        ratio: f64,
+        first: Box<Node>,
+        second: Box<Node>,
+    },
+}
+
+impl Node {
+    pub fn collect_panes(&self, out: &mut Vec<Id>) {
+        match self {
+            Self::Pane { id, .. } => out.push(*id),
+            Self::Split { first, second, .. } => {
+                first.collect_panes(out);
+                second.collect_panes(out);
+            }
+        }
+    }
+
+    pub fn active_tab(&self, pane_id: Id) -> Option<&Tab> {
+        match self {
+            Self::Pane {
+                id,
+                tabs,
+                active_tab,
+            } => {
+                if *id != pane_id {
+                    return None;
+                }
+                tabs.iter().find(|tab| Some(tab.id) == *active_tab)
+            }
+            Self::Split { first, second, .. } => first
+                .active_tab(pane_id)
+                .or_else(|| second.active_tab(pane_id)),
+        }
+    }
+
+    pub fn split_ratio(&self, split_id: Id) -> Option<f64> {
+        match self {
+            Self::Pane { .. } => None,
+            Self::Split {
+                id,
+                ratio,
+                first,
+                second,
+                ..
+            } => {
+                if *id == split_id {
+                    Some(*ratio)
+                } else {
+                    first
+                        .split_ratio(split_id)
+                        .or_else(|| second.split_ratio(split_id))
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Sidebar {
+    pub open: bool,
+    pub width: f64,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Arrangement {
+    pub tree: Node,
+    pub focused_pane: Id,
+    pub sidebar: Sidebar,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Layout {
+    pub id: Id,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceState {
+    pub active_layout: Id,
+    pub layouts: Vec<Layout>,
+    pub working: Arrangement,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceStatus {
+    pub campaign_id: String,
+    pub workspace_revision: u64,
+    pub persisted: bool,
+    pub layout_dirty: bool,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    pub state: WorkspaceState,
+}
+
+impl WorkspaceStatus {
+    pub fn focused_tab(&self) -> Option<&Tab> {
+        self.state
+            .working
+            .tree
+            .active_tab(self.state.working.focused_pane)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Disposition {
+    Save,
+    Discard,
+    KeepEditing,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Direction {
+    Back,
+    Forward,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Action {
+    Open {
+        destination: Destination,
+        pane_id: Option<Id>,
+    },
+    Focus {
+        tab_id: Id,
+    },
+    Close {
+        tab_id: Id,
+    },
+    Reopen {
+        disposition: Option<Disposition>,
+    },
+    Move {
+        tab_id: Id,
+        pane_id: Id,
+        index: usize,
+    },
+    Split {
+        tab_id: Id,
+        target_pane_id: Id,
+        axis: Axis,
+        side: Side,
+    },
+    Resize {
+        split_id: Id,
+        ratio: f64,
+    },
+    SetSidebar {
+        open: bool,
+        width: f64,
+    },
+    Navigate {
+        direction: Direction,
+        disposition: Option<Disposition>,
+    },
+    CreateLayout {
+        name: String,
+        disposition: Option<Disposition>,
+    },
+    SaveLayout {},
+    SaveLayoutAs {
+        name: String,
+    },
+    SwitchLayout {
+        layout_id: Id,
+        disposition: Option<Disposition>,
+    },
+    RenameLayout {
+        layout_id: Id,
+        name: String,
+    },
+    DeleteLayout {
+        layout_id: Id,
+    },
+    RevertLayout {},
+}
+
+impl Action {
+    pub fn may_change_focus(&self) -> bool {
+        !matches!(
+            self,
+            Self::Resize { .. }
+                | Self::SetSidebar { .. }
+                | Self::SaveLayout {}
+                | Self::RenameLayout { .. }
+        )
+    }
+
+    pub fn with_disposition(mut self, value: Disposition) -> Option<Self> {
+        match &mut self {
+            Self::Reopen { disposition }
+            | Self::Navigate { disposition, .. }
+            | Self::CreateLayout { disposition, .. }
+            | Self::SwitchLayout { disposition, .. } => *disposition = Some(value),
+            _ => return None,
+        }
+        Some(self)
+    }
+
+    pub fn confirmation_label(&self) -> Option<&'static str> {
+        match self {
+            Self::SaveLayout {} => Some("Replace this named layout with the working arrangement?"),
+            Self::RevertLayout {} => Some("Discard working changes and restore the saved layout?"),
+            Self::DeleteLayout { .. } => Some("Delete this saved named layout?"),
+            _ => None,
+        }
+    }
+}

@@ -1,6 +1,7 @@
 //! Typed client for the existing, newline-delimited campaign JSON-RPC host.
 //! The backend remains the sole authority for validation and persistence.
 
+use crate::workspace::{Action as WorkspaceAction, WorkspaceStatus};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 use std::{
@@ -237,6 +238,14 @@ impl PresenterAction {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct WorkspaceInput<'a> {
+    campaign_id: &'a str,
+    expected_workspace_revision: u64,
+    action: WorkspaceAction,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct PresenterInput<'a> {
     expected_presentation_revision: u64,
     campaign_id: &'a str,
@@ -434,6 +443,25 @@ impl Client {
                 expected_revision: revision,
                 presentation,
                 notes,
+            },
+        )
+    }
+
+    pub fn workspace_status(&mut self) -> Result<WorkspaceStatus, String> {
+        self.call("workspace.status", json!({}))
+    }
+
+    pub fn workspace_apply(
+        &mut self,
+        status: &WorkspaceStatus,
+        action: WorkspaceAction,
+    ) -> Result<WorkspaceStatus, String> {
+        self.call(
+            "workspace.apply",
+            WorkspaceInput {
+                campaign_id: &status.campaign_id,
+                expected_workspace_revision: status.workspace_revision,
+                action,
             },
         )
     }

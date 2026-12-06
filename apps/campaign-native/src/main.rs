@@ -4,6 +4,8 @@
 
 mod client;
 mod state;
+mod workspace;
+mod workspace_view;
 
 use client::{Playback, PresenterAction, PublicFrame, StageSelection};
 use rune::{
@@ -312,7 +314,9 @@ fn roster(state: &State, kit: &Kit) -> El {
     }
     col()
         .key("roster")
-        .w(220.0)
+        .w(state.workspace.as_ref().map_or(220.0, |workspace| {
+            workspace.state.working.sidebar.width as f32
+        }))
         .h_full()
         .min_h(0.0)
         .padding(16.0)
@@ -344,11 +348,10 @@ fn roster(state: &State, kit: &Kit) -> El {
 fn editor(state: &State, kit: &Kit) -> El {
     let mut editor = col()
         .key("npc-editor")
-        .grow(1.0)
+        .w_full()
         .min_w(0.0)
-        .h_full()
         .min_h(0.0)
-        .padding(20.0)
+        .padding(12.0)
         .gap(14.0);
     if let Some(selection) = &state.selected {
         editor = editor
@@ -368,10 +371,10 @@ fn editor(state: &State, kit: &Kit) -> El {
                     .on_edit(|s: &mut State| &mut s.description),
             )
             .child(
-                row()
+                col()
                     .key("description-actions")
-                    .gap(10.0)
-                    .center_y()
+                    .w_full()
+                    .gap(6.0)
                     .child(action_button(
                         kit,
                         "apply",
@@ -408,7 +411,8 @@ fn editor(state: &State, kit: &Kit) -> El {
                     .child(
                         text("GM NOTES EXCERPT • READ ONLY")
                             .font(type_::LABEL)
-                            .color(tint("#f0b59f")),
+                            .color(tint("#f0b59f"))
+                            .wrap(),
                     )
                     .child(
                         text(state.private_note())
@@ -561,15 +565,20 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
     if let Some(banner) = pending_banner(state, &kit) {
         layout = layout.child(banner);
     }
+    if let Some(toolbar) = workspace_view::toolbar(state, &kit) {
+        layout = layout.child(toolbar);
+    }
+    let mut body = row().key("workspace").w_full().grow(1.0).min_h(0.0);
+    if state
+        .workspace
+        .as_ref()
+        .is_none_or(|workspace| workspace.state.working.sidebar.open)
+    {
+        body = body.child(roster(state, &kit));
+    }
     layout
         .child(
-            row()
-                .key("workspace")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .child(roster(state, &kit))
-                .child(editor(state, &kit))
+            body.child(workspace_view::workspace(state, &kit))
                 .child(presenter_panel(state, &kit)),
         )
         .child(
@@ -594,7 +603,7 @@ fn main() {
         let spec = AppSpec::<State> {
             min_size: Some((980.0, 620.0)),
             setup: Some(|state, waker| state.waker = Some(waker)),
-            poll: Some(|state, _, _| state.poll()),
+            poll: Some(|state, now, tx| state.poll(now, tx)),
             ..AppSpec::new("Campaign Manager", (1200.0, 760.0), State::new, view)
         };
         vec![

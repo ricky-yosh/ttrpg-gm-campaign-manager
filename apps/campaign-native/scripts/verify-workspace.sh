@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+# Native workspace UI -> semantic host actions -> actual checkpoint reopen.
+set -euo pipefail
+app_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export CAMPAIGN_HOST="${CAMPAIGN_HOST:-$app_dir/../../target/debug/campaign}"
+binary="${CAMPAIGN_NATIVE_BIN:-$app_dir/target/debug/campaign-native}"
+out="${1:-$(mktemp -d)}"
+mkdir -p "$out"
+out="$(cd "$out" && pwd)"
+work="$(mktemp -d "$out/workspace-packages.XXXXXX")"
+unset CAMPAIGN_DEVELOPMENT_FIXTURE_PATH
+script="$app_dir/scripts/workspace-journey.json"
+
+capture() {
+    local name="$1" window="$2" time="$3"
+    CAMPAIGN_DEVELOPMENT_FIXTURE_PATH="$work/$name.campaign" \
+        "$binary" --window "$window" --scale 1 --script "$script" --at "$time" \
+        --snap "$out/$name.png" --tree "$out/$name.json"
+}
+capture horizontal gm 1.65
+capture back gm 2.15
+capture forward gm 2.45
+capture draft-guard gm 3.5
+capture closed gm 4.35
+capture reopened-tab gm 4.7
+capture layout-confirmation gm 7.15
+capture final gm 8.9
+capture player player 8.9
+CAMPAIGN_DEVELOPMENT_FIXTURE_PATH="$work/reorder.campaign" \
+    "$binary" --window gm --scale 1 --script "$app_dir/scripts/workspace-reorder.json" --at 1.55 \
+    --snap "$out/reorder.png" --tree "$out/reorder.json"
+
+# Query the actual persisted package with an independent CLI process. These
+# results are not derived from the native UI's layout tree or screenshot.
+readback() {
+    local name="$1"
+    python3 - "$work/$name.campaign" <<'PY' | "$CAMPAIGN_HOST" run > "$out/$name-readback.jsonl"
+import json, sys
+print(json.dumps({"method":"campaign.open","params":{"path":sys.argv[1],"expectedRevision":0}}))
+print(json.dumps({"method":"workspace.status","params":{}}))
+print(json.dumps({"method":"presentation.live","params":{}}))
+PY
+}
+readback horizontal
+readback final
+readback reorder
+
+# Reopen the same saved final package in a fresh ordinary GUI process.
+python3 - "$work/final.campaign" "$work" <<'PY'
+import json, sys
+from pathlib import Path
+package, work = sys.argv[1], Path(sys.argv[2])
+end = len(package) * .01 + .55
+events = [
+    {"t":.1,"window":"gm","type":"tap","key":"open-path","hold":.03},
+    {"t":.25,"window":"gm","type":"type","text":package,"every":.01},
+    {"t":end,"window":"gm","type":"tap","key":"open-campaign","hold":.03},
+]
+(work / "restore.json").write_text(json.dumps({"events":events}))
+(work / "restore-at.txt").write_text(str(end+.6))
+PY
+"$binary" --window gm --scale 1 --script "$work/restore.json" --at "$(cat "$work/restore-at.txt")" \
+    --snap "$out/restore.png" --tree "$out/restore.json"
+
+python3 - "$out" <<'PY'
+import json, sys
+from pathlib import Path
+out = Path(sys.argv[1])
+
+def names(node):
+    result = {}
+    if "key" in node and "name" in node:
+        result[node["key"]] = node["name"]
+    for child in node.get("children", []):
+        result.update(names(child))
+    return result
+
+def capture(name):
+    doc=json.loads((out/f"{name}.json").read_text())
+    assert (out/f"{name}.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    return doc, names(doc["accessibility"])
+
+def panes(doc):
+    return {e.get("key") for e in doc["elements"] if (e.get("key") or "").startswith("workspace-pane-") and not e.get("inert")}
+
+def readback(name):
+    rows=[json.loads(line) for line in (out/f"{name}-readback.jsonl").read_text().splitlines()]
+    assert all("result" in row for row in rows), rows
+    assert rows[2]["result"] is None  # opening a package never resumes presentation
+    return rows[1]["result"]
+
+horizontal,n=capture("horizontal")
+assert n["selected-npc"]=="Ivo Reed",n
+assert panes(horizontal)=={"workspace-pane-2","workspace-pane-5"}
+assert n["pane-5-focus-state"]=="Focused pane",n
+saved=readback("horizontal")
+assert saved["persisted"]
+split=saved["state"]["working"]["tree"]
+assert split["axis"]=="horizontal" and .56 < split["ratio"] < .67, split
+
+_,n=capture("back")
+assert n["selected-npc"]=="Ivo Reed",n
+_,n=capture("forward")
+assert n["selected-npc"]=="Mira of the Lantern",n
+draft,n=capture("draft-guard")
+assert n["selected-npc"]=="Mira of the Lantern",n
+assert "Draft must remain" in json.dumps(draft)
+assert "Apply or discard" in n["status"],n
+closed,n=capture("closed")
+assert panes(closed)=={"workspace-pane-2"},panes(closed)
+assert n["selected-npc"]=="Mira of the Lantern",n
+reopened,n=capture("reopened-tab")
+assert panes(reopened)=={"workspace-pane-2"}
+assert n["selected-npc"]=="Ivo Reed",n
+assert any(e.get("key")=="t-tab-4" for e in reopened["elements"])
+prompt,n=capture("layout-confirmation")
+assert "workspace-confirmation" in json.dumps(prompt)
+assert "Keep editing" in json.dumps(prompt)
+
+final,n=capture("final")
+assert n["selected-npc"]=="Mira of the Lantern",n
+assert n["presenter-status"]=="Live",n
+assert n["gm-preview-name"]=="Ivo Reed",n
+assert panes(final)=={"workspace-pane-2","workspace-pane-7"},panes(final)
+assert n["pane-2-focus-state"]=="Focused pane",n
+assert n["layout-9"]=="Session Run",n
+assert n["workspace-sidebar"]=="Show sidebar",n
+saved=readback("final")
+assert saved["persisted"] and saved["layoutDirty"]
+assert saved["state"]["activeLayout"]==9
+assert saved["state"]["working"]["tree"]["axis"]=="vertical"
+assert saved["state"]["working"]["focusedPane"]==2
+assert saved["state"]["working"]["sidebar"]["open"] is False
+assert {entry["name"] for entry in saved["state"]["layouts"]}=={"Default","Session Run"}
+
+reorder,n=capture("reorder")
+saved=readback("reorder")
+assert [tab["id"] for tab in saved["state"]["working"]["tree"]["tabs"]]==[4,5,3]
+assert saved["state"]["working"]["tree"]["activeTab"]==3
+
+player,n=capture("player")
+assert n["public-name"]=="Ivo Reed",n
+assert n["public-description"]=="A cheerful ferryman who knows every bend of the river.",n
+assert "PRIVATE_FIXTURE" not in json.dumps(player)
+
+restore,n=capture("restore")
+assert n["selected-npc"]=="Mira of the Lantern",n
+assert n["presenter-status"]=="Stopped • saved checkpoint",n
+assert n["workspace-sidebar"]=="Show sidebar",n
+assert panes(restore)==panes(final)
+assert n["layout-9"]=="Session Run",n
+print(f"Native workspace and persisted reopen verified: {out}")
+PY

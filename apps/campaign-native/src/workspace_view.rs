@@ -1,0 +1,596 @@
+//! Native semantic workspace renderer over the host's accepted layout tree.
+
+use crate::{
+    action_button, editor, heading, input, muted,
+    state::State,
+    tint,
+    workspace::{
+        Action, Axis, Destination, Direction, DirectoryKind, Disposition, Id, Node, Side, Tab,
+    },
+};
+use rune::{El, ScrollSpec, col, el, row, text, tok::type_};
+use rune_kit::{
+    Button, ButtonVariant, Kit, SplitAxis, SplitPane, TabStrip,
+    shell::{TabItem, TabOrientation, TabOverflow},
+};
+
+fn button(kit: &Kit, key: &str, label: &str, primary: bool, enabled: bool, action: Action) -> El {
+    Button::new(label)
+        .variant(if primary {
+            ButtonVariant::Contrast
+        } else {
+            ButtonVariant::Ghost
+        })
+        .disabled(!enabled)
+        .on_press(move |state: &mut State| {
+            state.report(|state| state.workspace_action(action.clone()))
+        })
+        .build(kit)
+        .key(key)
+}
+
+pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
+    let status = state.workspace.as_ref()?;
+    let active = status.state.active_layout;
+    let arrangement = &status.state.working;
+    let mut layouts = row().gap(4.0).center_y().scroll_x();
+    for layout in &status.state.layouts {
+        layouts = layouts.child(button(
+            kit,
+            &format!("layout-{}", layout.id),
+            &layout.name,
+            layout.id == active,
+            true,
+            Action::SwitchLayout {
+                layout_id: layout.id,
+                disposition: None,
+            },
+        ));
+        if layout.id != active {
+            layouts = layouts.child(button(
+                kit,
+                &format!("delete-layout-{}", layout.id),
+                &format!("Delete {}", layout.name),
+                false,
+                true,
+                Action::DeleteLayout {
+                    layout_id: layout.id,
+                },
+            ));
+        }
+    }
+
+    let mut panel = col()
+        .key("workspace-toolbar")
+        .w_full()
+        .gap(6.0)
+        .padding(10.0)
+        .fill(tint("#202c33"))
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(button(
+                    kit,
+                    "workspace-back",
+                    "Back",
+                    false,
+                    status.can_go_back,
+                    Action::Navigate {
+                        direction: Direction::Back,
+                        disposition: None,
+                    },
+                ))
+                .child(button(
+                    kit,
+                    "workspace-forward",
+                    "Forward",
+                    false,
+                    status.can_go_forward,
+                    Action::Navigate {
+                        direction: Direction::Forward,
+                        disposition: None,
+                    },
+                ))
+                .child(button(
+                    kit,
+                    "workspace-reopen",
+                    "Reopen closed tab",
+                    false,
+                    true,
+                    Action::Reopen { disposition: None },
+                ))
+                .child(button(
+                    kit,
+                    "workspace-sidebar",
+                    if arrangement.sidebar.open {
+                        "Hide sidebar"
+                    } else {
+                        "Show sidebar"
+                    },
+                    false,
+                    true,
+                    Action::SetSidebar {
+                        open: !arrangement.sidebar.open,
+                        width: arrangement.sidebar.width,
+                    },
+                ))
+                .child(button(
+                    kit,
+                    "workspace-characters",
+                    "Characters",
+                    false,
+                    true,
+                    Action::Open {
+                        destination: Destination::Directory {
+                            directory: DirectoryKind::Characters,
+                        },
+                        pane_id: None,
+                    },
+                ))
+                .child(
+                    muted(format!(
+                        "Workspace {} · {} · revision {}",
+                        if status.persisted {
+                            "checkpointed"
+                        } else {
+                            "in memory"
+                        },
+                        if status.layout_dirty {
+                            "unsaved named layout"
+                        } else {
+                            "named layout saved"
+                        },
+                        status.workspace_revision,
+                    ))
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .key("workspace-status"),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(muted("Layouts"))
+                .child(layouts.grow(1.0).min_w(0.0))
+                .child(
+                    input(&state.layout_name, "layout-name", "Layout name", |state| {
+                        &mut state.layout_name
+                    })
+                    .w(150.0),
+                )
+                .child(action_button(
+                    kit,
+                    "new-layout",
+                    "New layout",
+                    false,
+                    |state| {
+                        let name = state.layout_name.text.clone();
+                        state.report(|state| {
+                            state.workspace_action(Action::CreateLayout {
+                                name,
+                                disposition: None,
+                            })
+                        });
+                    },
+                ))
+                .child(button(
+                    kit,
+                    "save-layout",
+                    "Save layout",
+                    true,
+                    status.layout_dirty,
+                    Action::SaveLayout {},
+                ))
+                .child(action_button(
+                    kit,
+                    "save-layout-as",
+                    "Save as",
+                    false,
+                    |state| {
+                        let name = state.layout_name.text.clone();
+                        state.report(|state| state.workspace_action(Action::SaveLayoutAs { name }));
+                    },
+                ))
+                .child(action_button(
+                    kit,
+                    "rename-layout",
+                    "Rename",
+                    false,
+                    move |state| {
+                        let name = state.layout_name.text.clone();
+                        state.report(|state| {
+                            state.workspace_action(Action::RenameLayout {
+                                layout_id: active,
+                                name,
+                            })
+                        });
+                    },
+                ))
+                .child(button(
+                    kit,
+                    "revert-layout",
+                    "Revert layout",
+                    false,
+                    status.layout_dirty,
+                    Action::RevertLayout {},
+                )),
+        );
+    if let Some(pending) = &state.pending_workspace {
+        let decision = |key: &str, title: &str, value: Disposition, primary: bool| {
+            action_button(kit, key, title, primary, move |state| {
+                state.report(|state| state.confirm_workspace(value))
+            })
+        };
+        let mut confirmation = row()
+            .key("workspace-confirmation")
+            .w_full()
+            .gap(8.0)
+            .padding(8.0)
+            .center_y()
+            .fill(tint("#433329"));
+        if let Some(label) = pending.confirmation_label() {
+            confirmation = confirmation
+                .child(muted(label).grow(1.0).min_w(0.0))
+                .child(decision(
+                    "layout-confirm-confirm",
+                    "Confirm",
+                    Disposition::Save,
+                    true,
+                ))
+                .child(decision(
+                    "layout-confirm-cancel",
+                    "Cancel",
+                    Disposition::KeepEditing,
+                    false,
+                ));
+        } else {
+            confirmation = confirmation
+                .child(
+                    muted("Switching would leave an unsaved named layout.")
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
+                .child(decision(
+                    "layout-pending-save",
+                    "Save and switch",
+                    Disposition::Save,
+                    true,
+                ))
+                .child(decision(
+                    "layout-pending-discard",
+                    "Discard and switch",
+                    Disposition::Discard,
+                    false,
+                ))
+                .child(decision(
+                    "layout-pending-cancel",
+                    "Keep editing",
+                    Disposition::KeepEditing,
+                    false,
+                ));
+        }
+        panel = panel.child(confirmation);
+    }
+    Some(panel)
+}
+
+fn title(state: &State, destination: &Destination) -> String {
+    match destination {
+        Destination::Record {
+            record_kind,
+            record_id,
+        } => {
+            if let Some(npc) = destination.npc_id().and_then(|id| {
+                state
+                    .campaign
+                    .as_ref()?
+                    .npcs
+                    .iter()
+                    .find(|npc| npc.id == id)
+            }) {
+                npc.name.clone()
+            } else if destination.npc_id().is_some() {
+                "Unavailable NPC".into()
+            } else {
+                format!(
+                    "{} · {}",
+                    record_kind.label(),
+                    record_id.chars().take(8).collect::<String>()
+                )
+            }
+        }
+        Destination::Directory { directory } => directory.label().into(),
+        Destination::Inventory {} => "Inventory".into(),
+        Destination::Settings {} => "Settings".into(),
+    }
+}
+
+fn pane_content(state: &State, kit: &Kit, pane_id: Id, active: Option<&Tab>, focused: bool) -> El {
+    let Some(tab) = active else {
+        return col()
+            .w_full()
+            .padding(18.0)
+            .gap(12.0)
+            .child(heading("Empty pane"))
+            .child(muted(
+                "Open a character or another supported destination from the sidebar.",
+            ));
+    };
+    match &tab.destination {
+        Destination::Record { .. } if tab.destination.npc_id().is_some() => {
+            let id = tab.destination.npc_id().unwrap();
+            if focused && state.selected.as_ref().is_some_and(|npc| npc.id == id) {
+                editor(state, kit)
+            } else {
+                let npc = state.campaign.as_ref().and_then(|campaign| campaign.npcs.iter().find(|npc| npc.id == id));
+                let mut panel = col().w_full().padding(16.0).gap(12.0)
+                    .child(heading(&title(state, &tab.destination)).key(format!("pane-{pane_id}-record-title")));
+                if let Some(npc) = npc {
+                    panel = panel
+                        .child(muted("Read-only until this tab is focused."))
+                        .child(text(npc.public_description()).font(type_::BODY).color(tint("#e8e3d8")).wrap())
+                        .child(button(kit, &format!("focus-pane-{pane_id}"), "Focus to edit", true, true, Action::Focus { tab_id: tab.id }));
+                } else {
+                    panel = panel.child(muted("This record is unavailable."));
+                }
+                panel
+            }
+        }
+        Destination::Directory { directory: DirectoryKind::Characters } => {
+            let mut directory = col().w_full().padding(16.0).gap(10.0)
+                .child(heading("Characters").key(format!("pane-{pane_id}-directory")));
+            if let Some(campaign) = &state.campaign {
+                for (index, npc) in campaign.npcs.iter().enumerate() {
+                    directory = directory.child(button(
+                        kit, &format!("directory-{pane_id}-npc-{index}"), &npc.name, false, true,
+                        Action::Open { destination: Destination::npc(npc.id.clone()), pane_id: Some(pane_id) },
+                    ));
+                }
+            }
+            directory
+        }
+        _ => col().w_full().padding(18.0).gap(12.0)
+            .child(heading(&title(state, &tab.destination)))
+            .child(muted("This semantic destination is preserved by the workspace. Its native editor has not been migrated yet.")),
+    }
+}
+
+fn parse_tab(id: &str) -> Option<Id> {
+    id.strip_prefix("tab-")?.parse().ok()
+}
+
+fn pane(
+    state: &State,
+    kit: &Kit,
+    pane_id: Id,
+    tabs: &[Tab],
+    active_id: Option<Id>,
+    focused_pane: Id,
+    all_panes: &[Id],
+) -> El {
+    let focused = pane_id == focused_pane;
+    let active = active_id.and_then(|active| tabs.iter().find(|tab| tab.id == active));
+    let active_key = active_id.map(|id| format!("tab-{id}"));
+    let items = tabs.iter().map(|tab| {
+        TabItem::<State>::new(format!("tab-{}", tab.id), title(state, &tab.destination))
+            .marked(!focused && Some(tab.id) == active_id)
+    });
+    let strip = TabStrip::<State>::new(format!("pane-{pane_id}-tabs"), TabOrientation::Horizontal)
+        .tabs(items)
+        // Clicking the active content in a background pane must still focus
+        // that pane. Mark it visually, but let it behave as an unselected tab.
+        .active(if focused { active_key.as_deref() } else { None })
+        .label(format!("Pane {pane_id} tabs"))
+        .overflow(TabOverflow::Scroll { fade_width: 12.0 })
+        .tab_min_width(80.0)
+        .on_select(|state, tab, _| {
+            if let Some(tab_id) = parse_tab(tab) {
+                state.report(|state| state.workspace_action(Action::Focus { tab_id }));
+            }
+        })
+        .on_close(|state, tab, _| {
+            if let Some(tab_id) = parse_tab(tab) {
+                state.report(|state| state.workspace_action(Action::Close { tab_id }));
+            }
+        })
+        .on_reorder(move |state, reorder, _| {
+            if let Some(tab_id) = parse_tab(&reorder.id) {
+                state.report(|state| {
+                    state.workspace_action(Action::Move {
+                        tab_id,
+                        pane_id,
+                        index: reorder.to,
+                    })
+                });
+            }
+        });
+    let strip = if let Some(drag) = state.tab_drag.get(&pane_id) {
+        strip.drag_state(drag, move |state| {
+            state.tab_drag.entry(pane_id).or_default()
+        })
+    } else {
+        strip
+    }
+    .build(kit)
+    .h(34.0)
+    .min_h(34.0)
+    .max_h(34.0)
+    .w_full();
+
+    let focus_label = muted(if focused {
+        "Focused pane"
+    } else {
+        "Background pane"
+    })
+    .key(format!("pane-{pane_id}-focus-state"));
+    let mut controls = row()
+        .w_full()
+        .min_w(0.0)
+        .h(28.0)
+        .min_h(28.0)
+        .max_h(28.0)
+        .gap(4.0)
+        .center_y()
+        .scroll_x();
+    if let Some(tab) = active {
+        if tabs.len() > 1 {
+            controls = controls
+                .child(button(
+                    kit,
+                    &format!("split-right-{pane_id}"),
+                    "Split →",
+                    false,
+                    true,
+                    Action::Split {
+                        tab_id: tab.id,
+                        target_pane_id: pane_id,
+                        axis: Axis::Horizontal,
+                        side: Side::After,
+                    },
+                ))
+                .child(button(
+                    kit,
+                    &format!("split-down-{pane_id}"),
+                    "Split ↓",
+                    false,
+                    true,
+                    Action::Split {
+                        tab_id: tab.id,
+                        target_pane_id: pane_id,
+                        axis: Axis::Vertical,
+                        side: Side::After,
+                    },
+                ));
+        }
+        controls = controls.child(button(
+            kit,
+            &format!("close-tab-{}", tab.id),
+            "Close",
+            false,
+            true,
+            Action::Close { tab_id: tab.id },
+        ));
+        for target in all_panes.iter().filter(|candidate| **candidate != pane_id) {
+            controls = controls.child(button(
+                kit,
+                &format!("move-tab-{}-to-{target}", tab.id),
+                &format!("Move to {target}"),
+                false,
+                true,
+                Action::Move {
+                    tab_id: tab.id,
+                    pane_id: *target,
+                    index: 0,
+                },
+            ));
+        }
+    }
+
+    col()
+        .key(format!("workspace-pane-{pane_id}"))
+        .w_full()
+        .h_full()
+        .min_w(0.0)
+        .min_h(0.0)
+        .gap(4.0)
+        .padding(6.0)
+        .border(
+            if focused { 1.5 } else { 1.0 },
+            if focused {
+                tint("#91a9a5")
+            } else {
+                tint("#3e5056")
+            },
+        )
+        .radius(7.0)
+        .fill(tint("#1c262d"))
+        .child(strip)
+        .child(focus_label)
+        .child(controls)
+        .child(
+            col()
+                .key(format!("pane-{pane_id}-viewport"))
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .min_w(0.0)
+                .scroll(ScrollSpec::default())
+                .child(pane_content(state, kit, pane_id, active, focused)),
+        )
+}
+
+fn render_node(state: &State, kit: &Kit, node: &Node, focused: Id, panes: &[Id]) -> El {
+    match node {
+        Node::Pane {
+            id,
+            tabs,
+            active_tab,
+        } => pane(state, kit, *id, tabs, *active_tab, focused, panes),
+        Node::Split {
+            id,
+            axis,
+            ratio,
+            first,
+            second,
+        } => {
+            let split_id = *id;
+            let axis = match axis {
+                Axis::Horizontal => SplitAxis::Horizontal,
+                Axis::Vertical => SplitAxis::Vertical,
+            };
+            SplitPane::new(
+                axis,
+                state.split_ratio(split_id, *ratio),
+                render_node(state, kit, first, focused, panes),
+                render_node(state, kit, second, focused, panes),
+            )
+            .key(format!("workspace-split-{split_id}"))
+            .handle_key(format!("split-handle-{split_id}"))
+            .min_sizes(90.0, 90.0)
+            .divider_width(2.0)
+            .label("Resize GM workspace panes")
+            .tab_stop(true)
+            .on_change_tx(move |state: &mut State, ratio, tx| {
+                state.preview_split_resize(split_id, ratio, tx)
+            })
+            .build(kit)
+        }
+    }
+}
+
+pub fn workspace(state: &State, kit: &Kit) -> El {
+    let Some(status) = &state.workspace else {
+        return el().key("workspace-empty").grow(1.0).min_w(0.0).h_full().padding(20.0)
+            .child(
+                col().gap(12.0)
+                    .child(heading("Campaign workspace"))
+                    .child(muted("Create or open a campaign, then add or select a character. Player output is controlled separately.")),
+            );
+    };
+    let mut panes = Vec::new();
+    let arrangement = &status.state.working;
+    arrangement.tree.collect_panes(&mut panes);
+    col()
+        .key("workspace-tree")
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(0.0)
+        .h_full()
+        .padding(6.0)
+        .child(
+            render_node(
+                state,
+                kit,
+                &arrangement.tree,
+                arrangement.focused_pane,
+                &panes,
+            )
+            .grow(1.0)
+            .min_w(0.0)
+            .min_h(0.0),
+        )
+}

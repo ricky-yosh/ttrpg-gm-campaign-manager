@@ -7,14 +7,18 @@ use crate::{
         PresenterStatus, PublicFrame, StageSelection,
     },
     player_view,
+    workspace::{Action as WorkspaceAction, Destination, Disposition, Id, WorkspaceStatus},
 };
 use rune::{App, AppHandle, AppSpec, TextEdit, Tx, Waker, WindowHandle, WindowSpec};
+use rune_kit::shell::TabDragState;
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 
 #[derive(Clone, Debug)]
@@ -42,6 +46,12 @@ struct PlayerConnection {
     app: AppHandle<PlayerWindow>,
     window: WindowHandle,
     closed: Arc<AtomicBool>,
+}
+
+struct PendingResize {
+    split_id: Id,
+    ratio: f32,
+    due: f64,
 }
 
 #[derive(Default)]
@@ -76,6 +86,12 @@ pub struct State {
     pub npc_name: TextEdit,
     pub presenter: Option<PresenterStatus>,
     pub preview_mode: PreviewMode,
+    pub workspace: Option<WorkspaceStatus>,
+    pub layout_name: TextEdit,
+    pub pending_workspace: Option<WorkspaceAction>,
+    pub tab_drag: HashMap<Id, TabDragState>,
+    pending_resize: Option<PendingResize>,
+    workspace_clock: f64,
     pub status: String,
     pub pending: Option<PendingAction>,
     player: Option<PlayerConnection>,
@@ -110,6 +126,12 @@ impl State {
             npc_name: TextEdit::new(""),
             presenter: None,
             preview_mode: PreviewMode::Live,
+            workspace: None,
+            layout_name: TextEdit::new(""),
+            pending_workspace: None,
+            tab_drag: HashMap::new(),
+            pending_resize: None,
+            workspace_clock: 0.0,
             status: "Connecting to campaign host…".into(),
             pending: None,
             player: None,
@@ -172,6 +194,11 @@ impl State {
             self.npc_name = TextEdit::new("");
             self.presenter = None;
             self.preview_mode = PreviewMode::Live;
+            self.workspace = None;
+            self.pending_workspace = None;
+            self.pending_resize = None;
+            self.tab_drag.clear();
+            self.layout_name = TextEdit::new("");
         }
     }
 
@@ -188,6 +215,7 @@ impl State {
     }
 
     fn request_switch(&mut self, action: PendingAction) -> Result<(), String> {
+        self.flush_workspace_resize()?;
         if self.active() {
             return Err("Stop the presentation before switching campaigns.".into());
         }
@@ -200,6 +228,7 @@ impl State {
     }
 
     fn perform_switch(&mut self, action: &PendingAction, discard: bool) -> Result<(), String> {
+        self.flush_workspace_resize()?;
         let revision = self.revision;
         // Do not clear local drafts or replace the UI on a rejected switch.
         let snapshot = match action {
@@ -216,10 +245,13 @@ impl State {
             PendingAction::Exit { .. } => unreachable!(),
         }
         .into();
-        self.refresh_presenter()
+        let presenter = self.refresh_presenter();
+        let workspace = self.refresh_workspace();
+        presenter.and(workspace)
     }
 
     pub fn save(&mut self) -> Result<(), String> {
+        self.flush_workspace_resize()?;
         if self.campaign.is_none() {
             return Err("Create or open a campaign first.".into());
         }
@@ -239,7 +271,9 @@ impl State {
         let snapshot = self.host()?.save_campaign(path.as_deref(), revision)?;
         self.accept_snapshot(snapshot, false);
         self.status = "Campaign saved. Presenter Live/Next refreshed from saved records.".into();
-        self.refresh_presenter()
+        let presenter = self.refresh_presenter();
+        let workspace = self.refresh_workspace();
+        presenter.and(workspace)
     }
 
     pub fn confirm_pending(&mut self, decision: Decision, tx: &mut Tx) -> Result<(), String> {
@@ -256,6 +290,7 @@ impl State {
         }
         match action {
             PendingAction::Exit { quit } => {
+                self.flush_workspace_resize()?;
                 self.stop_if_active()?;
                 self.pending = None;
                 if quit {
@@ -271,6 +306,10 @@ impl State {
 
     /// A native OS close/quit request must not silently discard working data.
     pub fn request_exit(&mut self, quit: bool) -> bool {
+        if let Err(error) = self.flush_workspace_resize() {
+            self.status = error;
+            return false;
+        }
         if self.dirty() {
             self.pending = Some(PendingAction::Exit { quit });
             self.status = "Unsaved changes: save, discard explicitly, or cancel closing.".into();
@@ -296,12 +335,10 @@ impl State {
             .ok_or("NPC not found.")?
             .id
             .clone();
-        let result = self.host()?.npc(&id)?;
-        self.revision = result.revision;
-        self.description = TextEdit::new(result.npc.public_description().to_owned());
-        self.selected = Some(result.npc);
-        self.status = "GM selection changed; current Presenter output is unaffected.".into();
-        Ok(())
+        self.workspace_action(WorkspaceAction::Open {
+            destination: Destination::npc(id),
+            pane_id: None,
+        })
     }
 
     pub fn create_npc(&mut self) -> Result<(), String> {
@@ -313,11 +350,14 @@ impl State {
         let created = self.host()?.create_npc(&name, revision)?;
         self.revision = created.revision;
         self.campaign_dirty = true;
-        self.description = TextEdit::new(created.npc.public_description().to_owned());
-        self.selected = Some(created.npc);
+        let id = created.npc.id;
         let snapshot = self.host()?.inspect()?;
         self.accept_snapshot(snapshot, false);
         self.npc_name = TextEdit::new("");
+        self.workspace_action(WorkspaceAction::Open {
+            destination: Destination::npc(id),
+            pane_id: None,
+        })?;
         self.status = "NPC created. Save before staging it in Presenter.".into();
         Ok(())
     }
@@ -354,6 +394,187 @@ impl State {
             .and_then(|note| note.as_str())
             .unwrap_or("")
             .to_owned()
+    }
+
+    fn refresh_workspace(&mut self) -> Result<(), String> {
+        if self.campaign.is_none() {
+            self.workspace = None;
+            return Ok(());
+        }
+        let status = self.host()?.workspace_status()?;
+        self.adopt_workspace(status)
+    }
+
+    fn adopt_workspace(&mut self, status: WorkspaceStatus) -> Result<(), String> {
+        if self.campaign.as_ref().map(|campaign| &campaign.id) != Some(&status.campaign_id) {
+            return Err("Workspace belongs to a different campaign.".into());
+        }
+        let focused = status
+            .focused_tab()
+            .and_then(|tab| tab.destination.npc_id())
+            .map(str::to_owned);
+        let focus_changed = self.selected.as_ref().map(|record| &record.id) != focused.as_ref();
+        if focus_changed && self.draft_dirty() {
+            // Retain the rendered editor as well as its text if a future
+            // host changes focus during refresh. Ordinary focus-changing
+            // actions are already guarded before submission.
+            return Err(
+                "Workspace focus changed with a local draft; apply or discard it first.".into(),
+            );
+        }
+        let mut panes = Vec::new();
+        status.state.working.tree.collect_panes(&mut panes);
+        self.tab_drag.retain(|pane, _| panes.contains(pane));
+        for pane in panes {
+            self.tab_drag.entry(pane).or_default();
+        }
+        self.workspace = Some(status);
+        if !focus_changed {
+            return Ok(());
+        }
+        self.selected = None;
+        self.description = TextEdit::new("");
+        if let Some(id) = focused {
+            let result = self.host()?.npc(&id)?;
+            self.revision = result.revision;
+            self.description = TextEdit::new(result.npc.public_description().to_owned());
+            self.selected = Some(result.npc);
+        }
+        Ok(())
+    }
+
+    fn apply_workspace(&mut self, action: WorkspaceAction) -> Result<(), String> {
+        let id = self
+            .campaign
+            .as_ref()
+            .ok_or("No campaign open.")?
+            .id
+            .clone();
+        let status = self
+            .workspace
+            .clone()
+            .ok_or("Workspace state unavailable.")?;
+        if status.campaign_id != id {
+            return Err("Workspace belongs to a different campaign.".into());
+        }
+        match self.host()?.workspace_apply(&status, action) {
+            Ok(updated) => self.adopt_workspace(updated),
+            Err(error) => {
+                if error.contains("Workspace revision does not match") {
+                    // Refresh but never silently retry a rejected mutation.
+                    let _ = self.refresh_workspace();
+                }
+                Err(error)
+            }
+        }
+    }
+
+    pub fn workspace_action(&mut self, action: WorkspaceAction) -> Result<(), String> {
+        self.check_workspace_draft(&action)?;
+        if let Some(label) = action.confirmation_label() {
+            self.pending_workspace = Some(action);
+            self.status = label.into();
+            return Ok(());
+        }
+        self.execute_workspace_action(action)
+    }
+
+    fn check_workspace_draft(&mut self, action: &WorkspaceAction) -> Result<(), String> {
+        self.flush_workspace_resize()?;
+        if action.may_change_focus() && self.draft_dirty() {
+            return Err("Apply or discard the current NPC description draft before changing tabs or layouts.".into());
+        }
+        Ok(())
+    }
+
+    fn execute_workspace_action(&mut self, action: WorkspaceAction) -> Result<(), String> {
+        self.check_workspace_draft(&action)?;
+        // The core decides whether a navigation/reopen crosses a dirty named
+        // layout, including skipping unavailable destinations. Ask for an
+        // explicit disposition only if the authoritative action requires it.
+        match self.apply_workspace(action.clone()) {
+            Ok(()) => {
+                self.pending_workspace = None;
+                self.status = "GM workspace updated; Presenter output unchanged.".into();
+                Ok(())
+            }
+            Err(error)
+                if error.contains("Current workspace layout has unsaved changes")
+                    && action
+                        .clone()
+                        .with_disposition(Disposition::KeepEditing)
+                        .is_some() =>
+            {
+                self.pending_workspace = Some(action);
+                self.status = "Choose Save layout, Discard layout changes, or Keep editing.".into();
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn confirm_workspace(&mut self, disposition: Disposition) -> Result<(), String> {
+        let action = self
+            .pending_workspace
+            .clone()
+            .ok_or("No pending workspace switch.")?;
+        if let Some(transition) = action.clone().with_disposition(disposition) {
+            return self.execute_workspace_action(transition);
+        }
+        if action.confirmation_label().is_some() {
+            if disposition == Disposition::KeepEditing {
+                self.pending_workspace = None;
+                self.status = "Layout operation canceled; working arrangement retained.".into();
+                return Ok(());
+            }
+            if disposition == Disposition::Save {
+                return self.execute_workspace_action(action);
+            }
+        }
+        Err("Invalid workspace decision.".into())
+    }
+
+    pub fn split_ratio(&self, split_id: Id, accepted: f64) -> f32 {
+        self.pending_resize
+            .as_ref()
+            .filter(|pending| pending.split_id == split_id)
+            .map_or(accepted as f32, |pending| pending.ratio)
+    }
+
+    pub fn preview_split_resize(&mut self, split_id: Id, ratio: f32, tx: &mut Tx) {
+        if self
+            .pending_resize
+            .as_ref()
+            .is_some_and(|pending| pending.split_id != split_id)
+        {
+            self.report(Self::flush_workspace_resize);
+        }
+        self.pending_resize = Some(PendingResize {
+            split_id,
+            ratio: ratio.clamp(0.05, 0.95),
+            due: self.workspace_clock + 0.15,
+        });
+        // Local visual feedback during drag. Coalesce a burst of divider
+        // movement into the final semantic resize instead of writing on every
+        // pointer event. The pending ratio is flushed before another action.
+        tx.wake_after(Duration::from_millis(150));
+    }
+
+    fn flush_workspace_resize(&mut self) -> Result<(), String> {
+        let Some(pending) = self.pending_resize.take() else {
+            return Ok(());
+        };
+        let accepted = self
+            .workspace
+            .as_ref()
+            .and_then(|status| status.state.working.tree.split_ratio(pending.split_id));
+        if accepted.is_some_and(|ratio| (ratio - f64::from(pending.ratio)).abs() < 1e-6) {
+            return Ok(());
+        }
+        self.apply_workspace(WorkspaceAction::Resize {
+            split_id: pending.split_id,
+            ratio: f64::from(pending.ratio),
+        })
     }
 
     fn refresh_presenter(&mut self) -> Result<(), String> {
@@ -580,6 +801,7 @@ impl State {
     pub fn on_close(&mut self) {
         // Native close affordance normally calls request_exit first. This is
         // also useful as last-chance cleanup for explicit platform shutdown.
+        let _ = self.flush_workspace_resize();
         let _ = self.stop_if_active();
         self.close_player();
     }
@@ -638,7 +860,17 @@ impl State {
         }
     }
 
-    pub fn poll(&mut self) -> bool {
+    pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
+        self.workspace_clock = now;
+        let mut changed = false;
+        if let Some(pending) = &self.pending_resize {
+            if now >= pending.due {
+                self.report(Self::flush_workspace_resize);
+                changed = true;
+            } else {
+                tx.wake_after(Duration::from_secs_f64((pending.due - now).max(0.001)));
+            }
+        }
         if self
             .player
             .as_ref()
@@ -659,7 +891,7 @@ impl State {
             }
             return true;
         }
-        false
+        changed
     }
 
     #[cfg(any(test, feature = "development-fixture"))]
@@ -698,6 +930,7 @@ impl State {
         let revision = self.revision;
         let saved = self.host()?.save_campaign(Some(path), revision)?;
         self.accept_snapshot(saved, true);
+        self.refresh_workspace()?;
         self.select(0)?;
         self.refresh_presenter()?;
         self.status = "Development fixture saved in a new synthetic package.".into();
@@ -846,5 +1079,117 @@ reply 9 null
         state.present(PresenterAction::Resume).unwrap();
         assert_eq!(state.preview_mode, PreviewMode::Live);
         state.present(PresenterAction::Stop).unwrap();
+    }
+
+    #[test]
+    fn workspace_navigation_preserves_draft_and_projector_and_restores_named_split() {
+        use crate::workspace::{Action, Axis, Direction, Node, Side};
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("workspace.campaign");
+        let mut state = State::connect();
+        state.seed_fixture(&path).unwrap();
+        let first_tab = state.workspace.as_ref().unwrap().focused_tab().unwrap().id;
+        state.select(1).unwrap();
+        let before = state.workspace.as_ref().unwrap();
+        let second_tab = before.focused_tab().unwrap().id;
+        let pane = before.state.working.focused_pane;
+        state
+            .workspace_action(Action::Split {
+                tab_id: second_tab,
+                target_pane_id: pane,
+                axis: Axis::Horizontal,
+                side: Side::After,
+            })
+            .unwrap();
+        let split_id = match &state.workspace.as_ref().unwrap().state.working.tree {
+            Node::Split { id, .. } => *id,
+            _ => panic!("backend did not create a split"),
+        };
+        state
+            .workspace_action(Action::Resize {
+                split_id,
+                ratio: 0.65,
+            })
+            .unwrap();
+        state.stage_selected().unwrap();
+        let playing = state
+            .presenter_operation(|host, status| {
+                host.presenter_action(status, PresenterAction::Play)
+            })
+            .unwrap();
+        state.adopt_presenter(playing, false).unwrap();
+        let live = state.host().unwrap().presenter_live().unwrap();
+        let presentation_revision = state.presenter.as_ref().unwrap().presentation_revision;
+
+        state.description = TextEdit::new("Uncommitted local draft");
+        let workspace_revision = state.workspace.as_ref().unwrap().workspace_revision;
+        assert!(
+            state
+                .workspace_action(Action::Focus { tab_id: first_tab })
+                .is_err()
+        );
+        assert_eq!(state.description.text.as_str(), "Uncommitted local draft");
+        assert_eq!(
+            state.workspace.as_ref().unwrap().workspace_revision,
+            workspace_revision
+        );
+        state.discard_draft();
+        state
+            .workspace_action(Action::Focus { tab_id: first_tab })
+            .unwrap();
+        assert_eq!(state.selected.as_ref().unwrap().name, "Mira of the Lantern");
+        state
+            .workspace_action(Action::Navigate {
+                direction: Direction::Back,
+                disposition: None,
+            })
+            .unwrap();
+        assert_eq!(state.selected.as_ref().unwrap().name, "Ivo Reed");
+        state
+            .workspace_action(Action::Navigate {
+                direction: Direction::Forward,
+                disposition: None,
+            })
+            .unwrap();
+        assert_eq!(state.selected.as_ref().unwrap().name, "Mira of the Lantern");
+        assert_eq!(state.host().unwrap().presenter_live().unwrap(), live);
+        assert_eq!(
+            state
+                .host()
+                .unwrap()
+                .presenter_status()
+                .unwrap()
+                .presentation_revision,
+            presentation_revision
+        );
+        state
+            .workspace_action(Action::SaveLayoutAs {
+                name: "Session".into(),
+            })
+            .unwrap();
+        assert!(!state.workspace.as_ref().unwrap().layout_dirty);
+        state.present(PresenterAction::Stop).unwrap();
+        drop(state);
+
+        let mut reopened = State::connect();
+        reopened.open_path = TextEdit::new(path.to_string_lossy().into_owned());
+        reopened.request_open().unwrap();
+        let status = reopened.workspace.as_ref().unwrap();
+        assert!(status.persisted);
+        assert_eq!(
+            status
+                .state
+                .layouts
+                .iter()
+                .find(|layout| layout.id == status.state.active_layout)
+                .unwrap()
+                .name,
+            "Session"
+        );
+        assert_eq!(status.state.working.tree.split_ratio(split_id), Some(0.65));
+        assert_eq!(
+            reopened.selected.as_ref().unwrap().name,
+            "Mira of the Lantern"
+        );
     }
 }
