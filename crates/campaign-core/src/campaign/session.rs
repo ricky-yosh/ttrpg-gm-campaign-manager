@@ -951,6 +951,7 @@ impl Session {
         method!("thread.update" => UpdateThread);
         method!("session.list" => Empty);
         method!("session.get" => GetSession);
+        method!("record.search" => record_search::SearchQuery);
         method!("record.references" => record_connections::ReferenceQuery);
         method!("record.backlinks" => record_connections::BacklinkQuery);
         method!("record.lifecycle.get" => RecordLifecycleGet);
@@ -1015,7 +1016,7 @@ impl Session {
                 "presentation.status", "presentation.live",
                 "inventory.get", "presentation.inventory", "item.list", "item.get", "thread.list", "thread.get",
                 "session.list", "session.get", "session.references", "session.backlinks",
-                "record.references", "record.backlinks", "record.lifecycle.get", "record.lifecycle.list", "record.deletePreview",
+                "record.search", "record.references", "record.backlinks", "record.lifecycle.get", "record.lifecycle.list", "record.deletePreview",
                 "session.places", "session.placeBacklinks",
                 "map.list", "map.get", "map.snap", "map.measure",
                 "template.preview", "template.list", "template.get",
@@ -1492,6 +1493,15 @@ impl Session {
                 )
             }
             "session.get" => self.session_get(parse::<GetSession>(params)?),
+            "record.search" => {
+                let input = parse::<record_search::SearchQuery>(params)?;
+                let campaign = self.campaign()?;
+                let page = record_search::search(campaign, self.revision, input, |kind, id| {
+                    campaign.record_lifecycle.is_archived(kind, id)
+                })
+                .map_err(|error| CoreError::new("validation", error))?;
+                serde_json::to_value(page).map_err(json_error)
+            }
             "record.references" => {
                 let input = parse::<record_connections::ReferenceQuery>(params)?;
                 let page = record_connections::references(self.campaign()?, self.revision, input)

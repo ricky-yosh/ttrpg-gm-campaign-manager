@@ -8052,3 +8052,219 @@ fn presenter_layers_are_saved_only_frozen_and_private_with_archive_copy_and_rest
     presenter_action(&mut client, "presentation.stop");
     client.close();
 }
+
+#[test]
+fn global_record_search_filters_archives_resolves_paths_and_never_mutates() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("record-search.campaign");
+    let mut client = Client::new();
+    let discovery = client.ok("system.describe", json!({}));
+    assert!(discovery["queries"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("record.search")));
+    assert!(!discovery["mutations"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("record.search")));
+    let schema = &discovery["methods"]["record.search"];
+    assert_eq!(schema["properties"]["query"]["type"], "string");
+    assert_eq!(schema["required"], json!(["query"]));
+    assert_eq!(schema["additionalProperties"], false);
+    assert_eq!(
+        error_code(&client.request("record.search", json!({"query":""}))),
+        "no_campaign"
+    );
+    let mut rev = revision(&client.ok(
+        "campaign.new",
+        json!({"name":"Search fixture","expectedRevision":0}),
+    ));
+    let first = client.ok(
+        "npc.create",
+        json!({"name":"Élodie Market","expectedRevision":rev}),
+    );
+    rev = revision(&first);
+    let first_id = first["npc"]["id"].clone();
+    let second = client.ok(
+        "npc.create",
+        json!({"name":"Élodie Market","expectedRevision":rev}),
+    );
+    rev = revision(&second);
+    let second_id = second["npc"]["id"].clone();
+    assert_ne!(first_id, second_id);
+    rev=revision(&client.ok("npc.update",json!({"npcId":first_id,"notes":[{"type":"p","children":[{"text":"PRIVATE_BODY_CANARY"}]}],"expectedRevision":rev})));
+    let root = client.ok(
+        "location.create",
+        json!({"name":"Northern Coast","expectedRevision":rev}),
+    );
+    rev = revision(&root);
+    let root_id = root["location"]["id"].clone();
+    let harbor = client.ok(
+        "location.create",
+        json!({"name":"Harbour","parentId":root_id,"expectedRevision":rev}),
+    );
+    rev = revision(&harbor);
+    let harbor_id = harbor["location"]["id"].clone();
+    let market = client.ok(
+        "location.create",
+        json!({"name":"Market","parentId":harbor_id,"expectedRevision":rev}),
+    );
+    rev = revision(&market);
+    let market_id = market["location"]["id"].clone();
+    let thread = client.ok(
+        "thread.create",
+        json!({"title":"Market Festival","expectedRevision":rev}),
+    );
+    rev = revision(&thread);
+    let thread_id = thread["thread"]["id"].clone();
+    let mut thread_record = thread["thread"].clone();
+    thread_record["origin"] = json!("PRIVATE_ORIGIN_CANARY");
+    rev = revision(&client.ok(
+        "thread.update",
+        json!({"thread":thread_record,"expectedRevision":rev}),
+    ));
+    let item = client.ok(
+        "item.create",
+        json!({"name":"Market Ledger","expectedRevision":rev}),
+    );
+    rev = revision(&item);
+    let item_id = item["item"]["id"].clone();
+    let target = json!({"kind":"npc","id":first_id});
+    let all_query = json!({"query":" market ","scope":"all"});
+    let active_query = json!({"query":"MARKET"});
+    let initial = client.ok("record.search", active_query.clone());
+    assert_eq!(initial["total"], 5);
+    assert_eq!(
+        initial["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|record| record["target"]["id"].clone())
+            .collect::<Vec<_>>(),
+        [
+            first_id.clone(),
+            second_id.clone(),
+            market_id.clone(),
+            thread_id.clone(),
+            item_id.clone()
+        ]
+    );
+    let initial_unicode = client.ok("record.search", json!({"query":"ÉLODIE","kind":"npc"}));
+    assert_eq!(initial_unicode["total"], 2);
+    assert_eq!(initial_unicode["records"][0]["target"], target);
+    assert_eq!(initial_unicode["records"][1]["target"]["id"], second_id);
+    rev = revision(&client.ok(
+        "record.archive",
+        json!({"target":target,"expectedRevision":rev}),
+    ));
+    let archived = client.ok(
+        "record.search",
+        json!({"query":"Élodie","scope":"archived"}),
+    );
+    assert_eq!(archived["total"], 1);
+    assert_eq!(
+        archived["records"][0],
+        json!({"target":target,"name":"Élodie Market","nameTruncated":false,"status":"archived","locationPath":null,"locationPathTruncated":false})
+    );
+    let active = client.ok("record.search", active_query.clone());
+    assert_eq!(active["total"], 4);
+    assert_eq!(active["records"][0]["target"]["id"], second_id);
+    let full = client.ok("record.search", all_query.clone());
+    assert_eq!(full["total"], 5);
+    let first_page = client.ok(
+        "record.search",
+        json!({"query":"market","scope":"all","limit":2}),
+    );
+    assert_eq!(first_page["nextOffset"], 2);
+    let second_page = client.ok(
+        "record.search",
+        json!({"query":"market","scope":"all","limit":2,"offset":2}),
+    );
+    assert_eq!(second_page["nextOffset"], 4);
+    let third_page = client.ok(
+        "record.search",
+        json!({"query":"market","scope":"all","limit":2,"offset":4}),
+    );
+    assert_eq!(third_page["nextOffset"], Value::Null);
+    let records: Vec<_> = [first_page, second_page, third_page]
+        .into_iter()
+        .flat_map(|page| {
+            assert_eq!(page["revision"], rev);
+            page["records"].as_array().unwrap().clone()
+        })
+        .collect();
+    assert_eq!(records, *full["records"].as_array().unwrap());
+    let path_query = json!({"query":"northern market","kind":"location"});
+    let nested = client.ok("record.search", path_query.clone());
+    assert_eq!(nested["total"], 1);
+    assert_eq!(nested["records"][0]["target"]["id"], market_id);
+    assert_eq!(
+        nested["records"][0]["locationPath"],
+        "Northern Coast › Harbour"
+    );
+    // Archived ancestors are still GM context; filtering applies to the hit.
+    rev = revision(&client.ok(
+        "record.archive",
+        json!({"target":{"kind":"location","id":root_id},"expectedRevision":rev}),
+    ));
+    assert_eq!(
+        client.ok("record.search", path_query.clone())["records"],
+        nested["records"]
+    );
+    let before = client.ok("campaign.inspect", json!({}));
+    let history = client.ok("history.status", json!({}));
+    let workspace = client.ok("workspace.status", json!({}));
+    let presenter = client.ok("presentation.status", json!({}));
+    for canary in ["PRIVATE_BODY_CANARY", "PRIVATE_ORIGIN_CANARY"] {
+        assert_eq!(
+            client.ok("record.search", json!({"query":canary,"scope":"all"}))["total"],
+            0
+        );
+        assert!(!full.to_string().contains(canary));
+    }
+    for invalid in [
+        json!({"query":"","limit":0}),
+        json!({"query":"","limit":257}),
+        json!({"query":"x".repeat(513)}),
+        json!({"query":"x ".repeat(33)}),
+    ] {
+        assert_rejected(&mut client, "record.search", invalid, "validation");
+    }
+    for invalid in [
+        json!({"query":"","scope":"known"}),
+        json!({"query":"","kind":"pin"}),
+        json!({"query":"","privateFields":true}),
+        json!({"scope":"all"}),
+    ] {
+        assert_rejected(&mut client, "record.search", invalid, "invalid_params");
+    }
+    assert_eq!(client.ok("campaign.inspect", json!({})), before);
+    assert_eq!(client.ok("history.status", json!({})), history);
+    assert_eq!(client.ok("workspace.status", json!({})), workspace);
+    assert_eq!(client.ok("presentation.status", json!({})), presenter);
+    rev = revision(&client.ok(
+        "record.restore",
+        json!({"target":target,"expectedRevision":rev}),
+    ));
+    assert_eq!(client.ok("record.search", active_query.clone())["total"], 5);
+    rev = revision(&client.ok("history.undo", json!({"expectedRevision":rev})));
+    assert_eq!(client.ok("record.search", active_query.clone())["total"], 4);
+    rev = revision(&client.ok("history.redo", json!({"expectedRevision":rev})));
+    assert_eq!(client.ok("record.search", active_query.clone())["total"], 5);
+    rev = revision(&client.ok(
+        "record.archive",
+        json!({"target":target,"expectedRevision":rev}),
+    ));
+    client.ok("campaign.save", json!({"path":path,"expectedRevision":rev}));
+    let expected = client.ok("record.search", all_query.clone())["records"].clone();
+    client.close();
+    let mut fresh = Client::new();
+    fresh.ok("campaign.open", json!({"path":path,"expectedRevision":0}));
+    assert_eq!(fresh.ok("record.search", all_query)["records"], expected);
+    assert_eq!(fresh.ok("record.search", active_query)["total"], 4);
+    assert_eq!(
+        fresh.ok("record.search", path_query)["records"],
+        nested["records"]
+    );
+    fresh.close();
+}

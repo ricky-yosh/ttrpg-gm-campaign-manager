@@ -196,6 +196,7 @@ inspection queries, not player-safe projections.
 | `item.list` / `item.get` / `item.create` / `item.update` / `item.delete` | Item catalog, typed custom-field definitions, values, images; deprecated delete alias requires confirmed: true |
 | `thread.list` / `thread.get` / `thread.create` / `thread.update` | Saved story-thread dossiers, Plate notes, and people/location/faction links |
 | `session.list` / `session.get` / `session.create` / `session.update` | Persistent game-session preparation and review: title, number, date, previous/upcoming grouping, prep/running notes, recap, ordered story beats, and NPC/location/faction/thread/item links |
+| `record.search` | GM-only bounded search/directory by name/title and location ancestry, with archive scope and exact target IDs |
 | `record.references` / `record.backlinks` | GM-only paginated directional edges across supported authored record fields, with live names, archive and availability status, and exact composite context |
 | `record.lifecycle.get` / `record.lifecycle.list` / `record.archive` / `record.restore` / `record.deletePreview` / `record.deletePermanent` | GM-only record lifecycle: active/archived inspection, archive and restore, explicit confirmed destructive edit and operational cleanup |
 | `session.references` / `session.backlinks` | GM-only reference lookup: resolve a session's authored links by kind + stable ID with live names and missing-target state, or list the sessions that reference an exact target pair in campaign order |
@@ -738,6 +739,40 @@ Cross-map transfer, speed/terrain/pathfinding, encounter/initiative/HP rules,
 and NPC-from-creature conversion remain outside this slice. All token/creature
 endpoints are GM-only; player markers are separately projected by the saved-map
 visibility contract below.
+
+### GM global record search
+
+The read-only `record.search` accepts a required string `query` and optional
+`kind` (npc, location, faction, thread, item, session, map,
+creatureDefinition, creatureInstance), `scope` (active by default, archived,
+or all), `offset` (default 0), and `limit` (default 100, maximum 256).
+
+Whitespace-separated terms use case-insensitive Unicode lowercase substring
+matching against names or titles; all terms must match. Location ancestor
+names also participate, so “Northern Market” can resolve Market within
+Northern Coast. An empty/whitespace-only query lists records of the requested
+scope/kind. Query input is bounded to 512 UTF-8 bytes and 32 terms.
+Archive scope filters the hit itself, not its historical GM breadcrumb.
+
+Results contain revision, offset, limit, total, nextOffset (null at end),
+and ordered records. Each hit has exact `target:{kind,id}`, name,
+nameTruncated, status (active/archived), locationPath (ancestor names,
+empty for a root, null for non-locations), and locationPathTruncated.
+Names and breadcrumb displays have a 512 UTF-8-byte cap; deep paths may
+be truncated after 32 ancestors but search still matches full ancestry.
+The serialized page is bounded to 1 MiB and may include fewer than the
+requested number of results. Never truncate identities or silently skip
+a match that exceeds the budget; report a validation failure when it
+cannot fit on an empty page. Follow nextOffset and restart if revision
+changes. Fixed kind and authored collection order do not depend on renames.
+
+Only current working GM names/titles and ancestry are searched or exposed;
+notes, descriptions, written origin, relationships, images, private body
+content, and other campaign data are not included. The query does not
+alter revision/history, archive state, workspace navigation, party knowledge,
+or Presenter output. The GM may separately open an exact result in the
+workspace; never forward this search to the player renderer. No schema
+change is needed.
 
 ### General GM record connections
 
