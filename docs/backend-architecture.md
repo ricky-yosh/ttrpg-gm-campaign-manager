@@ -4,7 +4,7 @@ Working outline for the technical design. See [Brainstorm](brainstorm-doc.md) fo
 
 ## Proposed architecture transition
 
-The current reference implementations are the **React/Tauri desktop** and the **Rust headless core and CLI over JSON-RPC**. See [Headless development](headless-development.md) for the working contract and its limits. The [earlier Rune plan](headless-core-plan.md) records architecture boundaries and migration gates. The [Blood rewrite handoff](blood-rewrite-swarm.md) describes the future target and its start gate.
+The current reference implementations are the **React/Tauri desktop** and the **Rust headless core and CLI over JSON-RPC**. See [Headless development](headless-development.md) for the working contract and its limits. The [Rune plan](headless-core-plan.md) records architecture boundaries and migration gates for the native Rust target. The [Blood rewrite handoff](blood-rewrite-swarm.md) is historical and superseded.
 
 The headless host uses **embedded Turso Database**, the Rust SQLite-compatible engine. The desktop uses a temporary `rusqlite` adapter, with shared types, validation, assets, history, and schema. The [storage and compatibility notes](headless-development.md#storage-and-compatibility) describe current schema support. Comprehensive backup and historic-package compatibility still need verification before a rewrite cutover.
 
@@ -22,7 +22,7 @@ The frontend offers New campaign, Open campaign, Save, and New NPC. Once a desti
 
 ### Implemented Rust module boundaries
 
-The current Rust backend separates campaign validation, asset transformation, SQLite schema setup, persistence, and Tauri commands into `campaign/validation.rs`, `assets.rs`, `migrations.rs`, `repository.rs`, and `commands.rs`. Campaign and workspace data types remain together in `campaign/mod.rs`, alongside their persistence tests. `CampaignRepository` owns the existing whole-campaign SQLite load/save flow; its transactions and campaign file format are unchanged. The Tauri commands remain thin wrappers around that repository. WebP conversion remains in `images.rs`.
+The standalone Rust core in `crates/campaign-core/src/campaign/` separates validation, asset transformation, SQLite schema setup and persistence into `validation.rs`, `assets.rs`, `migrations.rs` and `repository.rs`. The legacy Tauri commands remain in `ttrpg-gm-cm-app/src-tauri/src/campaign/commands.rs`. Campaign and workspace data types remain together in `campaign/mod.rs`, alongside their persistence tests. `CampaignRepository` owns the existing whole-campaign SQLite load/save flow; its transactions and campaign file format are unchanged. The Tauri commands remain thin wrappers around that repository. WebP conversion remains in `images.rs`.
 
 NPC editor Save now calls `update_npc`, a thin Tauri adapter over `campaign/service.rs`. The service accepts the current campaign snapshot and a complete NPC update (name, notes, and presentation), trims the name, checks the NPC exists, validates the proposed campaign, and returns the accepted NPC. Operation errors distinguish missing records, validation, and worker failures. The service performs no filesystem writes and can be called without Tauri.
 

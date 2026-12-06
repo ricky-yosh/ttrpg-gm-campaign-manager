@@ -1,12 +1,12 @@
 # Campaign manager documentation
 
-Start with the [Blood rewrite handoff](blood-rewrite-swarm.md), then use the map below to trace product behavior back to its source and to a check. Read the documents under `docs/` before planning the full rewrite. The first pilot is one milestone in that plan.
+Start with the [Native Rust migration checklist](rust-migration-checklist.md), then use the map below to trace product behavior back to its source and to a check. The legacy desktop remains a behavior reference until native Rune parity.
 
 ## Which source to use
 
 - **Product behavior:** Use explicit decisions and confirmed requirements in the feature documents. For example, use the [map requirements](map-requirements.md) for confirmed map behavior. If confirmed sources conflict, record the conflict for the owner and keep both references until it is settled.
-- **Current behavior:** Verify it in the current code and tests. Start with the [headless capability ledger](headless-development.md#capability-ledger-and-next-work) and [public CLI journeys](../crates/campaign-cli/tests/journeys.rs). Use the [development guide](development.md) for desktop checks. Evidence from the reference implementation does not establish Blood parity.
-- **Architecture:** Use the [Blood handoff](blood-rewrite-swarm.md) for the rewrite direction. The [headless core plan](headless-core-plan.md) and [backend architecture](backend-architecture.md) explain the existing contract and earlier React/Tauri and Rune choices. Carry forward confirmed behavior without assuming the earlier tooling choices apply.
+- **Current behavior:** Verify it in the current code and tests. Start with the [headless capability ledger](headless-development.md#capability-ledger-and-next-work) and [public CLI journeys](../crates/campaign-cli/tests/journeys.rs). Use the [development guide](development.md) for desktop checks. Evidence from the reference implementation does not establish native GUI parity.
+- **Architecture:** Use the [headless core plan](headless-core-plan.md) and [backend architecture](backend-architecture.md) for the Rust/Rune direction. The [Blood handoff](blood-rewrite-swarm.md) is historical. Carry forward confirmed behavior without assuming earlier tooling choices apply.
 - **Historical assessments and proposals:** Read the [Phase B results](headless-acceptance-map.md#phase-b-results) alongside the earlier acceptance baseline. The [readiness report](product-readiness/README.md), [workflow inventory](product-readiness/workflow-inventory.md), and [open decisions](product-readiness/decisions.md) provide context and known gaps. The [brainstorm](brainstorm-doc.md) and [maps and locations discussion brief](maps-locations-design-brief.md) contain ideas and proposals. Keep proposals, prototypes, and deferred features visible with their original status.
 
 ## Requirements and acceptance evidence

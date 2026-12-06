@@ -1,0 +1,167 @@
+# Native Rust migration: requirements and acceptance checklist
+
+**Authority:** The owner's current direction is a standalone Rust core, typed
+JSON-RPC, a general application CLI, a separate development-only diagnostics CLI,
+and native Rune GUI. The Blood handoff and React/Tauri tooling prescriptions are
+historical, not target architecture. Keep the existing desktop as a behavioral
+reference until verified parity; preserve original `.campaign` packages.
+
+This is a living checklist for the migration. The inspection baseline is
+`393a7ba` (2026-12-06). Existing evidence described below is source/test inspection
+and prior documented runs unless explicitly recorded in the evidence log. A row is not complete
+until the corresponding current-code check has an actual recorded result.
+A CLI pass does not establish GUI/platform parity.
+
+## Evidence conventions
+
+- **Reference:** Existing Rust/CLI implementation and a named test; rerun required.
+- **Partial:** Some implementation/reference tests exist, but the stated requirement
+  needs additional work or evidence.
+- **Open:** No target implementation or acceptance evidence yet.
+- **Decision:** Substantial product choice needed before the affected work is
+  claimed finished; do not block unrelated work.
+- **Deferred:** Not a requirement for the current slice, or explicitly proposed
+  rather than confirmed. Record owner approval before deferring a confirmed
+  requirement from final parity.
+
+Named Rust journeys below are in
+[`crates/campaign-cli/tests/journeys.rs`](../crates/campaign-cli/tests/journeys.rs).
+Use disposable, synthetic fixtures and leave original campaigns and independent
+backups untouched. The existing
+[acceptance map](headless-acceptance-map.md), [capability ledger](headless-development.md#capability-ledger-and-next-work),
+[readiness decisions](product-readiness/decisions.md), and feature documents are
+the source of finer behavioral detail. Where earlier docs describe a prototype
+or report an old gap, use current code/test evidence to distinguish it from
+implemented behavior.
+
+## Phase A — Standalone backend, CLI, and package continuity
+
+| ID | Requirement and source | Current status; acceptance to record |
+| --- | --- | --- |
+| A1 | Standalone UI-independent core, shared typed commands for CLI/GUI, no source under the legacy shell. [Architecture](headless-core-plan.md#proposed-architecture) | Partial: core now owns all shared modules; legacy Tauri commands remain a thin adapter. Verify both hosts compile against the same types and no duplicate rules. |
+| A2 | Create/open/inspect/save/switch; revisions; preserve unsaved and saved state on rejected edits, failed open, or busy package. [Lifecycle](headless-acceptance-map.md#1-campaign-lifecycle-new-open-inspect-save-switch) | Reference: `author_validate_undo_save_and_reopen_through_real_host`, `failed_switch_and_busy_packages_preserve_working_session`, `rejected_actions_preserve_state_history_and_persisted_package`. GUI must present save/discard/cancel and errors. |
+| A3 | Portable package with `campaign.sqlite` and immutable hashed assets; previous database versions readable, future versions rejected, migration preserves records. [Storage](backend-architecture.md#campaign-folder-and-image-storage-v1-decision), [Turso gate](headless-core-plan.md#turso-storage-gate) | Reference: v1–v9 reads/v9 writes at baseline, legacy adapter parity; rerun all-features tests plus `full_cross_record_authoring_journey_reopens_in_fresh_process` and `asset_import_and_corrupt_or_missing_assets_keep_active_campaign`. New migrations require old/new fixture evidence. |
+| A4 | Verified consistent Save Copy/backup/restore, failure rollback, crash and initial-save recovery; safe asset cleanup considering history/checkpoints. [Storage](backend-architecture.md#campaign-folder-and-image-storage-v1-decision) | Partial: rollback and asset verification exist; backup/recovery and GC open. Test copied package while active, injected failed save/copy, broken process and recovery, moved package and hash verification. Engine-specific backup behavior must be established, not assumed. |
+| A5 | Typed discoverable actions, JSON-RPC stdio framing, structured errors, stale-revision checks, meaningful exit status, one writer per open package. [Contract](headless-core-plan.md#contract-to-design-before-expanding-features) | Partial: input schemas, protocol/errors and lock behavior implemented; output schemas and ordered events/reconnect, long-operation status/cancel and retry identity remain. Existing `protocol_errors_and_notifications_do_not_corrupt_stream`, `cli_run_drives_child_host_and_returns_operation_exit_status`, `cli_run_forwards_large_open_inspect_and_save_responses`, busy/rejection journeys. Add contract and consumer tests for new methods. |
+| A6 | General application CLI exposes all application capabilities without simulating clicks; separate diagnostics CLI only under default-off development feature, controlled failure and synthetic fixtures, absent in shipped builds. Owner migration decision. | Partial: general CLI exists; separate diagnostics binary/gating absent. Test default build artifacts and metadata, default-feature method discovery, explicit dev-feature build, controlled failures and synthetic fixture isolation. |
+| A7 | Undo/redo at semantic edit boundaries, no-op/rejection safety, separate navigation/presentation history. [History](backend-architecture.md#undo-and-redo) | Reference for campaign edits: `campaign_history_covers_creation_updates_deletion_and_noop_without_restart`, `npc_creation_is_undoable_through_the_compatibility_endpoint`, `item_fields_and_inventory_history_restore_compound_values`. Baseline history is in memory and bounded; persistence policy remains a decision. GUI gesture/text grouping and presentation separation need evidence. |
+
+## Phase B — Records and GM preparation/run/review
+
+| ID | Requirement and source | Current status; acceptance to record |
+| --- | --- | --- |
+| B1 | NPC identity/dossier, editable rich notes, public description and distinct banner/portrait/token art, GM reference/statblock (D&D 5.5e), stable links. [NPC design](npc-presentation-design.md), [data model](data-model.md#statblock-field-sets) | Reference: NPC journey/cross-record journey; native read/edit/cancel, responsive pane layout, artwork, links and custom-field display require GUI verification. |
+| B2 | Location hierarchy/tree, parent-cycle prevention, breadcrumbs, maps-of/appears-on, private/public dossier and contextual associations. [Locations](locations.md) | Reference for saved core records, hierarchy, maps; native search/tree/tab/draft interactions and public knowledge pending. Exercise invalid parent and unchanged saved package, linked-map navigation and reopen. |
+| B3 | Faction basics and stable NPC affiliation, plus hierarchy, chart/member/ally/rival relationships and visibility. [Factions](factions.md) | Partial: basic records and affiliation tested in cross-record journey; chart and extra fields were session-only prototypes, final relationship lifecycle is a decision. Test hidden parent/visible descendant projection, persisted structure, cycle rejection, and no conflicting ownership. |
+| B4 | Shared party inventory; validated quantities/gold, public notes; draft/save/cancel; player-safe live/paused view. [Inventory](inventory.md) | Reference for records/history: `item_fields_and_inventory_history_restore_compound_values`. Native editor/projection and pause snapshot open. Item-catalog links, individual inventories and transfers are deferred pending explicit scope. |
+| B5 | Item catalog with stable typed custom field definitions, choice order, unset/zero/false distinction, draft and delete semantics, search/sort/column preferences, no unintended inventory award. [Items](items.md) | Reference for core compound history and records. Native table and draft/confirmation tests pending. Catalog was GM-only in earlier slice; publishing explicit safe details is part of current owner direction, not implicit public exposure. Field editing/deletion and advanced templates remain deferred. |
+| B6 | Story thread title/origin/status, public/private separation, rich notes, links and status-grouped directory. [Story threads](story-threads.md) | Reference for saved records and links via cross-record journey. Native authoring/draft and explicit player-safe projection pending. |
+| B7 | Game sessions: metadata, upcoming/previous, four note documents, ordered beats and status, stable references, quick capture, draft/cancel, persisted review history. [Sessions](sessions.md) | Reference: `session_preparation_and_review_persist_through_the_cli`, `session_creation_and_update_share_normalization_and_noop_behavior`, `session_references_and_backlinks_resolve_through_the_cli`. Native editing, quick capture and session workspace tabs open. Visits/per-beat links separate map milestone. |
+| B8 | Explicit stable-ID/kind links, computed backlinks, graceful missing targets, rename resolution, archive/delete lifecycle. [Relationships](headless-acceptance-map.md#9-supported-relationships), [sessions](sessions.md#find-connected-sessions) | Partial: session-specific links/backlinks and item/map deletion exist. General relationships/record deletion/archival ownership decision needed; test stale/missing references, no reciprocal drift, rename, delete/undo/reopen and per-campaign isolation. |
+| B9 | Rich notes preserve Plate document data (including images, columns, captions, unknown nodes); native editable equivalent, selection/clipboard/IME/undo, no lossy conversion. [Visual notes](data-model.md#visual-notes-and-document-format), [Rune gates](headless-core-plan.md#rune-feasibility-gates) | Partial: core stores notes and assets. Build fixture-based round-trip and actual editing proof including unknown nodes and undo. A plain-text field is not sufficient parity. |
+| B10 | Image import and conversion: content sniffing, still PNG/JPEG/WebP, size/pixel/decoder limits, orientation and alpha, WebP reuse, no recompression on save, nonblocking prep, one accepted undoable edit. [Image import](image-import.md) | Partial: legacy Rust converter and tests exist; headless core imports encoded assets but no native converter/picker workflow. Port and reuse existing checks; validate malformed, too-large and animated images, no side effects on cancel/failure, assets survive reopen. |
+
+## Phase C — Maps, exploration and tactics
+
+Map IDs M1–M10 are from [confirmed requirements and acceptance journeys](map-requirements.md#10-public-contract-acceptance-journeys).
+
+| ID | Requirement | Current status; acceptance to record |
+| --- | --- | --- |
+| M1–M2 | Normalized coordinates, two-point calibration and units, non-square images, None/Square/both Hex grids, deterministic snapping, independent visibility/snap, straight/equal/alternating/hex distances. | Reference: `map_calibration_grid_snap_and_measurement_resolve_through_the_cli`, `map_geometry_numeric_failures_are_structured_and_read_only`, `map_alternating_diagonal_measurement_is_bounded_for_large_cell_counts`. Native canvas calibration and ruler proof pending. |
+| M3–M4 | Stable NPC and individual creatures from reusable protected definition, placements independent of identity, ghost path preview/cancel/commit; one undo per move, no stale commit. | Reference: `creature_tokens_and_movement_resolve_through_the_cli`. Single-cell center anchor only; native token gestures, footprints/size/rotation, visibility and cross-map transfer remain. Full external bestiary/encounter rules not implied by this slice. |
+| M5 | Attack-area geometry aids (cone/circle etc.), resize/rotate, temporary vs retained, invalid bounds. | Open. Define documented geometry and retention semantics before implementation; pure geometry tests and real CLI/GUI journey. No automatic combat adjudication by default. |
+| M6 | Independent fog and object visibility (pins/enemies/templates/ghosts); explicit publication with no private fields; pause holds old frame. | Open. Coordinate with phase D. Test hidden objects under revealed terrain; revealed objects under fog according to agreed policy; projector payload and screenshots must not leak hidden content. |
+| M7 | Multiple imported maps per place, forward links/shortcuts, pin and map removal safely updates links, undo restores. | Reference for core atlas via cross-record journey. Native map linking, Locate/Open and player-safe link visibility pending. |
+| M8 | Explicit session visits distinct from moving party and revealing knowledge; pin/beat links and history from both ends. | Open. Test movement without visit, explicitly record visit, undo/reopen, both record and session lookups. |
+| M9 | Accepted map state and independent identities/assets survive moved package, reject future/corrupt fixtures without changing active state. | Reference: creature-token/asset and cross-record journeys. New features need round trips. |
+| M10 | Large map/coverage/preview bounded performance, renderer hit testing and gestures. | Partial: focused bounded geometry regression exists. Define representative image/object fixture, timing/memory evidence, native interaction and projector rendering without private objects. |
+
+## Phase D — Player-safe Presenter and projector
+
+[Player presentation](player-presentation.md) defines Live/Next, checkpoint,
+overlay, and isolation behavior. No private campaign aggregate may be sent to the
+player renderer even if a display widget hides it.
+
+| ID | Requirement | Current status; acceptance to record |
+| --- | --- | --- |
+| D1 | Allowlisted explicit player projections for NPCs, locations, factions, items, story threads, inventory, maps, and scene assets; public identity/knowledge separate from temporary presence. | Partial: `selected_npc_projects_only_public_fields_without_editing_campaign` tests a GM-selected NPC card. New projections need synthetic fixtures with distinctive private sentinels, exact allowed fields, filtered links/assets, unknown/missing records, no mutation. Story-thread/item catalog previously private; only deliberately authored public details can publish. |
+| D2 | Start/Play, Pause, stage Next, single-step Resume validation/publication, discard staged changes, Stop/window close equivalent. No private GM navigation or unsaved edit changes Live. | Open in core. Test exact Live snapshot equality during Pause under edits/staging, Resume atomic transition, discard, rejected stage, GM navigation isolation. |
+| D3 | Checkpoint persists last Live, staged Next, open/active tabs, pause, framing and scroll, overlays, accumulated time; Play restores, deliberate New Presentation resets; crash restores last committed state; reopen campaign does not open player window automatically. | Open. Save/terminate/reopen while active/paused/stopped, assert old private-free frame and timer excluding stopped time, recovery from injected commit failure. |
+| D4 | Public changes already displayed refresh only after save; private changes and unrelated records do not switch/refresh Live. Paused public edits affect Next only. | Open. Test saved-vs-unsaved mutation, relevant vs unrelated field, rename or removed/unavailable record behavior, checkpoint consistency. |
+| D5 | Base view, temporary spotlight/card, NPC presence strip (known/unknown, present/speaking/absent), placement; unknown uses neutral silhouette, speaker cue not color-only; clearing card preserves base/presence. | Open. Test layers and redaction, unknown speaking, reveal separate from presence, native two-window screenshots and readable markers. |
+| D6 | Noninteractive available views hint is player-safe, about four seconds, automatic on base change/resume only, show/dismiss cues, paused requests wait. | Open. Test deterministic clock/fixture events; GUI observation before/after fade. |
+| D7 | Independent local player window, monitor choice/projector, GM Presenter single Live/Next preview, separate mode/tab state, no GM controls on output. | Open native; legacy has partial NPC/inventory presentation. Manual real window/second-display checks, system close vs Stop, no hidden UI/data or GM-navigation coupling, screenshots. |
+
+## Phase E — Native workspace and platform feasibility
+
+| ID | Requirement and source | Current status; acceptance to record |
+| --- | --- | --- |
+| E1 | Named GM layouts, movable tabs and resizable splits, persisted panes/selection/scroll/camera/filter, save-as/new/revert and unsaved switch choice. [App shell](ui-ux.md#app-shell) | Open in target; core preserves existing workspace JSON but does not author it. Typed workspace actions and tested restoration + native drag/drop/resizing interaction. |
+| E2 | Back/Forward by visited destinations per campaign/window/mode; reopen closed tabs, skip invalid records, clear forward branch on new visits, no edit rollback. Recently closed list with platform shortcuts. [Workspace](ui-ux.md#workspace-tabs-and-windows) | Open target; reference navigation tests in `ttrpg-gm-cm-app/tests/session-navigation.test.mjs`. Add native tests for focus, pane identity, history isolation, deleted targets, no presenter replay. |
+| E3 | Top bar search, layout switcher, sidebar modes and shortcut routing (text editors keep their own shortcuts), record directories and global commands, settings and keyboard help. [UI/UX](ui-ux.md) | Open target. Screenshots and actual search/keyboard/layout workflows; native components may differ but semantics preserved. |
+| E4 | Native rich editor, map canvas and workspace performance/behavior, including representative content. [Rune feasibility](headless-core-plan.md#rune-feasibility-gates) | Open. B9, M10, E1/E2 are explicit cutover gates, not merely successful compilation. |
+| E5 | Native dialogs/menus/file associations, accessibility, independent windows and packaging across supported platforms. [Rune feasibility](headless-core-plan.md#rune-feasibility-gates) | Open. Exercise file dialogs and associations with synthetic folders, keyboard navigation/IME, projector monitor handling and package launch; name OSes actually verified and report unsupported or untested targets. |
+| E6 | Retire React/Tauri only after verified functional parity and compatibility, no data loss. Owner migration decision. | Open. Match all confirmed rows with passing evidence or owner-approved deferral and test old package copies in replacement; retain reference until that gate. |
+
+## Decisions and deferred concepts
+
+Do not silently convert a brainstorm or prototype into an approved requirement.
+
+- **Player knowledge and reveal:** [D2](product-readiness/decisions.md#d2--what-does-known-to-players-mean-and-when-does-content-become-player-visible)
+  and [map visibility](map-requirements.md#8-visibility-fog-and-presentation-safety).
+  Distinguish the persistent fact that the party knows a record, explicitly
+  revealed fields, temporary on-screen state, safe link metadata, and hidden
+  object/fog policy. Decide before directories and map publication are finalized.
+- **Relationship ownership/archive:** Readiness D3; determine ownership of each
+  link type and deletion/archive behavior before adding general record deletion.
+- **Recovery:** D4 and Turso gate; consistent backup/restore and crash policy
+  required, while the exact retention and durable history scope remain questions.
+- **Editor parity:** D5 is covered by the owner's current full-parity direction;
+  editor technology and compatible native implementation still need a feasibility
+  proof. D1 session persistence is already implemented. D6 now has explicit
+  Live/Next/checkpoint requirements from owner; small placement/UI choices can
+  be routine, substantial scope concessions need owner approval.
+- **Tactical semantics:** [Map decisions](map-requirements.md#12-decisions-to-review-in-manageable-groups):
+  first-slice geometry is proven only for documented rules. Attack-area coverage,
+  multi-cell anchors, boundaries, cross-map movement, and fog interactions
+  should be resolved in their relevant slices. Movement budgets, walls/pathfinding,
+  elevation, initiative and HP/combat rules need explicit scope and acceptance.
+- **Bestiary:** Protected campaign-local creature definitions/instances exist;
+  shared provider/import/PDF synchronization, conflicts and NPC-from-creature
+  conversion require their own scope and journeys.
+- **Puzzles:** In eventual product scope, but [explicitly deferred pending plugin
+  design](map-requirements.md#13-puzzles-are-deferred). Ask owner about approved
+  plugin architecture/runtime/package/storage and sandbox; do not choose it
+  silently or make it a prerequisite for independent map work.
+- **Other concepts:** Crafting, loot automation, optional media/provider cues,
+  multi-system field sets, item-to-inventory automation and player companion
+  navigation have proposed/deferred behavior in feature docs and
+  [brainstorm](brainstorm-doc.md). Confirm scope before claiming implementation
+  or excluding a confirmed feature. A working local projector does not imply a
+  networked player companion or support for attaching to another host.
+
+## Evidence log
+
+Record each meaningful slice with IDs, commit, command and actual exit code/test
+count, synthetic fixture location/type, manual GUI/platform evidence, independent
+review findings and disposition, remaining limitations. Keep the log updated
+after verification; do not infer a pass from a test name or another checkout.
+
+| Slice | Current run evidence |
+| --- | --- |
+| Baseline | At `393a7ba`, Rust 1.100.1: `cargo test --workspace --locked --test journeys` exited 0; 21 passed, 0 failed. |
+| Standalone core relocation | All-features workspace tests exit 0 (71 core, 21 journeys, 3 CLI unit = 95 passed); format and Clippy with denied warnings exit 0; legacy frontend `pnpm lint` exit 0. Independent review verified all 13 moved files byte-identical and adapter paths resolve. Legacy full Tauri test exit 101: missing system GLib/GTK/WebKit development packages in this environment, not a Rust core failure. No production campaign touched. |
+
+Standard checks from repo root:
+
+```sh
+cargo test --workspace --locked --test journeys
+cargo test --workspace --all-features --locked
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo fmt --all -- --check
+```
+
+While retaining the reference app, run targeted legacy adapter/desktop checks for
+changes touching that boundary. Record native target checks and screenshots
+separately. The final cutover gate is the checklist reconciled with passing
+evidence, not the number of implemented methods.

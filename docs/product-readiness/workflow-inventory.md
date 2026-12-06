@@ -25,7 +25,7 @@ detail.
 (“Session 8 — The Low Tide”). A **host/application session** is a running CLI or
 core process and its in-memory campaign state. The Rust `Session` type and the
 CLI's `serve` process are host sessions; they do not provide game-session
-support. See [`session.rs`](../../ttrpg-gm-cm-app/src-tauri/src/campaign/session.rs)
+support. See [`session.rs`](../../crates/campaign-core/src/campaign/session.rs)
 lines 320–405 and [headless-development](../headless-development.md) lines
 180–182.
 
@@ -117,7 +117,7 @@ lines 136–180).
 the same core session and Turso storage. Save is explicit; EOF discards unsaved
 work; a first save requires a new package path; later saves address the open
 package and reject a different path as an unimplemented Save Copy
-([`session.rs`](../../ttrpg-gm-cm-app/src-tauri/src/campaign/session.rs) lines
+([`session.rs`](../../crates/campaign-core/src/campaign/session.rs) lines
 635–663). Revisions guard writes; failed opens are validated before replacing
 the working campaign (lines 587–633). The CLI `run` command drives a child host
 and exits 1 on an operation error, 2 on CLI/I/O failure
@@ -198,8 +198,8 @@ lines 5–43).
 **CLI/core behavior.** There is no session domain type, no session table, and no
 `session.*` action in the CLI. `system.describe` lists no session actions, and
 `campaign.inspect` has no session field; the discovery limitations say sessions
-are not implemented ([`session.rs`](../../ttrpg-gm-cm-app/src-tauri/src/campaign/session.rs)
-lines 338–405 and 405–418; [`schema.sql`](../../ttrpg-gm-cm-app/src-tauri/src/campaign/schema.sql)).
+are not implemented ([`session.rs`](../../crates/campaign-core/src/campaign/session.rs)
+lines 338–405 and 405–418; [`schema.sql`](../../crates/campaign-core/src/campaign/schema.sql)).
 The Rust `Session` named in the code is the host process, not a game session.
 
 **What persists.** Nothing in session content. Drafts survive tab closure while
@@ -387,8 +387,8 @@ map panel.
 **CLI/core behavior.** `map.list/get/create/update/delete` persist the same
 authoring data. The shared validation rejects invalid coordinates/links and map
 deletion clears incoming destination links while preserving locations
-([`session.rs`](../../ttrpg-gm-cm-app/src-tauri/src/campaign/session.rs) lines
-1102–1218; [`validation.rs`](../../ttrpg-gm-cm-app/src-tauri/src/campaign/validation.rs)
+([`session.rs`](../../crates/campaign-core/src/campaign/session.rs) lines
+1102–1218; [`validation.rs`](../../crates/campaign-core/src/campaign/validation.rs)
 lines 172–219). A later core/CLI slice adds `map.calibrate`, `map.configure`,
 `map.snap`, and `map.measure` for GM-only scale/grid/snapping/measurement
 geometry, then `creature.definition.*`, `creature.instance.*`, and `token.*` for
@@ -568,8 +568,8 @@ entries/16 MiB, covers NPCs, locations, factions, inventory, item fields, items,
 threads, and maps; creation/deletion and compounds are undoable, no-ops and
 rejections add nothing, redo truncates, and history does not survive restart
 ([headless-development](../headless-development.md) lines 134–153;
-[`history.rs`](../../ttrpg-gm-cm-app/src-tauri/src/campaign/history.rs);
-[`session.rs`](../../ttrpg-gm-cm-app/src-tauri/src/campaign/session.rs) lines
+[`history.rs`](../../crates/campaign-core/src/campaign/history.rs);
+[`session.rs`](../../crates/campaign-core/src/campaign/session.rs) lines
 1220–1250). Tests cover cross-record order, creation/deletion, compound
 map-deletion changes, no-ops, conflicts, redo truncation, and restart
 non-persistence (`history::tests`, `history::label_tests`, CLI journeys).
@@ -614,7 +614,7 @@ journal.
 
 **CLI/core behavior.** Save writes v7, reads v1–v7, verifies assets, and keeps
 the package lock. Changing the path of an open campaign is rejected as an
-unimplemented Save Copy ([`session.rs`](../../ttrpg-gm-cm-app/src-tauri/src/campaign/session.rs)
+unimplemented Save Copy ([`session.rs`](../../crates/campaign-core/src/campaign/session.rs)
 lines 635–663). The manual run produced `campaign.sqlite`,
 `campaign.sqlite-wal`, `assets/`, and `.campaign.lock`, so copying only
 `campaign.sqlite` is not a complete or safe backup.
@@ -658,7 +658,7 @@ full shared history; `npc.update` accepts optional presentation and preserves
 name/notes conveniences. Validation rejects empty names, empty note documents,
 invalid image kinds/URLs, self/duplicate relationship targets, duplicate
 location/faction targets, and invalid statblock field-set IDs/versions
-([`validation.rs`](../../ttrpg-gm-cm-app/src-tauri/src/campaign/validation.rs)
+([`validation.rs`](../../crates/campaign-core/src/campaign/validation.rs)
 lines 264–315). Missing targets are retained. `npc.create` creates a blank
 Plate paragraph and default presentation.
 
@@ -967,7 +967,7 @@ and map undo.
 **CLI/core behavior.** No workspace or navigation actions. Record authoring
 actions plus history; workspace JSON is preserved opaquely, not authored.
 `system.describe` enumerates 39 methods and explicitly lists no frontend
-workspace actions ([`session.rs`](../../ttrpg-gm-cm-app/src-tauri/src/campaign/session.rs)
+workspace actions ([`session.rs`](../../crates/campaign-core/src/campaign/session.rs)
 lines 338–405; observed CLI `describe`).
 
 **Gaps.** No full-text search, backlinks, global session search, durable
@@ -995,7 +995,7 @@ product workflow is not.
 undo/redo, location list/get/create/update, faction list/get/create/update,
 inventory get/update, item list/get/create/update/delete, thread list/get/
 create/update, map list/get/create/update/delete, and history status/undo/redo
-([`session.rs`](../../ttrpg-gm-cm-app/src-tauri/src/campaign/session.rs) lines
+([`session.rs`](../../crates/campaign-core/src/campaign/session.rs) lines
 338–405). All campaign-state mutations require `expectedRevision` except
 preparation-only `asset.import`; successful mutations return the accepted
 revision and dirty state. Errors are structured (`validation`, `conflict`,

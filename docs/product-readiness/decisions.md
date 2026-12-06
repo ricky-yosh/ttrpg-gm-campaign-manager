@@ -36,9 +36,9 @@ lines 7–16; [data-model](../data-model.md) lines 15–18). The current
 [sessions document](../sessions.md) lines 5–13 explicitly describes a frontend
 prototype whose content stays in memory and resets on reload or campaign
 replacement. There is no session table in
-[`schema.sql`](../../ttrpg-gm-cm-app/src-tauri/src/campaign/schema.sql) and no
+[`schema.sql`](../../crates/campaign-core/src/campaign/schema.sql) and no
 session action in the CLI discovery list
-([`session.rs`](../../ttrpg-gm-cm-app/src-tauri/src/campaign/session.rs)
+([`session.rs`](../../crates/campaign-core/src/campaign/session.rs)
 lines 338–405). This is a product contradiction, not merely a missing screen:
 the working product's organizing object is intentionally transient.
 
@@ -212,7 +212,7 @@ provide Save Copy, ZIP export, pruning, or crash recovery. The desktop exposes
 “Save As…” ([`native-menu.ts`](../../ttrpg-gm-cm-app/src/lib/native-menu.ts)
 line 28; [`campaign-data.ts`](../../ttrpg-gm-cm-app/src/lib/campaign-data.ts)
 lines 713–718), and the CLI deliberately rejects changing the path of an open
-campaign ([`session.rs`](../../ttrpg-gm-cm-app/src-tauri/src/campaign/session.rs)
+campaign ([`session.rs`](../../crates/campaign-core/src/campaign/session.rs)
 lines 635–663). The CLI can leave a `.campaign.sqlite-wal` sidecar, and a safe
 copy must keep the package together ([headless-development](../headless-development.md)
 lines 155–175).
