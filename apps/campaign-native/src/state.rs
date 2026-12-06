@@ -451,6 +451,7 @@ pub struct Model {
     pub presenter_next_images: PublicCardImages,
     saved_sources: Option<SavedSourceCatalog>,
     hint_deadline: Option<Instant>,
+    heartbeat_ack: Option<crate::presenter_heartbeat::Ack>,
     pub workspace: Option<WorkspaceStatus>,
     pub layout_name: TextEdit,
     pub pending_workspace: Option<WorkspaceAction>,
@@ -499,6 +500,7 @@ impl Model {
             presenter_next_images: PublicCardImages::default(),
             saved_sources: None,
             hint_deadline: None,
+            heartbeat_ack: None,
             workspace: None,
             layout_name: TextEdit::new(""),
             pending_workspace: None,
@@ -547,6 +549,7 @@ impl Model {
             presenter_next_images: self.presenter_next_images.clone(),
             saved_sources: self.saved_sources.clone(),
             hint_deadline: self.hint_deadline,
+            heartbeat_ack: None,
             workspace: self.workspace.clone(),
             layout_name: self.layout_name.clone(),
             pending_workspace: self.pending_workspace.clone(),
@@ -2576,7 +2579,10 @@ impl Model {
             self.blank_player();
             return Err("Presenter status belongs to a different campaign.".into());
         }
-        if status.live.has_hint() != status.live_hint_remaining_ms.is_some()
+        if !status
+            .tabs
+            .valid(&status.next_selection, status.next.viewport())
+            || status.live.has_hint() != status.live_hint_remaining_ms.is_some()
             || status.next.has_hint() != status.next_hint_remaining_ms.is_some()
         {
             self.presenter = Some(status);
@@ -2586,7 +2592,7 @@ impl Model {
             self.presenter_next_images = PublicCardImages::default();
             self.hint_deadline = None;
             self.blank_player();
-            return Err("Inconsistent Presenter hint metadata; output cleared.".into());
+            return Err("Inconsistent Presenter tab/hint metadata; output cleared.".into());
         }
         self.hint_deadline = if status.status == Playback::Live {
             status
@@ -2762,6 +2768,28 @@ impl Model {
         self.adopt_presenter(status, false)
             .map_err(|error| format!("Stage accepted; output refresh incomplete: {error}"))?;
         self.status = "Staged saved content. Paused presentations only update Next.".into();
+        Ok(())
+    }
+
+    fn apply_tabs(&mut self, request: crate::presenter_tabs::Request) -> Result<(), String> {
+        let guard = self.layer_guard().ok_or("Presenter unavailable.")?;
+        if guard.campaign_id != request.campaign_id
+            || guard.presentation_revision != request.expected_presentation_revision
+        {
+            return Err("Presenter tab action is stale.".into());
+        }
+        let status = self.host()?.apply_tabs(&request)?;
+        let prior = self.presenter.as_ref().ok_or("Presenter unavailable.")?;
+        if !request.accepts(prior, &status) {
+            self.host()?
+                .require_reconcile(crate::presenter_tabs::Request::METHOD);
+            self.blank_player();
+            return Err("Unexpected Presenter tab acknowledgement; refresh explicitly.".into());
+        }
+        self.adopt_presenter(status, false).map_err(|error| {
+            format!("Presenter tab action accepted; output refresh incomplete: {error}")
+        })?;
+        self.status = "Presenter tab/framing updated.".into();
         Ok(())
     }
 
@@ -2949,6 +2977,10 @@ impl Model {
         self.raise_player |= open_window;
         Ok(())
     }
+    fn has_accepted_player_frame(&self) -> bool {
+        self.player.as_ref().is_some_and(|p| p.frame.is_some())
+    }
+
     fn blank_player(&mut self) {
         if let Some(projection) = &mut self.player {
             projection.frame = None;
@@ -3058,6 +3090,8 @@ pub struct State {
     pub show_layer_controls: bool,
     hint_tick_pending: Option<LayerGuard>,
     hint_tick_failed: Option<LayerGuard>,
+    heartbeat: crate::presenter_heartbeat::Scheduler,
+    heartbeat_pending: Option<crate::presenter_heartbeat::Attempt>,
     pub inventory_editor: InventoryEditor,
     pub new_dossier_name: TextEdit,
     loaded_editor: Option<AcceptedEditor>,
@@ -3129,6 +3163,8 @@ impl State {
             show_layer_controls: false,
             hint_tick_pending: None,
             hint_tick_failed: None,
+            heartbeat: crate::presenter_heartbeat::Scheduler::default(),
+            heartbeat_pending: None,
             inventory_editor: InventoryEditor::default(),
             new_dossier_name: TextEdit::new(""),
             loaded_editor: None,
@@ -4518,6 +4554,136 @@ impl State {
             self.model.status = error;
         }
     }
+    pub(crate) fn submit_tabs(&mut self, request: crate::presenter_tabs::Request) {
+        if self.blocked() {
+            return;
+        }
+        self.report(move |model| model.apply_tabs(request));
+    }
+
+    pub(crate) fn heartbeat_suppressed(&self) -> bool {
+        self.heartbeat.suppressed()
+    }
+    pub(crate) fn rearm_heartbeat(&mut self) {
+        if !self.blocked() {
+            self.heartbeat.rearm(Instant::now());
+        }
+    }
+
+    fn sync_heartbeat(&mut self, now: Instant) {
+        let active = (!self.stop_requested
+            && !self.failed
+            && self.reconcile_required.is_none()
+            && self.player_window.is_some()
+            && self.model.has_accepted_player_frame())
+        .then(|| {
+            let status = self.model.presenter.as_ref()?;
+            if status.status == Playback::Stopped {
+                return None;
+            }
+            Some((
+                crate::presenter_heartbeat::Guard {
+                    host_generation: self.generation,
+                    campaign_id: status.campaign_id.clone(),
+                    presentation_revision: status.presentation_revision,
+                },
+                status.elapsed_ms,
+            ))
+        })
+        .flatten();
+        self.heartbeat.sync(active, now);
+    }
+
+    fn submit_heartbeat(&mut self, now: Instant) -> bool {
+        let Some(attempt) = self.heartbeat.take_due(now) else {
+            return false;
+        };
+        let request = attempt.request();
+        let guard = self.guard();
+        // Unlike compound authoring operations, heartbeat carries only
+        // compact metadata. Never clone public rasters or accepted drafts.
+        let task = Task {
+            model: Model::empty(),
+            operation: Box::new(move |m| {
+                m.heartbeat_ack = Some(m.host()?.heartbeat(&request)?);
+                Ok(())
+            }),
+            stopping: false,
+            submitted_preview: self.model.preview_mode,
+        };
+        let result = self
+            .worker
+            .as_mut()
+            .map(|worker| worker.submit(guard, task));
+        if matches!(result, Some(Ok(_))) {
+            self.heartbeat_pending = Some(attempt);
+            true
+        } else {
+            self.heartbeat.rejected(&attempt);
+            self.model.status =
+                "Presentation time checkpoint not submitted; automatic heartbeat suspended.".into();
+            false
+        }
+    }
+
+    fn adopt_heartbeat(
+        &mut self,
+        attempt: crate::presenter_heartbeat::Attempt,
+        ticket: crate::host_worker::Ticket,
+        mut outcome: Outcome,
+    ) {
+        use crate::presenter_heartbeat::Accepted;
+        let mut submitted = ticket.guard;
+        let current = self.guard();
+        submitted.draft_generation = current.draft_generation;
+        if submitted != current {
+            self.fail_closed("Stale heartbeat host/campaign guard; output cleared.".into());
+            return;
+        }
+        if outcome.uncertain.is_some()
+            || outcome.unavailable.is_some()
+            || outcome.unrecognized_ack.is_some()
+        {
+            self.heartbeat.rejected(&attempt);
+            self.fail_closed(
+                "Presentation heartbeat outcome uncertain; output cleared. No automatic retry."
+                    .into(),
+            );
+            return;
+        }
+        if let Some(error) = outcome.error {
+            self.heartbeat.rejected(&attempt);
+            self.model.status = format!(
+                "Presentation time checkpoint failed: {error}. Automatic heartbeat suspended until Presenter changes."
+            );
+        } else if let Some(ack) = outcome.model.heartbeat_ack.take() {
+            match self.heartbeat.accept(&attempt, ack, Instant::now()) {
+                Accepted::Elapsed { elapsed_ms, .. } => {
+                    if let Some(status) = self.model.presenter.as_mut() {
+                        status.elapsed_ms = elapsed_ms;
+                    }
+                }
+                Accepted::Stale => {}
+                Accepted::InvalidAck => {
+                    self.fail_closed("Invalid heartbeat acknowledgement; output cleared.".into());
+                    return;
+                }
+            }
+        } else {
+            self.fail_closed("Missing heartbeat acknowledgement; output cleared.".into());
+            return;
+        }
+        if self.stop_requested {
+            self.submit_stop();
+            return;
+        }
+        if let Some(decision) = self.deferred_confirm.take() {
+            self.confirm_pending(decision);
+        } else if let Some(quit) = self.deferred_exit.take() {
+            self.request_exit(quit);
+        }
+    }
+
     pub fn submit_layer_request(&mut self, request: LayerRequest) {
         if self.blocked() {
             return;
@@ -4560,6 +4726,7 @@ impl State {
         }
     }
     fn request_stop(&mut self) {
+        self.heartbeat.sync(None, Instant::now());
         self.picker_epoch = self.picker_epoch.wrapping_add(1);
         self.close_player_ui();
         if self.starting {
@@ -4819,6 +4986,7 @@ impl State {
         });
     }
     fn fail_closed(&mut self, error: String) {
+        self.heartbeat.sync(None, Instant::now());
         self.picker_epoch = self.picker_epoch.wrapping_add(1);
         self.failed = true;
         self.starting = false;
@@ -4839,6 +5007,10 @@ impl State {
         }
     }
     fn adopt(&mut self, ticket: crate::host_worker::Ticket, mut outcome: Outcome) {
+        if let Some(attempt) = self.heartbeat_pending.take() {
+            self.adopt_heartbeat(attempt, ticket, outcome);
+            return;
+        }
         if let Some(guard) = self.hint_tick_pending.take() {
             // An early successful tick may report a positive remaining
             // duration and schedule a fresh guarded attempt. A due no-op
@@ -5273,6 +5445,7 @@ impl State {
                 return true;
             }
         }
+        self.sync_heartbeat(Instant::now());
         // The worker wake callback schedules adoption when ready; do not
         // poll continuously or keep idle native windows drawing.
         if self.busy() {
@@ -5314,6 +5487,19 @@ impl State {
                 tx.wake_after(Duration::from_secs_f64((p.due - now).max(0.001)));
             }
         }
+        // Active, independently validated output may checkpoint time even
+        // during a local draft conflict or native file picker. This compact
+        // operation doesn't touch their state or consume their guards.
+        let now = Instant::now();
+        if let Some(remaining) = self.heartbeat.remaining(now) {
+            if remaining.is_zero() {
+                if self.submit_heartbeat(now) {
+                    return true;
+                }
+            } else {
+                tx.wake_after(remaining);
+            }
+        }
         changed
     }
 }
@@ -5321,6 +5507,57 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn heartbeat_needs_accepted_projection_and_adopts_elapsed_only() {
+        use serde_json::json;
+        let mut ui = State::new();
+        ui.model.campaign =
+            Some(serde_json::from_value(json!({"id":"c","name":"Fixture","npcs":[]})).unwrap());
+        ui.model.presenter=Some(serde_json::from_value(json!({
+            "campaignId":"c","presentationRevision":4,"status":"paused","checkpointPaused":true,"elapsedMs":100,
+            "liveSelection":{"kind":"blank"},"nextSelection":{"kind":"inventory"},
+            "live":{"kind":"blank"},"next":{"kind":"inventory","inventory":{"gold":0,"entries":[]}}
+        })).unwrap());
+        ui.model.player = Some(PlayerProjection::default());
+        assert!(!ui.model.has_accepted_player_frame());
+        ui.model.player.as_mut().unwrap().frame =
+            Some(PublicFrame::Base(crate::client::PublicBaseFrame::Blank {}));
+        assert!(ui.model.has_accepted_player_frame());
+        let start = Instant::now();
+        ui.heartbeat.sync(
+            Some((
+                crate::presenter_heartbeat::Guard {
+                    host_generation: ui.generation,
+                    campaign_id: "c".into(),
+                    presentation_revision: 4,
+                },
+                100,
+            )),
+            start,
+        );
+        let attempt = ui
+            .heartbeat
+            .take_due(start + Duration::from_secs(5))
+            .unwrap();
+        let mut outcome = success_outcome(Model::empty());
+        outcome.model.heartbeat_ack=Some(serde_json::from_value(json!({"campaignId":"c","presentationRevision":4,"checkpointed":true,"elapsedMs":5100})).unwrap());
+        let frame = ui.model.player.as_ref().unwrap().frame.clone();
+        let prior_next = ui.model.presenter.as_ref().unwrap().next.clone();
+        let prior_status = ui.model.status.clone();
+        let guard = ui.guard();
+        ui.adopt_heartbeat(
+            attempt,
+            crate::host_worker::Ticket { id: 1, guard },
+            outcome,
+        );
+        assert_eq!(ui.model.presenter.as_ref().unwrap().elapsed_ms, 5100);
+        assert_eq!(ui.model.presenter.as_ref().unwrap().next, prior_next);
+        assert_eq!(ui.model.player.as_ref().unwrap().frame, frame);
+        assert_eq!(ui.model.status, prior_status);
+        ui.model.blank_player();
+        assert!(!ui.model.has_accepted_player_frame());
+    }
 
     #[test]
     fn saved_presenter_catalog_retains_saved_identity_until_acknowledged_save_and_revokes_archive()

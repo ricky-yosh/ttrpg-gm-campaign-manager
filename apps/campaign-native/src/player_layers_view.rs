@@ -120,6 +120,7 @@ pub(crate) enum AvailableView {
     Characters,
     Factions,
     Locations,
+    Scenes,
 }
 
 impl AvailableView {
@@ -130,6 +131,7 @@ impl AvailableView {
             Self::Characters => "Characters",
             Self::Factions => "Factions",
             Self::Locations => "Locations",
+            Self::Scenes => "Scenes",
         }
     }
 }
@@ -151,7 +153,7 @@ impl<'de> Deserialize<'de> for ViewHint {
         let wire = Wire::deserialize(d)?;
         let mut seen = std::collections::HashSet::new();
         if wire.views.is_empty()
-            || wire.views.len() > 5
+            || wire.views.len() > 6
             || !wire.views.iter().all(|v| seen.insert(v))
             || wire.current.is_some_and(|v| !wire.views.contains(&v))
         {
@@ -173,6 +175,8 @@ pub(crate) struct Composition<B> {
     pub spotlight: Option<Spotlight>,
     pub presence: Option<Presence>,
     pub hint: Option<ViewHint>,
+    #[serde(default)]
+    pub viewport: Option<crate::presenter_tabs::Viewport>,
 }
 
 fn tint(code: &str) -> rune::Color {
@@ -289,10 +293,7 @@ pub(crate) fn directory_view(
         .radius(10.0)
         .fill(tint("#202d34"))
         .child(title(kind.title(), if full { 26.0 } else { 17.0 }))
-        .child(
-            list.max_h(if full { 350.0 } else { 180.0 })
-                .scroll(ScrollSpec::default()),
-        )
+        .child(list)
 }
 
 fn spotlight_view(spotlight: &Spotlight, images: &PublicCardImages, key: &str, full: bool) -> El {

@@ -317,6 +317,7 @@ pub fn public_map(
     pixels: Option<&Pixels>,
     key: &str,
     full: bool,
+    framing: Option<crate::presenter_tabs::Viewport>,
 ) -> El {
     let surface_key = format!("{key}-map");
     let mut surface = el()
@@ -326,8 +327,20 @@ pub fn public_map(
         .min_w(0.0)
         .clip_soft(0.0)
         .fill(tint("#152128"));
+    let camera = match framing {
+        Some(crate::presenter_tabs::Viewport::Map {
+            center_x,
+            center_y,
+            zoom,
+        }) => Camera {
+            x: center_x,
+            y: center_y,
+            zoom,
+        },
+        _ => Camera::default(),
+    };
     if let (Some(pixels), Some([w, h])) = (pixels, rune::memo::layout_size(&surface_key))
-        && let Some(g) = Geometry::new(size, Viewport::new(w.into(), h.into()), Camera::default())
+        && let Some(g) = Geometry::new_public(size, Viewport::new(w.into(), h.into()), camera)
     {
         let b = g.image_rect();
         debug_assert!(g.image_scale() > 0.0);

@@ -143,15 +143,17 @@ pub(crate) enum AvailableView {
     Characters,
     Factions,
     Locations,
+    Scenes,
 }
 
 impl AvailableView {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Inventory,
         Self::Maps,
         Self::Characters,
         Self::Factions,
         Self::Locations,
+        Self::Scenes,
     ];
 
     fn label(self) -> &'static str {
@@ -161,6 +163,7 @@ impl AvailableView {
             Self::Characters => "Characters",
             Self::Factions => "Factions",
             Self::Locations => "Locations",
+            Self::Scenes => "Scenes",
         }
     }
 }

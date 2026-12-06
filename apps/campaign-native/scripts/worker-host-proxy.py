@@ -43,13 +43,17 @@ try:
                 response=json.dumps(result)+"\n"
             delayed=((mode=="delay-play" and method=="presentation.play")
                      or (mode=="delay-save" and method=="campaign.save")
-                     or (mode=="delay-layer" and method=="presentation.layers.apply"))
+                     or (mode=="delay-layer" and method=="presentation.layers.apply")
+                     or (mode=="delay-heartbeat" and method=="presentation.heartbeat"))
             if delayed and method not in logged:
                 logged.add(method)
                 log.write(json.dumps(dict(method=method,phase="delayed"))+"\n")
                 time.sleep(2)
             sys.stdout.write(response);sys.stdout.flush()
-            log.write(json.dumps(dict(method=method,phase="ack",ok="result" in result))+"\n")
+            ack=dict(method=method,phase="ack",ok="result" in result)
+            if method=="presentation.heartbeat" and "result" in result:
+                ack["heartbeat"]=result["result"]
+            log.write(json.dumps(ack)+"\n")
 except BrokenPipeError:
     pass
 finally:

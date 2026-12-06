@@ -689,3 +689,57 @@ same-name NPC/location discovery, all-scope and kind filters, blocked dirty
 navigation/archive, explicit archive/restore, cancel/review/confirmed delete,
 archived map and creature-definition destinations, historic creature
 provenance, and unchanged player Live/Next.
+
+### Native Presenter tabs, framing and periodic checkpoints
+
+The native Presenter reads v20 tab state with strict private selectors and a
+separate closed public viewport DTO. Keeping the staged Next view as a tab,
+activating, closing and reordering tabs, and explicitly changing Next's map
+center/zoom or card/directory/inventory scroll fraction are guarded host
+actions. The native UI checks the acknowledged campaign and revision, tab
+association, unchanged playback and exact held Live before adopting a tab
+result. Closed tabs do not select another tab implicitly. Map geometry uses
+the public raster and markers only, with normalized coordinates and zoom
+from 1–16; card and directory scroll uses static clipped content rather
+than player-controlled scrolling. Default framing retains the base wire
+shape. Pause holds exact Live pixels; Resume publishes Next, and revisiting
+a tab restores its retained framing. Native controls here are explicit
+buttons, not map-drag/scroll gestures or a new docked Presenter workspace.
+The v21 static Scene frame and Scenes hint category are also understood;
+the verified clean raster is rendered without GM identity or asset
+lookup. Native Scene authoring/library, archive/search/workspace integration
+and projector display targeting remain separate work.
+
+The serial host worker issues a compact guarded heartbeat every five seconds
+while a valid player projection is active (Live or Pause), when not already
+occupied by another host operation. It transfers only the acknowledged
+elapsed metadata, not status or image frames, and leaves player pixels,
+drafts, tabs, history and semantic revision unchanged. A definite failure
+suspends automatic attempts for that guard; an uncertain result clears
+output and is not automatically retried. Stop cancels future heartbeat
+publication immediately even when an acknowledgement is in flight.
+
+The reproducible synthetic single-virtual-desktop test
+`apps/campaign-native/scripts/verify-presenter-tabs-x11.py` uses actual
+X11 pointer interaction, separate GM/player windows, a stable v21+ CLI,
+real package reopening and a test-only delayed-response proxy. It measured
+pixel-identical held frames before/after staged crop, distinct resumed crop,
+and pixel-identical restored crop after switching Inventory then back to
+Map. The saved tab and public viewport agree in an independent CLI reopen.
+An actual Scene render contains only the public title and raster. Stop
+removed the player window while a paused heartbeat acknowledgement was
+delayed (no late reopening); reopened paused checkpoint was stopped with
+elapsed time retained. A separate abrupt native process kill after a
+successful compact heartbeat recovered its exact 5,047 ms checkpoint,
+without a semantic Stop or status/live refresh in the trace. Tests and
+independent review passed; this is not physical monitor/OS fullscreen or
+hotplug evidence.
+
+- [Held map](../apps/campaign-native/evidence/presenter-tabs-held.png)
+- [Exact held pixels after Next framing](../apps/campaign-native/evidence/presenter-tabs-held-after-next.png)
+- [GM staged crop](../apps/campaign-native/evidence/presenter-tabs-next-framed.png)
+- [Resumed crop](../apps/campaign-native/evidence/presenter-tabs-resumed-crop.png)
+- [Reactivated map tab](../apps/campaign-native/evidence/presenter-tabs-tab-restored-crop.png)
+- [Static public Scene](../apps/campaign-native/evidence/presenter-tabs-scene-player.png)
+- [Stop before delayed heartbeat acknowledgement](../apps/campaign-native/evidence/presenter-tabs-stop-before-heartbeat-ack.png)
+- [Compact heartbeat before abrupt process exit](../apps/campaign-native/evidence/presenter-tabs-heartbeat-before-crash.png)

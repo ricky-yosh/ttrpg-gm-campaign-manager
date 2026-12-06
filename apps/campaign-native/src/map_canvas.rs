@@ -132,6 +132,25 @@ impl Geometry {
             return None;
         }
         let camera = camera.normalized()?;
+        Self::with_camera(image, viewport, camera)
+    }
+
+    // Public framing has its own core-authoritative [1,16] zoom range
+    // and bounded normalized center, independent of GM canvas gestures.
+    pub fn new_public(image: [u32; 2], viewport: Viewport, camera: Camera) -> Option<Self> {
+        if image[0] == 0
+            || image[1] == 0
+            || !viewport.valid()
+            || !(0.0..=1.0).contains(&camera.x)
+            || !(0.0..=1.0).contains(&camera.y)
+            || !(1.0..=16.0).contains(&camera.zoom)
+        {
+            return None;
+        }
+        Self::with_camera(image, viewport, camera)
+    }
+
+    fn with_camera(image: [u32; 2], viewport: Viewport, camera: Camera) -> Option<Self> {
         let image_width = f64::from(image[0]);
         let image_height = f64::from(image[1]);
         let image_scale =

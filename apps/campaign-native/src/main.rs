@@ -16,6 +16,8 @@ mod map_view;
 mod maps;
 mod player_layers_view;
 mod presenter_controls;
+mod presenter_heartbeat;
+mod presenter_tabs;
 mod public_card_images;
 mod record_lifecycle_view;
 mod record_search_view;
@@ -102,6 +104,7 @@ fn base_frame_view(
     images: &PublicCardImages,
     key: &str,
     full: bool,
+    framing: Option<presenter_tabs::Viewport>,
 ) -> El {
     if let Some(PublicBaseFrame::Map {
         title,
@@ -111,14 +114,44 @@ fn base_frame_view(
         ..
     }) = frame
     {
-        return map_view::public_map(title, [*width, *height], markers, pixels, key, full);
+        return map_view::public_map(
+            title,
+            [*width, *height],
+            markers,
+            pixels,
+            key,
+            full,
+            framing,
+        );
+    }
+    if let Some(PublicBaseFrame::Scene {
+        title,
+        width,
+        height,
+        ..
+    }) = frame
+    {
+        return map_view::public_map(
+            title.as_deref().unwrap_or(""),
+            [*width, *height],
+            &[],
+            pixels,
+            key,
+            full,
+            None,
+        );
     }
     if let Some(PublicBaseFrame::Directory {
         directory_kind,
         entries,
     }) = frame
     {
-        return player_layers_view::directory_view(*directory_kind, entries, images, key, full);
+        return framed_scroll(
+            player_layers_view::directory_view(*directory_kind, entries, images, key, full),
+            key,
+            full,
+            framing,
+        );
     }
     let (kind, name, description) = match frame {
         Some(PublicBaseFrame::Npc {
@@ -131,7 +164,11 @@ fn base_frame_view(
             name, description, ..
         }) => ("FACTION", name.as_str(), description.as_str()),
         Some(PublicBaseFrame::Inventory { .. }) => ("INVENTORY", "Party inventory", ""),
-        Some(PublicBaseFrame::Map { .. } | PublicBaseFrame::Directory { .. }) => unreachable!(),
+        Some(
+            PublicBaseFrame::Map { .. }
+            | PublicBaseFrame::Directory { .. }
+            | PublicBaseFrame::Scene { .. },
+        ) => unreachable!(),
         Some(PublicBaseFrame::Blank {}) | None => ("", "Blank screen", ""),
     };
 
@@ -145,7 +182,7 @@ fn base_frame_view(
         .fill(tint("#202d34"))
         .border(1.0, tint("#566c69"));
     if full {
-        card = card.grow(1.0).center();
+        card = card.center();
     }
     if !kind.is_empty() {
         card = card.child(text(kind).font(type_::LABEL).color(tint("#edcf94")));
@@ -208,7 +245,44 @@ fn base_frame_view(
             card = card.child(entry_view);
         }
     }
-    card
+    if matches!(frame, Some(PublicBaseFrame::Blank { .. }) | None) {
+        card
+    } else {
+        framed_scroll(card, key, full, framing)
+    }
+}
+
+fn framed_scroll(
+    content: El,
+    key: &str,
+    full: bool,
+    framing: Option<presenter_tabs::Viewport>,
+) -> El {
+    let viewport_key = format!("{key}-scroll-viewport");
+    let content_key = format!("{key}-scroll-content");
+    let fraction = match framing {
+        Some(presenter_tabs::Viewport::Scroll { position }) => position as f32,
+        _ => 0.0,
+    };
+    let height = if full { 350.0 } else { 205.0 };
+    let offset = rune::memo::layout_size(&content_key)
+        .map(|[_, h]| (h - height).max(0.0) * fraction)
+        .unwrap_or(0.0);
+    // Static clipping rather than a scrollable player control. Layout
+    // measurement is a public-only render detail, not a GM viewport update.
+    col()
+        .key(viewport_key)
+        .w_full()
+        .h(height)
+        .clip_soft(0.0)
+        .child(
+            col()
+                .key(content_key)
+                .w_full()
+                .shrink_by(0.0)
+                .offset(0.0, -offset)
+                .child(content),
+        )
 }
 
 fn frame_view(
@@ -220,13 +294,27 @@ fn frame_view(
 ) -> El {
     match frame {
         Some(PublicFrame::Composition(composition)) => player_layers_view::composition_view(
-            base_frame_view(Some(&composition.base), pixels, images, key, full),
+            base_frame_view(
+                Some(&composition.base),
+                pixels,
+                images,
+                key,
+                full,
+                composition.viewport,
+            ),
             composition,
             images,
             key,
             full,
         ),
-        _ => base_frame_view(frame.map(PublicFrame::base), pixels, images, key, full),
+        _ => base_frame_view(
+            frame.map(PublicFrame::base),
+            pixels,
+            images,
+            key,
+            full,
+            None,
+        ),
     }
 }
 
@@ -629,6 +717,186 @@ fn editor(state: &State, kit: &Kit) -> El {
     editor
 }
 
+fn presenter_tab_panel(state: &State, kit: &Kit) -> El {
+    use presenter_tabs::{Action, Request, Viewport};
+    let Some(status) = state.presenter.as_ref() else {
+        return muted("Save/open a campaign to manage Presenter tabs.");
+    };
+    let Some(guard) = state.layer_guard() else {
+        return muted("Presenter unavailable.");
+    };
+    let button = |key: &str, label: &str, primary: bool, action: Action| {
+        let request = Request {
+            campaign_id: guard.campaign_id.clone(),
+            expected_presentation_revision: guard.presentation_revision,
+            action,
+        };
+        action_button(kit, key, label, primary, move |s| {
+            s.submit_tabs(request.clone())
+        })
+        .disabled(state.blocked())
+    };
+    let label = |selection: &StageSelection| -> String {
+        let named = |kind: &str, id: &str| {
+            let Some(c) = state.campaign.as_ref() else {
+                return format!("{kind} (unavailable)");
+            };
+            let name = match kind {
+                "NPC" => c.npcs.iter().find(|r| r.id == id).map(|r| r.name.as_str()),
+                "Location" => c
+                    .locations
+                    .iter()
+                    .find(|r| r.id == id)
+                    .map(|r| r.name.as_str()),
+                "Faction" => c
+                    .factions
+                    .iter()
+                    .find(|r| r.id == id)
+                    .map(|r| r.name.as_str()),
+                "Map" => c.maps.iter().find(|r| r.id == id).map(|r| r.name.as_str()),
+                _ => None,
+            };
+            format!("{kind}: {}", name.unwrap_or("Unavailable"))
+        };
+        match selection {
+            StageSelection::Blank {} => "Blank".into(),
+            StageSelection::Npc { npc_id } => named("NPC", npc_id),
+            StageSelection::Location { location_id } => named("Location", location_id),
+            StageSelection::Faction { faction_id } => named("Faction", faction_id),
+            StageSelection::Map { map_id } => named("Map", map_id),
+            StageSelection::Scene { .. } => "Scene".into(),
+            StageSelection::Inventory {} => "Inventory".into(),
+            StageSelection::Directory { directory_kind } => format!("{directory_kind:?}"),
+        }
+    };
+    let mut panel = col()
+        .key("presenter-tabs")
+        .w_full()
+        .gap(5.)
+        .child(muted("Presenter tabs · Next"))
+        .child(button(
+            "presenter-tab-open",
+            "Keep Next as tab",
+            false,
+            Action::Open {
+                selection: status.next_selection.clone(),
+            },
+        ));
+    for (index, tab) in status.tabs.tabs.iter().enumerate() {
+        let mut order = status.tabs.tabs.iter().map(|t| t.id).collect::<Vec<_>>();
+        let id = tab.id;
+        let mut line = row()
+            .w_full()
+            .gap(4.)
+            .flex_wrap()
+            .child(button(
+                &format!("presenter-tab-activate-{id}"),
+                &label(&tab.selection),
+                status.tabs.active_tab_id == Some(id),
+                Action::Activate { tab_id: id },
+            ))
+            .child(button(
+                &format!("presenter-tab-close-{id}"),
+                "×",
+                false,
+                Action::Close { tab_id: id },
+            ));
+        if index > 0 {
+            order.swap(index - 1, index);
+            line = line.child(button(
+                &format!("presenter-tab-earlier-{id}"),
+                "←",
+                false,
+                Action::Reorder { tab_ids: order },
+            ));
+        }
+        panel = panel.child(line);
+    }
+    let set = |key: &str, label: &str, viewport: Option<Viewport>| {
+        button(key, label, false, Action::SetViewport { viewport })
+    };
+    if matches!(status.next_selection, StageSelection::Map { .. }) {
+        let (x, y, z) = match status.next.viewport() {
+            Some(Viewport::Map {
+                center_x,
+                center_y,
+                zoom,
+            }) => (center_x, center_y, zoom),
+            _ => (0.5, 0.5, 1.0),
+        };
+        let map = |x: f64, y: f64, z: f64| {
+            Some(Viewport::Map {
+                center_x: x.clamp(0., 1.),
+                center_y: y.clamp(0., 1.),
+                zoom: z.clamp(1., 16.),
+            })
+        };
+        panel = panel
+            .child(muted(format!(
+                "Next framing: {:.0}% · {:.0}%, {:.0}%",
+                z * 100.,
+                x * 100.,
+                y * 100.
+            )))
+            .child(
+                row()
+                    .gap(4.)
+                    .flex_wrap()
+                    .child(set("presenter-frame-fit", "Fit", None))
+                    .child(set("presenter-frame-zoom-in", "Zoom +", map(x, y, z * 1.5)))
+                    .child(set(
+                        "presenter-frame-zoom-out",
+                        "Zoom −",
+                        map(x, y, z / 1.5),
+                    ))
+                    .child(set("presenter-frame-left", "←", map(x - 0.2 / z, y, z)))
+                    .child(set("presenter-frame-right", "→", map(x + 0.2 / z, y, z)))
+                    .child(set("presenter-frame-up", "↑", map(x, y - 0.2 / z, z)))
+                    .child(set("presenter-frame-down", "↓", map(x, y + 0.2 / z, z))),
+            );
+    } else if matches!(
+        status.next_selection,
+        StageSelection::Npc { .. }
+            | StageSelection::Location { .. }
+            | StageSelection::Faction { .. }
+            | StageSelection::Inventory {}
+            | StageSelection::Directory { .. }
+    ) {
+        let position = match status.next.viewport() {
+            Some(Viewport::Scroll { position }) => position,
+            _ => 0.,
+        };
+        panel = panel
+            .child(muted(format!("Next scroll: {:.0}%", position * 100.)))
+            .child(
+                row()
+                    .gap(4.)
+                    .flex_wrap()
+                    .child(set("presenter-frame-top", "Top", None))
+                    .child(set(
+                        "presenter-frame-scroll-up",
+                        "Scroll up",
+                        Some(Viewport::Scroll {
+                            position: (position - 0.25).max(0.),
+                        }),
+                    ))
+                    .child(set(
+                        "presenter-frame-scroll-down",
+                        "Scroll down",
+                        Some(Viewport::Scroll {
+                            position: (position + 0.25).min(1.),
+                        }),
+                    ))
+                    .child(set(
+                        "presenter-frame-bottom",
+                        "Bottom",
+                        Some(Viewport::Scroll { position: 1. }),
+                    )),
+            );
+    }
+    panel
+}
+
 fn presenter_panel(state: &State, kit: &Kit) -> El {
     let status = state.presenter.as_ref();
     let (preview_label, preview_frame) = match state.preview_mode {
@@ -735,6 +1003,13 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
         .gap(10.0)
         .child(heading("Presenter"))
         .child(muted(label).key("presenter-status"))
+        .child(
+            muted(format!(
+                "Checkpoint elapsed: {} s",
+                status.map(|s| s.elapsed_ms / 1000).unwrap_or(0)
+            ))
+            .key("presenter-elapsed"),
+        )
         .child(
             row()
                 .w_full()
@@ -844,6 +1119,19 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
                     |s| s.show_layer_controls = true,
                 )),
         );
+    body = body.child(presenter_tab_panel(state, kit));
+    if state.heartbeat_suppressed() {
+        body = body.child(
+            action_button(
+                kit,
+                "presenter-heartbeat-rearm",
+                "Retry time checkpoint scheduling",
+                false,
+                State::rearm_heartbeat,
+            )
+            .disabled(state.blocked()),
+        );
+    }
     if state.show_layer_controls {
         if let (Some(status), Some(guard)) = (status, state.layer_guard()) {
             body = body.child(presenter_controls::presenter_controls_view(
@@ -1109,4 +1397,46 @@ fn main() {
                 .on_quit(|state, _| state.on_close()),
         ]
     });
+}
+
+#[cfg(test)]
+mod framing_tests {
+    use super::*;
+    use rune::{Env, Runtime, el};
+
+    #[test]
+    fn static_scroll_framing_changes_rendered_position() {
+        fn view(pos: &f64, _: &mut Cx<f64>) -> El {
+            let mut content = col().w_full();
+            for i in 0..8 {
+                content = content.child(
+                    el().key(format!("row-{i}"))
+                        .w_full()
+                        .h(80.)
+                        .fill(tint("#cfcbcc")),
+                );
+            }
+            framed_scroll(
+                content,
+                "scroll-fixture",
+                false,
+                Some(presenter_tabs::Viewport::Scroll { position: *pos }),
+            )
+        }
+        let mut runtime = Runtime::new(0.0, view, (400., 300.), Env::new(true, 1.));
+        for _ in 0..30 {
+            runtime.frame(1. / 60.);
+        }
+        let top = runtime.presented("row-0").unwrap().0[1];
+        runtime.state = 1.0;
+        runtime.invalidate();
+        for _ in 0..30 {
+            runtime.frame(1. / 60.);
+        }
+        let bottom = runtime.presented("row-0").unwrap().0[1];
+        assert!(
+            (top - bottom - 435.).abs() < 2.,
+            "top={top} bottom={bottom}"
+        );
+    }
 }

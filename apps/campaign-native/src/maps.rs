@@ -549,6 +549,7 @@ pub fn decode_public_map(url: &str, width: u32, height: u32) -> Result<Pixels, S
 pub struct PublicMapRaster {
     url: String,
     size: [u32; 2],
+    scene: bool,
     pub pixels: Pixels,
 }
 
@@ -565,6 +566,46 @@ pub fn update_public_raster(
     cache: &mut Option<PublicMapRaster>,
     frame: &PublicFrame,
 ) -> Result<(), String> {
+    if let PublicBaseFrame::Scene {
+        title,
+        width,
+        height,
+        image_url,
+    } = frame.base()
+    {
+        let size = [*width, *height];
+        if title
+            .as_ref()
+            .is_some_and(|title| title.trim().is_empty() || title.len() > 512)
+        {
+            *cache = None;
+            return Err("Invalid public scene title.".into());
+        }
+        if cache
+            .as_ref()
+            .is_some_and(|old| old.scene && old.url == *image_url && old.size == size)
+        {
+            return Ok(());
+        }
+        *cache = None;
+        let encoded = image_url
+            .strip_prefix("data:image/webp;base64,")
+            .ok_or("Unsupported public scene raster.")?;
+        let prepared = campaign_media::validate_prepared_scene_base64(encoded)?;
+        if prepared.data_url != *image_url || (prepared.width, prepared.height) != (*width, *height)
+        {
+            return Err("Inconsistent public scene dimensions or bytes.".into());
+        }
+        let (bytes, format) = decode_data_url(image_url)?;
+        let pixels = decode_raster(&bytes, format, size)?;
+        *cache = Some(PublicMapRaster {
+            url: image_url.clone(),
+            size,
+            scene: true,
+            pixels,
+        });
+        return Ok(());
+    }
     let PublicBaseFrame::Map {
         title,
         width,
@@ -595,7 +636,7 @@ pub fn update_public_raster(
     let size = [*width, *height];
     if cache
         .as_ref()
-        .is_some_and(|old| old.url == *image_url && old.size == size)
+        .is_some_and(|old| !old.scene && old.url == *image_url && old.size == size)
     {
         return Ok(());
     }
@@ -605,6 +646,7 @@ pub fn update_public_raster(
     *cache = Some(PublicMapRaster {
         url: image_url.clone(),
         size,
+        scene: false,
         pixels,
     });
     Ok(())
@@ -621,6 +663,37 @@ mod tests {
             .write_image(&[20, 22, 27, alpha], 1, 1, image::ExtendedColorType::Rgba8)
             .unwrap();
         format!("data:image/webp;base64,{}", STANDARD.encode(bytes))
+    }
+
+    #[test]
+    fn public_scene_uses_verified_clean_raster_and_never_reuses_map_cache() {
+        let mut cache = None;
+        let image_url = webp(100);
+        let scene = PublicFrame::Base(PublicBaseFrame::Scene {
+            title: None,
+            width: 1,
+            height: 1,
+            image_url: image_url.clone(),
+        });
+        update_public_raster(&mut cache, &scene).unwrap();
+        assert!(cache.is_some());
+        let map = PublicFrame::Base(PublicBaseFrame::Map {
+            title: "Public".into(),
+            width: 1,
+            height: 1,
+            image_url,
+            markers: vec![],
+        });
+        assert!(update_public_raster(&mut cache, &map).is_err());
+        assert!(cache.is_none());
+        let invalid = PublicFrame::Base(PublicBaseFrame::Scene {
+            title: None,
+            width: 1,
+            height: 1,
+            image_url: "assets/private.webp".into(),
+        });
+        assert!(update_public_raster(&mut cache, &invalid).is_err());
+        assert!(cache.is_none());
     }
 
     #[test]

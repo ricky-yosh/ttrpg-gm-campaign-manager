@@ -283,6 +283,13 @@ impl NpcRecord {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum PublicBaseFrame {
+    Scene {
+        title: Option<String>,
+        width: u32,
+        height: u32,
+        #[serde(rename = "imageUrl")]
+        image_url: String,
+    },
     Blank {},
     Npc {
         name: String,
@@ -343,6 +350,8 @@ impl<'de> Deserialize<'de> for PublicFrame {
             spotlight: Option<Spotlight>,
             presence: Option<Presence>,
             hint: Option<ViewHint>,
+            #[serde(default)]
+            viewport: Option<crate::presenter_tabs::Viewport>,
         }
         #[derive(Deserialize)]
         #[serde(untagged)]
@@ -358,17 +367,23 @@ impl<'de> Deserialize<'de> for PublicFrame {
                 spotlight,
                 presence,
                 hint,
+                viewport,
             }) => {
-                if spotlight.is_none() && presence.is_none() && hint.is_none() {
+                if spotlight.is_none() && presence.is_none() && hint.is_none() && viewport.is_none()
+                {
                     return Err(serde::de::Error::custom(
                         "Empty composition must use the base frame shape.",
                     ));
+                }
+                if viewport.is_some_and(|v| !v.valid(&base)) {
+                    return Err(serde::de::Error::custom("Invalid public viewport."));
                 }
                 Self::Composition(Composition {
                     base,
                     spotlight,
                     presence,
                     hint,
+                    viewport,
                 })
             }
         })
@@ -378,6 +393,13 @@ impl<'de> Deserialize<'de> for PublicFrame {
 impl PublicFrame {
     pub fn has_hint(&self) -> bool {
         matches!(self, Self::Composition(composition) if composition.hint.is_some())
+    }
+
+    pub(crate) fn viewport(&self) -> Option<crate::presenter_tabs::Viewport> {
+        match self {
+            Self::Composition(c) => c.viewport,
+            _ => None,
+        }
     }
 
     pub fn base(&self) -> &PublicBaseFrame {
@@ -430,6 +452,10 @@ pub struct PublicInventoryEntry {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum StageSelection {
+    Scene {
+        #[serde(rename = "sceneId")]
+        scene_id: String,
+    },
     Blank {},
     Npc {
         #[serde(rename = "npcId")]
@@ -494,6 +520,8 @@ pub struct PresenterStatus {
     pub next_selection: StageSelection,
     pub live: PublicFrame,
     pub next: PublicFrame,
+    #[serde(default)]
+    pub(crate) tabs: crate::presenter_tabs::Tabs,
     #[serde(default)]
     pub live_layers: LayerControls,
     #[serde(default)]
@@ -676,6 +704,8 @@ impl Client {
                 | "presentation.new"
                 | "presentation.stage"
                 | "presentation.layers.apply"
+                | "presentation.tabs.apply"
+                | "presentation.heartbeat"
         )
     }
 
@@ -1123,6 +1153,18 @@ impl Client {
     pub fn presenter_status(&mut self) -> Result<PresenterStatus, String> {
         self.call("presentation.status", json!({}))
     }
+    pub(crate) fn apply_tabs(
+        &mut self,
+        request: &crate::presenter_tabs::Request,
+    ) -> Result<PresenterStatus, String> {
+        self.call(crate::presenter_tabs::Request::METHOD, request)
+    }
+    pub(crate) fn heartbeat(
+        &mut self,
+        request: &crate::presenter_heartbeat::Request,
+    ) -> Result<crate::presenter_heartbeat::Ack, String> {
+        self.call(crate::presenter_heartbeat::Request::METHOD, request)
+    }
 
     pub fn presenter_live(&mut self) -> Result<Option<PublicFrame>, String> {
         self.call("presentation.live", json!({}))
@@ -1277,6 +1319,46 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Package
         let control: PresenterControl = serde_json::from_value(future_status.clone()).unwrap();
         assert_eq!(control.status, Playback::Live);
         assert!(serde_json::from_value::<PresenterStatus>(future_status).is_err());
+    }
+
+    #[test]
+    fn viewport_and_scene_wire_are_strictly_public() {
+        let map = json!({"kind":"map","title":"Public","width":1,"height":1,"imageUrl":"fixture","markers":[]});
+        let composed = |base: Value, viewport: Value| json!({"kind":"composition","base":base,"spotlight":null,"presence":null,"hint":null,"viewport":viewport});
+        let framed = composed(
+            map.clone(),
+            json!({"kind":"map","centerX":0.2,"centerY":1.0,"zoom":16.0}),
+        );
+        assert!(serde_json::from_value::<PublicFrame>(framed).is_ok());
+        for invalid in [
+            composed(
+                map.clone(),
+                json!({"kind":"map","centerX":0.5,"centerY":0.5,"zoom":1.0}),
+            ),
+            composed(
+                map.clone(),
+                json!({"kind":"map","centerX":0.5,"centerY":0.5,"zoom":17.0}),
+            ),
+            composed(
+                map.clone(),
+                json!({"kind":"map","centerX":0.5,"centerY":0.5,"zoom":2.0,"mapId":"PRIVATE"}),
+            ),
+            composed(map.clone(), json!({"kind":"scroll","position":0.5})),
+            composed(
+                json!({"kind":"blank"}),
+                json!({"kind":"scroll","position":0.5}),
+            ),
+            json!({"kind":"scene","title":"Public","width":1,"height":1,"imageUrl":"fixture","sceneId":"PRIVATE"}),
+            json!({"kind":"scene","title":"Public","width":1,"height":1,"imageUrl":"fixture","gmName":"PRIVATE"}),
+        ] {
+            assert!(serde_json::from_value::<PublicFrame>(invalid).is_err());
+        }
+        assert!(
+            serde_json::from_value::<PublicFrame>(
+                json!({"kind":"scene","title":null,"width":1,"height":1,"imageUrl":"fixture"})
+            )
+            .is_ok()
+        );
     }
 
     #[test]
