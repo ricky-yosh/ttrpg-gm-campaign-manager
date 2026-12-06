@@ -16,6 +16,7 @@ use items::{CampaignItem, ItemFieldDefinition};
 mod migrations;
 pub mod presentation;
 mod presenter;
+mod record_connections;
 #[cfg(feature = "legacy-sqlite")]
 mod repository;
 pub mod service;

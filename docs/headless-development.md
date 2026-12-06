@@ -195,6 +195,7 @@ inspection queries, not player-safe projections.
 | `item.list` / `item.get` / `item.create` / `item.update` / `item.delete` | Item catalog, typed custom-field definitions, values, images, deletion |
 | `thread.list` / `thread.get` / `thread.create` / `thread.update` | Saved story-thread dossiers, Plate notes, and people/location/faction links |
 | `session.list` / `session.get` / `session.create` / `session.update` | Persistent game-session preparation and review: title, number, date, previous/upcoming grouping, prep/running notes, recap, ordered story beats, and NPC/location/faction/thread/item links |
+| `record.references` / `record.backlinks` | GM-only paginated directional edges across supported authored record fields, with live names, unavailable targets and exact composite context |
 | `session.references` / `session.backlinks` | GM-only reference lookup: resolve a session's authored links by kind + stable ID with live names and missing-target state, or list the sessions that reference an exact target pair in campaign order |
 | `session.places` / `session.placeBacklinks` | GM-only ordered beat plans and explicit recorded visits, resolved by exact composite map/pin or historical location ID; see [Sessions](sessions.md#planned-places-and-recorded-visits) |
 | `session.visit.record` / `session.visit.update` / `session.visit.remove` / `session.visit.reorder` / `session.beat.setPlace` | Explicit revision-checked session place mutations, undoable and independent of movement, knowledge and Presenter |
@@ -682,6 +683,44 @@ and NPC-from-creature conversion remain outside this slice. All token/creature
 endpoints are GM-only; player markers are separately projected by the saved-map
 visibility contract below.
 
+### General GM record connections
+
+`record.references` returns outgoing authored edges for an exact
+`{"kind":"npc","sourceId":"npc-1","offset":0,"limit":100}`;
+`record.backlinks` returns incoming edges using `targetId` instead.
+Kinds: npc, location, faction, thread, item, session, map,
+creatureDefinition, creatureInstance. IDs are exact (including whitespace
+where supported by legacy records); empty IDs reject. Both queries read the
+current working campaign without editing it and include its revision.
+No new stored graph, inverse edge, or discovery is created.
+
+The response has `revision`, `record`, `offset`, `limit`, `total`,
+`nextOffset` (null at end), and ordered `edges`. Each edge identifies source
+and target by kind/ID, current display name (null if unavailable), availability,
+and nameTruncated; it has a typed relation, explicitly authored optional
+label and labelTruncated, and optional typed context. Context preserves map,
+pin, token, session, beat and visit identity without treating a nested ID
+as a global record identity. A visit's historical location edge remains
+separate from its optional pin provenance edge. Pin availability refers
+to the exact composite map/pin, not another map's same pin ID. Missing
+records still return their retained authored backlinks.
+
+Projection covers NPC associations/relationships, location parent and
+associations, story-thread links, session links/beats/visits, map attachments,
+pins/destinations/tokens, and creature-instance definition ownership.
+It does not infer reciprocal or transitive links, inspect rich-text mentions,
+or return GM dossiers, image URLs, pin labels, session beat titles or visit notes.
+Authored edge labels and record names are GM-only; never send these queries
+to the player renderer.
+
+Pages default to 100 edges, max 256; the actual serialized page is limited
+to 1 MiB, so a page may contain fewer than its requested limit. Display
+names and labels are bounded to 512 UTF-8 bytes and flag truncation; IDs
+are never truncated. An exact identity/edge too large to fit is rejected
+rather than skipped. Follow nextOffset (not the requested limit) and restart
+on revision change. Order follows authored record, field and vector order,
+not mutable display names. Session-specific endpoints remain available.
+
 ### Persistent party knowledge and known directories
 
 NPCs and factions start unknown. Locations retain their existing unknown,
@@ -1101,11 +1140,7 @@ attach to the desktop app.
    and cross-map transfer remain future work.
 7. NPC/location/faction/story-thread deletion is not implemented. Item and map
    deletion are implemented and undoable.
-8. Reference lookup is session-scoped: `session.backlinks` covers session-owned
-   links only (plan/visit backlinks use `session.placeBacklinks`), not
-   NPC/location/thread association lists or arbitrary rich-text
-   mentions. There is no universal relationship graph, backlink index, or
-   player-safe projection of these queries.
+8. General GM reference/backlink queries cover supported directional authored fields; arbitrary rich-text mentions, reciprocal relationship authoring, archive/delete lifecycle, and a player-safe relationship projection remain open.
 9. Output schemas, subscriptions/event streams, operation cancellation, and
    deduplication/operation IDs are not implemented.
 10. Historical compatibility uses representative generated fixtures, not an

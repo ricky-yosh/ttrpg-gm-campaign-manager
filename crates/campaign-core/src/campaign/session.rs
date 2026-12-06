@@ -915,6 +915,8 @@ impl Session {
         method!("thread.update" => UpdateThread);
         method!("session.list" => Empty);
         method!("session.get" => GetSession);
+        method!("record.references" => record_connections::ReferenceQuery);
+        method!("record.backlinks" => record_connections::BacklinkQuery);
         method!("session.references" => GetSessionReferences);
         method!("session.backlinks" => GetSessionBacklinks);
         method!("session.create" => CreateSession);
@@ -971,6 +973,7 @@ impl Session {
                 "presentation.status", "presentation.live",
                 "inventory.get", "presentation.inventory", "item.list", "item.get", "thread.list", "thread.get",
                 "session.list", "session.get", "session.references", "session.backlinks",
+                "record.references", "record.backlinks",
                 "session.places", "session.placeBacklinks",
                 "map.list", "map.get", "map.snap", "map.measure",
                 "template.preview", "template.list", "template.get",
@@ -1367,6 +1370,18 @@ impl Session {
                 Ok(json!({"revision": self.revision, "sessions": self.campaign()?.sessions}))
             }
             "session.get" => self.session_get(parse::<GetSession>(params)?),
+            "record.references" => {
+                let input = parse::<record_connections::ReferenceQuery>(params)?;
+                let page = record_connections::references(self.campaign()?, self.revision, input)
+                    .map_err(|e| CoreError::new("validation", e))?;
+                serde_json::to_value(page).map_err(json_error)
+            }
+            "record.backlinks" => {
+                let input = parse::<record_connections::BacklinkQuery>(params)?;
+                let page = record_connections::backlinks(self.campaign()?, self.revision, input)
+                    .map_err(|e| CoreError::new("validation", e))?;
+                serde_json::to_value(page).map_err(json_error)
+            }
             "session.references" => self.session_references(parse::<GetSessionReferences>(params)?),
             "session.backlinks" => self.session_backlinks(parse::<GetSessionBacklinks>(params)?),
             "session.create" => self.session_create(parse::<CreateSession>(params)?),

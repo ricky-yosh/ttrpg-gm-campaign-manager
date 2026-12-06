@@ -7130,3 +7130,222 @@ fn persistent_knowledge_directories_are_saved_only_and_never_reexpose_revocation
         fresh.close();
     }
 }
+
+#[test]
+fn directional_record_connections_page_resolve_historical_targets_without_mutation() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("connections.campaign");
+    let mut client = Client::new();
+    let discovery = client.ok("system.describe", json!({}));
+    for (method, field) in [
+        ("record.references", "sourceId"),
+        ("record.backlinks", "targetId"),
+    ] {
+        assert!(discovery["queries"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(method)));
+        assert_eq!(
+            discovery["methods"][method]["properties"][field]["type"],
+            "string"
+        );
+        let required = discovery["methods"][method]["required"].as_array().unwrap();
+        assert!(required.contains(&json!("kind")));
+        assert!(required.contains(&json!(field)));
+        assert_eq!(discovery["methods"][method]["additionalProperties"], false);
+        assert!(!discovery["mutations"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(method)));
+    }
+    assert_eq!(
+        error_code(&client.request("record.references", json!({"kind":"npc","sourceId":"none"}))),
+        "no_campaign"
+    );
+    let (mut rev, map_id, other_map_id, _, _) = map_fog_fixture(&mut client);
+    let map = client.ok("map.get", json!({"mapId":map_id}))["map"].clone();
+    let location_id = map["pins"][0]["locationId"].clone();
+    let npc_id = map["tokens"][0]["sourceId"].clone();
+    let place = json!({"kind":"pin","mapId":map_id,"pinId":"PRIVATE_PIN_LEFT"});
+    let mut sibling = client.ok("map.get", json!({"mapId":other_map_id}))["map"].clone();
+    sibling["pins"] = json!([{"id":"PRIVATE_PIN_LEFT","x":0.5,"y":0.5,"locationId":location_id,"label":"PRIVATE_SIBLING_PIN_LABEL","destinationMapId":null}]);
+    rev = revision(&client.ok("map.update", json!({"map":sibling,"expectedRevision":rev})));
+    let npc = client.ok("npc.get", json!({"npcId":npc_id}))["npc"].clone();
+    let mut presentation = npc["presentation"].clone();
+    presentation["locations"] = json!([{"targetId":location_id,"label":"Resident"}]);
+    rev=revision(&client.ok("npc.update",json!({"npcId":npc_id,"presentation":presentation,"notes":[{"type":"p","children":[{"text":"PRIVATE_NPC_BODY"}]}],"expectedRevision":rev})));
+    let mut location =
+        client.ok("location.get", json!({"locationId":location_id}))["location"].clone();
+    location["associatedNpcs"] = json!([{"targetId":npc_id,"label":"Witness"}]);
+    location["gmNotes"] = json!("PRIVATE_LOCATION_BODY");
+    rev = revision(&client.ok(
+        "location.update",
+        json!({"location":location,"expectedRevision":rev}),
+    ));
+    let item = client.ok(
+        "item.create",
+        json!({"name":"Historical clue","expectedRevision":rev}),
+    );
+    rev = revision(&item);
+    let item_id = item["item"]["id"].clone();
+    let session=client.ok("session.create",json!({
+        "title":"Historical visit",
+        "links":[{"kind":"npc","targetId":npc_id,"label":"Contact"},{"kind":"item","targetId":item_id,"label":"Clue"}],
+        "beats":[{"id":"beat","title":"PRIVATE_BEAT_TITLE","status":"planned","notes":[{"type":"p","children":[{"text":"PRIVATE_BEAT_NOTES"}]}]}],
+        "expectedRevision":rev
+    }));
+    rev = revision(&session);
+    let session_id = session["session"]["id"].clone();
+    rev = revision(&client.ok(
+        "session.beat.setPlace",
+        json!({"sessionId":session_id,"beatId":"beat","place":place,"expectedRevision":rev}),
+    ));
+    rev=revision(&client.ok("session.visit.record",json!({"sessionId":session_id,"place":place,"note":"PRIVATE_VISIT_BODY","expectedRevision":rev})));
+    let session_q = json!({"kind":"session","sourceId":session_id});
+    let npc_q = json!({"kind":"npc","targetId":npc_id});
+    let map_q = json!({"kind":"map","targetId":map_id});
+    let item_q = json!({"kind":"item","targetId":item_id});
+    let before = client.ok("campaign.inspect", json!({}));
+    let history = client.ok("history.status", json!({}));
+    let workspace = client.ok("workspace.status", json!({}));
+    let presenter = client.ok("presentation.status", json!({}));
+    let outgoing = client.ok("record.references", session_q.clone());
+    assert_eq!(outgoing["revision"], rev);
+    assert_eq!(outgoing["total"], 5);
+    let edges = outgoing["edges"].as_array().unwrap();
+    assert_eq!(
+        edges
+            .iter()
+            .map(|e| e["relation"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "sessionLink",
+            "sessionLink",
+            "sessionBeatPin",
+            "sessionVisitLocation",
+            "sessionVisitPin"
+        ]
+    );
+    assert_eq!(edges[2]["context"]["mapId"], map_id);
+    assert_eq!(edges[2]["context"]["pinAvailable"], true);
+    assert_eq!(edges[3]["target"]["id"], location_id);
+    assert_eq!(edges[4]["context"]["pinId"], "PRIVATE_PIN_LEFT");
+    let incoming = client.ok("record.backlinks", npc_q.clone());
+    assert_eq!(incoming["total"], 4); // Location, session, and two map placements.
+    let first = client.ok(
+        "record.backlinks",
+        json!({"kind":"npc","targetId":npc_id,"limit":2}),
+    );
+    assert_eq!(first["nextOffset"], 2);
+    let second = client.ok(
+        "record.backlinks",
+        json!({"kind":"npc","targetId":npc_id,"limit":2,"offset":2}),
+    );
+    assert_eq!(second["nextOffset"], Value::Null);
+    let paged: Vec<_> = first["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(second["edges"].as_array().unwrap())
+        .cloned()
+        .collect();
+    assert_eq!(paged, *incoming["edges"].as_array().unwrap());
+    let npc_out = client.ok("record.references", json!({"kind":"npc","sourceId":npc_id}));
+    assert_eq!(npc_out["total"], 1);
+    assert_eq!(npc_out["edges"][0]["relation"], "npcLocation");
+    assert_eq!(npc_out["edges"][0]["label"], "Resident");
+    assert_eq!(incoming["edges"][0]["relation"], "locationNpcAssociation");
+    assert_eq!(incoming["edges"][0]["label"], "Witness");
+    for result in [outgoing, incoming, npc_out] {
+        let text = result.to_string();
+        for canary in [
+            "PRIVATE_NPC_BODY",
+            "PRIVATE_LOCATION_BODY",
+            "PRIVATE_BEAT_TITLE",
+            "PRIVATE_BEAT_NOTES",
+            "PRIVATE_VISIT_BODY",
+            "PRIVATE_PIN_LABEL",
+            "PRIVATE_SIBLING_PIN_LABEL",
+        ] {
+            assert!(!text.contains(canary));
+        }
+    }
+    assert_rejected(
+        &mut client,
+        "record.references",
+        json!({"kind":"npc","sourceId":npc_id,"limit":0}),
+        "validation",
+    );
+    assert_rejected(
+        &mut client,
+        "record.backlinks",
+        json!({"kind":"npc","targetId":npc_id,"limit":257}),
+        "validation",
+    );
+    assert_rejected(
+        &mut client,
+        "record.backlinks",
+        json!({"kind":"npc","targetId":npc_id,"extra":true}),
+        "invalid_params",
+    );
+    assert_eq!(client.ok("campaign.inspect", json!({})), before);
+    assert_eq!(client.ok("history.status", json!({})), history);
+    assert_eq!(client.ok("workspace.status", json!({})), workspace);
+    assert_eq!(client.ok("presentation.status", json!({})), presenter);
+    // Renames resolve without modifying authored direction/label.
+    let mut location =
+        client.ok("location.get", json!({"locationId":location_id}))["location"].clone();
+    location["name"] = json!("Renamed village");
+    rev = revision(&client.ok(
+        "location.update",
+        json!({"location":location,"expectedRevision":rev}),
+    ));
+    let renamed = client.ok("record.references", json!({"kind":"npc","sourceId":npc_id}));
+    assert_eq!(renamed["edges"][0]["target"]["name"], "Renamed village");
+    assert_eq!(renamed["edges"][0]["label"], "Resident");
+    rev = revision(&client.ok(
+        "item.delete",
+        json!({"itemId":item_id,"expectedRevision":rev}),
+    ));
+    rev = revision(&client.ok("map.delete", json!({"mapId":map_id,"expectedRevision":rev})));
+    let removed = client.ok("record.backlinks", map_q.clone());
+    assert_eq!(removed["record"]["available"], false);
+    assert_eq!(removed["record"]["name"], Value::Null);
+    assert_eq!(removed["total"], 2);
+    for edge in removed["edges"].as_array().unwrap() {
+        assert_eq!(edge["source"]["id"], session_id);
+        assert_eq!(edge["context"]["mapId"], map_id);
+        assert_eq!(edge["context"]["pinAvailable"], false);
+        assert_eq!(edge["target"]["available"], false);
+    }
+    let missing = client.ok("record.backlinks", item_q.clone());
+    assert_eq!(missing["record"]["available"], false);
+    assert_eq!(missing["edges"][0]["label"], "Clue");
+    let other = client.ok(
+        "record.references",
+        json!({"kind":"map","sourceId":other_map_id}),
+    );
+    assert_eq!(other["edges"][0]["context"]["pinId"], "PRIVATE_PIN_LEFT");
+    assert_eq!(other["edges"][0]["context"]["mapId"], other_map_id);
+    rev = revision(&client.ok("history.undo", json!({"expectedRevision":rev})));
+    assert_eq!(
+        client.ok("record.backlinks", map_q.clone())["edges"][0]["context"]["pinAvailable"],
+        true
+    );
+    rev = revision(&client.ok("history.redo", json!({"expectedRevision":rev})));
+    client.ok("campaign.save", json!({"path":path,"expectedRevision":rev}));
+    let expected = client.ok("record.references", session_q.clone())["edges"].clone();
+    client.close();
+    let mut fresh = Client::new();
+    fresh.ok("campaign.open", json!({"path":path,"expectedRevision":0}));
+    assert_eq!(fresh.ok("record.references", session_q)["edges"], expected);
+    assert_eq!(
+        fresh.ok("record.backlinks", map_q)["edges"],
+        removed["edges"]
+    );
+    assert_eq!(
+        fresh.ok("record.backlinks", item_q)["edges"],
+        missing["edges"]
+    );
+    fresh.close();
+}
