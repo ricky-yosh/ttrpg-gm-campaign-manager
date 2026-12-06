@@ -2,6 +2,8 @@
 //! The backend remains the sole authority for validation and persistence.
 
 use crate::host_transport::{Limits, RpcError, Transport, TransportError};
+use crate::inventory_editor::InventorySubmission;
+use crate::location_faction::{DossierKind, DossierSubmission, LocationSummary, NamedSummary};
 use crate::workspace::{Action as WorkspaceAction, WorkspaceStatus};
 use crate::{
     map_canvas::TokenProposal,
@@ -85,8 +87,56 @@ pub struct CampaignOverview {
     pub id: String,
     pub name: String,
     pub npcs: Vec<NpcRecord>,
+    #[serde(default)]
+    pub locations: Vec<LocationSummary>,
+    #[serde(default)]
+    pub factions: Vec<NamedSummary>,
+    #[serde(default, rename = "recordLifecycle")]
+    pub record_lifecycle: LifecycleOverview,
+}
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct LifecycleOverview {
+    #[serde(default)]
+    archived: Vec<ArchivedIdentity>,
+}
+#[derive(Clone, Debug, Deserialize)]
+struct ArchivedIdentity {
+    kind: String,
+    id: String,
+}
+impl CampaignOverview {
+    pub fn is_archived(&self, kind: &str, id: &str) -> bool {
+        self.record_lifecycle
+            .archived
+            .iter()
+            .any(|record| record.kind == kind && record.id == id)
+    }
 }
 
+/// Accepted GM record snapshots remain lossless JSON so an older native
+/// editor does not erase fields it doesn't know. Envelope keys are typed.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LocationResponse {
+    revision: u64,
+    location: Value,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FactionResponse {
+    revision: u64,
+    faction: Value,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InventoryResponse {
+    revision: u64,
+    inventory: Value,
+}
+pub(crate) struct EditorRecord {
+    pub revision: u64,
+    pub record: Value,
+}
 #[derive(Deserialize)]
 pub struct NpcResponse {
     pub revision: u64,
@@ -365,6 +415,10 @@ impl Client {
     pub fn take_rejection(&mut self) -> Option<RpcError> {
         self.rejection.take()
     }
+    pub(crate) fn require_reconcile(&mut self, method: &str) {
+        self.unrecognized_ack = Some(method.to_owned());
+    }
+
     pub fn take_unrecognized_ack(&mut self) -> Option<String> {
         self.unrecognized_ack.take()
     }
@@ -377,6 +431,11 @@ impl Client {
                 | "campaign.save"
                 | "npc.create"
                 | "npc.update"
+                | "location.create"
+                | "location.update"
+                | "faction.create"
+                | "faction.update"
+                | "inventory.update"
                 | "workspace.apply"
                 | "token.move"
                 | "map.fog.paint"
@@ -526,6 +585,83 @@ impl Client {
 
     pub fn npc(&mut self, id: &str) -> Result<NpcResponse, String> {
         self.call("npc.get", SelectNpc { npc_id: id })
+    }
+
+    fn dossier_call(
+        &mut self,
+        kind: DossierKind,
+        method: &str,
+        params: Value,
+    ) -> Result<EditorRecord, String> {
+        match kind {
+            DossierKind::Location => {
+                let value: LocationResponse = self.call(method, params)?;
+                Ok(EditorRecord {
+                    revision: value.revision,
+                    record: value.location,
+                })
+            }
+            DossierKind::Faction => {
+                let value: FactionResponse = self.call(method, params)?;
+                Ok(EditorRecord {
+                    revision: value.revision,
+                    record: value.faction,
+                })
+            }
+        }
+    }
+
+    pub(crate) fn dossier(&mut self, kind: DossierKind, id: &str) -> Result<EditorRecord, String> {
+        let (method, params) = match kind {
+            DossierKind::Location => ("location.get", json!({"locationId":id})),
+            DossierKind::Faction => ("faction.get", json!({"factionId":id})),
+        };
+        self.dossier_call(kind, method, params)
+    }
+
+    pub(crate) fn create_dossier(
+        &mut self,
+        kind: DossierKind,
+        name: &str,
+        revision: u64,
+    ) -> Result<EditorRecord, String> {
+        let method = match kind {
+            DossierKind::Location => "location.create",
+            DossierKind::Faction => "faction.create",
+        };
+        self.dossier_call(
+            kind,
+            method,
+            json!({"name":name,"expectedRevision":revision}),
+        )
+    }
+
+    pub(crate) fn update_dossier(
+        &mut self,
+        submission: &DossierSubmission,
+    ) -> Result<EditorRecord, String> {
+        self.dossier_call(
+            submission.kind,
+            submission.kind.update_method(),
+            submission.params(),
+        )
+    }
+    pub(crate) fn inventory(&mut self) -> Result<EditorRecord, String> {
+        let value: InventoryResponse = self.call("inventory.get", json!({}))?;
+        Ok(EditorRecord {
+            revision: value.revision,
+            record: value.inventory,
+        })
+    }
+    pub(crate) fn update_inventory(
+        &mut self,
+        submission: &InventorySubmission,
+    ) -> Result<EditorRecord, String> {
+        let value: InventoryResponse = self.call("inventory.update", submission.params())?;
+        Ok(EditorRecord {
+            revision: value.revision,
+            record: value.inventory,
+        })
     }
 
     pub fn update_description(

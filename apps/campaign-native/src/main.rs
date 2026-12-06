@@ -5,6 +5,8 @@
 mod client;
 mod host_transport;
 mod host_worker;
+mod inventory_editor;
+mod location_faction;
 mod map_canvas;
 mod map_view;
 mod maps;
@@ -139,12 +141,27 @@ fn frame_view(
     if let Some(PublicFrame::Inventory { inventory }) = frame {
         card = card.child(muted(format!("Gold: {}", inventory.gold)));
         for entry in &inventory.entries {
-            card = card.child(
-                text(format!("{} × {}", entry.quantity, entry.name))
-                    .font(type_::BODY)
-                    .color(tint("#e5ebe9"))
-                    .wrap(),
-            );
+            let mut entry_view = col()
+                .gap(3.)
+                .child(
+                    text(format!("{} × {}", entry.quantity, entry.name))
+                        .font(type_::BODY)
+                        .color(tint("#e5ebe9"))
+                        .wrap(),
+                )
+                .child(muted(match entry.kind.as_str() {
+                    "material" => "Material",
+                    _ => "Item",
+                }));
+            if !entry.note.is_empty() {
+                entry_view = entry_view.child(
+                    text(&entry.note)
+                        .font(type_::BODY)
+                        .color(tint("#e5ebe9"))
+                        .wrap(),
+                );
+            }
+            card = card.child(entry_view);
         }
     }
     card
@@ -254,7 +271,7 @@ fn lifecycle(state: &State, kit: &Kit) -> El {
                 .center_y()
                 .child(save_field)
                 .child(action_button(kit, "save-campaign", "Save", true, |s| {
-                    s.report(Model::save)
+                    s.save_with_draft()
                 })),
         );
 
@@ -480,6 +497,24 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
         action_button(kit, key, label, primary, move |s| s.present(action))
             .disabled(state.blocked() && !matches!(action, PresenterAction::Stop))
     };
+    let (stage_key, stage_label) = match state
+        .workspace
+        .as_ref()
+        .and_then(|w| w.focused_tab())
+        .map(|tab| &tab.destination)
+    {
+        Some(workspace::Destination::Inventory {}) => ("stage-inventory", "Stage saved inventory"),
+        Some(workspace::Destination::Record {
+            record_kind: workspace::RecordKind::Location,
+            ..
+        }) => ("stage-location", "Stage saved location"),
+        Some(workspace::Destination::Record {
+            record_kind: workspace::RecordKind::Faction,
+            ..
+        }) => ("stage-faction", "Stage saved faction"),
+        _ if state.active_map.is_some() => ("stage-map", "Stage saved map"),
+        _ => ("stage-npc", "Stage saved NPC"),
+    };
     let mut body = col()
         .w_full()
         .gap(10.0)
@@ -490,21 +525,9 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
                 .w_full()
                 .gap(6.0)
                 .child(
-                    action_button(
-                        kit,
-                        if state.active_map.is_some() {
-                            "stage-map"
-                        } else {
-                            "stage-npc"
-                        },
-                        if state.active_map.is_some() {
-                            "Stage saved map"
-                        } else {
-                            "Stage saved NPC"
-                        },
-                        true,
-                        |s| s.report(Model::stage_selected),
-                    )
+                    action_button(kit, stage_key, stage_label, true, |s| {
+                        s.report(Model::stage_selected)
+                    })
                     .disabled(state.blocked()),
                 )
                 .child(
@@ -652,6 +675,24 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                 .child(text(draft).selectable(true).wrap()),
         );
     }
+    if let Some(error) = &state.editor_conflict {
+        layout = layout.child(
+            row()
+                .padding(8.)
+                .gap(8.)
+                .child(muted(format!("Retained record draft: {error}")).grow(1.))
+                .child(
+                    action_button(
+                        &kit,
+                        "discard-record-recovery",
+                        "Discard retained draft",
+                        false,
+                        State::discard_external_draft,
+                    )
+                    .disabled(state.busy()),
+                ),
+        );
+    }
     if let Some(toolbar) = workspace_view::toolbar(state, &kit) {
         layout = layout.child(if state.blocked() {
             toolbar.inert()
@@ -673,7 +714,14 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
     }
     layout
         .child(
-            body.child(if state.blocked() {
+            body.child(if state.editor_conflict.is_some() {
+                let recovery = workspace_view::recovery_editor(state, &kit);
+                if state.busy() {
+                    recovery.inert()
+                } else {
+                    recovery
+                }
+            } else if state.blocked() {
                 workspace_view::workspace(state, &kit).inert()
             } else {
                 workspace_view::workspace(state, &kit)

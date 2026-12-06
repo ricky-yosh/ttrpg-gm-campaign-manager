@@ -1,11 +1,15 @@
 //! Native semantic workspace renderer over the host's accepted layout tree.
 
 use crate::{
-    action_button, editor, heading, input, muted,
+    action_button, editor, heading, input,
+    inventory_editor::inventory_view,
+    location_faction::{DossierKind, dossier_view},
+    muted,
     state::State,
     tint,
     workspace::{
-        Action, Axis, Destination, Direction, DirectoryKind, Disposition, Id, Node, Side, Tab,
+        Action, Axis, Destination, Direction, DirectoryKind, Disposition, Id, Node, RecordKind,
+        Side, Tab,
     },
 };
 use rune::{El, ScrollSpec, col, el, row, text, tok::type_};
@@ -72,6 +76,7 @@ pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
                 .w_full()
                 .gap(8.0)
                 .center_y()
+                .scroll_x()
                 .child(button(
                     kit,
                     "workspace-back",
@@ -140,6 +145,43 @@ pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
                         destination: Destination::Directory {
                             directory: DirectoryKind::Maps,
                         },
+                        pane_id: None,
+                    },
+                ))
+                .child(button(
+                    kit,
+                    "workspace-locations",
+                    "Locations",
+                    false,
+                    true,
+                    Action::Open {
+                        destination: Destination::Directory {
+                            directory: DirectoryKind::Locations,
+                        },
+                        pane_id: None,
+                    },
+                ))
+                .child(button(
+                    kit,
+                    "workspace-factions",
+                    "Factions",
+                    false,
+                    true,
+                    Action::Open {
+                        destination: Destination::Directory {
+                            directory: DirectoryKind::Factions,
+                        },
+                        pane_id: None,
+                    },
+                ))
+                .child(button(
+                    kit,
+                    "workspace-inventory",
+                    "Inventory",
+                    false,
+                    true,
+                    Action::Open {
+                        destination: Destination::Inventory {},
                         pane_id: None,
                     },
                 ))
@@ -317,6 +359,18 @@ fn title(state: &State, destination: &Destination) -> String {
                     .map_or_else(|| "Unavailable map".into(), |map| map.name.clone())
             } else if destination.npc_id().is_some() {
                 "Unavailable NPC".into()
+            } else if *record_kind == RecordKind::Location {
+                state
+                    .campaign
+                    .as_ref()
+                    .and_then(|c| c.locations.iter().find(|r| r.id == *record_id))
+                    .map_or_else(|| "Unavailable location".into(), |r| r.name.clone())
+            } else if *record_kind == RecordKind::Faction {
+                state
+                    .campaign
+                    .as_ref()
+                    .and_then(|c| c.factions.iter().find(|r| r.id == *record_id))
+                    .map_or_else(|| "Unavailable faction".into(), |r| r.name.clone())
             } else {
                 format!(
                     "{} · {}",
@@ -329,6 +383,35 @@ fn title(state: &State, destination: &Destination) -> String {
         Destination::Inventory {} => "Inventory".into(),
         Destination::Settings {} => "Settings".into(),
     }
+}
+
+pub fn recovery_editor(state: &State, kit: &Kit) -> El {
+    let content = if state.dossier.is_dirty() {
+        dossier_view(
+            &state.dossier,
+            &crate::location_faction::DossierIndex::default(),
+            kit,
+            "retained-dossier",
+            State::dossier_lens,
+            State::apply_external_draft,
+            State::discard_external_draft,
+        )
+    } else if state.inventory_editor.is_dirty() {
+        inventory_view(
+            &state.inventory_editor,
+            kit,
+            "retained-inventory",
+            State::inventory_lens,
+            State::apply_external_draft,
+            State::discard_external_draft,
+        )
+    } else {
+        muted("The retained draft could not be mounted. Explicit refresh or discard is required.")
+    };
+    col().w_full().grow(1.).min_h(0.).min_w(0.).padding(8.).gap(6.)
+        .child(heading("Retained record draft"))
+        .child(muted("This local draft may belong to a different accepted revision or campaign. It cannot be applied automatically. Copy the retained text or discard explicitly."))
+        .child(col().w_full().grow(1.).min_h(0.).scroll(ScrollSpec::default()).child(content))
 }
 
 fn pane_content(state: &State, kit: &Kit, pane_id: Id, active: Option<&Tab>, focused: bool) -> El {
@@ -364,6 +447,40 @@ fn pane_content(state: &State, kit: &Kit, pane_id: Id, active: Option<&Tab>, foc
         }
         Destination::Record { .. } if tab.destination.map_id().is_some() => {
             if focused && state.active_map.is_some() { crate::map_view::gm_map(state, kit) } else { col().w_full().padding(16.0).gap(12.0).child(heading(&title(state, &tab.destination))).child(button(kit, &format!("focus-pane-{pane_id}"), "Focus map", true, true, Action::Focus { tab_id: tab.id })) }
+        }
+        Destination::Record {record_kind:RecordKind::Location|RecordKind::Faction,..} => {
+            if focused && state.editor_ready(&tab.destination) {
+                dossier_view(&state.dossier,&state.dossier_index(),kit,"dossier",State::dossier_lens,State::apply_external_draft,State::discard_external_draft)
+            } else {
+                col().w_full().padding(16.).gap(12.).child(heading(&title(state,&tab.destination)))
+                    .child(if state.editor_archived(&tab.destination) {muted("Archived record (read only). Restore it explicitly before editing.")} else if focused {muted("Accepted record unavailable; open or refresh explicitly.")} else {button(kit,&format!("focus-pane-{pane_id}"),"Focus to edit",true,true,Action::Focus{tab_id:tab.id})})
+            }
+        }
+        Destination::Inventory {} => {
+            if focused && state.editor_ready(&tab.destination) {
+                inventory_view(&state.inventory_editor,kit,"inventory",State::inventory_lens,State::apply_external_draft,State::discard_external_draft)
+            } else {
+                col().w_full().padding(16.).gap(12.).child(heading("Party inventory"))
+                    .child(if focused{muted("Accepted inventory unavailable; reopen or refresh explicitly.")}else{button(kit,&format!("focus-pane-{pane_id}"),"Focus to edit",true,true,Action::Focus{tab_id:tab.id})})
+            }
+        }
+        Destination::Directory { directory: directory_kind @ (DirectoryKind::Locations|DirectoryKind::Factions) } => {
+            let (kind,record_kind)=match directory_kind{DirectoryKind::Locations=>(DossierKind::Location,RecordKind::Location),_=>(DossierKind::Faction,RecordKind::Faction)};
+            let mut directory=col().w_full().padding(16.).gap(10.).child(heading(directory_kind.label()));
+            if focused {
+                directory=directory.child(input(&state.new_dossier_name,"new-dossier-name","New record name",|s|&mut s.new_dossier_name))
+                    .child(action_button(kit,"create-dossier","Create record",true,move|s|{
+                        let name=s.new_dossier_name.text.clone();
+                        s.report(move|model|model.create_dossier(kind,name));
+                    }));
+            }
+            if let Some(campaign)=&state.campaign {
+                let records:Vec<_>=match kind{DossierKind::Location=>campaign.locations.iter().map(|r|(&r.id,&r.name)).collect(),DossierKind::Faction=>campaign.factions.iter().map(|r|(&r.id,&r.name)).collect()};
+                for (index,(id,name)) in records.into_iter().filter(|(id,_)|!campaign.is_archived(match kind{DossierKind::Location=>"location",DossierKind::Faction=>"faction"},id)).enumerate(){
+                    directory=directory.child(button(kit,&format!("directory-{pane_id}-dossier-{index}"),name,false,true,Action::Open{destination:Destination::Record{record_kind,record_id:id.clone()},pane_id:Some(pane_id)}));
+                }
+            }
+            directory
         }
         Destination::Directory { directory: DirectoryKind::Maps } => {
             let mut directory = col().w_full().padding(16.0).gap(10.0).child(heading("Maps"));

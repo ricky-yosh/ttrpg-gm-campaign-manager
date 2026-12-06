@@ -501,3 +501,32 @@ workflows; it does not assert full production performance or automatic crash
 recovery. Large snapshot cloning/decoded memory, request-level progress and
 cancellation, platform packaging/physical monitors and reopen UX remain
 future work.
+
+## Location, faction and inventory editing
+
+The native GM workspace opens real, persisted location and faction destinations
+and the shared inventory. UI-owned drafts produce immutable candidates for typed
+host updates. Exact normalized acknowledgements, identity/revision checks, and
+recovery guards prevent a delayed or malformed response from silently discarding
+local edits. Global Save applies the focused valid draft before writing; explicit
+Apply is a campaign edit. Failed Open, including a switch attempted after an
+explicit Discard choice, retains the current draft until an accepted replacement.
+Archived records are excluded from active lists and new parent choices; retained
+historical names are not erased.
+
+The [scripted Rune verifier](../apps/campaign-native/scripts/verify-dossiers-inventory.py)
+passed against a stable base-compatible real host; fresh CLI readback confirms
+the two revised dossier descriptions and gold 75, unchanged private GM notes,
+associations and inventory entries, a restored inventory destination on ordinary
+reopen, and a public-only inventory frame including category and note.
+The native test suite passed 43 tests and strict Clippy/build; independent review
+and screenshot inspection passed.
+
+- [Dirty navigation guard](../apps/campaign-native/evidence/dossier-dirty-guard.png)
+- [Rejected switch retains draft](../apps/campaign-native/evidence/dossier-rejected-switch.png)
+- [Restored inventory destination](../apps/campaign-native/evidence/dossier-restored-inventory.png)
+- [Player-safe inventory](../apps/campaign-native/evidence/dossier-saved-player.png)
+
+This is the first integrated general record editor slice, not full dossier
+parity: link authoring, image import, archive/restore controls, faction charts,
+full rich-text editing, and other record editors remain separate increments.
