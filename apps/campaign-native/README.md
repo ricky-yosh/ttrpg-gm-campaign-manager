@@ -18,8 +18,8 @@ Tauri runtime is required by this nested workspace.
   working copy or discard drafts, and save. The backend validates revisions.
   The GM-only notes excerpt is read-only in this slice.
 - **GM workspace:** the host's semantic tab and pane tree is rendered with
-  Rune-kit TabStrip and recursive SplitPane. Open NPCs and the Characters
-  directory, select tabs, drag to reorder, split the active tab horizontally
+  Rune-kit TabStrip and recursive SplitPane. Open NPCs, maps and the Characters/Maps
+  directories, select tabs, drag to reorder, split the active tab horizontally
   or vertically, drag dividers, move tabs between panes, close/reopen, and
   use Back/Forward. Named arrangements support create/save/save-as/rename,
   switching with Save/Discard/Keep Editing, and confirmed revert/delete.
@@ -29,8 +29,17 @@ Tauri runtime is required by this nested workspace.
   read-only summaries. A dirty description blocks focus-changing workspace
   actions until applied/discarded, and ordinary workspace navigation never
   changes the Presenter.
-- **Presenter:** save the campaign, explicitly stage the selected **saved NPC**
-  or a blank frame, and Play to open a separate independent player window.
+- **Maps:** the Maps directory and focused map tab query the real host. The
+  GM canvas decodes saved/imported artwork, draws actual GM pins, party and
+  token anchors, supports fit/zoom/middle-drag/pinch with independently
+  checkpointed camera state, and selects markers. A token drag requests the
+  authoritative preview; Confirm movement commits one revision-checked
+  move, or Cancel leaves the token unchanged. Bounded half-map reveal/conceal
+  and selected-marker show/hide controls edit the working map. Save commits
+  those edits before publication. The GM sees original artwork; use Presenter
+  Live/Next to inspect the separate fog-redacted public rendering.
+- **Presenter:** save the campaign, explicitly stage the selected **saved NPC
+  or map** or a blank frame, and Play to open a separate independent player window.
   Pause freezes Live while staged changes and saved edits update Next. The GM
   sees one clearly labeled preview at a time (View Live / View Next), defaulting
   to Next on Pause and Live on Resume/Stop; this choice does not publish.
@@ -43,7 +52,9 @@ Tauri runtime is required by this nested workspace.
   `presentation.live` frame. It never receives a GM record, selection IDs,
   campaign metadata or Presenter status; an unsupported frame shape fails
   closed. Current known public location/faction/inventory frames have textual
-  renderers for restored checkpoints, but the stage controls are NPC/blank only.
+  renderers for restored checkpoints. Maps render a separate, validated inline
+  WebP projection and allowlisted public markers only, never the original GM
+  artwork, private names, linked IDs or package paths.
 
 The root Rust workspace and its CLI tests remain independent of the GUI's
 pinned Rune/graphics dependency graph.
@@ -75,6 +86,7 @@ default-off feature:
 cargo build --manifest-path apps/campaign-native/Cargo.toml --locked --features development-fixture
 apps/campaign-native/scripts/verify-headless.sh
 apps/campaign-native/scripts/verify-workspace.sh
+python3 apps/campaign-native/scripts/verify-map.py
 ```
 
 The feature does not seed unless `CAMPAIGN_DEVELOPMENT_FIXTURE_PATH` explicitly
@@ -108,7 +120,16 @@ Workspace captures:
 [named layout switch confirmation](evidence/workspace-layout-confirmation.png),
 [vertical layout with independent live Presenter](evidence/workspace-final.png),
 and [fresh GUI reopen](evidence/workspace-restored.png).
-The earlier feasibility captures remain historical evidence.
+Map captures (real imported synthetic raster and real X11 pointer input):
+[verified drag ghost and GM/Next split](evidence/map-x11-preview.png),
+[held player map](evidence/map-x11-held-player.png),
+[resumed player map](evidence/map-x11-resumed-player.png),
+[paused GM Next](evidence/map-next-gm.png),
+and [camera zoom checkpoint](evidence/map-camera-gm.png).
+The map verifier uses a new synthetic package for each capture; Pillow verifies
+both decoded public WebP and actual player screenshot pixels. No fixture feature
+is required for the map journey. The earlier feasibility captures remain
+historical evidence.
 
 ## Explicit limits
 
@@ -118,9 +139,13 @@ JSON-RPC and Rune reports measurable blocking in startup and save/presentation
 operations. Path inputs are the initial lifecycle UI, not native file pickers.
 There is no full rich-note editor, asset/portrait renderer, complete linked
 record authoring, drag-to-edge/center cross-pane docking, native compact searchable
-layout switcher and shortcuts, persisted view scroll/camera rendering, sidebar
-resize and independent Presenter-mode workspace, map UI, physical monitor targeting
-or complete Presenter map/presence workflow yet. Do not retire the existing
+layout switcher and shortcuts, persisted non-map view scroll rendering, sidebar resize and independent
+Presenter-mode workspace, full map creation/import authoring UI, arbitrary fog
+painting/overlay, grid/calibration controls, pins/party editing, token source
+placement, physical monitor targeting or complete Presenter map/presence
+workflow yet. Map RPC and decode remain synchronous; debug software-rendered
+stage and saved map refresh have been observed blocking for roughly 1.0–1.5 s.
+Background host transport/raster decode is necessary before performance parity. Do not retire the existing
 reference frontend until documented parity gates pass.
 
 See [native feasibility plan](../../docs/rune-native-feasibility.md).

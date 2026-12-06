@@ -129,6 +129,19 @@ pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
                         pane_id: None,
                     },
                 ))
+                .child(button(
+                    kit,
+                    "workspace-maps",
+                    "Maps",
+                    false,
+                    true,
+                    Action::Open {
+                        destination: Destination::Directory {
+                            directory: DirectoryKind::Maps,
+                        },
+                        pane_id: None,
+                    },
+                ))
                 .child(
                     muted(format!(
                         "Workspace {} · {} · revision {}",
@@ -293,6 +306,12 @@ fn title(state: &State, destination: &Destination) -> String {
                     .find(|npc| npc.id == id)
             }) {
                 npc.name.clone()
+            } else if let Some(id) = destination.map_id() {
+                state
+                    .map_directory
+                    .iter()
+                    .find(|map| map.id == id)
+                    .map_or_else(|| "Unavailable map".into(), |map| map.name.clone())
             } else if destination.npc_id().is_some() {
                 "Unavailable NPC".into()
             } else {
@@ -339,6 +358,14 @@ fn pane_content(state: &State, kit: &Kit, pane_id: Id, active: Option<&Tab>, foc
                 }
                 panel
             }
+        }
+        Destination::Record { .. } if tab.destination.map_id().is_some() => {
+            if focused && state.active_map.is_some() { crate::map_view::gm_map(state, kit) } else { col().w_full().padding(16.0).gap(12.0).child(heading(&title(state, &tab.destination))).child(button(kit, &format!("focus-pane-{pane_id}"), "Focus map", true, true, Action::Focus { tab_id: tab.id })) }
+        }
+        Destination::Directory { directory: DirectoryKind::Maps } => {
+            let mut directory = col().w_full().padding(16.0).gap(10.0).child(heading("Maps"));
+            for (index,map) in state.map_directory.iter().enumerate() { directory = directory.child(button(kit, &format!("directory-{pane_id}-map-{index}"), &format!("{} · {} · {}×{}", map.name, map.kind, map.width,map.height), false, true, Action::Open { destination: Destination::map(map.id.clone()), pane_id: Some(pane_id) })); }
+            directory
         }
         Destination::Directory { directory: DirectoryKind::Characters } => {
             let mut directory = col().w_full().padding(16.0).gap(10.0)

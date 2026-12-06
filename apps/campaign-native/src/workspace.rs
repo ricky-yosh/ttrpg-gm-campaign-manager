@@ -2,6 +2,7 @@
 //! The host owns the tree, identities, history, layout decisions and persistence.
 //! No complete layout snapshot is written by the native UI.
 
+use crate::map_canvas::Camera;
 use serde::{Deserialize, Serialize};
 
 pub type Id = u32;
@@ -97,14 +98,58 @@ impl Destination {
             _ => None,
         }
     }
+
+    pub fn map(id: String) -> Self {
+        Self::Record {
+            record_kind: RecordKind::Map,
+            record_id: id,
+        }
+    }
+
+    pub fn map_id(&self) -> Option<&str> {
+        match self {
+            Self::Record {
+                record_kind: RecordKind::Map,
+                record_id,
+            } => Some(record_id),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Tab {
     pub id: Id,
     pub destination: Destination,
-    // View position is maintained by the host. This first native renderer
-    // does not edit it; unknown/unrendered position fields are not rewritten.
+    #[serde(default)]
+    pub position: ViewPosition,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ViewPosition {
+    pub scroll_x: f64,
+    pub scroll_y: f64,
+    pub camera: Option<Camera>,
+    pub selected_pin_id: Option<String>,
+    pub selected_record_id: Option<String>,
+    pub inspector: Option<Inspector>,
+    pub catalog: Option<CatalogPosition>,
+    pub filter: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct Inspector {
+    pub open: bool,
+    pub width: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogPosition {
+    pub column_ids: Vec<String>,
+    pub sort_key: Option<String>,
+    pub descending: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -291,6 +336,10 @@ pub enum Action {
         split_id: Id,
         ratio: f64,
     },
+    SetPosition {
+        tab_id: Id,
+        position: ViewPosition,
+    },
     SetSidebar {
         open: bool,
         width: f64,
@@ -326,6 +375,7 @@ impl Action {
         !matches!(
             self,
             Self::Resize { .. }
+                | Self::SetPosition { .. }
                 | Self::SetSidebar { .. }
                 | Self::SaveLayout {}
                 | Self::RenameLayout { .. }

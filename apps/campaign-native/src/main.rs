@@ -1,8 +1,11 @@
 //! Incremental native Rune campaign manager: real package lifecycle, NPC
-//! authoring, and the backend's persisted Presenter contract.
+//! and map authoring, and the backend's persisted Presenter contract.
 #![forbid(unsafe_code)]
 
 mod client;
+mod map_canvas;
+mod map_view;
+mod maps;
 mod state;
 mod workspace;
 mod workspace_view;
@@ -67,8 +70,24 @@ fn input(edit: &TextEdit, key: &str, label: &str, on_edit: fn(&mut State) -> &mu
 
 /// All display values come from the strict public frame. This function has no
 /// access to any GM state or record lookup. Portrait/image rendering is a
-/// separate future renderer task; unimplemented images are not fetched.
-fn frame_view(frame: Option<&PublicFrame>, key: &str, full: bool) -> El {
+/// separate future renderer task; unimplemented NPC/location/faction images are not fetched.
+/// Map textures come only from independently validated public raster caches.
+fn frame_view(
+    frame: Option<&PublicFrame>,
+    pixels: Option<&rune::Pixels>,
+    key: &str,
+    full: bool,
+) -> El {
+    if let Some(PublicFrame::Map {
+        title,
+        width,
+        height,
+        markers,
+        ..
+    }) = frame
+    {
+        return map_view::public_map(title, [*width, *height], markers, pixels, key, full);
+    }
     let (kind, name, description) = match frame {
         Some(PublicFrame::Npc {
             name, description, ..
@@ -80,6 +99,7 @@ fn frame_view(frame: Option<&PublicFrame>, key: &str, full: bool) -> El {
             name, description, ..
         }) => ("FACTION", name.as_str(), description.as_str()),
         Some(PublicFrame::Inventory { .. }) => ("INVENTORY", "Party inventory", ""),
+        Some(PublicFrame::Map { .. }) => unreachable!(),
         Some(PublicFrame::Blank {}) | None => ("", "Blank screen", ""),
     };
 
@@ -138,7 +158,12 @@ pub(crate) fn player_view(state: &PlayerWindow, _: &mut Cx<PlayerWindow>) -> El 
         .gap(22.0)
         .fill(tint("#131b20"))
         .child(muted("PLAYER VIEW"))
-        .child(frame_view(state.frame.as_ref(), "public", true))
+        .child(frame_view(
+            state.frame.as_ref(),
+            state.map_image.as_ref(),
+            "public",
+            true,
+        ))
 }
 
 fn lifecycle(state: &State, kit: &Kit) -> El {
@@ -461,8 +486,16 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
                 .gap(6.0)
                 .child(action_button(
                     kit,
-                    "stage-npc",
-                    "Stage saved NPC",
+                    if state.active_map.is_some() {
+                        "stage-map"
+                    } else {
+                        "stage-npc"
+                    },
+                    if state.active_map.is_some() {
+                        "Stage saved map"
+                    } else {
+                        "Stage saved NPC"
+                    },
                     true,
                     |s| s.report(State::stage_selected),
                 ))
@@ -520,7 +553,16 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
                 )),
         )
         .child(muted(preview_label).key("preview-mode"))
-        .child(frame_view(preview_frame, "gm-preview", false));
+        .child(frame_view(
+            preview_frame,
+            match state.preview_mode {
+                PreviewMode::Live => state.presenter_live_map.as_ref(),
+                PreviewMode::Next => state.presenter_next_map.as_ref(),
+            }
+            .map(|r| &r.pixels),
+            "gm-preview",
+            false,
+        ));
 
     if let Some(status) = status {
         body = body.child(muted(format!(

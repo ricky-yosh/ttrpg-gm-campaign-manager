@@ -2,6 +2,13 @@
 //! The backend remains the sole authority for validation and persistence.
 
 use crate::workspace::{Action as WorkspaceAction, WorkspaceStatus};
+use crate::{
+    map_canvas::TokenProposal,
+    maps::{
+        FogMode, FogRect, MapList, MapResponse, MoveResponse, PreviewResponse, TokenList,
+        VisibilityTarget,
+    },
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 use std::{
@@ -117,7 +124,7 @@ impl NpcRecord {
 
 /// Owned, strict player frame. This enum is the only domain data accepted by
 /// the independent player window, and future/unknown field shapes fail closed.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum PublicFrame {
     Blank {},
@@ -141,6 +148,35 @@ pub enum PublicFrame {
     },
     Inventory {
         inventory: PublicInventory,
+    },
+    Map {
+        title: String,
+        width: u32,
+        height: u32,
+        #[serde(rename = "imageUrl")]
+        image_url: String,
+        markers: Vec<PublicMarker>,
+    },
+}
+
+/// Strict allowlist from the saved, redacted player map projection. There
+/// are no source IDs, linked record names, private labels, or asset paths.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum PublicMarker {
+    Pin {
+        x: f64,
+        y: f64,
+        label: Option<String>,
+    },
+    Token {
+        x: f64,
+        y: f64,
+        label: Option<String>,
+    },
+    Party {
+        x: f64,
+        y: f64,
     },
 }
 
@@ -179,6 +215,10 @@ pub enum StageSelection {
         faction_id: String,
     },
     Inventory {},
+    Map {
+        #[serde(rename = "mapId")]
+        map_id: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -242,6 +282,31 @@ struct WorkspaceInput<'a> {
     campaign_id: &'a str,
     expected_workspace_revision: u64,
     action: WorkspaceAction,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MapInput<'a> {
+    map_id: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FogInput<'a> {
+    map_id: &'a str,
+    mode: FogMode,
+    rects: Vec<FogRect>,
+    expected_revision: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MarkerInput<'a> {
+    map_id: &'a str,
+    target: VisibilityTarget,
+    visible: bool,
+    public_label: Option<String>,
+    expected_revision: u64,
 }
 
 #[derive(Serialize)]
@@ -451,6 +516,64 @@ impl Client {
         self.call("workspace.status", json!({}))
     }
 
+    pub fn map_list(&mut self) -> Result<MapList, String> {
+        self.call("map.list", json!({}))
+    }
+
+    pub fn map(&mut self, map_id: &str) -> Result<MapResponse, String> {
+        self.call("map.get", MapInput { map_id })
+    }
+
+    pub fn tokens(&mut self, map_id: &str) -> Result<TokenList, String> {
+        self.call("token.list", MapInput { map_id })
+    }
+
+    pub fn token_preview(&mut self, proposal: &TokenProposal) -> Result<PreviewResponse, String> {
+        self.call("token.previewMove", proposal.preview_request())
+    }
+
+    pub fn move_token(&mut self, proposal: TokenProposal) -> Result<MoveResponse, String> {
+        self.call("token.move", proposal)
+    }
+
+    pub fn paint_fog(
+        &mut self,
+        map_id: &str,
+        revision: u64,
+        mode: FogMode,
+        rects: Vec<FogRect>,
+    ) -> Result<MapResponse, String> {
+        self.call(
+            "map.fog.paint",
+            FogInput {
+                map_id,
+                mode,
+                rects,
+                expected_revision: revision,
+            },
+        )
+    }
+
+    pub fn set_visibility(
+        &mut self,
+        map_id: &str,
+        revision: u64,
+        target: VisibilityTarget,
+        visible: bool,
+        public_label: Option<String>,
+    ) -> Result<MapResponse, String> {
+        self.call(
+            "map.visibility.set",
+            MarkerInput {
+                map_id,
+                target,
+                visible,
+                public_label,
+                expected_revision: revision,
+            },
+        )
+    }
+
     pub fn workspace_apply(
         &mut self,
         status: &WorkspaceStatus,
@@ -563,6 +686,72 @@ mod tests {
         let control: PresenterControl = serde_json::from_value(future_status.clone()).unwrap();
         assert_eq!(control.status, Playback::Live);
         assert!(serde_json::from_value::<PresenterStatus>(future_status).is_err());
+    }
+
+    #[test]
+    fn typed_map_preview_is_read_only_and_confirmation_is_one_undoable_move() {
+        use crate::map_canvas::Point;
+        let mut client = Client::start().unwrap();
+        let revision = client
+            .new_campaign("Map movement synthetic", 0, false)
+            .unwrap()
+            .revision;
+        let npc = client.create_npc("Private token", revision).unwrap();
+        let map: MapResponse = client.call("map.create", json!({
+            "name":"Private map","kind":"City",
+            "image":{"type":"img","url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAFklEQVR4nGOQS9nyH4T/MzCAMQPpAgBxxCGZy1uojAAAAABJRU5ErkJggg=="},
+            "width":4,"height":4,"expectedRevision":npc.revision
+        })).unwrap();
+        let token: Value = client
+            .call(
+                "token.create",
+                json!({
+                    "mapId":map.map.id,"sourceKind":"npc","sourceId":npc.npc.id,
+                    "x":0.25,"y":0.35,"expectedRevision":map.revision
+                }),
+            )
+            .unwrap();
+        let token_id = token["token"]["id"].as_str().unwrap().to_owned();
+        let revision = token["revision"].as_u64().unwrap();
+        let proposal = TokenProposal {
+            map_id: map.map.id.clone(),
+            token_id,
+            expected_revision: revision,
+            points: vec![Point::new(0.25, 0.35), Point::new(0.4, 0.5)],
+        };
+        let before: Value = client.call("history.status", json!({})).unwrap();
+        let preview = client
+            .token_preview(&proposal)
+            .unwrap()
+            .into_preview()
+            .unwrap();
+        assert_eq!(preview.ghost, Point::new(0.4, 0.5));
+        let after_preview: Value = client.call("history.status", json!({})).unwrap();
+        assert_eq!(before, after_preview);
+        let result = client.move_token(proposal).unwrap();
+        assert!(result.moved);
+        assert_eq!(result.revision, revision + 1);
+        let history: Value = client.call("history.status", json!({})).unwrap();
+        assert_eq!(history["history"]["undoLabel"], "Move token");
+        let _: Value = client
+            .call("history.undo", json!({"expectedRevision":result.revision}))
+            .unwrap();
+        let tokens = client.tokens(&map.map.id).unwrap();
+        assert_eq!((tokens.tokens[0].x, tokens.tokens[0].y), (0.25, 0.35));
+        let shown = client
+            .set_visibility(
+                &map.map.id,
+                tokens.revision,
+                VisibilityTarget::Token {
+                    token_id: tokens.tokens[0].id.clone(),
+                },
+                true,
+                Some("Scout".into()),
+            )
+            .unwrap();
+        let visibility = &shown.map.visibility.tokens[&tokens.tokens[0].id];
+        assert!(visibility.visible);
+        assert_eq!(visibility.public_label.as_deref(), Some("Scout"));
     }
 
     #[test]

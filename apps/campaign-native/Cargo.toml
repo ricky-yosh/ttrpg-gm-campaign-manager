@@ -16,6 +16,10 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "7327a8767ca7bddf1e6cf
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+campaign-media = { path = "../../crates/campaign-media" }
+base64 = "0.22"
+sha2 = "0.10"
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 
 [dev-dependencies]
 tempfile = "3"

@@ -6,10 +6,15 @@ use crate::{
         CampaignOverview, CampaignState, Client, NpcRecord, Playback, PresenterAction,
         PresenterStatus, PublicFrame, StageSelection,
     },
+    map_canvas::{Camera, CanvasEvent, Point},
+    maps::{
+        self, ActiveMap, FogMode, FogRect, MapResponse, MapSummary, PublicMapRaster,
+        VisibilityTarget,
+    },
     player_view,
-    workspace::{Action as WorkspaceAction, Destination, Disposition, Id, WorkspaceStatus},
+    workspace::{Action as WorkspaceAction, Destination, Disposition, Id, Tab, WorkspaceStatus},
 };
-use rune::{App, AppHandle, AppSpec, TextEdit, Tx, Waker, WindowHandle, WindowSpec};
+use rune::{App, AppHandle, AppSpec, Pixels, TextEdit, Tx, Waker, WindowHandle, WindowSpec};
 use rune_kit::shell::TabDragState;
 use std::{
     collections::HashMap,
@@ -46,6 +51,7 @@ struct PlayerConnection {
     app: AppHandle<PlayerWindow>,
     window: WindowHandle,
     closed: Arc<AtomicBool>,
+    raster: Option<PublicMapRaster>,
 }
 
 struct PendingResize {
@@ -54,9 +60,16 @@ struct PendingResize {
     due: f64,
 }
 
+struct PendingCamera {
+    tab_id: Id,
+    camera: Camera,
+    due: f64,
+}
+
 #[derive(Default)]
 pub struct PlayerWindow {
     pub frame: Option<PublicFrame>,
+    pub map_image: Option<Pixels>,
     closed: Option<Arc<AtomicBool>>,
     wake_gm: Option<Waker>,
 }
@@ -86,11 +99,16 @@ pub struct State {
     pub npc_name: TextEdit,
     pub presenter: Option<PresenterStatus>,
     pub preview_mode: PreviewMode,
+    pub presenter_live_map: Option<PublicMapRaster>,
+    pub presenter_next_map: Option<PublicMapRaster>,
     pub workspace: Option<WorkspaceStatus>,
     pub layout_name: TextEdit,
     pub pending_workspace: Option<WorkspaceAction>,
     pub tab_drag: HashMap<Id, TabDragState>,
     pending_resize: Option<PendingResize>,
+    pending_camera: Option<PendingCamera>,
+    pub map_directory: Vec<MapSummary>,
+    pub active_map: Option<ActiveMap>,
     workspace_clock: f64,
     pub status: String,
     pub pending: Option<PendingAction>,
@@ -126,11 +144,16 @@ impl State {
             npc_name: TextEdit::new(""),
             presenter: None,
             preview_mode: PreviewMode::Live,
+            presenter_live_map: None,
+            presenter_next_map: None,
             workspace: None,
             layout_name: TextEdit::new(""),
             pending_workspace: None,
             tab_drag: HashMap::new(),
             pending_resize: None,
+            pending_camera: None,
+            map_directory: Vec::new(),
+            active_map: None,
             workspace_clock: 0.0,
             status: "Connecting to campaign host…".into(),
             pending: None,
@@ -194,9 +217,14 @@ impl State {
             self.npc_name = TextEdit::new("");
             self.presenter = None;
             self.preview_mode = PreviewMode::Live;
+            self.presenter_live_map = None;
+            self.presenter_next_map = None;
             self.workspace = None;
             self.pending_workspace = None;
             self.pending_resize = None;
+            self.pending_camera = None;
+            self.map_directory.clear();
+            self.active_map = None;
             self.tab_drag.clear();
             self.layout_name = TextEdit::new("");
         }
@@ -216,6 +244,7 @@ impl State {
 
     fn request_switch(&mut self, action: PendingAction) -> Result<(), String> {
         self.flush_workspace_resize()?;
+        self.flush_map_camera()?;
         if self.active() {
             return Err("Stop the presentation before switching campaigns.".into());
         }
@@ -229,6 +258,7 @@ impl State {
 
     fn perform_switch(&mut self, action: &PendingAction, discard: bool) -> Result<(), String> {
         self.flush_workspace_resize()?;
+        self.flush_map_camera()?;
         let revision = self.revision;
         // Do not clear local drafts or replace the UI on a rejected switch.
         let snapshot = match action {
@@ -246,12 +276,14 @@ impl State {
         }
         .into();
         let presenter = self.refresh_presenter();
+        let maps = self.refresh_maps();
         let workspace = self.refresh_workspace();
-        presenter.and(workspace)
+        presenter.and(maps).and(workspace)
     }
 
     pub fn save(&mut self) -> Result<(), String> {
         self.flush_workspace_resize()?;
+        self.flush_map_camera()?;
         if self.campaign.is_none() {
             return Err("Create or open a campaign first.".into());
         }
@@ -272,8 +304,9 @@ impl State {
         self.accept_snapshot(snapshot, false);
         self.status = "Campaign saved. Presenter Live/Next refreshed from saved records.".into();
         let presenter = self.refresh_presenter();
+        let maps = self.refresh_maps();
         let workspace = self.refresh_workspace();
-        presenter.and(workspace)
+        presenter.and(maps).and(workspace)
     }
 
     pub fn confirm_pending(&mut self, decision: Decision, tx: &mut Tx) -> Result<(), String> {
@@ -291,6 +324,7 @@ impl State {
         match action {
             PendingAction::Exit { quit } => {
                 self.flush_workspace_resize()?;
+                self.flush_map_camera()?;
                 self.stop_if_active()?;
                 self.pending = None;
                 if quit {
@@ -306,7 +340,10 @@ impl State {
 
     /// A native OS close/quit request must not silently discard working data.
     pub fn request_exit(&mut self, quit: bool) -> bool {
-        if let Err(error) = self.flush_workspace_resize() {
+        if let Err(error) = self
+            .flush_workspace_resize()
+            .and_then(|()| self.flush_map_camera())
+        {
             self.status = error;
             return false;
         }
@@ -409,8 +446,10 @@ impl State {
         if self.campaign.as_ref().map(|campaign| &campaign.id) != Some(&status.campaign_id) {
             return Err("Workspace belongs to a different campaign.".into());
         }
-        let focused = status
-            .focused_tab()
+        let focused_tab = status.focused_tab().cloned();
+        let layout_id = status.state.active_layout;
+        let focused = focused_tab
+            .as_ref()
             .and_then(|tab| tab.destination.npc_id())
             .map(str::to_owned);
         let focus_changed = self.selected.as_ref().map(|record| &record.id) != focused.as_ref();
@@ -429,17 +468,296 @@ impl State {
             self.tab_drag.entry(pane).or_default();
         }
         self.workspace = Some(status);
-        if !focus_changed {
+        if focus_changed {
+            self.selected = None;
+            self.description = TextEdit::new("");
+            if let Some(id) = focused {
+                let result = self.host()?.npc(&id)?;
+                self.revision = result.revision;
+                self.description = TextEdit::new(result.npc.public_description().to_owned());
+                self.selected = Some(result.npc);
+            }
+        }
+        self.sync_map_focus(focused_tab.as_ref(), layout_id)
+    }
+
+    pub fn refresh_maps(&mut self) -> Result<(), String> {
+        if self.campaign.is_none() {
+            self.map_directory.clear();
             return Ok(());
         }
-        self.selected = None;
-        self.description = TextEdit::new("");
-        if let Some(id) = focused {
-            let result = self.host()?.npc(&id)?;
-            self.revision = result.revision;
-            self.description = TextEdit::new(result.npc.public_description().to_owned());
-            self.selected = Some(result.npc);
+        let result = self.host()?.map_list()?;
+        self.revision = result.revision;
+        self.map_directory = result.maps;
+        Ok(())
+    }
+
+    fn sync_map_focus(&mut self, tab: Option<&Tab>, layout_id: Id) -> Result<(), String> {
+        let Some((tab, id)) = tab.and_then(|tab| tab.destination.map_id().map(|id| (tab, id)))
+        else {
+            self.active_map = None;
+            return Ok(());
+        };
+        let same = self.active_map.as_ref().is_some_and(|map| {
+            map.tab_id == tab.id && map.layout_id == layout_id && map.canvas.scene().map_id() == id
+        });
+        if same {
+            if self
+                .active_map
+                .as_ref()
+                .is_some_and(|map| map.canvas.scene().revision() != self.revision)
+            {
+                self.refresh_active_map()?;
+            }
+            if self
+                .pending_camera
+                .as_ref()
+                .is_none_or(|pending| pending.tab_id != tab.id)
+                && let Some(map) = self.active_map.as_mut()
+            {
+                // Null is a meaningful reset to fit, not an instruction to keep stale zoom.
+                map.canvas
+                    .set_camera(tab.position.camera.unwrap_or_default());
+            }
+            return Ok(());
         }
+        self.active_map = None;
+        let response = self.host()?.map(id)?;
+        let tokens = self.host()?.tokens(id)?;
+        self.revision = response.revision;
+        self.active_map = Some(ActiveMap::new(
+            tab.id,
+            layout_id,
+            response,
+            tokens,
+            self.active_path.as_deref(),
+            tab.position.camera,
+        )?);
+        Ok(())
+    }
+
+    fn refresh_active_map(&mut self) -> Result<(), String> {
+        let id = self
+            .active_map
+            .as_ref()
+            .ok_or("No active map.")?
+            .record
+            .id
+            .clone();
+        let response = self.host()?.map(&id)?;
+        let tokens = self.host()?.tokens(&id)?;
+        self.revision = response.revision;
+        self.active_map.as_mut().ok_or("No active map.")?.replace(
+            response,
+            tokens,
+            self.active_path.as_deref(),
+        )
+    }
+
+    pub fn map_event(&mut self, event: CanvasEvent) -> Result<(), String> {
+        match event {
+            CanvasEvent::CameraChanged(camera) => {
+                let tab_id = self.active_map.as_ref().ok_or("No active map.")?.tab_id;
+                self.pending_camera = Some(PendingCamera {
+                    tab_id,
+                    camera,
+                    due: self.workspace_clock + 0.15,
+                });
+                // Rune polls again after the UI event; the timer coalesces
+                // wheel/pan updates before a semantic workspace checkpoint.
+                Ok(())
+            }
+            CanvasEvent::SelectionChanged(_) => {
+                self.active_map
+                    .as_mut()
+                    .ok_or("No active map.")?
+                    .refresh_label();
+                Ok(())
+            }
+            CanvasEvent::TokenPreviewRequested(proposal) => {
+                self.active_map
+                    .as_mut()
+                    .ok_or("No active map.")?
+                    .refresh_label();
+                let result = match self
+                    .host()
+                    .and_then(|host| host.token_preview(&proposal))
+                    .and_then(|result| result.into_preview())
+                {
+                    Ok(result) => result,
+                    Err(error) => {
+                        self.active_map.as_mut().unwrap().canvas.cancel();
+                        return Err(error);
+                    }
+                };
+                if !self
+                    .active_map
+                    .as_mut()
+                    .ok_or("No active map.")?
+                    .canvas
+                    .install_preview(result)
+                {
+                    self.active_map.as_mut().unwrap().canvas.cancel();
+                    return Err(
+                        "Movement preview no longer matches the accepted map; retry the drag."
+                            .into(),
+                    );
+                }
+                self.status = "Movement preview verified by host; no token moved yet.".into();
+                Ok(())
+            }
+            CanvasEvent::AnchorMoveRequested(_) => {
+                Err("This slice moves tokens only; pins and party are read-only.".into())
+            }
+        }
+    }
+
+    pub fn fit_map(&mut self) -> Result<(), String> {
+        if let Some(event) = self
+            .active_map
+            .as_mut()
+            .ok_or("No active map.")?
+            .canvas
+            .fit()
+        {
+            self.map_event(event)?;
+        }
+        Ok(())
+    }
+
+    pub fn zoom_map(&mut self, factor: f64) -> Result<(), String> {
+        let map = self.active_map.as_mut().ok_or("No active map.")?;
+        let mut camera = map.canvas.camera();
+        camera.zoom *= factor;
+        if let Some(event) = map.canvas.set_camera(camera) {
+            self.map_event(event)?;
+        }
+        Ok(())
+    }
+
+    fn flush_map_camera(&mut self) -> Result<(), String> {
+        let Some(pending) = self.pending_camera.take() else {
+            return Ok(());
+        };
+        let tab = self
+            .workspace
+            .as_ref()
+            .and_then(WorkspaceStatus::focused_tab)
+            .filter(|tab| tab.id == pending.tab_id)
+            .ok_or("Map camera tab is no longer focused.")?;
+        let mut position = tab.position.clone();
+        if position.camera == Some(pending.camera) {
+            return Ok(());
+        }
+        position.camera = Some(pending.camera);
+        let result = self.apply_workspace(WorkspaceAction::SetPosition {
+            tab_id: pending.tab_id,
+            position,
+        });
+        if result.is_err() {
+            // Revert optimistic visuals to the accepted checkpoint, including
+            // a default fit after RevertLayout or a stale camera write.
+            if let Some(tab) = self
+                .workspace
+                .as_ref()
+                .and_then(WorkspaceStatus::focused_tab)
+                && let Some(map) = self.active_map.as_mut()
+                && tab.id == map.tab_id
+            {
+                map.canvas
+                    .set_camera(tab.position.camera.unwrap_or_default());
+            }
+        }
+        result
+    }
+
+    pub fn commit_map_move(&mut self) -> Result<(), String> {
+        let proposal = self
+            .active_map
+            .as_mut()
+            .ok_or("No active map.")?
+            .canvas
+            .take_commit()
+            .ok_or("No verified token movement to confirm.")?;
+        let prior = self.revision;
+        let result = self.host()?.move_token(proposal)?;
+        self.revision = result.revision;
+        self.campaign_dirty |= result.revision != prior;
+        self.refresh_active_map()?;
+        self.status = if result.moved {
+            "Token move committed; save to refresh player output."
+        } else {
+            "Token stayed at its accepted position."
+        }
+        .into();
+        Ok(())
+    }
+
+    pub fn cancel_map_move(&mut self) {
+        if let Some(map) = self.active_map.as_mut() {
+            map.canvas.cancel();
+        }
+        self.status = "Movement preview canceled; token unchanged.".into();
+    }
+
+    fn accept_map_change(&mut self, response: MapResponse, prior: u64) -> Result<(), String> {
+        let id = response.map.id.clone();
+        self.revision = response.revision;
+        self.campaign_dirty |= response.revision != prior;
+        let tokens = self.host()?.tokens(&id)?;
+        self.active_map.as_mut().ok_or("No active map.")?.replace(
+            response,
+            tokens,
+            self.active_path.as_deref(),
+        )
+    }
+
+    pub fn paint_map_half(&mut self, right: bool, mode: FogMode) -> Result<(), String> {
+        let id = self
+            .active_map
+            .as_ref()
+            .ok_or("No active map.")?
+            .record
+            .id
+            .clone();
+        let prior = self.revision;
+        let rect = if right {
+            FogRect {
+                min: Point::new(0.5, 0.0),
+                max: Point::new(1.0, 1.0),
+            }
+        } else {
+            FogRect {
+                min: Point::new(0.0, 0.0),
+                max: Point::new(0.5, 1.0),
+            }
+        };
+        let response = self.host()?.paint_fog(&id, prior, mode, vec![rect])?;
+        self.accept_map_change(response, prior)?;
+        self.status = "Fog changed in working map; save before publishing.".into();
+        Ok(())
+    }
+
+    pub fn set_selected_map_visibility(&mut self, visible: bool) -> Result<(), String> {
+        let map = self.active_map.as_ref().ok_or("No active map.")?;
+        let key = map.selected_key().ok_or("Select a map marker first.")?;
+        let target = VisibilityTarget::from(key);
+        let label = if visible
+            && !matches!(target, VisibilityTarget::Party {})
+            && !map.public_label.text.trim().is_empty()
+        {
+            Some(map.public_label.text.clone())
+        } else {
+            None
+        };
+        let id = map.record.id.clone();
+        let prior = self.revision;
+        let response = self
+            .host()?
+            .set_visibility(&id, prior, target, visible, label)?;
+        self.accept_map_change(response, prior)?;
+        self.active_map.as_mut().unwrap().refresh_label();
+        self.status = "Marker visibility changed; save before publishing.".into();
         Ok(())
     }
 
@@ -481,6 +799,7 @@ impl State {
 
     fn check_workspace_draft(&mut self, action: &WorkspaceAction) -> Result<(), String> {
         self.flush_workspace_resize()?;
+        self.flush_map_camera()?;
         if action.may_change_focus() && self.draft_dirty() {
             return Err("Apply or discard the current NPC description draft before changing tabs or layouts.".into());
         }
@@ -580,6 +899,8 @@ impl State {
     fn refresh_presenter(&mut self) -> Result<(), String> {
         if self.campaign.is_none() {
             self.presenter = None;
+            self.presenter_live_map = None;
+            self.presenter_next_map = None;
             self.close_player();
             return Ok(());
         }
@@ -587,6 +908,8 @@ impl State {
             Ok(status) => status,
             Err(error) => {
                 self.presenter = None;
+                self.presenter_live_map = None;
+                self.presenter_next_map = None;
                 self.blank_player();
                 return Err(error);
             }
@@ -601,6 +924,8 @@ impl State {
     ) -> Result<(), String> {
         if self.campaign.as_ref().map(|campaign| &campaign.id) != Some(&status.campaign_id) {
             self.presenter = None;
+            self.presenter_live_map = None;
+            self.presenter_next_map = None;
             self.blank_player();
             return Err("Presenter status belongs to a different campaign.".into());
         }
@@ -610,6 +935,8 @@ impl State {
             Ok(frame) => frame,
             Err(error) => {
                 self.presenter = Some(status);
+                self.presenter_live_map = None;
+                self.presenter_next_map = None;
                 self.blank_player();
                 return Err(error);
             }
@@ -628,13 +955,21 @@ impl State {
                 PreviewMode::Live
             };
         }
+        let raster_result = maps::update_public_raster(&mut self.presenter_live_map, &status.live)
+            .and_then(|_| maps::update_public_raster(&mut self.presenter_next_map, &status.next));
         self.presenter = Some(status);
+        if let Err(error) = raster_result {
+            self.presenter_live_map = None;
+            self.presenter_next_map = None;
+            self.blank_player();
+            return Err(error);
+        }
         if !consistent {
             self.blank_player();
             return Err("Inconsistent live frame; player output cleared.".into());
         }
         if let Some(frame) = frame {
-            self.publish_player(frame, open_window);
+            self.publish_player(frame, open_window)?;
         } else {
             self.close_player();
         }
@@ -642,6 +977,11 @@ impl State {
     }
 
     pub fn stage_selected(&mut self) -> Result<(), String> {
+        if let Some(map) = &self.active_map {
+            return self.stage(StageSelection::Map {
+                map_id: map.record.id.clone(),
+            });
+        }
         let id = self
             .selected
             .as_ref()
@@ -735,10 +1075,14 @@ impl State {
         }
         self.close_player();
         self.preview_mode = PreviewMode::Live;
+        self.presenter_live_map = None;
+        self.presenter_next_map = None;
         // Unknown future checkpoint shapes must not prevent a safe Stop or
         // ordinary campaign close. Never deserialize them into PlayerWindow.
         match self.host()?.presenter_status() {
             Ok(status) if status.campaign_id == id => {
+                let _ = maps::update_public_raster(&mut self.presenter_live_map, &status.live);
+                let _ = maps::update_public_raster(&mut self.presenter_next_map, &status.next);
                 self.presenter = Some(status);
                 self.status = "Presentation stopped. Checkpoint retained.".into();
             }
@@ -802,25 +1146,38 @@ impl State {
         // Native close affordance normally calls request_exit first. This is
         // also useful as last-chance cleanup for explicit platform shutdown.
         let _ = self.flush_workspace_resize();
+        let _ = self.flush_map_camera();
         let _ = self.stop_if_active();
         self.close_player();
     }
 
-    fn publish_player(&mut self, frame: PublicFrame, open_window: bool) {
-        if let Some(connection) = &self.player {
+    fn publish_player(&mut self, frame: PublicFrame, open_window: bool) -> Result<(), String> {
+        if let Some(connection) = &mut self.player {
             if !connection.closed.load(Ordering::Acquire) {
-                connection
-                    .app
-                    .update(move |player, _| player.frame = Some(frame));
+                if let Err(error) = maps::update_public_raster(&mut connection.raster, &frame) {
+                    connection.app.update(|player, _| {
+                        player.frame = None;
+                        player.map_image = None;
+                    });
+                    return Err(error);
+                }
+                let image = connection.raster.as_ref().map(|r| r.pixels.clone());
+                connection.app.update(move |player, _| {
+                    player.frame = Some(frame);
+                    player.map_image = image;
+                });
                 if open_window {
                     connection.window.focus();
                 }
             }
-            return;
+            return Ok(());
         }
         if !open_window {
-            return;
+            return Ok(());
         }
+        let mut raster = None;
+        maps::update_public_raster(&mut raster, &frame)?;
+        let image = raster.as_ref().map(|r| r.pixels.clone());
         let closed = Arc::new(AtomicBool::new(false));
         let player_closed = Arc::clone(&closed);
         let wake_gm = self.waker.clone();
@@ -832,6 +1189,7 @@ impl State {
         ))
         .init(move || PlayerWindow {
             frame: Some(frame),
+            map_image: image,
             closed: Some(player_closed),
             wake_gm,
         })
@@ -842,12 +1200,18 @@ impl State {
             app: app_handle,
             window,
             closed,
+            raster,
         });
+        Ok(())
     }
 
     fn blank_player(&mut self) {
-        if let Some(connection) = &self.player {
-            connection.app.update(|player, _| player.frame = None);
+        if let Some(connection) = &mut self.player {
+            connection.raster = None;
+            connection.app.update(|player, _| {
+                player.frame = None;
+                player.map_image = None;
+            });
         }
     }
 
@@ -855,7 +1219,10 @@ impl State {
         // Removing the connection before close avoids treating the
         // programmatic callback as a second OS-close request.
         if let Some(connection) = self.player.take() {
-            connection.app.update(|player, _| player.frame = None);
+            connection.app.update(|player, _| {
+                player.frame = None;
+                player.map_image = None;
+            });
             connection.window.close();
         }
     }
@@ -866,6 +1233,14 @@ impl State {
         if let Some(pending) = &self.pending_resize {
             if now >= pending.due {
                 self.report(Self::flush_workspace_resize);
+                changed = true;
+            } else {
+                tx.wake_after(Duration::from_secs_f64((pending.due - now).max(0.001)));
+            }
+        }
+        if let Some(pending) = &self.pending_camera {
+            if now >= pending.due {
+                self.report(Self::flush_map_camera);
                 changed = true;
             } else {
                 tx.wake_after(Duration::from_secs_f64((pending.due - now).max(0.001)));
@@ -930,6 +1305,7 @@ impl State {
         let revision = self.revision;
         let saved = self.host()?.save_campaign(Some(path), revision)?;
         self.accept_snapshot(saved, true);
+        self.refresh_maps()?;
         self.refresh_workspace()?;
         self.select(0)?;
         self.refresh_presenter()?;
@@ -941,6 +1317,85 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn rejected_camera_checkpoint_reverts_and_null_position_resets_fit() {
+        use crate::maps::{MapRecord, MapVisibility, RasterImage, TokenList};
+        use crate::workspace::ViewPosition;
+        use serde_json::json;
+        let mut state = State::empty();
+        state.campaign = Some(CampaignOverview {
+            id: "test-campaign".into(),
+            name: "Synthetic".into(),
+            npcs: vec![],
+        });
+        state.revision = 1;
+        let camera = Camera {
+            x: 0.5,
+            y: 0.5,
+            zoom: 1.25,
+        };
+        let status:WorkspaceStatus=serde_json::from_value(json!({
+            "campaignId":"test-campaign","workspaceRevision":1,"persisted":true,"layoutDirty":true,
+            "canGoBack":false,"canGoForward":false,"state":{"activeLayout":1,"layouts":[{"id":1,"name":"Default"}],
+            "working":{"focusedPane":2,"sidebar":{"open":true,"width":240},"tree":{"kind":"pane","id":2,
+            "activeTab":3,"tabs":[{"id":3,"destination":{"kind":"record","recordKind":"map","recordId":"test-map"},
+            "position":{"camera":camera}}]}}}
+        })).unwrap();
+        let tab = status.focused_tab().unwrap().clone();
+        state.workspace = Some(status);
+        state.active_map = Some(
+            ActiveMap::new(
+                3,
+                1,
+                MapResponse {
+                    revision: 1,
+                    map: MapRecord {
+                        id: "test-map".into(),
+                        name: "Synthetic".into(),
+                        kind: "City".into(),
+                        width: 4,
+                        height: 4,
+                        image: RasterImage {
+                            kind: "img".into(),
+                            url: "invalid-test-image".into(),
+                        },
+                        pins: vec![],
+                        party: None,
+                        visibility: MapVisibility::default(),
+                    },
+                },
+                TokenList {
+                    revision: 1,
+                    map_id: "test-map".into(),
+                    tokens: vec![],
+                },
+                None,
+                Some(camera),
+            )
+            .unwrap(),
+        );
+        state.host = Some(Client::scripted_test_host(
+            r#"IFS= read -r line
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Rejected synthetic position","data":{"code":"validation"}}}'
+"#,
+        ));
+        state.zoom_map(1.25).unwrap();
+        assert_ne!(state.active_map.as_ref().unwrap().canvas.camera(), camera);
+        assert!(state.flush_map_camera().is_err());
+        assert!(state.pending_camera.is_none());
+        assert_eq!(state.active_map.as_ref().unwrap().canvas.camera(), camera);
+        let reset = Tab {
+            position: ViewPosition::default(),
+            ..tab
+        };
+        state.sync_map_focus(Some(&reset), 1).unwrap();
+        assert_eq!(
+            state.active_map.as_ref().unwrap().canvas.camera(),
+            Camera::default()
+        );
+    }
 
     #[cfg(unix)]
     #[test]

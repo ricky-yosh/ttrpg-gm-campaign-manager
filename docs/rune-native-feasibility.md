@@ -365,3 +365,69 @@ Explicit split and move actions currently cover actual pane tree mutations;
 background panes are read-only until focused. Ordinary workspace commands
 remain synchronous host RPC; coalesced resize reduces pointer-loop writes,
 but production async transport/disconnection recovery are still needed.
+
+
+## Native map / redacted Presenter increment
+
+The GM opens the actual Maps directory and semantic map tabs. Typed
+`map.list`, `map.get`, and `token.list` responses drive the focused map.
+The accepted raster dimensions and token revision are checked; inline
+PNG/JPEG/WebP and bounded, hash-checked package asset references decode to
+Rune Pixels, rejecting animation and nonidentity orientation as the host does. GM normalized anchor geometry is shared with pointer/zoom/pan,
+but does not enter the public renderer. Camera fit/zoom/pan changes checkpoint
+through typed `workspace.apply(setPosition)`, coalesced over 150 ms and flushed
+before save, tab/layout navigation or ordinary exit.
+
+A token drag produces a local ghost then calls `token.previewMove`; only a
+matching accepted revision and path installs a verified endpoint. Confirm
+consumes the proposal exactly once and calls `token.move`; preview/cancel never
+changes a record. The bounded initial authoring controls expose half-map
+reveal/conceal and selected-marker visibility with optional independent public
+labels. There is no full fog brush or overlay/creation/editing UI in this slice.
+
+Map staging selects saved content only. A strict map DTO accepts title, raster
+dimensions, inline redacted WebP URL and normalized allowlisted public markers,
+without GM IDs or private labels. PlayerWindow receives only an independent
+validated `presentation.live` frame; it decodes its own public raster cache,
+with no package path or original-artwork fallback. The shared campaign-media
+checkpoint validator requires opaque, clean lossless WebP without ancillary
+metadata, and dimensions must match. Then a second bounded decode obtains
+Rune pixels (allocation deduplication remains future transport work). GM Live and Next previews
+use the same public rendering but independent caches. Unknown frames and
+invalid public raster/marker data fail closed.
+
+Evidence:
+- Native tests include normalized geometry, real Rune pointer/pinch events,
+  stale/canceled drag rejection, strict public data decoding and typed real
+  host token movement history. The preview is read-only and one confirmed
+  move adds a single undoable host revision.
+- The [headless map verifier](../apps/campaign-native/scripts/verify-map.py)
+  creates independent synthetic packages through the actual CLI, importing
+  a generated 400×300 raster. It drives Maps navigation, real pointer drag,
+  Confirm, save, fog reveal, Pause/Resume and camera zoom. Independent CLI
+  readback verifies the persisted token position (0.4, 0.498148…), unchanged
+  second token, and camera zoom 1.25, restored by an ordinary new GUI process. A focused
+unit test verifies rejected optimistic camera persistence reverts to the accepted
+value and an absent camera checkpoint resets to fit. Before Confirm, the saved coordinate
+  remains (0.25, 0.35). The paused Live checkpoint retains the old map and
+  marker while Next updates; reopening never resumes presentation.
+- The rendered player screenshot and separately decoded persisted WebP show
+  the right-hand canary region dark while held, then magenta after Resume.
+  The held public marker list contains only Scout; after Resume the explicitly
+  public revealed far marker appears. GM title, token source and private pin
+  labels/IDs are absent from the player tree. Actual isolated native X11
+  pointer input reproduced the same preview, confirmation, saved movement,
+  fog publication and camera checkpoint.
+- [Native verified preview](../apps/campaign-native/evidence/map-x11-preview.png),
+  [held player map](../apps/campaign-native/evidence/map-x11-held-player.png),
+  [resumed player map](../apps/campaign-native/evidence/map-x11-resumed-player.png),
+  [paused Next](../apps/campaign-native/evidence/map-next-gm.png), and
+  [camera checkpoint](../apps/campaign-native/evidence/map-camera-gm.png).
+
+This increment is not full map authoring/presentation parity. Creating/importing
+maps from native UI, arbitrary fog brush and GM fog overlay, grid/calibration,
+editable pins/party, token placement, map links and presentation modes remain
+separate work. Map projection RPC and image decode currently block the native
+main thread: measured debug software-rendered stage/save/resume calls took
+approximately 1.0–1.5 seconds. The next transport slice must move blocking
+host work and decode to a worker with guarded result adoption.
