@@ -464,6 +464,10 @@ impl MapCanvas {
         self.selected.as_ref()
     }
 
+    pub fn viewport(&self) -> Viewport {
+        self.viewport
+    }
+
     pub fn geometry(&self) -> Option<Geometry> {
         Geometry::new(self.scene.image, self.viewport, self.camera)
     }

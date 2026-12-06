@@ -1,6 +1,7 @@
 //! Typed client for the existing, newline-delimited campaign JSON-RPC host.
 //! The backend remains the sole authority for validation and persistence.
 
+use crate::host_transport::{Limits, RpcError, Transport, TransportError};
 use crate::workspace::{Action as WorkspaceAction, WorkspaceStatus};
 use crate::{
     map_canvas::TokenProposal,
@@ -10,32 +11,18 @@ use crate::{
     },
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::{
-    io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    process::Command,
 };
 
 pub struct Client {
-    child: Child,
-    input: Option<ChildStdin>,
-    output: BufReader<ChildStdout>,
-    next_id: u64,
-}
-
-#[derive(Deserialize)]
-struct Response {
-    jsonrpc: String,
-    id: u64,
-    #[serde(flatten)]
-    body: Map<String, Value>,
-}
-
-#[derive(Deserialize)]
-struct RpcError {
-    code: i64,
-    message: String,
+    transport: Transport,
+    uncertain: Option<String>,
+    unrecognized_ack: Option<String>,
+    rejection: Option<RpcError>,
+    unavailable: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -93,7 +80,7 @@ pub struct CampaignState {
     pub campaign: Option<CampaignOverview>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct CampaignOverview {
     pub id: String,
     pub name: String,
@@ -339,45 +326,68 @@ impl Client {
                     .join("../../target/debug")
                     .join(executable)
             });
-        let child = Command::new(&path)
-            .arg("serve")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .map_err(|error| {
-                format!(
-                    "Could not start {}: {error}. Build campaign-cli or set CAMPAIGN_HOST.",
-                    path.display()
-                )
-            })?;
-        Ok(Self::from_piped_child(child))
-    }
-
-    fn from_piped_child(mut child: Child) -> Self {
-        let input = child.stdin.take().expect("piped stdin");
-        let output = child.stdout.take().expect("piped stdout");
-        Self {
-            child,
-            input: Some(input),
-            output: BufReader::new(output),
-            next_id: 1,
-        }
+        let mut command = Command::new(&path);
+        command.arg("serve");
+        let transport = Transport::spawn(&mut command, Limits::default()).map_err(|error| {
+            format!(
+                "Could not start {}: {error:?}. Build campaign-cli or set CAMPAIGN_HOST.",
+                path.display()
+            )
+        })?;
+        Ok(Self {
+            transport,
+            uncertain: None,
+            unrecognized_ack: None,
+            rejection: None,
+            unavailable: None,
+        })
     }
 
     #[cfg(all(test, unix))]
     pub fn scripted_test_host(script: &str) -> Self {
-        // Protocol-only fixture for a future response shape the current real
-        // core cannot produce. Not part of any executable or debug feature.
-        Self::from_piped_child(
-            Command::new("sh")
-                .arg("-c")
-                .arg(script)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::inherit())
-                .spawn()
-                .unwrap(),
+        let mut command = Command::new("sh");
+        command.arg("-c").arg(script);
+        Self {
+            transport: Transport::spawn(&mut command, Limits::default()).unwrap(),
+            uncertain: None,
+            unrecognized_ack: None,
+            rejection: None,
+            unavailable: None,
+        }
+    }
+
+    pub fn take_uncertain(&mut self) -> Option<String> {
+        self.uncertain.take()
+    }
+    pub fn take_unavailable(&mut self) -> Option<String> {
+        self.unavailable.take()
+    }
+    pub fn take_rejection(&mut self) -> Option<RpcError> {
+        self.rejection.take()
+    }
+    pub fn take_unrecognized_ack(&mut self) -> Option<String> {
+        self.unrecognized_ack.take()
+    }
+
+    fn mutation(method: &str) -> bool {
+        matches!(
+            method,
+            "campaign.new"
+                | "campaign.open"
+                | "campaign.save"
+                | "npc.create"
+                | "npc.update"
+                | "workspace.apply"
+                | "token.move"
+                | "map.fog.paint"
+                | "map.visibility.set"
+                | "presentation.play"
+                | "presentation.pause"
+                | "presentation.resume"
+                | "presentation.discard"
+                | "presentation.stop"
+                | "presentation.new"
+                | "presentation.stage"
         )
     }
 
@@ -386,40 +396,71 @@ impl Client {
         method: &str,
         params: P,
     ) -> Result<T, String> {
-        let id = self.next_id;
-        self.next_id = self
-            .next_id
-            .checked_add(1)
-            .ok_or("Request identifier overflow.")?;
-        let request = json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params});
-        let input = self.input.as_mut().ok_or("Host input is closed.")?;
-        writeln!(input, "{request}").map_err(|error| error.to_string())?;
-        input.flush().map_err(|error| error.to_string())?;
-        let mut line = String::new();
-        if self
-            .output
-            .read_line(&mut line)
-            .map_err(|error| error.to_string())?
-            == 0
-        {
-            return Err("Campaign host closed unexpectedly.".into());
+        if let Some(error) = &self.uncertain {
+            return Err(format!(
+                "Host outcome uncertain: {error}. No automatic retry."
+            ));
         }
-        let mut response: Response = serde_json::from_str(&line)
-            .map_err(|error| format!("Invalid response for {method}: {error}"))?;
-        if response.id != id || response.jsonrpc != "2.0" {
-            return Err(format!("Unexpected response envelope for {method}."));
-        }
-        let result = response.body.remove("result");
-        let error = response.body.remove("error");
-        match (result, error, response.body.is_empty()) {
-            (Some(result), None, true) => serde_json::from_value(result)
-                .map_err(|error| format!("Unsupported response for {method}: {error}")),
-            (None, Some(error), true) => {
-                let error: RpcError = serde_json::from_value(error)
-                    .map_err(|error| format!("Malformed error for {method}: {error}"))?;
-                Err(format!("{method}: {} ({})", error.message, error.code))
+        match self.transport.call::<_, Value>(method, params) {
+            Ok(value) => serde_json::from_value(value).map_err(|error| {
+                if Self::mutation(method) {
+                    // The valid response envelope acknowledged a mutation.
+                    // Its typed data is unsupported: require reconciliation,
+                    // not replay. Read-only unknown public shapes do not
+                    // poison the live control-only Stop path.
+                    self.unrecognized_ack = Some(method.to_owned());
+                    format!("Host acknowledged {method}, but its result is unsupported: {error}")
+                } else {
+                    format!("Unsupported response for {method}: {error}")
+                }
+            }),
+            Err(TransportError::BeforeSend(error)) => {
+                if self.transport.is_closed() {
+                    self.unavailable = Some(error.clone());
+                }
+                Err(format!("{method}: {error}"))
             }
-            _ => Err(format!("Invalid response result/error for {method}.")),
+            Err(TransportError::Rejected(error)) => {
+                let details = error.data.as_ref();
+                let code = details
+                    .and_then(|d| d.get("code"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("rpc");
+                let action = details
+                    .and_then(|d| d.get("action"))
+                    .and_then(Value::as_str);
+                let expected = details
+                    .and_then(|d| d.get("expectedRevision"))
+                    .and_then(Value::as_u64);
+                let actual = details
+                    .and_then(|d| d.get("actualRevision"))
+                    .and_then(Value::as_u64);
+                let path = details
+                    .and_then(|d| d.get("publishedPath"))
+                    .and_then(Value::as_str);
+                let mut message = format!("{method}: {} ({code}, {})", error.message, error.code);
+                if let Some(action) = action {
+                    message.push_str(&format!(" Action: {action}."));
+                }
+                if let (Some(expected), Some(actual)) = (expected, actual) {
+                    message.push_str(&format!(" Expected revision {expected}; actual {actual}."));
+                }
+                if let Some(path) = path {
+                    message.push_str(&format!(
+                        " Published package: {path}. Draft remains unsaved."
+                    ));
+                }
+                if self.rejection.is_none() {
+                    self.rejection = Some(error);
+                }
+                Err(message)
+            }
+            Err(TransportError::Uncertain(error)) => {
+                self.uncertain = Some(error.clone());
+                Err(format!(
+                    "Host outcome uncertain for {method}: {error}. No automatic retry."
+                ))
+            }
         }
     }
 
@@ -658,16 +699,35 @@ impl Client {
 
 impl Drop for Client {
     fn drop(&mut self) {
-        // This host is exclusively owned by the app; closing stdin ends
-        // its working session. Never attach to or stop another GM process.
-        self.input.take();
-        let _ = self.child.wait();
+        let _ = self.transport.shutdown();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn published_not_adopted_rejection_preserves_structured_path_and_is_not_uncertain() {
+        let mut client = Client::scripted_test_host(
+            r#"IFS= read -r line
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Package published but not adopted","data":{"code":"published_not_adopted","message":"Draft remains unsaved","publishedPath":"/tmp/synthetic-published.campaign"}}}'
+"#,
+        );
+        let error = client
+            .save_campaign(Some(Path::new("/tmp/synthetic-published.campaign")), 2)
+            .unwrap_err();
+        assert!(error.contains("published_not_adopted"));
+        assert!(error.contains("/tmp/synthetic-published.campaign"));
+        assert!(error.contains("Draft remains unsaved"));
+        let rejection = client.take_rejection().unwrap();
+        assert_eq!(
+            rejection.data.unwrap()["publishedPath"],
+            "/tmp/synthetic-published.campaign"
+        );
+        assert!(client.take_uncertain().is_none());
+    }
 
     #[test]
     fn strict_player_dto_rejects_private_and_unknown_frames() {

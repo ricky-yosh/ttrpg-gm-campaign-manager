@@ -9,12 +9,23 @@ mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 work="$(mktemp -d "$out/workspace-packages.XXXXXX")"
 unset CAMPAIGN_DEVELOPMENT_FIXTURE_PATH
-script="$app_dir/scripts/workspace-journey.json"
+script="$work/workspace-journey.json"
+reorder_script="$work/workspace-reorder.json"
+python3 - "$app_dir/scripts" "$work" <<'PY_SCALE'
+import json,sys
+from pathlib import Path
+src,dst=map(Path,sys.argv[1:])
+for name in ("workspace-journey.json","workspace-reorder.json"):
+    data=json.loads((src/name).read_text())
+    for e in data["events"]:e["t"]=e["t"]*1.8+1.0
+    (dst/name).write_text(json.dumps(data))
+PY_SCALE
 
 capture() {
     local name="$1" window="$2" time="$3"
+    time=$(python3 -c "print(float('$time')*1.8+1.0)")
     CAMPAIGN_DEVELOPMENT_FIXTURE_PATH="$work/$name.campaign" \
-        "$binary" --window "$window" --scale 1 --script "$script" --at "$time" \
+        "$binary" --realtime --window "$window" --scale 1 --script "$script" --at "$time" \
         --snap "$out/$name.png" --tree "$out/$name.json"
 }
 capture horizontal gm 1.65
@@ -27,7 +38,7 @@ capture layout-confirmation gm 7.15
 capture final gm 8.9
 capture player player 8.9
 CAMPAIGN_DEVELOPMENT_FIXTURE_PATH="$work/reorder.campaign" \
-    "$binary" --window gm --scale 1 --script "$app_dir/scripts/workspace-reorder.json" --at 1.55 \
+    "$binary" --realtime --window gm --scale 1 --script "$reorder_script" --at 3.79 \
     --snap "$out/reorder.png" --tree "$out/reorder.json"
 
 # Query the actual persisted package with an independent CLI process. These
@@ -59,7 +70,7 @@ events = [
 (work / "restore.json").write_text(json.dumps({"events":events}))
 (work / "restore-at.txt").write_text(str(end+.6))
 PY
-"$binary" --window gm --scale 1 --script "$work/restore.json" --at "$(cat "$work/restore-at.txt")" \
+"$binary" --realtime --window gm --scale 1 --script "$work/restore.json" --at "$(cat "$work/restore-at.txt")" \
     --snap "$out/restore.png" --tree "$out/restore.json"
 
 python3 - "$out" <<'PY'

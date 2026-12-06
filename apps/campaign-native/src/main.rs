@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 
 mod client;
+mod host_transport;
+mod host_worker;
 mod map_canvas;
 mod map_view;
 mod maps;
@@ -16,7 +18,7 @@ use rune::{
     color::hex, row, text, text_input, tok::type_,
 };
 use rune_kit::{Button, ButtonVariant, Kit};
-use state::{Decision, PendingAction, PlayerWindow, PreviewMode, State};
+use state::{Decision, Model, PendingAction, PlayerWindow, PreviewMode, State};
 
 fn tint(code: &str) -> rune::Color {
     hex(code).expect("static hex color")
@@ -198,7 +200,7 @@ fn lifecycle(state: &State, kit: &Kit) -> El {
                     .min_w(0.0),
                 )
                 .child(action_button(kit, "new-campaign", "New", true, |s| {
-                    s.report(State::request_new)
+                    s.report(Model::request_new)
                 })),
         );
     let open = col()
@@ -219,7 +221,7 @@ fn lifecycle(state: &State, kit: &Kit) -> El {
                     .min_w(0.0),
                 )
                 .child(action_button(kit, "open-campaign", "Open", false, |s| {
-                    s.report(State::request_open)
+                    s.report(Model::request_open)
                 })),
         );
     let save_field = if state.active_path.is_some() {
@@ -252,7 +254,7 @@ fn lifecycle(state: &State, kit: &Kit) -> El {
                 .center_y()
                 .child(save_field)
                 .child(action_button(kit, "save-campaign", "Save", true, |s| {
-                    s.report(State::save)
+                    s.report(Model::save)
                 })),
         );
 
@@ -295,7 +297,7 @@ fn pending_banner(state: &State, kit: &Kit) -> Option<El> {
             } else {
                 ButtonVariant::Ghost
             })
-            .on_press_tx(move |s: &mut State, tx| s.report(|s| s.confirm_pending(decision, tx)))
+            .on_press(move |s: &mut State| s.confirm_pending(decision))
             .build(kit)
             .key(key)
     };
@@ -333,7 +335,7 @@ fn roster(state: &State, kit: &Kit) -> El {
                     .selected
                     .as_ref()
                     .is_some_and(|selected| selected.id == npc.id),
-                move |s| s.report(|s| s.select(index)),
+                move |s| s.report(move |s| s.select(index)),
             ));
         }
     }
@@ -356,7 +358,7 @@ fn roster(state: &State, kit: &Kit) -> El {
                     &mut s.npc_name
                 }))
                 .child(action_button(kit, "create-npc", "Create NPC", true, |s| {
-                    s.report(State::create_npc)
+                    s.report(Model::create_npc)
                 })),
         )
         .child(
@@ -405,7 +407,7 @@ fn editor(state: &State, kit: &Kit) -> El {
                         "apply",
                         "Apply to campaign",
                         true,
-                        |s| s.report(State::apply),
+                        |s| s.report(Model::apply),
                     ))
                     .child(action_button(
                         kit,
@@ -461,19 +463,22 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
         PreviewMode::Live => ("LIVE • checkpoint", status.map(|s| &s.live)),
         PreviewMode::Next => ("NEXT • staged", status.map(|s| &s.next)),
     };
-    let label = match status {
-        None => "No Presenter state",
-        Some(s) => match s.status {
-            Playback::Stopped if s.checkpoint_paused => "Stopped • paused checkpoint",
-            Playback::Stopped => "Stopped • saved checkpoint",
-            Playback::Live => "Live",
-            Playback::Paused => "Paused • Live held",
-        },
+    let label = if state.output_cleared_pending_stop() {
+        "Output cleared • Stop unconfirmed"
+    } else {
+        match status {
+            None => "No Presenter state",
+            Some(s) => match s.status {
+                Playback::Stopped if s.checkpoint_paused => "Stopped • paused checkpoint",
+                Playback::Stopped => "Stopped • saved checkpoint",
+                Playback::Live => "Live",
+                Playback::Paused => "Paused • Live held",
+            },
+        }
     };
     let action = |key: &str, label: &str, primary: bool, action| {
-        action_button(kit, key, label, primary, move |s| {
-            s.report(|s| s.present(action))
-        })
+        action_button(kit, key, label, primary, move |s| s.present(action))
+            .disabled(state.blocked() && !matches!(action, PresenterAction::Stop))
     };
     let mut body = col()
         .w_full()
@@ -484,28 +489,30 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
             row()
                 .w_full()
                 .gap(6.0)
-                .child(action_button(
-                    kit,
-                    if state.active_map.is_some() {
-                        "stage-map"
-                    } else {
-                        "stage-npc"
-                    },
-                    if state.active_map.is_some() {
-                        "Stage saved map"
-                    } else {
-                        "Stage saved NPC"
-                    },
-                    true,
-                    |s| s.report(State::stage_selected),
-                ))
-                .child(action_button(
-                    kit,
-                    "stage-blank",
-                    "Stage blank",
-                    false,
-                    |s| s.report(|s| s.stage(StageSelection::Blank {})),
-                )),
+                .child(
+                    action_button(
+                        kit,
+                        if state.active_map.is_some() {
+                            "stage-map"
+                        } else {
+                            "stage-npc"
+                        },
+                        if state.active_map.is_some() {
+                            "Stage saved map"
+                        } else {
+                            "Stage saved NPC"
+                        },
+                        true,
+                        |s| s.report(Model::stage_selected),
+                    )
+                    .disabled(state.blocked()),
+                )
+                .child(
+                    action_button(kit, "stage-blank", "Stage blank", false, |s| {
+                        s.report(|s| s.stage(StageSelection::Blank {}))
+                    })
+                    .disabled(state.blocked()),
+                ),
         )
         .child(
             row()
@@ -603,12 +610,54 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         .w_full()
         .h_full()
         .fill(tint("#1c262d"))
-        .child(lifecycle(state, &kit));
+        .child(if state.blocked() {
+            lifecycle(state, &kit).inert()
+        } else {
+            lifecycle(state, &kit)
+        });
     if let Some(banner) = pending_banner(state, &kit) {
-        layout = layout.child(banner);
+        layout = layout.child(if state.busy() { banner.inert() } else { banner });
+    }
+    if let Some(path) = state.published_path() {
+        layout = layout.child(
+            row()
+                .padding(6.)
+                .gap(6.)
+                .child(muted(format!("Published but not adopted: {path}")).grow(1.0))
+                .child(action_button(
+                    &kit,
+                    "published-open-path",
+                    "Use published folder",
+                    false,
+                    State::use_published_path,
+                )),
+        );
+    }
+    if state.can_reconcile() {
+        layout = layout.child(row().padding(6.).child(action_button(
+            &kit,
+            "refresh-host",
+            "Refresh host state",
+            true,
+            State::reconcile,
+        )));
+    }
+    if let Some(draft) = &state.recovery_draft {
+        layout = layout.child(
+            col()
+                .padding(8.)
+                .child(muted(
+                    "Recovered local description draft (copy before closing)",
+                ))
+                .child(text(draft).selectable(true).wrap()),
+        );
     }
     if let Some(toolbar) = workspace_view::toolbar(state, &kit) {
-        layout = layout.child(toolbar);
+        layout = layout.child(if state.blocked() {
+            toolbar.inert()
+        } else {
+            toolbar
+        });
     }
     let mut body = row().key("workspace").w_full().grow(1.0).min_h(0.0);
     if state
@@ -616,12 +665,20 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         .as_ref()
         .is_none_or(|workspace| workspace.state.working.sidebar.open)
     {
-        body = body.child(roster(state, &kit));
+        body = body.child(if state.blocked() {
+            roster(state, &kit).inert()
+        } else {
+            roster(state, &kit)
+        });
     }
     layout
         .child(
-            body.child(workspace_view::workspace(state, &kit))
-                .child(presenter_panel(state, &kit)),
+            body.child(if state.blocked() {
+                workspace_view::workspace(state, &kit).inert()
+            } else {
+                workspace_view::workspace(state, &kit)
+            })
+            .child(presenter_panel(state, &kit)),
         )
         .child(
             row()
@@ -644,7 +701,7 @@ fn main() {
     rune::run_windows(|_| {
         let spec = AppSpec::<State> {
             min_size: Some((980.0, 620.0)),
-            setup: Some(|state, waker| state.waker = Some(waker)),
+            setup: Some(State::setup),
             poll: Some(|state, now, tx| state.poll(now, tx)),
             ..AppSpec::new("Campaign Manager", (1200.0, 760.0), State::new, view)
         };

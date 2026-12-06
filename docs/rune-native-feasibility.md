@@ -431,3 +431,73 @@ separate work. Map projection RPC and image decode currently block the native
 main thread: measured debug software-rendered stage/save/resume calls took
 approximately 1.0–1.5 seconds. The next transport slice must move blocking
 host work and decode to a worker with guarded result adoption.
+
+
+## Native asynchronous transport increment
+
+The native UI no longer starts or waits for the child, issues JSON-RPC, or
+decodes map images in Rune's input/render callbacks. The worker owns the
+transport, child process, and existing typed semantic operation model;
+the UI retains its last acknowledged copy and submits one bounded command
+at a time. Rune's wake callback and nonblocking poll adopt the completion.
+Campaign/host generation, campaign/workspace/presentation revisions, and
+draft identity are captured before dispatch. Authoring and navigation
+controls are inert during a pending command; they cannot overwrite draft
+text or queue overlapping mutations. GM preview choice remains independent.
+The local map viewport is retained on same-map result adoption.
+
+Host request/response frames are bounded (16 MiB / 128 MiB including newline).
+Pipe write and response receive have a 30-second deadline; graceful shutdown
+has a bounded two-second wait and child-specific termination. The deadline
+does not cover arbitrary synchronous CPU serialization/deserialization
+time; transport sizes do not cap all decoded memory. A malformed envelope,
+EOF, timeout, or mismatched identifier after dispatch is an uncertain outcome:
+no retry, player output cleared, worker admission closed, retained local
+state and explicit reopen/reconciliation. Structured host rejections preserve
+error code/action/revisions and published-but-not-adopted path; the latter can
+be copied to the Open field without silently discarding the unsaved draft.
+A valid but unsupported mutation acknowledgment blocks further mutations until
+an explicit read-only refresh; it is not replayed. An accepted Save or other
+typed mutation updates the worker model before its follow-up refresh, so a
+failed refresh cannot undo or conceal the acknowledgement.
+
+Stop remains available while another operation is pending. It clears/closes
+native player output immediately and becomes sticky. The worker result may
+still update authoritative GM metadata, but never publishes a late Live
+frame after local Stop. The next command is the revision/campaign-guarded
+Stop; unsupported campaign switch acknowledgment reconciles identity from
+the owned host before Stop. Closing a player window uses the same route;
+normal GM exit remains guarded by draft confirmation and waits for an
+acknowledged Stop. A failed Stop remains locally blank until explicit
+resolution, rather than reviving the previous frame.
+
+Evidence:
+- Default and all-feature native tests (29 passed each), strict all-target
+  Clippy and native builds exited 0; the tests include bounded real-child
+  transport framing/timeouts/shutdown, stale semantic guards, and structured
+  published-path preservation.
+- The [synthetic worker verifier](../apps/campaign-native/scripts/verify-worker.py)
+  forwards each request once to the real CLI. It delays Play responses and
+  demonstrates independent GM preview toggling while pending, then sticky Stop.
+  It drops a Save response and an independent refresh response after an
+  acknowledged Save; both clear output and never retry. Independent CLI
+  reopen verifies the saved description and the acknowledged Save remains
+  represented in GM state despite failed follow-up refresh. It also forwards
+  an actual campaign switch once, deliberately substitutes an unsupported
+  acknowledgment, requests sticky Stop, and verifies authoritative identity
+  reconciliation plus explicit read-only Refresh without repeating Open.
+- Actual isolated X11 pointer and keyboard input held the real Save
+  acknowledgement for two seconds while an actual native player window was
+  visible. Pressing Stop closed that OS window before Save acknowledgement;
+  proxy logs confirmed exactly one Save, then one persisted Stop, no late
+  player window, and independent CLI readback confirmed the new description.
+- [Delayed Play GM](../apps/campaign-native/evidence/worker-delayed-play-gm.png),
+  [X11 immediate local Stop](../apps/campaign-native/evidence/worker-x11-immediate-stop.png),
+  [X11 authoritative Stop](../apps/campaign-native/evidence/worker-x11-stopped.png),
+  [accepted Save / uncertain refresh](../apps/campaign-native/evidence/worker-uncertain-refresh.png).
+
+This removes the earlier synchronous RPC/decode limitation for existing native
+workflows; it does not assert full production performance or automatic crash
+recovery. Large snapshot cloning/decoded memory, request-level progress and
+cancellation, platform packaging/physical monitors and reopen UX remain
+future work.

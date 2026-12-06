@@ -203,6 +203,7 @@ impl From<&AnchorKey> for VisibilityTarget {
     }
 }
 
+#[derive(Clone)]
 pub struct ActiveMap {
     pub tab_id: u32,
     pub layout_id: u32,
@@ -504,6 +505,7 @@ pub fn decode_public_map(url: &str, width: u32, height: u32) -> Result<Pixels, S
 
 /// Cache of strictly public raster bytes derived from a projection frame.
 /// No campaign, package path or original GM artwork can enter this type.
+#[derive(Clone)]
 pub struct PublicMapRaster {
     url: String,
     size: [u32; 2],

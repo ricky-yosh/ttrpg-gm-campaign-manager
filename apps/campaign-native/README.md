@@ -56,6 +56,20 @@ Tauri runtime is required by this nested workspace.
   WebP projection and allowlisted public markers only, never the original GM
   artwork, private names, linked IDs or package paths.
 
+- **Host work:** startup, typed JSON-RPC, image decoding and compound refreshes
+  execute on a dedicated serial worker. One command is outstanding at a time;
+  the GM sees a pending status and authoring controls are inert until its
+  acknowledgement. GM preview selection and explicit Stop remain responsive.
+  Stop immediately clears/closes the independent player window, then sends
+  the guarded host Stop after any in-flight command is acknowledged. A delayed
+  Play/Save cannot publish after this sticky local Stop. Acknowledged data
+  remain accepted even when a follow-up query fails. Structured rejections
+  preserve recovery metadata (including published-but-not-adopted paths);
+  unsupported acknowledgements require an explicit, read-only host refresh.
+  An uncertain pipe/response outcome clears output and blocks further
+  mutations; no automatic retry. Review retained drafts, then close/reopen
+  explicitly.
+
 The root Rust workspace and its CLI tests remain independent of the GUI's
 pinned Rune/graphics dependency graph.
 
@@ -87,6 +101,7 @@ cargo build --manifest-path apps/campaign-native/Cargo.toml --locked --features 
 apps/campaign-native/scripts/verify-headless.sh
 apps/campaign-native/scripts/verify-workspace.sh
 python3 apps/campaign-native/scripts/verify-map.py
+python3 apps/campaign-native/scripts/verify-worker.py
 ```
 
 The feature does not seed unless `CAMPAIGN_DEVELOPMENT_FIXTURE_PATH` explicitly
@@ -126,6 +141,14 @@ Map captures (real imported synthetic raster and real X11 pointer input):
 [resumed player map](evidence/map-x11-resumed-player.png),
 [paused GM Next](evidence/map-next-gm.png),
 and [camera zoom checkpoint](evidence/map-camera-gm.png).
+Transport captures:
+[delayed Play permits independent GM preview interaction](evidence/worker-delayed-play-gm.png),
+[actual X11 immediate Stop before Save acknowledgement](evidence/worker-x11-immediate-stop.png),
+[actual X11 acknowledged Stop](evidence/worker-x11-stopped.png),
+and [accepted Save with uncertain follow-up refresh](evidence/worker-uncertain-refresh.png).
+The worker verifier uses a synthetic-only proxy forwarding real CLI requests,
+delaying or dropping responses to verify that no mutation is retried.
+
 The map verifier uses a new synthetic package for each capture; Pillow verifies
 both decoded public WebP and actual player screenshot pixels. No fixture feature
 is required for the map journey. The earlier feasibility captures remain
@@ -133,19 +156,25 @@ historical evidence.
 
 ## Explicit limits
 
-The production application still needs asynchronous request/transport handling
-and host-disconnect/timeout recovery: this increment uses synchronous local
-JSON-RPC and Rune reports measurable blocking in startup and save/presentation
-operations. Path inputs are the initial lifecycle UI, not native file pickers.
+The owned child transport limits each NDJSON request to 16 MiB, each response
+to 128 MiB, pipe write/receive deadlines to 30 seconds, and graceful shutdown
+to a bounded wait. The worker never waits on the UI thread. This is not
+automatic crash recovery: after uncertain outcomes the GM must explicitly
+review retained drafts and reopen; no mutation is replayed. The transport
+terminates only its owned child, not an arbitrary descendant process tree.
+Serialization/deserialization CPU cost, duplicate decoded raster allocations,
+and cloning large accepted UI snapshots remain performance work. Path inputs
+are the initial lifecycle UI, not native file pickers.
 There is no full rich-note editor, asset/portrait renderer, complete linked
 record authoring, drag-to-edge/center cross-pane docking, native compact searchable
 layout switcher and shortcuts, persisted non-map view scroll rendering, sidebar resize and independent
 Presenter-mode workspace, full map creation/import authoring UI, arbitrary fog
 painting/overlay, grid/calibration controls, pins/party editing, token source
 placement, physical monitor targeting or complete Presenter map/presence
-workflow yet. Map RPC and decode remain synchronous; debug software-rendered
-stage and saved map refresh have been observed blocking for roughly 1.0–1.5 s.
-Background host transport/raster decode is necessary before performance parity. Do not retire the existing
+workflow yet. Map RPC and decode now run on the worker; the 1.0–1.5 second measured
+blocking from the earlier synchronous map increment is historical evidence,
+not current UI behavior. Full large campaign/map performance parity remains
+unverified. Do not retire the existing
 reference frontend until documented parity gates pass.
 
 See [native feasibility plan](../../docs/rune-native-feasibility.md).

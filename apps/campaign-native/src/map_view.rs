@@ -6,7 +6,7 @@ use crate::{
     map_canvas::{Camera, Geometry, Point, Viewport, map_canvas_view},
     maps::FogMode,
     muted,
-    state::State,
+    state::{Model, State},
     tint,
 };
 use rune::{El, Pixels, col, el, row, text};
@@ -16,7 +16,7 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
     let Some(map) = &state.active_map else {
         return muted("No map opened.");
     };
-    let action = |key, label, callback: fn(&mut State) -> Result<(), String>| {
+    let action = |key, label, callback: fn(&mut Model) -> Result<(), String>| {
         action_button(kit, key, label, false, move |s| s.report(callback))
     };
     let camera = map.canvas.camera();
@@ -40,14 +40,18 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                 .w_full()
                 .gap(4.0)
                 .scroll_x()
-                .child(action("map-fit", "Fit", State::fit_map))
-                .child(action("map-zoom-in", "Zoom +", |s| s.zoom_map(1.25)))
-                .child(action("map-zoom-out", "Zoom −", |s| s.zoom_map(0.8)))
+                .child(action_button(kit, "map-fit", "Fit", false, State::fit_map))
+                .child(action_button(kit, "map-zoom-in", "Zoom +", false, |s| {
+                    s.zoom_map(1.25)
+                }))
+                .child(action_button(kit, "map-zoom-out", "Zoom −", false, |s| {
+                    s.zoom_map(0.8)
+                }))
                 .child(
                     Button::new("Confirm movement")
                         .variant(ButtonVariant::Contrast)
                         .disabled(!map.canvas.can_commit())
-                        .on_press(|s: &mut State| s.report(State::commit_map_move))
+                        .on_press(|s: &mut State| s.report(Model::commit_map_move))
                         .build(kit)
                         .key("map-commit"),
                 )
@@ -69,7 +73,7 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                 map.image.as_ref(),
                 "gm-map-canvas",
                 |s: &mut State| &mut s.active_map.as_mut().expect("focused map").canvas,
-                |s, event| s.report(|s| s.map_event(event)),
+                |s, event| s.map_event(event),
             )
             .h(270.0)
             .min_h(270.0)

@@ -10,10 +10,18 @@ mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 work="$(mktemp -d "$out/synthetic-packages.XXXXXX")"
 unset CAMPAIGN_DEVELOPMENT_FIXTURE_PATH
-script="$app_dir/scripts/select-edit-project.json"
+script="$work/select-edit-project.json"
+python3 - "$app_dir/scripts/select-edit-project.json" "$script" <<'PY_SCALE'
+import json,sys
+p=json.load(open(sys.argv[1]))
+for e in p["events"]:
+    e["t"]*=1.6
+    e["t"]+=1.0
+json.dump(p,open(sys.argv[2],"w"))
+PY_SCALE
 
 # Empty startup and a completely ordinary New / Save / Open user interaction.
-"$binary" --window gm --scale 1 --settle \
+"$binary" --realtime --window gm --scale 1 --at .8 --settle \
   --snap "$out/default.png" --tree "$out/default.json"
 python3 - "$work" <<'PY'
 import json
@@ -22,12 +30,12 @@ import sys
 
 work = Path(sys.argv[1])
 events = []
-t = 0.1
+t = 0.4
 
 def tap(key):
     global t
     events.append({"t": t, "window": "gm", "type": "tap", "key": key, "hold": 0.03})
-    t += 0.18
+    t += 0.70 if key in {"new-campaign","open-campaign","create-npc","save-campaign","pending-discard","npc-0"} else 0.18
 
 def write(key, value, replace=False):
     global t
@@ -74,17 +82,18 @@ for event in script["events"]:
         event["text"] = str(work / "pendingx.campaign")
 (work / "pending.json").write_text(json.dumps(script))
 PY
-"$binary" --window gm --scale 1 --script "$work/pending.json" --at "$(cat "$work/pending-at.txt")" \
+"$binary" --realtime --window gm --scale 1 --script "$work/pending.json" --at "$(cat "$work/pending-at.txt")" \
   --snap "$out/pending.png" --tree "$out/pending.json"
-"$binary" --window gm --scale 1 --script "$work/lifecycle.json" --at "$(cat "$work/lifecycle-at.txt")" \
+"$binary" --realtime --window gm --scale 1 --script "$work/lifecycle.json" --at "$(cat "$work/lifecycle-at.txt")" \
   --snap "$out/reopened.png" --tree "$out/reopened.json"
 
 # The feature-enabled fixture is explicitly limited to a NEW synthetic path.
 # Use separate packages so repeated captures cannot open or overwrite one another.
 capture() {
   local name="$1" window="$2" time="$3"
+  time=$(python3 -c "print(float('$time')*1.6+1.0)")
   CAMPAIGN_DEVELOPMENT_FIXTURE_PATH="$work/$name.campaign" \
-    "$binary" --window "$window" --scale 1 --script "$script" --at "$time" \
+    "$binary" --realtime --window "$window" --scale 1 --script "$script" --at "$time" \
     --snap "$out/$name.png" --tree "$out/$name.json"
 }
 capture paused-gm gm 3.1
@@ -104,17 +113,17 @@ from pathlib import Path
 import sys
 work = Path(sys.argv[1])
 package = str(work / "paused-gm.campaign")
-end = len(package) * 0.01 + 0.55
+end = len(package) * 0.01 + 1.0
 events = [
-    {"t": 0.1, "window": "gm", "type": "tap", "key": "open-path", "hold": 0.03},
-    {"t": 0.25, "window": "gm", "type": "type", "text": package, "every": 0.01},
+    {"t": 0.3, "window": "gm", "type": "tap", "key": "open-path", "hold": 0.03},
+    {"t": 0.5, "window": "gm", "type": "type", "text": package, "every": 0.01},
     {"t": end, "window": "gm", "type": "tap", "key": "open-campaign", "hold": 0.03},
-    {"t": end + 0.3, "window": "gm", "type": "tap", "key": "play", "hold": 0.03},
+    {"t": end + 0.8, "window": "gm", "type": "tap", "key": "play", "hold": 0.03},
 ]
 (work / "restore.json").write_text(json.dumps({"events": events}))
-(work / "restore-at.txt").write_text(str(end + 0.8))
+(work / "restore-at.txt").write_text(str(end + 1.5))
 PY
-"$binary" --window player --scale 1 --script "$work/restore.json" --at "$(cat "$work/restore-at.txt")" \
+"$binary" --realtime --window player --scale 1 --script "$work/restore.json" --at "$(cat "$work/restore-at.txt")" \
   --snap "$out/restored-player.png" --tree "$out/restored-player.json"
 
 python3 - "$out" <<'PY'

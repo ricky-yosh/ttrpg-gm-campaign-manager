@@ -28,26 +28,26 @@ def capture(name, window, checkpoint):
     ids = json.loads(subprocess.check_output([sys.executable, str(app_dir / "scripts/map-fixture.py"), str(package)]))
     events = []
     def tap(t,key): events.append(dict(t=t,type="tap",key=key,hold=.03,window="gm"))
-    tap(.1,"open-path")
-    events.append(dict(t=.25,type="type",text=str(package),every=.01,window="gm"))
-    t = len(str(package))*.01 + .85
+    tap(.35,"open-path")
+    events.append(dict(t=.5,type="type",text=str(package),every=.01,window="gm"))
+    t = len(str(package))*.01 + 1.1
     tap(t,"open-campaign")
     tap(t+.5,"workspace-maps")
     tap(t+.9,"directory-2-map-0")
-    tap(t+1.6,"stage-map")
-    tap(t+2.1,"play")
-    tap(t+2.6,"pause")
-    events.append(dict(t=t+3.1,type="drag",x=453,y=489,dx=54,dy=40,dur=.4,window="gm"))
-    tap(t+4.1,"map-commit")
-    tap(t+4.6,"save-campaign")
-    tap(t+5.1,"map-reveal-right")
-    tap(t+5.6,"save-campaign")
-    tap(t+6.9,"resume")
-    tap(t+7.5,"map-zoom-in")
+    tap(t+1.8,"stage-map")
+    tap(t+4.4,"play")
+    tap(t+5.6,"pause")
+    events.append(dict(t=t+6.4,type="drag",x=453,y=489,dx=54,dy=40,dur=.4,window="gm"))
+    tap(t+7.4,"map-commit")
+    tap(t+8.1,"save-campaign")
+    tap(t+10.9,"map-reveal-right")
+    tap(t+11.6,"save-campaign")
+    tap(t+14.5,"resume")
+    tap(t+17.1,"map-zoom-in")
     script=work / f"{name}.json"
     script.write_text(json.dumps(dict(events=events)))
     with (out/f"{name}.log").open("w") as log:
-        subprocess.run([binary,"--window",window,"--scale","1","--script",str(script),"--at",str(t+checkpoint),
+        subprocess.run([binary,"--realtime","--window",window,"--scale","1","--script",str(script),"--at",str(t+checkpoint),
                         "--snap",str(out/f"{name}.png"),"--tree",str(out/f"{name}.json")],stdout=log,stderr=subprocess.STDOUT,check=True)
     tree=json.loads((out/f"{name}.json").read_text())
     return (package, ids, tree)
@@ -80,19 +80,19 @@ def public_tree(tree,hidden):
     assert has(tree,"public-name","Lantern Road") and has(tree,"public-map-raster")
     assert has(tree,"public-marker-label-0","Scout")
 
-preview= capture("preview","gm",3.8)
+preview= capture("preview","gm",7.1)
 assert has(preview[2],"gm-map-canvas-image")
 assert has(preview[2],"gm-map-canvas-preview-label","Verified preview")
 assert has(preview[2],"status","no token moved yet")
 _,tokens,_,_,_=readback(*preview[:2])
 assert point(tokens,preview[1]["left"])==(.25,.35)
-held=capture("held","player",6.4)
+held=capture("held","player",14.0)
 public_tree(held[2],True)
-nxt=capture("next","gm",6.4)
+nxt=capture("next","gm",14.0)
 assert has(nxt[2],"preview-mode","NEXT") and has(nxt[2],"gm-preview-marker-label-1","FOG_HIDDEN_CANARY")
-resumed=capture("resumed","player",7.3)
+resumed=capture("resumed","player",16.8)
 public_tree(resumed[2],False)
-final=capture("final","gm",8.1)
+final=capture("final","gm",17.9)
 _,tokens,workspace,presenter,live=readback(*final[:2])
 x,y=point(tokens,final[1]["left"])
 assert abs(x-.4)<.01 and abs(y-.5)<.01,(x,y)
@@ -106,14 +106,14 @@ assert [m["label"] for m in presenter["live"]["markers"]]==["Scout","FOG_HIDDEN_
 # A fresh ordinary GUI process must restore the focused map and actual
 # zoom geometry from the accepted persisted workspace, without Play.
 package=final[0]
-events=[dict(t=.1,type="tap",window="gm",key="open-path",hold=.03),
-        dict(t=.25,type="type",window="gm",text=str(package),every=.01)]
-t=len(str(package))*.01+.85
+events=[dict(t=.35,type="tap",window="gm",key="open-path",hold=.03),
+        dict(t=.5,type="type",window="gm",text=str(package),every=.01)]
+t=len(str(package))*.01+1.1
 events.append(dict(t=t,type="tap",window="gm",key="open-campaign",hold=.03))
 script=work/"restore.json"
 script.write_text(json.dumps(dict(events=events)))
 with (out/"restore.log").open("w") as log:
-    subprocess.run([binary,"--window","gm","--scale","1","--script",str(script),"--at",str(t+.8),
+    subprocess.run([binary,"--realtime","--window","gm","--scale","1","--script",str(script),"--at",str(t+.8),
                     "--snap",str(out/"restore.png"),"--tree",str(out/"restore.json")],stdout=log,stderr=subprocess.STDOUT,check=True)
 restored=json.loads((out/"restore.json").read_text())
 assert has(restored,"gm-map-canvas-image")

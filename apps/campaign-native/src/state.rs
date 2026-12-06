@@ -6,6 +6,7 @@ use crate::{
         CampaignOverview, CampaignState, Client, NpcRecord, Playback, PresenterAction,
         PresenterStatus, PublicFrame, StageSelection,
     },
+    host_worker::{Event, Guard, SubmitError, Worker},
     map_canvas::{Camera, CanvasEvent, Point},
     maps::{
         self, ActiveMap, FogMode, FogRect, MapResponse, MapSummary, PublicMapRaster,
@@ -18,6 +19,8 @@ use rune::{App, AppHandle, AppSpec, Pixels, TextEdit, Tx, Waker, WindowHandle, W
 use rune_kit::shell::TabDragState;
 use std::{
     collections::HashMap,
+    hash::{Hash, Hasher},
+    ops::{Deref, DerefMut},
     path::PathBuf,
     sync::{
         Arc,
@@ -51,15 +54,16 @@ struct PlayerConnection {
     app: AppHandle<PlayerWindow>,
     window: WindowHandle,
     closed: Arc<AtomicBool>,
-    raster: Option<PublicMapRaster>,
 }
 
+#[derive(Clone)]
 struct PendingResize {
     split_id: Id,
     ratio: f32,
     due: f64,
 }
 
+#[derive(Clone)]
 struct PendingCamera {
     tab_id: Id,
     camera: Camera,
@@ -85,7 +89,13 @@ impl PlayerWindow {
     }
 }
 
-pub struct State {
+#[derive(Clone, Default)]
+struct PlayerProjection {
+    frame: Option<PublicFrame>,
+    raster: Option<PublicMapRaster>,
+}
+
+pub struct Model {
     host: Option<Client>,
     pub campaign: Option<CampaignOverview>,
     pub revision: u64,
@@ -104,7 +114,6 @@ pub struct State {
     pub workspace: Option<WorkspaceStatus>,
     pub layout_name: TextEdit,
     pub pending_workspace: Option<WorkspaceAction>,
-    pub tab_drag: HashMap<Id, TabDragState>,
     pending_resize: Option<PendingResize>,
     pending_camera: Option<PendingCamera>,
     pub map_directory: Vec<MapSummary>,
@@ -112,23 +121,12 @@ pub struct State {
     workspace_clock: f64,
     pub status: String,
     pub pending: Option<PendingAction>,
-    player: Option<PlayerConnection>,
-    pub waker: Option<Waker>,
+    player: Option<PlayerProjection>,
+    raise_player: bool,
+    exit_ready: Option<bool>,
 }
 
-impl State {
-    pub fn new() -> Self {
-        #[allow(unused_mut)]
-        let mut state = Self::connect();
-        // Synthetic content is excluded from the default build. Even when the
-        // feature is on, a caller must explicitly provide a NEW fixture path.
-        #[cfg(feature = "development-fixture")]
-        if let Some(path) = std::env::var_os("CAMPAIGN_DEVELOPMENT_FIXTURE_PATH") {
-            state.report(|state| state.seed_fixture(std::path::Path::new(&path)));
-        }
-        state
-    }
-
+impl Model {
     fn empty() -> Self {
         Self {
             host: None,
@@ -149,7 +147,6 @@ impl State {
             workspace: None,
             layout_name: TextEdit::new(""),
             pending_workspace: None,
-            tab_drag: HashMap::new(),
             pending_resize: None,
             pending_camera: None,
             map_directory: Vec::new(),
@@ -158,10 +155,45 @@ impl State {
             status: "Connecting to campaign host…".into(),
             pending: None,
             player: None,
-            waker: None,
+            raise_player: false,
+            exit_ready: None,
         }
     }
 
+    fn snapshot(&self) -> Self {
+        Self {
+            host: None,
+            campaign: self.campaign.clone(),
+            revision: self.revision,
+            campaign_dirty: self.campaign_dirty,
+            active_path: self.active_path.clone(),
+            selected: self.selected.clone(),
+            description: self.description.clone(),
+            campaign_name: self.campaign_name.clone(),
+            open_path: self.open_path.clone(),
+            save_path: self.save_path.clone(),
+            npc_name: self.npc_name.clone(),
+            presenter: self.presenter.clone(),
+            preview_mode: self.preview_mode,
+            presenter_live_map: self.presenter_live_map.clone(),
+            presenter_next_map: self.presenter_next_map.clone(),
+            workspace: self.workspace.clone(),
+            layout_name: self.layout_name.clone(),
+            pending_workspace: self.pending_workspace.clone(),
+            pending_resize: self.pending_resize.clone(),
+            pending_camera: self.pending_camera.clone(),
+            map_directory: self.map_directory.clone(),
+            active_map: self.active_map.clone(),
+            workspace_clock: self.workspace_clock,
+            status: self.status.clone(),
+            pending: self.pending.clone(),
+            player: self.player.clone(),
+            raise_player: false,
+            exit_ready: None,
+        }
+    }
+
+    #[cfg(test)]
     fn connect() -> Self {
         let mut state = Self::empty();
         state.report(|state| {
@@ -225,7 +257,6 @@ impl State {
             self.pending_camera = None;
             self.map_directory.clear();
             self.active_map = None;
-            self.tab_drag.clear();
             self.layout_name = TextEdit::new("");
         }
     }
@@ -278,7 +309,9 @@ impl State {
         let presenter = self.refresh_presenter();
         let maps = self.refresh_maps();
         let workspace = self.refresh_workspace();
-        presenter.and(maps).and(workspace)
+        presenter.and(maps).and(workspace).map_err(|error| {
+            format!("Campaign switch accepted; follow-up refresh incomplete: {error}")
+        })
     }
 
     pub fn save(&mut self) -> Result<(), String> {
@@ -306,10 +339,13 @@ impl State {
         let presenter = self.refresh_presenter();
         let maps = self.refresh_maps();
         let workspace = self.refresh_workspace();
-        presenter.and(maps).and(workspace)
+        presenter
+            .and(maps)
+            .and(workspace)
+            .map_err(|error| format!("Campaign saved; follow-up refresh incomplete: {error}"))
     }
 
-    pub fn confirm_pending(&mut self, decision: Decision, tx: &mut Tx) -> Result<(), String> {
+    pub fn confirm_pending(&mut self, decision: Decision) -> Result<(), String> {
         let Some(action) = self.pending.clone() else {
             return Ok(());
         };
@@ -327,11 +363,7 @@ impl State {
                 self.flush_map_camera()?;
                 self.stop_if_active()?;
                 self.pending = None;
-                if quit {
-                    tx.quit();
-                } else {
-                    tx.close_window();
-                }
+                self.exit_ready = Some(quit);
                 Ok(())
             }
             _ => self.perform_switch(&action, matches!(decision, Decision::Discard)),
@@ -353,7 +385,10 @@ impl State {
             return false;
         }
         match self.stop_if_active() {
-            Ok(()) => true,
+            Ok(()) => {
+                self.exit_ready = Some(quit);
+                true
+            }
             Err(error) => {
                 self.status = error;
                 false
@@ -387,8 +422,14 @@ impl State {
         let created = self.host()?.create_npc(&name, revision)?;
         self.revision = created.revision;
         self.campaign_dirty = true;
-        let id = created.npc.id;
-        let snapshot = self.host()?.inspect()?;
+        let id = created.npc.id.clone();
+        if let Some(campaign) = self.campaign.as_mut() {
+            campaign.npcs.push(created.npc);
+        }
+        let snapshot = self
+            .host()?
+            .inspect()
+            .map_err(|error| format!("NPC created; follow-up refresh incomplete: {error}"))?;
         self.accept_snapshot(snapshot, false);
         self.npc_name = TextEdit::new("");
         self.workspace_action(WorkspaceAction::Open {
@@ -411,7 +452,9 @@ impl State {
         self.campaign_dirty |= updated.npc.public_description() != record.public_description();
         self.description = TextEdit::new(updated.npc.public_description().to_owned());
         self.selected = Some(updated.npc);
-        let snapshot = self.host()?.inspect()?;
+        let snapshot = self.host()?.inspect().map_err(|error| {
+            format!("Description applied to working campaign; refresh incomplete: {error}")
+        })?;
         self.accept_snapshot(snapshot, false);
         self.status = "Description applied to working campaign; save to publish changes.".into();
         Ok(())
@@ -460,12 +503,6 @@ impl State {
             return Err(
                 "Workspace focus changed with a local draft; apply or discard it first.".into(),
             );
-        }
-        let mut panes = Vec::new();
-        status.state.working.tree.collect_panes(&mut panes);
-        self.tab_drag.retain(|pane, _| panes.contains(pane));
-        for pane in panes {
-            self.tab_drag.entry(pane).or_default();
         }
         self.workspace = Some(status);
         if focus_changed {
@@ -683,7 +720,8 @@ impl State {
         let result = self.host()?.move_token(proposal)?;
         self.revision = result.revision;
         self.campaign_dirty |= result.revision != prior;
-        self.refresh_active_map()?;
+        self.refresh_active_map()
+            .map_err(|error| format!("Token move acknowledged; map refresh incomplete: {error}"))?;
         self.status = if result.moved {
             "Token move committed; save to refresh player output."
         } else {
@@ -733,7 +771,8 @@ impl State {
             }
         };
         let response = self.host()?.paint_fog(&id, prior, mode, vec![rect])?;
-        self.accept_map_change(response, prior)?;
+        self.accept_map_change(response, prior)
+            .map_err(|error| format!("Fog edit acknowledged; map refresh incomplete: {error}"))?;
         self.status = "Fog changed in working map; save before publishing.".into();
         Ok(())
     }
@@ -755,7 +794,9 @@ impl State {
         let response = self
             .host()?
             .set_visibility(&id, prior, target, visible, label)?;
-        self.accept_map_change(response, prior)?;
+        self.accept_map_change(response, prior).map_err(|error| {
+            format!("Visibility edit acknowledged; map refresh incomplete: {error}")
+        })?;
         self.active_map.as_mut().unwrap().refresh_label();
         self.status = "Marker visibility changed; save before publishing.".into();
         Ok(())
@@ -860,7 +901,7 @@ impl State {
             .map_or(accepted as f32, |pending| pending.ratio)
     }
 
-    pub fn preview_split_resize(&mut self, split_id: Id, ratio: f32, tx: &mut Tx) {
+    fn preview_split_resize(&mut self, split_id: Id, ratio: f32) {
         if self
             .pending_resize
             .as_ref()
@@ -876,7 +917,6 @@ impl State {
         // Local visual feedback during drag. Coalesce a burst of divider
         // movement into the final semantic resize instead of writing on every
         // pointer event. The pending ratio is flushed before another action.
-        tx.wake_after(Duration::from_millis(150));
     }
 
     fn flush_workspace_resize(&mut self) -> Result<(), String> {
@@ -993,7 +1033,8 @@ impl State {
 
     pub fn stage(&mut self, selection: StageSelection) -> Result<(), String> {
         let status = self.presenter_operation(|host, status| host.stage(status, selection))?;
-        self.adopt_presenter(status, false)?;
+        self.adopt_presenter(status, false)
+            .map_err(|error| format!("Stage accepted; output refresh incomplete: {error}"))?;
         self.status = "Staged saved content. Paused presentations only update Next.".into();
         Ok(())
     }
@@ -1007,7 +1048,10 @@ impl State {
         }
         let status =
             self.presenter_operation(|host, status| host.presenter_action(status, action))?;
-        self.adopt_presenter(status, matches!(action, PresenterAction::Play))?;
+        self.adopt_presenter(status, matches!(action, PresenterAction::Play))
+            .map_err(|error| {
+                format!("Presenter action accepted; output refresh incomplete: {error}")
+            })?;
         self.status = match action {
             PresenterAction::Play => "Player window showing the restored Live frame.",
             PresenterAction::Pause => "Paused. Live stays frozen; saved edits update Next.",
@@ -1053,27 +1097,44 @@ impl State {
             .ok_or("No campaign open.")?
             .id
             .clone();
-        let result = (|| {
+        let stopped = (|| {
             let host = self.host()?;
             let control = host.presenter_control()?;
             if control.campaign_id != id {
                 return Err("Presenter status belongs to a different campaign.".into());
             }
-            // All Stop affordances use this endpoint and campaign/revision guard.
             let stopped = host.stop_presenter(&control)?;
-            if stopped.campaign_id != id
-                || stopped.status != Playback::Stopped
-                || host.presenter_live()?.is_some()
-            {
-                return Err("Presenter Stop did not clear the live output.".into());
+            if stopped.campaign_id != id || stopped.status != Playback::Stopped {
+                return Err("Presenter Stop acknowledgement inconsistent.".into());
             }
-            Ok(())
+            Ok(stopped)
         })();
-        if let Err(error) = result {
-            let _ = self.refresh_presenter();
-            return Err(error);
-        }
+        let stopped = match stopped {
+            Ok(stopped) => stopped,
+            Err(error) => {
+                let _ = self.refresh_presenter();
+                return Err(error);
+            }
+        };
+        // The mutation is already acknowledged. Clear and record the
+        // stopped status before any independent live/checkpoint refresh.
         self.close_player();
+        if let Some(status) = self.presenter.as_mut() {
+            status.status = Playback::Stopped;
+            status.presentation_revision = stopped.presentation_revision;
+        }
+        match self.host()?.presenter_live() {
+            Ok(None) => {}
+            Ok(Some(_)) => return Err(
+                "Stop acknowledged, but live endpoint was inconsistent; output remains cleared."
+                    .into(),
+            ),
+            Err(error) => {
+                return Err(format!(
+                    "Stop acknowledged; live verification unavailable: {error}"
+                ));
+            }
+        }
         self.preview_mode = PreviewMode::Live;
         self.presenter_live_map = None;
         self.presenter_next_map = None;
@@ -1142,131 +1203,28 @@ impl State {
         Ok(())
     }
 
-    pub fn on_close(&mut self) {
-        // Native close affordance normally calls request_exit first. This is
-        // also useful as last-chance cleanup for explicit platform shutdown.
-        let _ = self.flush_workspace_resize();
-        let _ = self.flush_map_camera();
-        let _ = self.stop_if_active();
-        self.close_player();
-    }
-
     fn publish_player(&mut self, frame: PublicFrame, open_window: bool) -> Result<(), String> {
-        if let Some(connection) = &mut self.player {
-            if !connection.closed.load(Ordering::Acquire) {
-                if let Err(error) = maps::update_public_raster(&mut connection.raster, &frame) {
-                    connection.app.update(|player, _| {
-                        player.frame = None;
-                        player.map_image = None;
-                    });
-                    return Err(error);
-                }
-                let image = connection.raster.as_ref().map(|r| r.pixels.clone());
-                connection.app.update(move |player, _| {
-                    player.frame = Some(frame);
-                    player.map_image = image;
-                });
-                if open_window {
-                    connection.window.focus();
-                }
-            }
+        if self.player.is_none() && !open_window {
             return Ok(());
         }
-        if !open_window {
-            return Ok(());
+        let projection = self.player.get_or_insert_with(PlayerProjection::default);
+        if let Err(error) = maps::update_public_raster(&mut projection.raster, &frame) {
+            projection.frame = None;
+            return Err(error);
         }
-        let mut raster = None;
-        maps::update_public_raster(&mut raster, &frame)?;
-        let image = raster.as_ref().map(|r| r.pixels.clone());
-        let closed = Arc::new(AtomicBool::new(false));
-        let player_closed = Arc::clone(&closed);
-        let wake_gm = self.waker.clone();
-        let app = App::new(AppSpec::new(
-            "Player preview",
-            (720.0, 520.0),
-            PlayerWindow::default,
-            player_view,
-        ))
-        .init(move || PlayerWindow {
-            frame: Some(frame),
-            map_image: image,
-            closed: Some(player_closed),
-            wake_gm,
-        })
-        .on_close(|player, _| player.signal_close());
-        let app_handle = app.handle();
-        let window = rune::open_window(WindowSpec::from_app("player", app));
-        self.player = Some(PlayerConnection {
-            app: app_handle,
-            window,
-            closed,
-            raster,
-        });
+        projection.frame = Some(frame);
+        self.raise_player |= open_window;
         Ok(())
     }
-
     fn blank_player(&mut self) {
-        if let Some(connection) = &mut self.player {
-            connection.raster = None;
-            connection.app.update(|player, _| {
-                player.frame = None;
-                player.map_image = None;
-            });
+        if let Some(projection) = &mut self.player {
+            projection.frame = None;
+            projection.raster = None;
         }
     }
-
     fn close_player(&mut self) {
-        // Removing the connection before close avoids treating the
-        // programmatic callback as a second OS-close request.
-        if let Some(connection) = self.player.take() {
-            connection.app.update(|player, _| {
-                player.frame = None;
-                player.map_image = None;
-            });
-            connection.window.close();
-        }
-    }
-
-    pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
-        self.workspace_clock = now;
-        let mut changed = false;
-        if let Some(pending) = &self.pending_resize {
-            if now >= pending.due {
-                self.report(Self::flush_workspace_resize);
-                changed = true;
-            } else {
-                tx.wake_after(Duration::from_secs_f64((pending.due - now).max(0.001)));
-            }
-        }
-        if let Some(pending) = &self.pending_camera {
-            if now >= pending.due {
-                self.report(Self::flush_map_camera);
-                changed = true;
-            } else {
-                tx.wake_after(Duration::from_secs_f64((pending.due - now).max(0.001)));
-            }
-        }
-        if self
-            .player
-            .as_ref()
-            .is_some_and(|connection| connection.closed.load(Ordering::Acquire))
-        {
-            self.player = None;
-            // The OS close affordance follows exactly the same persisted
-            // Stop action as the GM's Stop button, with no player access to RPC.
-            match self.present(PresenterAction::Stop) {
-                Ok(()) => {
-                    self.status =
-                        "Player window closed. Presentation stopped; checkpoint retained.".into()
-                }
-                Err(error) => {
-                    self.status =
-                        format!("Player window closed, but Stop failed: {error}. Retry Stop.")
-                }
-            }
-            return true;
-        }
-        changed
+        self.player = None;
+        self.raise_player = false;
     }
 
     #[cfg(any(test, feature = "development-fixture"))]
@@ -1314,9 +1272,801 @@ impl State {
     }
 }
 
+type Operation = Box<dyn FnOnce(&mut Model) -> Result<(), String> + Send>;
+struct Task {
+    model: Model,
+    operation: Operation,
+    stopping: bool,
+    submitted_preview: PreviewMode,
+}
+struct Outcome {
+    model: Model,
+    error: Option<String>,
+    uncertain: Option<String>,
+    unavailable: Option<String>,
+    unrecognized_ack: Option<String>,
+    rejection: Option<crate::host_transport::RpcError>,
+    stopping: bool,
+    submitted_preview: PreviewMode,
+}
+
+/// Rune owns only UI handles and the last acknowledged model. No host or
+/// decoder is called from this state on the UI thread.
+pub struct State {
+    model: Model,
+    worker: Option<Worker<Task, Outcome, String>>,
+    starting: bool,
+    failed: bool,
+    reconcile_required: Option<String>,
+    reconciling: bool,
+    generation: u64,
+    stop_requested: bool,
+    stop_from_player_close: bool,
+    deferred_exit: Option<bool>,
+    deferred_confirm: Option<Decision>,
+    confirmed_exit_after_stop: Option<bool>,
+    pub recovery_draft: Option<String>,
+    host_rejection: Option<crate::host_transport::RpcError>,
+    pub tab_drag: HashMap<Id, TabDragState>,
+    player_window: Option<PlayerConnection>,
+    waker: Option<Waker>,
+}
+impl Deref for State {
+    type Target = Model;
+    fn deref(&self) -> &Model {
+        &self.model
+    }
+}
+impl DerefMut for State {
+    fn deref_mut(&mut self) -> &mut Model {
+        &mut self.model
+    }
+}
+impl State {
+    pub fn new() -> Self {
+        Self {
+            model: Model::empty(),
+            worker: None,
+            starting: true,
+            failed: false,
+            reconcile_required: None,
+            reconciling: false,
+            generation: 1,
+            stop_requested: false,
+            stop_from_player_close: false,
+            deferred_exit: None,
+            deferred_confirm: None,
+            confirmed_exit_after_stop: None,
+            recovery_draft: None,
+            host_rejection: None,
+            tab_drag: HashMap::new(),
+            player_window: None,
+            waker: None,
+        }
+    }
+    pub fn setup(&mut self, waker: Waker) {
+        self.waker = Some(waker.clone());
+        let worker = Worker::start(
+            || Client::start().map(Some),
+            |host, task: Task| {
+                let Task {
+                    mut model,
+                    operation,
+                    stopping,
+                    submitted_preview,
+                } = task;
+                // Host ownership never crosses to the UI, even on completion.
+                // Temporarily move it into the worker-local state-machine.
+                std::mem::swap(host, &mut model.host);
+                let result = operation(&mut model);
+                let uncertain = model.host.as_mut().and_then(Client::take_uncertain);
+                let unavailable = model.host.as_mut().and_then(Client::take_unavailable);
+                let unrecognized_ack = model.host.as_mut().and_then(Client::take_unrecognized_ack);
+                let rejection = model.host.as_mut().and_then(Client::take_rejection);
+                std::mem::swap(host, &mut model.host);
+                Ok(Outcome {
+                    model,
+                    error: result.err(),
+                    uncertain,
+                    unavailable,
+                    unrecognized_ack,
+                    rejection,
+                    stopping,
+                    submitted_preview,
+                })
+            },
+            move || waker(),
+        );
+        match worker {
+            Ok(worker) => self.worker = Some(worker),
+            Err(error) => {
+                self.failed = true;
+                self.starting = false;
+                self.model.status = format!("Host worker failed to start: {error}");
+            }
+        }
+    }
+    pub fn busy(&self) -> bool {
+        self.starting
+            || self
+                .worker
+                .as_ref()
+                .is_some_and(|w| w.outstanding().is_some())
+    }
+    pub fn output_cleared_pending_stop(&self) -> bool {
+        self.stop_requested
+    }
+    pub fn blocked(&self) -> bool {
+        self.busy() || self.failed || self.stop_requested || self.reconcile_required.is_some()
+    }
+    fn guard(&self) -> Guard {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.model.description.text.hash(&mut hasher);
+        self.model
+            .selected
+            .as_ref()
+            .map(|r| &r.id)
+            .hash(&mut hasher);
+        self.model
+            .active_map
+            .as_ref()
+            .map(|m| &m.public_label.text)
+            .hash(&mut hasher);
+        Guard {
+            host_generation: self.generation,
+            campaign_id: self.model.campaign.as_ref().map(|c| c.id.clone()),
+            campaign_revision: self.model.revision,
+            workspace_revision: self.model.workspace.as_ref().map(|w| w.workspace_revision),
+            presentation_revision: self
+                .model
+                .presenter
+                .as_ref()
+                .map(|p| p.presentation_revision),
+            draft_generation: hasher.finish(),
+        }
+    }
+    fn submit(&mut self, operation: Operation, stopping: bool) -> Result<(), String> {
+        if self.failed {
+            return Err("Host unavailable; working state retained. No automatic retry.".into());
+        }
+        if self.reconcile_required.is_some() && !stopping {
+            return Err("Host acknowledged an unsupported mutation result. Refresh explicitly or close/reopen; no automatic retry.".into());
+        }
+        if self.stop_requested && !stopping {
+            return Err("Stop must be acknowledged before another operation.".into());
+        }
+        let guard = self.guard();
+        let task = Task {
+            model: self.model.snapshot(),
+            operation,
+            stopping,
+            submitted_preview: self.model.preview_mode,
+        };
+        match self
+            .worker
+            .as_mut()
+            .ok_or("Host worker unavailable.")?
+            .submit(guard, task)
+        {
+            Ok(_) => {
+                self.model.status = if stopping {
+                    "Stopping presentation…"
+                } else {
+                    "Working… (host request in progress)"
+                }
+                .into();
+                Ok(())
+            }
+            Err(SubmitError::Starting | SubmitError::Busy) => {
+                Err("Host request in progress; wait for its outcome.".into())
+            }
+            Err(_) => Err("Host worker unavailable.".into()),
+        }
+    }
+    pub fn report(
+        &mut self,
+        action: impl FnOnce(&mut Model) -> Result<(), String> + Send + 'static,
+    ) {
+        if self.busy() {
+            return;
+        }
+        if let Err(error) = self.submit(Box::new(action), false) {
+            self.model.status = error;
+        }
+    }
+    pub fn published_path(&self) -> Option<&str> {
+        self.host_rejection
+            .as_ref()?
+            .data
+            .as_ref()?
+            .get("publishedPath")?
+            .as_str()
+    }
+    pub fn use_published_path(&mut self) {
+        if self.busy() {
+            return;
+        }
+        if let Some(path) = self.published_path().map(str::to_owned) {
+            self.model.open_path = TextEdit::new(path);
+            self.host_rejection = None;
+            self.model.status="Published folder copied into Open path. Opening still requires the draft switch guard.".into();
+        }
+    }
+    pub fn can_reconcile(&self) -> bool {
+        self.reconcile_required.is_some() && !self.busy() && !self.failed
+    }
+    pub fn reconcile(&mut self) {
+        if !self.can_reconcile() {
+            return;
+        }
+        let previous = self.reconcile_required.take();
+        self.reconciling = true;
+        // Preserve text even if the acknowledged mutation switched campaigns.
+        if self.model.draft_dirty() {
+            self.recovery_draft = Some(self.model.description.text.clone());
+        }
+        let sticky = self.stop_requested;
+        self.stop_requested = false; // admission only; publication remains suppressed below
+        let result = self.submit(
+            Box::new(|m| {
+                let snapshot = m.host()?.inspect()?;
+                let draft = m.draft_dirty();
+                let selected = m.selected.as_ref().map(|npc| npc.id.clone());
+                let switched =
+                    m.campaign.as_ref().map(|c| &c.id) != snapshot.campaign.as_ref().map(|c| &c.id);
+                m.accept_snapshot(snapshot, switched);
+                if !switched && let Some(id) = selected {
+                    let record = m.host()?.npc(&id)?;
+                    m.selected = Some(record.npc);
+                    if !draft {
+                        m.description =
+                            TextEdit::new(m.selected.as_ref().unwrap().public_description());
+                    }
+                }
+                let presenter = m.refresh_presenter();
+                let maps = m.refresh_maps();
+                let workspace = m.refresh_workspace();
+                presenter.and(maps).and(workspace)?;
+                m.status =
+                    "Host state refreshed from authoritative queries. No mutation retried.".into();
+                Ok(())
+            }),
+            false,
+        );
+        self.stop_requested = sticky;
+        if let Err(error) = result {
+            self.reconcile_required = previous;
+            self.reconciling = false;
+            self.model.status = error;
+        }
+    }
+    pub fn present(&mut self, action: PresenterAction) {
+        if matches!(action, PresenterAction::Stop) {
+            self.request_stop();
+        } else {
+            self.report(move |m| m.present(action));
+        }
+    }
+    fn request_stop(&mut self) {
+        self.close_player_ui();
+        if self.starting {
+            return;
+        }
+        self.stop_requested = true;
+        self.model.status = "Player cleared immediately. Waiting for authoritative Stop…".into();
+        if !self.busy() {
+            self.submit_stop();
+        }
+    }
+    fn submit_stop(&mut self) {
+        if self.failed {
+            self.model.status =
+                "Player cleared; host unavailable, Stop outcome not confirmed.".into();
+            return;
+        }
+        let reconcile = self.reconcile_required.is_some();
+        if reconcile && self.model.draft_dirty() {
+            self.recovery_draft = Some(self.model.description.text.clone());
+        }
+        if let Err(error) = self.submit(
+            Box::new(move |m| {
+                if reconcile {
+                    // Valid but unsupported mutation acknowledgement may have
+                    // changed campaign identity. Query the owned host first,
+                    // preserve the local draft, then guard Stop by accepted ID.
+                    let snapshot = m.host()?.inspect()?;
+                    let switched = m.campaign.as_ref().map(|c| &c.id)
+                        != snapshot.campaign.as_ref().map(|c| &c.id);
+                    m.accept_snapshot(snapshot, switched);
+                }
+                m.stop_if_active()
+            }),
+            true,
+        ) {
+            self.model.status = format!("Player cleared; Stop not confirmed: {error}");
+        }
+    }
+    pub fn confirm_pending(&mut self, decision: Decision) {
+        if self.busy() {
+            return;
+        }
+        if matches!(decision, Decision::Cancel) {
+            self.model.pending = None;
+            self.deferred_exit = None;
+            self.deferred_confirm = None;
+            self.confirmed_exit_after_stop = None;
+            self.model.status = "Canceled. Working changes retained.".into();
+            return;
+        }
+        if self.failed || self.reconcile_required.is_some() {
+            if matches!(decision, Decision::Discard)
+                && let Some(PendingAction::Exit { quit }) = self.model.pending
+            {
+                if self.failed {
+                    self.model.exit_ready = Some(quit);
+                } else {
+                    self.confirmed_exit_after_stop = Some(quit);
+                    self.request_stop();
+                }
+            } else {
+                self.model.status="Host unavailable or needs reconciliation; cannot save. Preserve working changes or explicitly discard and close.".into();
+            }
+            return;
+        }
+        if matches!(self.model.pending, Some(PendingAction::Exit { .. }))
+            && (self.model.active() || self.player_window.is_some())
+        {
+            // Confirmed close clears output first; after authoritative Stop
+            // the original save/discard choice continues without prompting again.
+            self.deferred_confirm = Some(decision);
+            self.request_stop();
+            return;
+        }
+        self.report(move |m| m.confirm_pending(decision));
+    }
+    pub fn request_exit(&mut self, quit: bool) -> bool {
+        if self.failed || self.reconcile_required.is_some() {
+            // An uncertain mutation may have happened even if the last
+            // accepted snapshot was clean. Require explicit discard/close.
+            self.model.pending = Some(PendingAction::Exit { quit });
+            self.model.status =
+                "Host outcome uncertain; review retained changes. Discard or cancel closing."
+                    .into();
+            return false;
+        }
+        if self.busy() || self.stop_requested {
+            self.deferred_exit = Some(quit);
+            if !self.starting {
+                self.request_stop();
+            }
+            return false;
+        }
+        if !self.model.dirty() && (self.model.active() || self.player_window.is_some()) {
+            self.deferred_exit = Some(quit);
+            self.request_stop();
+            return false;
+        }
+        self.report(move |m| {
+            let _ = m.request_exit(quit);
+            Ok(())
+        });
+        false
+    }
+    pub fn on_close(&mut self) {
+        self.close_player_ui();
+        if let Some(worker) = &mut self.worker {
+            worker.shutdown();
+        }
+    }
+    pub fn discard_draft(&mut self) {
+        if !self.blocked() {
+            self.model.discard_draft();
+        }
+    }
+    pub fn cancel_map_move(&mut self) {
+        if !self.blocked() {
+            self.model.cancel_map_move();
+        }
+    }
+    pub fn map_event(&mut self, event: CanvasEvent) {
+        if self.blocked() {
+            return;
+        }
+        match event {
+            CanvasEvent::TokenPreviewRequested(_) => self.report(move |m| m.map_event(event)),
+            _ => self.model.report(|m| m.map_event(event)),
+        }
+    }
+    pub fn fit_map(&mut self) {
+        if !self.blocked() {
+            self.model.report(Model::fit_map);
+        }
+    }
+    pub fn zoom_map(&mut self, factor: f64) {
+        if !self.blocked() {
+            self.model.report(|m| m.zoom_map(factor));
+        }
+    }
+    pub fn preview_split_resize(&mut self, split_id: Id, ratio: f32, tx: &mut Tx) {
+        if self.blocked() {
+            return;
+        }
+        if self
+            .model
+            .pending_resize
+            .as_ref()
+            .is_some_and(|p| p.split_id != split_id)
+        {
+            self.report(Model::flush_workspace_resize);
+            return;
+        }
+        self.model.preview_split_resize(split_id, ratio);
+        tx.wake_after(Duration::from_millis(150));
+    }
+    fn close_player_ui(&mut self) {
+        if let Some(connection) = self.player_window.take() {
+            connection.app.update(|p, _| {
+                p.frame = None;
+                p.map_image = None;
+            });
+            connection.window.close();
+        }
+    }
+    fn adopt_player_ui(&mut self) {
+        if self.stop_requested || self.failed || self.reconcile_required.is_some() {
+            self.close_player_ui();
+            return;
+        }
+        let Some(projection) = self.model.player.as_ref() else {
+            self.close_player_ui();
+            return;
+        };
+        let frame = projection.frame.clone();
+        let image = projection.raster.as_ref().map(|r| r.pixels.clone());
+        if let Some(connection) = &self.player_window {
+            if !connection.closed.load(Ordering::Acquire) {
+                connection.app.update(move |p, _| {
+                    p.frame = frame;
+                    p.map_image = image;
+                });
+                if self.model.raise_player {
+                    connection.window.focus();
+                }
+            }
+            return;
+        }
+        if !self.model.raise_player {
+            return;
+        }
+        let closed = Arc::new(AtomicBool::new(false));
+        let player_closed = Arc::clone(&closed);
+        let wake_gm = self.waker.clone();
+        let app = App::new(AppSpec::new(
+            "Player preview",
+            (720., 520.),
+            PlayerWindow::default,
+            player_view,
+        ))
+        .init(move || PlayerWindow {
+            frame,
+            map_image: image,
+            closed: Some(player_closed),
+            wake_gm,
+        })
+        .on_close(|p, _| p.signal_close());
+        let handle = app.handle();
+        let window = rune::open_window(WindowSpec::from_app("player", app));
+        self.player_window = Some(PlayerConnection {
+            app: handle,
+            window,
+            closed,
+        });
+    }
+    fn fail_closed(&mut self, error: String) {
+        self.failed = true;
+        self.starting = false;
+        self.close_player_ui();
+        self.model.blank_player();
+        if self.model.draft_dirty() {
+            self.recovery_draft = Some(self.model.description.text.clone());
+        }
+        self.model.status = error;
+        if let Some(worker) = &mut self.worker {
+            worker.shutdown();
+        }
+    }
+    fn adopt(&mut self, ticket: crate::host_worker::Ticket, mut outcome: Outcome) {
+        let current = self.guard();
+        let mut submitted = ticket.guard.clone();
+        submitted.draft_generation = current.draft_generation;
+        if submitted != current {
+            self.fail_closed("Stale host/campaign/revision result guard. Mutation may have been acknowledged; no automatic retry or stale publication.".into());
+            return;
+        }
+        let matches = ticket.matches(&current);
+        let prior_campaign = self.model.campaign.as_ref().map(|c| c.id.clone());
+        let prior_description = self.model.description.clone();
+        let prior_selected = self.model.selected.as_ref().map(|r| r.id.clone());
+        let prior_dirty = self.model.draft_dirty();
+        let prior_map = self.model.active_map.as_ref().map(|m| {
+            (
+                m.record.id.clone(),
+                m.tab_id,
+                m.layout_id,
+                m.public_label.clone(),
+                m.canvas.viewport(),
+                m.selected_key().cloned(),
+            )
+        });
+        let prior_preview = self.model.preview_mode;
+        let prior_playback = self.model.presenter.as_ref().map(|p| p.status);
+        // Even a failed follow-up refresh must retain an authoritative
+        // mutation acknowledgement already reflected in the worker model.
+        let clock = self.model.workspace_clock;
+        outcome.model.workspace_clock = clock;
+        let same_campaign =
+            prior_campaign.as_ref() == outcome.model.campaign.as_ref().map(|c| &c.id);
+        if same_campaign
+            && let Some((id, tab, layout, _, viewport, _)) = &prior_map
+            && let Some(map) = outcome.model.active_map.as_mut()
+            && map.record.id == *id
+            && map.tab_id == *tab
+            && map.layout_id == *layout
+        {
+            map.canvas.set_viewport(*viewport);
+        }
+        if !matches {
+            // Inert controls prevent normal edits while pending. Preserve
+            // text in the unlikely event an IME commit raced the inert frame.
+            if prior_description.text != outcome.model.description.text && prior_dirty {
+                if same_campaign
+                    && prior_selected.as_ref() == outcome.model.selected.as_ref().map(|r| &r.id)
+                {
+                    outcome.model.description = prior_description;
+                } else {
+                    self.recovery_draft = Some(prior_description.text.clone());
+                }
+            }
+            if same_campaign
+                && let Some((id, tab, layout, label, _, marker)) = prior_map
+                && let Some(map) = outcome.model.active_map.as_mut()
+                && map.record.id == id
+                && map.tab_id == tab
+                && map.layout_id == layout
+                && map.selected_key() == marker.as_ref()
+            {
+                map.public_label = label;
+            }
+            outcome.model.status =
+                "Host result adopted with a local edit; review before continuing.".into();
+        }
+        if prior_preview != outcome.submitted_preview
+            && prior_playback == outcome.model.presenter.as_ref().map(|p| p.status)
+        {
+            outcome.model.preview_mode = prior_preview;
+        }
+        self.model = outcome.model;
+        if !same_campaign {
+            self.tab_drag.clear();
+            self.host_rejection = None;
+        }
+        if outcome.rejection.is_some() {
+            self.host_rejection = outcome.rejection;
+        }
+        let mut panes = Vec::new();
+        if let Some(workspace) = &self.model.workspace {
+            workspace.state.working.tree.collect_panes(&mut panes);
+        }
+        self.tab_drag.retain(|pane, _| panes.contains(pane));
+        for pane in panes {
+            self.tab_drag.entry(pane).or_default();
+        }
+        if let Some(error) = outcome.uncertain {
+            let detail = outcome
+                .error
+                .as_deref()
+                .unwrap_or("Host session interrupted.");
+            self.fail_closed(format!(
+                "Host outcome uncertain: {error}. {detail} Working state retained; no automatic retry."
+            ));
+            return;
+        }
+        if let Some(error) = outcome.unavailable {
+            self.fail_closed(format!("Host unavailable before request dispatch: {error}. Working state retained; reopen explicitly."));
+            return;
+        }
+        if let Some(method) = outcome.unrecognized_ack {
+            self.reconcile_required = Some(method.clone());
+            self.model.close_player();
+            self.close_player_ui();
+            self.model.status = format!(
+                "Host acknowledged {method}, but its result is unsupported. Refresh explicitly; no automatic retry. Player cleared."
+            );
+            if self.stop_requested && !outcome.stopping {
+                self.submit_stop();
+            }
+            return;
+        }
+        if self.reconciling {
+            self.reconciling = false;
+            if outcome.error.is_some() {
+                self.reconcile_required = Some("Refresh incomplete".into());
+            }
+        }
+        if let Some(error) = outcome.error {
+            self.model.status = error;
+            if outcome.stopping {
+                self.stop_requested = true;
+                self.close_player_ui();
+                return;
+            }
+        } else if outcome.stopping {
+            self.stop_requested = false;
+            self.model.close_player();
+            if std::mem::take(&mut self.stop_from_player_close) {
+                self.model.status =
+                    "Player window closed. Presentation stopped; checkpoint retained.".into();
+            }
+            if let Some(quit) = self.confirmed_exit_after_stop.take() {
+                self.model.exit_ready = Some(quit);
+                return;
+            }
+        }
+        if self.stop_requested {
+            self.close_player_ui();
+            self.model.close_player();
+            if !outcome.stopping {
+                self.submit_stop();
+            }
+            return;
+        }
+        self.adopt_player_ui();
+        if !self.busy() {
+            if let Some(decision) = self.deferred_confirm.take() {
+                self.confirm_pending(decision);
+            } else if let Some(quit) = self.deferred_exit.take() {
+                self.request_exit(quit);
+            }
+        }
+    }
+    pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
+        self.model.workspace_clock = now;
+        let mut changed = false;
+        if self
+            .player_window
+            .as_ref()
+            .is_some_and(|p| p.closed.load(Ordering::Acquire))
+        {
+            self.player_window = None;
+            self.stop_from_player_close = true;
+            self.request_stop();
+            changed = true;
+        }
+        if let Some(worker) = &mut self.worker {
+            match worker.poll() {
+                Ok(Some(Event::Ready)) => {
+                    self.starting = false;
+                    self.report(|m| {
+                        let snapshot = m.host()?.inspect()?;
+                        m.accept_snapshot(snapshot, true);
+                        m.status = "Ready. Create or open a campaign.".into();
+                        #[cfg(feature = "development-fixture")]
+                        if let Some(path) = std::env::var_os("CAMPAIGN_DEVELOPMENT_FIXTURE_PATH") {
+                            m.seed_fixture(std::path::Path::new(&path))?;
+                        }
+                        Ok(())
+                    });
+                    changed = true;
+                }
+                Ok(Some(Event::StartupFailed(error))) => {
+                    self.fail_closed(error);
+                    changed = true;
+                }
+                Ok(Some(Event::Completed(completion))) => {
+                    match completion.result {
+                        Ok(outcome) => self.adopt(completion.ticket, outcome),
+                        Err(error) => self.fail_closed(format!(
+                            "Host work failed: {error:?}; no automatic retry."
+                        )),
+                    }
+                    changed = true;
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    if !self.failed {
+                        self.fail_closed("Host disconnected; working state retained.".into());
+                        changed = true;
+                    }
+                }
+            }
+            if let Some(worker) = &mut self.worker {
+                let _ = worker.try_join();
+            }
+        }
+        if let Some(quit) = self.model.exit_ready.take() {
+            if self.busy() || self.stop_requested {
+                // A duplicate native close request may have queued Stop
+                // while the first close acknowledgement was in flight.
+                // Keep the close intent until that Stop is acknowledged.
+                self.deferred_exit = Some(quit);
+            } else {
+                if quit {
+                    tx.quit();
+                } else {
+                    tx.close_window();
+                }
+                return true;
+            }
+        }
+        // The worker wake callback schedules adoption when ready; do not
+        // poll continuously or keep idle native windows drawing.
+        if self.busy() {
+            return changed;
+        }
+        if !self.blocked() {
+            if let Some(p) = &self.model.pending_resize {
+                if now >= p.due {
+                    self.report(Model::flush_workspace_resize);
+                    return true;
+                }
+                tx.wake_after(Duration::from_secs_f64((p.due - now).max(0.001)));
+            }
+            if let Some(p) = &self.model.pending_camera {
+                if now >= p.due {
+                    self.report(Model::flush_map_camera);
+                    return true;
+                }
+                tx.wake_after(Duration::from_secs_f64((p.due - now).max(0.001)));
+            }
+        }
+        changed
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn obsolete_host_guard_never_adopts_stale_model_or_merges_cross_campaign_draft() {
+        let mut ui = State::new();
+        ui.model.campaign = Some(CampaignOverview {
+            id: "current".into(),
+            name: "Current".into(),
+            npcs: vec![],
+        });
+        ui.model.revision = 2;
+        let mut guard = ui.guard();
+        guard.host_generation += 1;
+        let mut stale = Model::empty();
+        stale.campaign = Some(CampaignOverview {
+            id: "stale".into(),
+            name: "Stale".into(),
+            npcs: vec![],
+        });
+        stale.revision = 99;
+        ui.adopt(
+            crate::host_worker::Ticket { id: 1, guard },
+            Outcome {
+                model: stale,
+                error: None,
+                uncertain: None,
+                unavailable: None,
+                unrecognized_ack: None,
+                rejection: None,
+                stopping: false,
+                submitted_preview: PreviewMode::Live,
+            },
+        );
+        assert_eq!(ui.model.campaign.as_ref().unwrap().id, "current");
+        assert_eq!(ui.model.revision, 2);
+        assert!(ui.failed);
+        assert!(
+            ui.model
+                .status
+                .contains("Stale host/campaign/revision result guard")
+        );
+    }
 
     #[cfg(unix)]
     #[test]
@@ -1324,7 +2074,7 @@ mod tests {
         use crate::maps::{MapRecord, MapVisibility, RasterImage, TokenList};
         use crate::workspace::ViewPosition;
         use serde_json::json;
-        let mut state = State::empty();
+        let mut state = Model::empty();
         state.campaign = Some(CampaignOverview {
             id: "test-campaign".into(),
             name: "Synthetic".into(),
@@ -1418,7 +2168,8 @@ reset='{"campaignId":"future-campaign","presentationRevision":9,"status":"stoppe
 request presentation.status
 reply 1 "$active"
 request presentation.stop
-case "$line" in *'"campaignId":"future-campaign"'*'"expectedPresentationRevision":7'*) ;; *) exit 92;; esac
+case "$line" in *'"campaignId":"future-campaign"'*) ;; *) exit 92;; esac
+case "$line" in *'"expectedPresentationRevision":7'*) ;; *) exit 92;; esac
 reply 2 "$stopped"
 request presentation.live
 reply 3 null
@@ -1429,14 +2180,15 @@ reply 5 "$stopped"
 request presentation.status
 reply 6 "$stopped"
 request presentation.new
-case "$line" in *'"campaignId":"future-campaign"'*'"expectedPresentationRevision":8'*) ;; *) exit 93;; esac
+case "$line" in *'"campaignId":"future-campaign"'*) ;; *) exit 93;; esac
+case "$line" in *'"expectedPresentationRevision":8'*) ;; *) exit 93;; esac
 reply 7 "$reset"
 request presentation.status
 reply 8 "$reset"
 request presentation.live
 reply 9 null
 "#;
-        let mut state = State::empty();
+        let mut state = Model::empty();
         state.campaign = Some(CampaignOverview {
             id: "future-campaign".into(),
             name: "Synthetic future checkpoint".into(),
@@ -1467,7 +2219,7 @@ reply 9 null
 
     #[test]
     fn dirty_switch_rejection_and_pending_discard_preserve_work_on_failed_open() {
-        let mut state = State::connect();
+        let mut state = Model::connect();
         state.campaign_name = TextEdit::new("Synthetic");
         state.request_new().unwrap();
         state.npc_name = TextEdit::new("Mira");
@@ -1496,7 +2248,7 @@ reply 9 null
 
     #[test]
     fn default_state_has_no_synthetic_campaign_and_fixture_never_overwrites() {
-        let mut state = State::connect();
+        let mut state = Model::connect();
         assert!(state.campaign.is_none());
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("already-exists.campaign");
@@ -1508,7 +2260,7 @@ reply 9 null
     #[test]
     fn gm_preview_defaults_follow_playback_but_explicit_toggle_survives_save() {
         let folder = tempfile::tempdir().unwrap();
-        let mut state = State::connect();
+        let mut state = Model::connect();
         state
             .seed_fixture(&folder.path().join("preview.campaign"))
             .unwrap();
@@ -1541,7 +2293,7 @@ reply 9 null
         use crate::workspace::{Action, Axis, Direction, Node, Side};
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("workspace.campaign");
-        let mut state = State::connect();
+        let mut state = Model::connect();
         state.seed_fixture(&path).unwrap();
         let first_tab = state.workspace.as_ref().unwrap().focused_tab().unwrap().id;
         state.select(1).unwrap();
@@ -1626,7 +2378,7 @@ reply 9 null
         state.present(PresenterAction::Stop).unwrap();
         drop(state);
 
-        let mut reopened = State::connect();
+        let mut reopened = Model::connect();
         reopened.open_path = TextEdit::new(path.to_string_lossy().into_owned());
         reopened.request_open().unwrap();
         let status = reopened.workspace.as_ref().unwrap();

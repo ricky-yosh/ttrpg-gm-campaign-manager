@@ -23,7 +23,8 @@ fn button(kit: &Kit, key: &str, label: &str, primary: bool, enabled: bool, actio
         })
         .disabled(!enabled)
         .on_press(move |state: &mut State| {
-            state.report(|state| state.workspace_action(action.clone()))
+            let command = action.clone();
+            state.report(move |state| state.workspace_action(command))
         })
         .build(kit)
         .key(key)
@@ -182,7 +183,7 @@ pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
                     false,
                     |state| {
                         let name = state.layout_name.text.clone();
-                        state.report(|state| {
+                        state.report(move |state| {
                             state.workspace_action(Action::CreateLayout {
                                 name,
                                 disposition: None,
@@ -205,7 +206,9 @@ pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
                     false,
                     |state| {
                         let name = state.layout_name.text.clone();
-                        state.report(|state| state.workspace_action(Action::SaveLayoutAs { name }));
+                        state.report(move |state| {
+                            state.workspace_action(Action::SaveLayoutAs { name })
+                        });
                     },
                 ))
                 .child(action_button(
@@ -215,7 +218,7 @@ pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
                     false,
                     move |state| {
                         let name = state.layout_name.text.clone();
-                        state.report(|state| {
+                        state.report(move |state| {
                             state.workspace_action(Action::RenameLayout {
                                 layout_id: active,
                                 name,
@@ -235,7 +238,7 @@ pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
     if let Some(pending) = &state.pending_workspace {
         let decision = |key: &str, title: &str, value: Disposition, primary: bool| {
             action_button(kit, key, title, primary, move |state| {
-                state.report(|state| state.confirm_workspace(value))
+                state.report(move |state| state.confirm_workspace(value))
             })
         };
         let mut confirmation = row()
@@ -414,19 +417,23 @@ fn pane(
         .label(format!("Pane {pane_id} tabs"))
         .overflow(TabOverflow::Scroll { fade_width: 12.0 })
         .tab_min_width(80.0)
+        // Select on release: selecting on mouse-down would submit Focus and
+        // make the workspace inert before an actual reorder completes. A
+        // Move acknowledgement focuses the moved tab itself.
+        .select_on_drag_start(false)
         .on_select(|state, tab, _| {
             if let Some(tab_id) = parse_tab(tab) {
-                state.report(|state| state.workspace_action(Action::Focus { tab_id }));
+                state.report(move |state| state.workspace_action(Action::Focus { tab_id }));
             }
         })
         .on_close(|state, tab, _| {
             if let Some(tab_id) = parse_tab(tab) {
-                state.report(|state| state.workspace_action(Action::Close { tab_id }));
+                state.report(move |state| state.workspace_action(Action::Close { tab_id }));
             }
         })
         .on_reorder(move |state, reorder, _| {
             if let Some(tab_id) = parse_tab(&reorder.id) {
-                state.report(|state| {
+                state.report(move |state| {
                     state.workspace_action(Action::Move {
                         tab_id,
                         pane_id,

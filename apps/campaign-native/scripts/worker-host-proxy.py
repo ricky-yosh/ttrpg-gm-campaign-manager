@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""Synthetic-test-only NDJSON proxy; forwards real host requests exactly once."""
+import json
+import os
+import subprocess
+import sys
+import time
+
+host=os.environ["CAMPAIGN_REAL_HOST"]
+mode=os.environ["CAMPAIGN_WORKER_TEST_MODE"]
+log_path=os.environ["CAMPAIGN_WORKER_TEST_LOG"]
+child=subprocess.Popen([host,"serve"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+saved=False
+logged=set()
+try:
+    with open(log_path,"w",buffering=1) as log:
+        for line in sys.stdin:
+            request=json.loads(line)
+            method=request["method"]
+            log.write(json.dumps(dict(method=method,phase="sent"))+"\n")
+            child.stdin.write(line);child.stdin.flush()
+            response=child.stdout.readline()
+            if not response:
+                break
+            result=json.loads(response)
+            if method=="campaign.save" and "result" in result:
+                saved=True
+                if mode=="drop-save":
+                    log.write(json.dumps(dict(method=method,phase="dropped"))+"\n");break
+            if mode=="drop-refresh" and saved and method=="presentation.status":
+                log.write(json.dumps(dict(method=method,phase="dropped"))+"\n");break
+            if mode=="bad-open-ack" and method=="campaign.open" and "result" in result:
+                log.write(json.dumps(dict(method=method,phase="delayed"))+"\n")
+                time.sleep(2)
+                # A real accepted switch, but an unsupported result shape.
+                # The envelope remains valid and must not be retried.
+                result["result"]={"unsupportedSyntheticAck":True}
+                response=json.dumps(result)+"\n"
+            delayed=(mode=="delay-play" and method=="presentation.play") or (mode=="delay-save" and method=="campaign.save")
+            if delayed and method not in logged:
+                logged.add(method)
+                log.write(json.dumps(dict(method=method,phase="delayed"))+"\n")
+                time.sleep(2)
+            sys.stdout.write(response);sys.stdout.flush()
+            log.write(json.dumps(dict(method=method,phase="ack",ok="result" in result))+"\n")
+except BrokenPipeError:
+    pass
+finally:
+    child.stdin.close()
+    try:child.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        child.kill();child.wait()
