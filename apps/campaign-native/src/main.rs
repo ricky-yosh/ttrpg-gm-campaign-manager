@@ -10,7 +10,11 @@ mod location_faction;
 mod map_canvas;
 mod map_view;
 mod maps;
+mod rich_notes;
+mod rich_notes_view;
+mod session_editor;
 mod state;
+mod thread_editor;
 mod workspace;
 mod workspace_view;
 
@@ -343,7 +347,12 @@ fn pending_banner(state: &State, kit: &Kit) -> Option<El> {
 fn roster(state: &State, kit: &Kit) -> El {
     let mut list = col().gap(6.0).w_full();
     if let Some(campaign) = &state.campaign {
-        for (index, npc) in campaign.npcs.iter().enumerate() {
+        for (index, npc) in campaign
+            .npcs
+            .iter()
+            .enumerate()
+            .filter(|(_, npc)| !campaign.is_archived("npc", &npc.id))
+        {
             list = list.child(action_button(
                 kit,
                 &format!("npc-{index}"),
@@ -398,6 +407,7 @@ fn editor(state: &State, kit: &Kit) -> El {
         .padding(12.0)
         .gap(14.0);
     if let Some(selection) = &state.selected {
+        let epoch = state.npc_epoch();
         editor = editor
             .child(heading(&selection.name).key("selected-npc"))
             .child(muted("Public description").key("description-label"))
@@ -412,7 +422,7 @@ fn editor(state: &State, kit: &Kit) -> El {
                     .fill(tint("#263239"))
                     .border(1.0, tint("#677b80"))
                     .color(tint("#f2e5cd"))
-                    .on_edit(|s: &mut State| &mut s.description),
+                    .on_edit(move |s: &mut State| s.npc_description_lens(epoch)),
             )
             .child(
                 col()
@@ -424,14 +434,22 @@ fn editor(state: &State, kit: &Kit) -> El {
                         "apply",
                         "Apply to campaign",
                         true,
-                        |s| s.report(Model::apply),
+                        move |s| {
+                            if s.npc_epoch() == epoch {
+                                s.apply_external_draft();
+                            }
+                        },
                     ))
                     .child(action_button(
                         kit,
                         "discard",
                         "Discard draft",
                         false,
-                        State::discard_draft,
+                        move |s| {
+                            if s.npc_epoch() == epoch {
+                                s.discard_draft();
+                            }
+                        },
                     )),
             )
             .child(
@@ -440,31 +458,29 @@ fn editor(state: &State, kit: &Kit) -> El {
                 } else if state.campaign_dirty {
                     "Working campaign changed — save before publishing changes"
                 } else {
-                    "Saved description"
+                    "Accepted description and GM notes"
                 })
                 .key("draft-status"),
             )
             .child(
                 col()
-                    .key("gm-notes-excerpt")
+                    .key("gm-rich-notes")
                     .w_full()
                     .gap(8.0)
-                    .padding(16.0)
+                    .padding(12.0)
                     .radius(8.0)
                     .fill(tint("#332d2c"))
                     .child(
-                        text("GM NOTES EXCERPT • READ ONLY")
+                        text("PRIVATE GM NOTES")
                             .font(type_::LABEL)
                             .color(tint("#f0b59f"))
                             .wrap(),
                     )
-                    .child(
-                        text(state.private_note())
-                            .key("private-note")
-                            .font(type_::BODY)
-                            .color(tint("#e6cebf"))
-                            .wrap(),
-                    ),
+                    .child(rich_notes_view::rich_notes_view(
+                        &state.npc_notes,
+                        "npc-notes",
+                        State::npc_notes_lens,
+                    )),
             );
     } else {
         editor = editor
@@ -497,6 +513,19 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
         action_button(kit, key, label, primary, move |s| s.present(action))
             .disabled(state.blocked() && !matches!(action, PresenterAction::Stop))
     };
+    let story_focused = state
+        .workspace
+        .as_ref()
+        .and_then(|w| w.focused_tab())
+        .is_some_and(|tab| {
+            matches!(
+                tab.destination,
+                workspace::Destination::Record {
+                    record_kind: workspace::RecordKind::Session | workspace::RecordKind::Thread,
+                    ..
+                }
+            )
+        });
     let (stage_key, stage_label) = match state
         .workspace
         .as_ref()
@@ -512,6 +541,10 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
             record_kind: workspace::RecordKind::Faction,
             ..
         }) => ("stage-faction", "Stage saved faction"),
+        Some(workspace::Destination::Record {
+            record_kind: workspace::RecordKind::Session | workspace::RecordKind::Thread,
+            ..
+        }) => ("stage-story-disabled", "GM-only story record"),
         _ if state.active_map.is_some() => ("stage-map", "Stage saved map"),
         _ => ("stage-npc", "Stage saved NPC"),
     };
@@ -528,7 +561,7 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
                     action_button(kit, stage_key, stage_label, true, |s| {
                         s.report(Model::stage_selected)
                     })
-                    .disabled(state.blocked()),
+                    .disabled(state.blocked() || story_focused),
                 )
                 .child(
                     action_button(kit, "stage-blank", "Stage blank", false, |s| {
@@ -672,7 +705,17 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                 .child(muted(
                     "Recovered local description draft (copy before closing)",
                 ))
-                .child(text(draft).selectable(true).wrap()),
+                .child(text(draft).selectable(true).wrap())
+                .child(
+                    action_button(
+                        &kit,
+                        "dismiss-recovered-description",
+                        "Discard recovered description",
+                        false,
+                        State::discard_recovered_description,
+                    )
+                    .disabled(state.busy()),
+                ),
         );
     }
     if let Some(error) = &state.editor_conflict {

@@ -5,7 +5,9 @@ use crate::{
     inventory_editor::inventory_view,
     location_faction::{DossierKind, dossier_view},
     muted,
+    session_editor::session_view,
     state::State,
+    thread_editor::thread_view,
     tint,
     workspace::{
         Action, Axis, Destination, Direction, DirectoryKind, Disposition, Id, Node, RecordKind,
@@ -182,6 +184,32 @@ pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
                     true,
                     Action::Open {
                         destination: Destination::Inventory {},
+                        pane_id: None,
+                    },
+                ))
+                .child(button(
+                    kit,
+                    "workspace-sessions",
+                    "Sessions",
+                    false,
+                    true,
+                    Action::Open {
+                        destination: Destination::Directory {
+                            directory: DirectoryKind::Sessions,
+                        },
+                        pane_id: None,
+                    },
+                ))
+                .child(button(
+                    kit,
+                    "workspace-threads",
+                    "Story threads",
+                    false,
+                    true,
+                    Action::Open {
+                        destination: Destination::Directory {
+                            directory: DirectoryKind::Threads,
+                        },
                         pane_id: None,
                     },
                 ))
@@ -371,6 +399,22 @@ fn title(state: &State, destination: &Destination) -> String {
                     .as_ref()
                     .and_then(|c| c.factions.iter().find(|r| r.id == *record_id))
                     .map_or_else(|| "Unavailable faction".into(), |r| r.name.clone())
+            } else if *record_kind == RecordKind::Session || *record_kind == RecordKind::Thread {
+                state
+                    .campaign
+                    .as_ref()
+                    .and_then(|campaign| {
+                        match record_kind {
+                            RecordKind::Session => &campaign.sessions,
+                            _ => &campaign.threads,
+                        }
+                        .iter()
+                        .find(|record| record.id == *record_id)
+                    })
+                    .map_or_else(
+                        || format!("Unavailable {}", record_kind.label()),
+                        |record| record.title.clone(),
+                    )
             } else {
                 format!(
                     "{} · {}",
@@ -386,7 +430,41 @@ fn title(state: &State, destination: &Destination) -> String {
 }
 
 pub fn recovery_editor(state: &State, kit: &Kit) -> El {
-    let content = if state.dossier.is_dirty() {
+    let content = if state.npc_notes.is_dirty() {
+        let mut panel = col().w_full().gap(6.);
+        if let Some(recovered) = state.retained_npc_description() {
+            panel = panel.child(muted("Retained public description")).child(
+                text(recovered)
+                    .key("retained-npc-description")
+                    .selectable(true)
+                    .wrap(),
+            );
+        }
+        panel.child(crate::rich_notes_view::rich_notes_view(
+            &state.npc_notes,
+            "retained-npc-notes",
+            State::npc_notes_lens,
+        ))
+    } else if state.session_editor.is_dirty() {
+        session_view(
+            &state.session_editor,
+            kit,
+            "retained-session",
+            State::session_lens,
+            State::apply_external_draft,
+            State::discard_external_draft,
+        )
+    } else if state.thread_editor.is_dirty() {
+        thread_view(
+            &state.thread_editor,
+            &crate::thread_editor::ThreadLinkIndex::default(),
+            kit,
+            "retained-thread",
+            State::thread_lens,
+            State::apply_external_draft,
+            State::discard_external_draft,
+        )
+    } else if state.dossier.is_dirty() {
         dossier_view(
             &state.dossier,
             &crate::location_faction::DossierIndex::default(),
@@ -405,6 +483,16 @@ pub fn recovery_editor(state: &State, kit: &Kit) -> El {
             State::apply_external_draft,
             State::discard_external_draft,
         )
+    } else if let Some(description) = state.retained_npc_description() {
+        col()
+            .gap(5.)
+            .child(muted("Retained public description"))
+            .child(
+                text(description)
+                    .key("retained-npc-description")
+                    .selectable(true)
+                    .wrap(),
+            )
     } else {
         muted("The retained draft could not be mounted. Explicit refresh or discard is required.")
     };
@@ -428,7 +516,7 @@ fn pane_content(state: &State, kit: &Kit, pane_id: Id, active: Option<&Tab>, foc
     match &tab.destination {
         Destination::Record { .. } if tab.destination.npc_id().is_some() => {
             let id = tab.destination.npc_id().unwrap();
-            if focused && state.selected.as_ref().is_some_and(|npc| npc.id == id) {
+            if focused && state.editor_ready(&tab.destination) && state.selected.as_ref().is_some_and(|npc| npc.id == id) {
                 editor(state, kit)
             } else {
                 let npc = state.campaign.as_ref().and_then(|campaign| campaign.npcs.iter().find(|npc| npc.id == id));
@@ -438,7 +526,7 @@ fn pane_content(state: &State, kit: &Kit, pane_id: Id, active: Option<&Tab>, foc
                     panel = panel
                         .child(muted("Read-only until this tab is focused."))
                         .child(text(npc.public_description()).font(type_::BODY).color(tint("#e8e3d8")).wrap())
-                        .child(button(kit, &format!("focus-pane-{pane_id}"), "Focus to edit", true, true, Action::Focus { tab_id: tab.id }));
+                        .child(if state.editor_archived(&tab.destination){muted("Archived record (read only). Restore it explicitly before editing.")}else if focused{muted("Accepted NPC notes unavailable; reopen or refresh explicitly.")}else{button(kit, &format!("focus-pane-{pane_id}"), "Focus to edit", true, true, Action::Focus { tab_id: tab.id })});
                 } else {
                     panel = panel.child(muted("This record is unavailable."));
                 }
@@ -482,6 +570,36 @@ fn pane_content(state: &State, kit: &Kit, pane_id: Id, active: Option<&Tab>, foc
             }
             directory
         }
+        Destination::Record {record_kind:RecordKind::Session|RecordKind::Thread,..} => {
+            if focused && state.editor_ready(&tab.destination){
+                if matches!(tab.destination,Destination::Record{record_kind:RecordKind::Session,..}){
+                    session_view(&state.session_editor,kit,"session",State::session_lens,State::apply_external_draft,State::discard_external_draft)
+                }else{
+                    thread_view(&state.thread_editor,&state.thread_index(),kit,"thread",State::thread_lens,State::apply_external_draft,State::discard_external_draft)
+                }
+            }else{
+                col().w_full().padding(16.).gap(12.).child(heading(&title(state,&tab.destination)))
+                    .child(if state.editor_archived(&tab.destination){muted("Archived record (read only). Restore it explicitly before editing.")}else if focused{muted("Accepted story record unavailable; reopen or refresh explicitly.")}else{button(kit,&format!("focus-pane-{pane_id}"),"Focus to edit",true,true,Action::Focus{tab_id:tab.id})})
+            }
+        }
+        Destination::Directory{directory:directory_kind@(DirectoryKind::Sessions|DirectoryKind::Threads)}=>{
+            let (record_kind,archive_kind)=match directory_kind{DirectoryKind::Sessions=>(RecordKind::Session,"session"),_=>(RecordKind::Thread,"thread")};
+            let mut directory=col().w_full().padding(16.).gap(10.).child(heading(directory_kind.label()));
+            if focused{
+                directory=directory.child(input(&state.new_story_title,"new-story-title","New story record title",|s|&mut s.new_story_title))
+                    .child(action_button(kit,"create-story","Create record",true,move|s|{
+                        let title=s.new_story_title.text.clone();
+                        s.report(move|model|model.create_story(record_kind,title));
+                    }));
+            }
+            if let Some(c)=&state.campaign{
+                let records=match directory_kind{DirectoryKind::Sessions=>&c.sessions,_=>&c.threads};
+                for (index,record) in records.iter().filter(|r|!c.is_archived(archive_kind,&r.id)).enumerate(){
+                    directory=directory.child(button(kit,&format!("directory-{pane_id}-story-{index}"),&record.title,false,true,Action::Open{destination:Destination::Record{record_kind,record_id:record.id.clone()},pane_id:Some(pane_id)}));
+                }
+            }
+            directory
+        }
         Destination::Directory { directory: DirectoryKind::Maps } => {
             let mut directory = col().w_full().padding(16.0).gap(10.0).child(heading("Maps"));
             for (index,map) in state.map_directory.iter().enumerate() { directory = directory.child(button(kit, &format!("directory-{pane_id}-map-{index}"), &format!("{} · {} · {}×{}", map.name, map.kind, map.width,map.height), false, true, Action::Open { destination: Destination::map(map.id.clone()), pane_id: Some(pane_id) })); }
@@ -491,7 +609,7 @@ fn pane_content(state: &State, kit: &Kit, pane_id: Id, active: Option<&Tab>, foc
             let mut directory = col().w_full().padding(16.0).gap(10.0)
                 .child(heading("Characters").key(format!("pane-{pane_id}-directory")));
             if let Some(campaign) = &state.campaign {
-                for (index, npc) in campaign.npcs.iter().enumerate() {
+                for (index, npc) in campaign.npcs.iter().enumerate().filter(|(_,npc)|!campaign.is_archived("npc",&npc.id)) {
                     directory = directory.child(button(
                         kit, &format!("directory-{pane_id}-npc-{index}"), &npc.name, false, true,
                         Action::Open { destination: Destination::npc(npc.id.clone()), pane_id: Some(pane_id) },

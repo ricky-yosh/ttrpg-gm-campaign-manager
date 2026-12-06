@@ -3,8 +3,8 @@
 
 use crate::{
     client::{
-        CampaignOverview, CampaignState, Client, NpcRecord, Playback, PresenterAction,
-        PresenterStatus, PublicFrame, StageSelection,
+        CampaignOverview, CampaignState, Client, EditorRecord, NpcRecord, Playback,
+        PresenterAction, PresenterStatus, PublicFrame, StageSelection,
     },
     host_worker::{Event, Guard, SubmitError, Worker},
     inventory_editor::{InventoryEditor, InventorySubmission},
@@ -15,6 +15,10 @@ use crate::{
         VisibilityTarget,
     },
     player_view,
+    rich_notes::RichNoteDocument,
+    rich_notes_view::RichNotesEditor,
+    session_editor::{SessionEditor, SessionSubmission},
+    thread_editor::{ThreadEditor, ThreadLinkIndex, ThreadLinkTarget, ThreadSubmission},
     workspace::{
         Action as WorkspaceAction, Destination, Disposition, Id, RecordKind, Tab, WorkspaceStatus,
     },
@@ -101,12 +105,18 @@ struct PlayerProjection {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum EditorTarget {
+    Npc { id: String },
+    Session { id: String },
+    Thread { id: String },
     Dossier { kind: DossierKind, id: String },
     Inventory,
 }
 impl EditorTarget {
     fn is_archived(&self, campaign: &CampaignOverview) -> bool {
         match self {
+            Self::Npc { id } => campaign.is_archived("npc", id),
+            Self::Session { id } => campaign.is_archived("session", id),
+            Self::Thread { id } => campaign.is_archived("thread", id),
             Self::Dossier { kind, id } => campaign.is_archived(
                 match kind {
                     DossierKind::Location => "location",
@@ -117,8 +127,36 @@ impl EditorTarget {
             Self::Inventory => false,
         }
     }
+    fn id(&self) -> Option<&str> {
+        match self {
+            Self::Npc { id }
+            | Self::Session { id }
+            | Self::Thread { id }
+            | Self::Dossier { id, .. } => Some(id),
+            Self::Inventory => None,
+        }
+    }
     fn from_destination(destination: &Destination) -> Option<Self> {
         match destination {
+            Destination::Record {
+                record_kind: RecordKind::Npc,
+                record_id,
+            } => Some(Self::Npc {
+                id: record_id.clone(),
+            }),
+            Destination::Record {
+                record_kind: RecordKind::Session,
+                record_id,
+            } => Some(Self::Session {
+                id: record_id.clone(),
+            }),
+            Destination::Record {
+                record_kind: RecordKind::Thread,
+                record_id,
+            } => Some(Self::Thread {
+                id: record_id.clone(),
+            }),
+
             Destination::Record {
                 record_kind: RecordKind::Location,
                 record_id,
@@ -147,25 +185,66 @@ struct AcceptedEditor {
     record: serde_json::Value,
 }
 #[derive(Clone, Debug)]
+struct NpcSubmission {
+    campaign_id: String,
+    expected_revision: u64,
+    original: NpcRecord,
+    description: String,
+    notes: serde_json::Value,
+    epoch: u64,
+}
+fn blank_note_document() -> RichNoteDocument {
+    RichNoteDocument::from_value(serde_json::json!([{"type":"p","children":[{"text":""}]}]))
+        .expect("static blank notes")
+}
+#[derive(Clone, Debug)]
 enum EditorSubmission {
+    Npc(NpcSubmission),
+    Session(SessionSubmission),
+    Thread(ThreadSubmission),
     Dossier(DossierSubmission),
     Inventory(InventorySubmission),
 }
 impl EditorSubmission {
     fn campaign_id(&self) -> &str {
         match self {
+            Self::Npc(s) => &s.campaign_id,
+            Self::Session(s) => s.campaign_id(),
+            Self::Thread(s) => &s.campaign_id,
             Self::Dossier(s) => &s.campaign_id,
             Self::Inventory(s) => &s.campaign_id,
         }
     }
     fn revision(&self) -> u64 {
         match self {
+            Self::Npc(s) => s.expected_revision,
+            Self::Session(s) => s.expected_revision(),
+            Self::Thread(s) => s.expected_revision,
             Self::Dossier(s) => s.expected_revision,
             Self::Inventory(s) => s.expected_revision,
         }
     }
     fn target(&self) -> Result<EditorTarget, String> {
         Ok(match self {
+            Self::Npc(s) => EditorTarget::Npc {
+                id: s.original.id.clone(),
+            },
+            Self::Session(s) => EditorTarget::Session {
+                id: s
+                    .session()
+                    .get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or("Missing session identity.")?
+                    .to_owned(),
+            },
+            Self::Thread(s) => EditorTarget::Thread {
+                id: s
+                    .thread
+                    .get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or("Missing thread identity.")?
+                    .to_owned(),
+            },
             Self::Dossier(s) => EditorTarget::Dossier {
                 kind: s.kind,
                 id: s
@@ -180,6 +259,17 @@ impl EditorSubmission {
     }
     fn matches_ack(&self, response: &AcceptedEditor) -> bool {
         let mut expected = match self {
+            Self::Npc(s) => {
+                let Ok(mut value) = serde_json::to_value(&s.original) else {
+                    return false;
+                };
+                value["notes"] = s.notes.clone();
+                value["presentation"]["playerDescription"] =
+                    serde_json::Value::String(s.description.clone());
+                value
+            }
+            Self::Session(s) => s.session().clone(),
+            Self::Thread(s) => s.thread.clone(),
             Self::Dossier(s) => s.record.clone(),
             Self::Inventory(s) => s.inventory.clone(),
         };
@@ -189,7 +279,24 @@ impl EditorSubmission {
             }
         };
         match self {
-            Self::Dossier(_) => trim(&mut expected, "name"),
+            Self::Npc(_) | Self::Dossier(_) => trim(&mut expected, "name"),
+            Self::Thread(_) => trim(&mut expected, "title"),
+            Self::Session(_) => {
+                trim(&mut expected, "title");
+                trim(&mut expected, "date");
+                if let Some(beats) = expected["beats"].as_array_mut() {
+                    for beat in beats {
+                        trim(beat, "title");
+                    }
+                }
+                if let Some(links) = expected["links"].as_array_mut() {
+                    for link in links {
+                        trim(link, "targetId");
+                        trim(link, "label");
+                    }
+                }
+            }
+
             Self::Inventory(_) => {
                 if let Some(entries) = expected["entries"].as_array_mut() {
                     for entry in entries {
@@ -605,20 +712,12 @@ impl Model {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn discard_draft(&mut self) {
         if let Some(selected) = &self.selected {
             self.description = TextEdit::new(selected.public_description().to_owned());
             self.status = "Uncommitted description discarded.".into();
         }
-    }
-
-    pub fn private_note(&self) -> String {
-        self.selected
-            .as_ref()
-            .and_then(|record| record.notes.pointer("/0/children/0/text"))
-            .and_then(|note| note.as_str())
-            .unwrap_or("")
-            .to_owned()
     }
 
     fn refresh_workspace(&mut self) -> Result<(), String> {
@@ -656,6 +755,9 @@ impl Model {
             self.description = TextEdit::new("");
             if let Some(id) = focused {
                 let result = self.host()?.npc(&id)?;
+                if result.npc.id != id || result.revision != self.revision {
+                    return Err("Focused NPC identity/revision mismatch.".into());
+                }
                 self.revision = result.revision;
                 self.description = TextEdit::new(result.npc.public_description().to_owned());
                 self.selected = Some(result.npc);
@@ -690,16 +792,33 @@ impl Model {
         }
         self.editor_record = None;
         let result = match &target {
+            EditorTarget::Npc { id } => {
+                let result = self.host()?.npc(id)?;
+                if result.npc.id != *id || result.revision != self.revision {
+                    return Err("Focused NPC identity/revision mismatch.".into());
+                }
+                let record = serde_json::to_value(&result.npc).map_err(|e| e.to_string())?;
+                if !self.npc_draft_dirty() {
+                    self.description = TextEdit::new(result.npc.public_description());
+                }
+                self.selected = Some(result.npc);
+                EditorRecord {
+                    revision: result.revision,
+                    record,
+                }
+            }
+            EditorTarget::Session { id } => self.host()?.session(id)?,
+            EditorTarget::Thread { id } => self.host()?.thread(id)?,
             EditorTarget::Dossier { kind, id } => self.host()?.dossier(*kind, id)?,
             EditorTarget::Inventory => self.host()?.inventory()?,
         };
         if result.revision != self.revision {
             return Err("Focused record revision differs from the accepted campaign.".into());
         }
-        if let EditorTarget::Dossier { id, .. } = &target
-            && result.record.get("id").and_then(serde_json::Value::as_str) != Some(id.as_str())
+        if let Some(id) = target.id()
+            && result.record.get("id").and_then(serde_json::Value::as_str) != Some(id)
         {
-            return Err("Focused dossier identity mismatch.".into());
+            return Err("Focused record identity mismatch.".into());
         }
         self.editor_record = Some(AcceptedEditor {
             campaign_id,
@@ -728,6 +847,20 @@ impl Model {
             );
         }
         let response = match &submission {
+            EditorSubmission::Npc(s) => {
+                let result = self.host()?.update_description(
+                    &s.original,
+                    s.expected_revision,
+                    &s.description,
+                    Some(s.notes.clone()),
+                )?;
+                EditorRecord {
+                    revision: result.revision,
+                    record: serde_json::to_value(result.npc).map_err(|e| e.to_string())?,
+                }
+            }
+            EditorSubmission::Session(s) => self.host()?.update_session(s)?,
+            EditorSubmission::Thread(s) => self.host()?.update_thread(s)?,
             EditorSubmission::Dossier(s) => self.host()?.update_dossier(s)?,
             EditorSubmission::Inventory(s) => self.host()?.update_inventory(s)?,
         };
@@ -752,6 +885,12 @@ impl Model {
         self.campaign_dirty |= self.revision != accepted.revision;
         self.revision = accepted.revision;
         self.external_draft_dirty = false;
+        if matches!(accepted.target, EditorTarget::Npc { .. }) {
+            let npc: NpcRecord =
+                serde_json::from_value(accepted.record.clone()).map_err(|e| e.to_string())?;
+            self.description = TextEdit::new(npc.public_description());
+            self.selected = Some(npc);
+        }
         self.editor_record = Some(accepted);
         let snapshot = self.host()?.inspect().map_err(|error| {
             format!("Record applied to working campaign; refresh incomplete: {error}")
@@ -765,6 +904,67 @@ impl Model {
         }
         self.accept_snapshot(snapshot, false);
         self.status = "Record applied to working campaign; save before publishing changes.".into();
+        Ok(())
+    }
+
+    pub fn create_story(&mut self, kind: RecordKind, title: String) -> Result<(), String> {
+        if self.draft_dirty() {
+            return Err("Apply or discard the current record draft first.".into());
+        }
+        let revision = self.revision;
+        let campaign_id = self
+            .campaign
+            .as_ref()
+            .ok_or("No campaign open.")?
+            .id
+            .clone();
+        let response = match kind {
+            RecordKind::Session => self.host()?.create_session(&title, revision)?,
+            RecordKind::Thread => self.host()?.create_thread(&title, revision)?,
+            _ => return Err("Unsupported story record kind.".into()),
+        };
+        let Some(id) = response
+            .record
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|id| !id.trim().is_empty())
+            .map(str::to_owned)
+        else {
+            self.host()?.require_reconcile("story record creation");
+            return Err("Created record acknowledgement lacks identity.".into());
+        };
+        if response.revision != revision.saturating_add(1)
+            || response
+                .record
+                .get("title")
+                .and_then(serde_json::Value::as_str)
+                != Some(title.trim())
+        {
+            self.host()?.require_reconcile("story record creation");
+            return Err("Unexpected record creation acknowledgement; reconcile explicitly.".into());
+        }
+        self.revision = response.revision;
+        self.campaign_dirty = true;
+        let snapshot = self
+            .host()?
+            .inspect()
+            .map_err(|error| format!("Record created; refresh incomplete: {error}"))?;
+        if snapshot.revision != self.revision
+            || snapshot.campaign.as_ref().map(|c| c.id.as_str()) != Some(campaign_id.as_str())
+        {
+            self.host()?
+                .require_reconcile("story record creation refresh");
+            return Err("Record created; campaign refresh identity mismatch.".into());
+        }
+        self.accept_snapshot(snapshot, false);
+        self.workspace_action(WorkspaceAction::Open {
+            destination: Destination::Record {
+                record_kind: kind,
+                record_id: id,
+            },
+            pane_id: None,
+        })?;
+        self.status = "Story record created in the working campaign. Save to persist.".into();
         Ok(())
     }
 
@@ -1311,6 +1511,10 @@ impl Model {
                 return Err("Archived record cannot be staged; restore it explicitly.".into());
             }
             return self.stage(match target {
+                EditorTarget::Npc { id } => StageSelection::Npc { npc_id: id },
+                EditorTarget::Session { .. } | EditorTarget::Thread { .. } => {
+                    return Err("Story records are GM-only; they are not player selections.".into());
+                }
                 EditorTarget::Dossier {
                     kind: DossierKind::Location,
                     id,
@@ -1600,6 +1804,12 @@ struct Outcome {
 pub struct State {
     model: Model,
     pub dossier: DossierEditor,
+    pub npc_notes: RichNotesEditor,
+    npc_epoch: u64,
+    stale_description: TextEdit,
+    pub session_editor: SessionEditor,
+    pub thread_editor: ThreadEditor,
+    pub new_story_title: TextEdit,
     pub inventory_editor: InventoryEditor,
     pub new_dossier_name: TextEdit,
     loaded_editor: Option<AcceptedEditor>,
@@ -1639,6 +1849,12 @@ impl State {
         Self {
             model: Model::empty(),
             dossier: DossierEditor::default(),
+            npc_notes: RichNotesEditor::new(blank_note_document()),
+            npc_epoch: 0,
+            stale_description: TextEdit::new(""),
+            session_editor: SessionEditor::default(),
+            thread_editor: ThreadEditor::default(),
+            new_story_title: TextEdit::new(""),
             inventory_editor: InventoryEditor::default(),
             new_dossier_name: TextEdit::new(""),
             loaded_editor: None,
@@ -1716,13 +1932,94 @@ impl State {
         self.stop_requested
     }
     fn external_dirty(&self) -> bool {
-        self.dossier.is_dirty() || self.inventory_editor.is_dirty()
+        self.dossier.is_dirty()
+            || self.inventory_editor.is_dirty()
+            || self.npc_notes.is_dirty()
+            || self.session_editor.is_dirty()
+            || self.thread_editor.is_dirty()
     }
     pub fn draft_dirty(&self) -> bool {
         self.model.npc_draft_dirty() || self.external_dirty()
     }
     pub fn dirty(&self) -> bool {
-        self.model.campaign_dirty || self.draft_dirty()
+        self.model.campaign_dirty || self.draft_dirty() || self.recovery_draft.is_some()
+    }
+    pub fn npc_epoch(&self) -> u64 {
+        self.npc_epoch
+    }
+    pub fn npc_description_lens(&mut self, epoch: u64) -> &mut TextEdit {
+        if self.npc_epoch==epoch && self.loaded_editor.as_ref().is_some_and(|r|{
+            self.model.campaign.as_ref().is_some_and(|c|c.id==r.campaign_id) &&
+            self.model.revision==r.revision &&
+            matches!(&r.target,EditorTarget::Npc{id} if self.model.selected.as_ref().is_some_and(|npc|npc.id==*id))
+        }) {
+
+            self.editor_generation = self.editor_generation.wrapping_add(1);
+            &mut self.model.description
+        } else {
+            &mut self.stale_description
+        }
+    }
+    pub fn retained_npc_description(&self) -> Option<&str> {
+        if let Some(text) = self.recovery_draft.as_deref() {
+            return Some(text);
+        }
+        self.loaded_editor.as_ref().filter(|r|{
+            self.model.campaign.as_ref().is_some_and(|c|c.id==r.campaign_id)
+                && matches!(&r.target,EditorTarget::Npc{id} if self.model.selected.as_ref().is_some_and(|npc|npc.id==*id))
+        }).map(|_|self.model.description.text.as_str())
+    }
+    pub fn discard_recovered_description(&mut self) {
+        if self.busy() {
+            return;
+        }
+        self.recovery_draft = None;
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        self.model.external_draft_dirty = self.external_dirty();
+        self.model.status = "Recovered description dismissed explicitly.".into();
+    }
+    pub fn npc_notes_lens(&mut self) -> &mut RichNotesEditor {
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        &mut self.npc_notes
+    }
+    pub fn session_lens(&mut self) -> &mut SessionEditor {
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        &mut self.session_editor
+    }
+    pub fn thread_lens(&mut self) -> &mut ThreadEditor {
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        &mut self.thread_editor
+    }
+    pub fn thread_index(&self) -> ThreadLinkIndex {
+        let Some(c) = &self.campaign else {
+            return ThreadLinkIndex::default();
+        };
+        ThreadLinkIndex {
+            npcs: c
+                .npcs
+                .iter()
+                .map(|r| ThreadLinkTarget {
+                    id: r.id.clone(),
+                    name: r.name.clone(),
+                })
+                .collect(),
+            locations: c
+                .locations
+                .iter()
+                .map(|r| ThreadLinkTarget {
+                    id: r.id.clone(),
+                    name: r.name.clone(),
+                })
+                .collect(),
+            factions: c
+                .factions
+                .iter()
+                .map(|r| ThreadLinkTarget {
+                    id: r.id.clone(),
+                    name: r.name.clone(),
+                })
+                .collect(),
+        }
     }
     pub fn dossier_lens(&mut self) -> &mut DossierEditor {
         self.editor_generation = self.editor_generation.wrapping_add(1);
@@ -1758,20 +2055,69 @@ impl State {
         }
     }
     fn candidate_editor(&self) -> Result<Option<EditorSubmission>, String> {
-        if !self.external_dirty() {
+        let npc_dirty = self.model.npc_draft_dirty() || self.npc_notes.is_dirty();
+        let kinds = [
+            npc_dirty,
+            self.dossier.is_dirty(),
+            self.inventory_editor.is_dirty(),
+            self.session_editor.is_dirty(),
+            self.thread_editor.is_dirty(),
+        ];
+        let count = kinds.into_iter().filter(|dirty| *dirty).count();
+        if count == 0 {
             return Ok(None);
         }
-        let id = &self.campaign.as_ref().ok_or("No campaign open.")?.id;
-        if self.dossier.is_dirty() && self.inventory_editor.is_dirty() {
+        if count != 1 {
             return Err("Multiple record drafts unexpectedly active.".into());
+        }
+        let campaign_id = &self.campaign.as_ref().ok_or("No campaign open.")?.id;
+        if npc_dirty {
+            let accepted = self
+                .loaded_editor
+                .as_ref()
+                .filter(|r| {
+                    r.campaign_id == *campaign_id
+                        && r.revision == self.revision
+                        && matches!(r.target, EditorTarget::Npc { .. })
+                })
+                .ok_or("NPC draft no longer matches the accepted record/revision.")?;
+            let original: NpcRecord =
+                serde_json::from_value(accepted.record.clone()).map_err(|e| e.to_string())?;
+            if self.selected.as_ref().map(|r| r.id.as_str()) != Some(original.id.as_str())
+                || self.npc_notes.document().as_value() != &original.notes
+            {
+                return Err("NPC draft identity changed; reconcile before applying.".into());
+            }
+            let notes = self
+                .npc_notes
+                .candidate()
+                .map_err(|e| e.to_string())?
+                .into_value();
+            return Ok(Some(EditorSubmission::Npc(NpcSubmission {
+                campaign_id: campaign_id.clone(),
+                expected_revision: self.revision,
+                original,
+                description: self.description.text.clone(),
+                notes,
+                epoch: self.npc_epoch,
+            })));
         }
         if self.dossier.is_dirty() {
             Ok(Some(EditorSubmission::Dossier(
-                self.dossier.candidate(id, self.revision)?,
+                self.dossier.candidate(campaign_id, self.revision)?,
+            )))
+        } else if self.inventory_editor.is_dirty() {
+            Ok(Some(EditorSubmission::Inventory(
+                self.inventory_editor
+                    .candidate(campaign_id, self.revision)?,
+            )))
+        } else if self.session_editor.is_dirty() {
+            Ok(Some(EditorSubmission::Session(
+                self.session_editor.candidate(campaign_id, self.revision)?,
             )))
         } else {
-            Ok(Some(EditorSubmission::Inventory(
-                self.inventory_editor.candidate(id, self.revision)?,
+            Ok(Some(EditorSubmission::Thread(
+                self.thread_editor.candidate(campaign_id, self.revision)?,
             )))
         }
     }
@@ -1807,17 +2153,31 @@ impl State {
             Err(error) => self.model.status = error,
         }
     }
+    fn discard_all_editors(&mut self) {
+        if let Some(record) = &self.model.selected {
+            self.model.description = TextEdit::new(record.public_description());
+        }
+        self.npc_notes.discard();
+        self.npc_notes.replace_document(blank_note_document());
+        self.npc_epoch = self.npc_epoch.wrapping_add(1);
+        self.dossier.discard();
+        self.inventory_editor.discard();
+        self.session_editor.discard();
+        self.thread_editor.discard();
+        let _ = self.dossier.clear();
+        let _ = self.inventory_editor.clear();
+        let _ = self.session_editor.clear();
+        let _ = self.thread_editor.clear();
+        self.loaded_editor = None;
+        self.recovery_draft = None;
+    }
     pub fn discard_external_draft(&mut self) {
         if self.busy() {
             return;
         }
         self.editor_generation = self.editor_generation.wrapping_add(1);
-        self.dossier.discard();
-        self.inventory_editor.discard();
-        let _ = self.dossier.clear();
-        let _ = self.inventory_editor.clear();
+        self.discard_all_editors();
         self.editor_conflict = None;
-        self.loaded_editor = None;
         self.model.external_draft_dirty = false;
         if let Err(error) = self.sync_editors(false) {
             self.model.status = error;
@@ -1825,7 +2185,7 @@ impl State {
             self.model.status = "Uncommitted record draft discarded.".into();
         }
     }
-    fn accept_editor_ack(&mut self, ack: EditorAck) -> Result<(), String> {
+    fn accept_editor_ack(&mut self, ack: EditorAck, prior_description: &str) -> Result<(), String> {
         if !ack.submission.matches_ack(&ack.accepted) {
             return Err("Host acknowledged an unexpected record result. Retained draft needs reconciliation.".into());
         }
@@ -1836,6 +2196,41 @@ impl State {
             ..
         } = ack.accepted.clone();
         match &ack.submission {
+            EditorSubmission::Npc(s) => {
+                let same = self.loaded_editor.as_ref().is_some_and(|old| {
+                    old.campaign_id == s.campaign_id
+                        && old.revision == s.expected_revision
+                        && old.target
+                            == EditorTarget::Npc {
+                                id: s.original.id.clone(),
+                            }
+                });
+                if !same
+                    || self.npc_epoch != s.epoch
+                    || prior_description != s.description
+                    || self
+                        .npc_notes
+                        .candidate()
+                        .map_err(|e| e.to_string())?
+                        .as_value()
+                        != &s.notes
+                {
+                    return Err("NPC response no longer matches the local combined draft.".into());
+                }
+                self.npc_notes.replace_document(
+                    RichNoteDocument::from_value(record["notes"].clone())
+                        .map_err(|e| e.to_string())?,
+                );
+                self.npc_epoch = self.npc_epoch.wrapping_add(1);
+            }
+            EditorSubmission::Session(s) => {
+                self.session_editor
+                    .accept(s, &campaign_id, revision, record)?
+            }
+            EditorSubmission::Thread(s) => {
+                self.thread_editor
+                    .accept(s, &campaign_id, revision, record)?
+            }
             EditorSubmission::Dossier(s) => {
                 self.dossier.accept(s, &campaign_id, revision, record)?
             }
@@ -1853,18 +2248,14 @@ impl State {
             self.model
                 .campaign
                 .as_ref()
-                .is_some_and(|c| c.id == record.campaign_id)
+                .is_some_and(|c| c.id == record.campaign_id && !record.target.is_archived(c))
                 && target.as_ref() == Some(&record.target)
                 && record.revision == self.model.revision
         });
         if discard_authorized {
-            self.dossier.discard();
-            self.inventory_editor.discard();
-            self.dossier.clear()?;
-            self.inventory_editor.clear()?;
-            self.loaded_editor = None;
+            self.discard_all_editors();
         }
-        if self.external_dirty() {
+        if self.draft_dirty() {
             if self.loaded_editor.as_ref() != accepted.as_ref() {
                 return Err("Accepted record changed while a local draft was retained. Review or discard the draft before continuing.".into());
             }
@@ -1873,58 +2264,82 @@ impl State {
         if self.loaded_editor.as_ref() == accepted.as_ref() {
             return Ok(());
         }
-        let same = |record: &AcceptedEditor| {
+        let same = accepted.as_ref().is_some_and(|record| {
             self.loaded_editor.as_ref().is_some_and(|old| {
                 old.campaign_id == record.campaign_id && old.target == record.target
             })
-        };
-        match accepted.as_ref() {
-            Some(
-                record @ AcceptedEditor {
-                    target: EditorTarget::Dossier { kind, .. },
-                    ..
-                },
-            ) => {
-                self.inventory_editor.clear()?;
-                if same(record) {
-                    self.dossier.rebase_clean(
-                        &record.campaign_id,
-                        record.revision,
-                        record.record.clone(),
-                    )?;
-                } else {
-                    self.dossier.open(
-                        record.campaign_id.clone(),
-                        record.revision,
-                        *kind,
-                        record.record.clone(),
-                    )?;
+        });
+        if !matches!(
+            accepted.as_ref().map(|r| &r.target),
+            Some(EditorTarget::Npc { .. })
+        ) {
+            self.npc_notes.replace_document(blank_note_document());
+            self.npc_epoch = self.npc_epoch.wrapping_add(1);
+        }
+        if !matches!(
+            accepted.as_ref().map(|r| &r.target),
+            Some(EditorTarget::Dossier { .. })
+        ) {
+            self.dossier.clear()?;
+        }
+        if !matches!(
+            accepted.as_ref().map(|r| &r.target),
+            Some(EditorTarget::Inventory)
+        ) {
+            self.inventory_editor.clear()?;
+        }
+        if !matches!(
+            accepted.as_ref().map(|r| &r.target),
+            Some(EditorTarget::Session { .. })
+        ) {
+            self.session_editor.clear()?;
+        }
+        if !matches!(
+            accepted.as_ref().map(|r| &r.target),
+            Some(EditorTarget::Thread { .. })
+        ) {
+            self.thread_editor.clear()?;
+        }
+        if let Some(record) = &accepted {
+            let id = &record.campaign_id;
+            let rev = record.revision;
+            let raw = record.record.clone();
+            match &record.target {
+                EditorTarget::Npc { .. } => {
+                    self.npc_notes.replace_document(
+                        RichNoteDocument::from_value(raw["notes"].clone())
+                            .map_err(|e| e.to_string())?,
+                    );
+                    self.npc_epoch = self.npc_epoch.wrapping_add(1);
                 }
-            }
-            Some(
-                record @ AcceptedEditor {
-                    target: EditorTarget::Inventory,
-                    ..
-                },
-            ) => {
-                self.dossier.clear()?;
-                if same(record) {
-                    self.inventory_editor.rebase_clean(
-                        &record.campaign_id,
-                        record.revision,
-                        record.record.clone(),
-                    )?;
-                } else {
-                    self.inventory_editor.open(
-                        record.campaign_id.clone(),
-                        record.revision,
-                        record.record.clone(),
-                    )?;
+                EditorTarget::Dossier { kind, .. } => {
+                    if same {
+                        self.dossier.rebase_clean(id, rev, raw)?;
+                    } else {
+                        self.dossier.open(id.clone(), rev, *kind, raw)?;
+                    }
                 }
-            }
-            None => {
-                self.dossier.clear()?;
-                self.inventory_editor.clear()?;
+                EditorTarget::Inventory => {
+                    if same {
+                        self.inventory_editor.rebase_clean(id, rev, raw)?;
+                    } else {
+                        self.inventory_editor.open(id.clone(), rev, raw)?;
+                    }
+                }
+                EditorTarget::Session { .. } => {
+                    if same {
+                        self.session_editor.rebase_clean(id, rev, raw)?;
+                    } else {
+                        self.session_editor.open(id.clone(), rev, raw)?;
+                    }
+                }
+                EditorTarget::Thread { .. } => {
+                    if same {
+                        self.thread_editor.rebase_clean(id, rev, raw)?;
+                    } else {
+                        self.thread_editor.open(id.clone(), rev, raw)?;
+                    }
+                }
             }
         }
         self.loaded_editor = accepted;
@@ -1943,6 +2358,17 @@ impl State {
                 .is_some_and(|c| c.id == r.campaign_id && !r.target.is_archived(c))
                 && EditorTarget::from_destination(destination).as_ref() == Some(&r.target)
                 && match &r.target {
+                    EditorTarget::Npc { id } => {
+                        self.selected.as_ref().is_some_and(|npc| npc.id == *id)
+                            && self.npc_notes.document().as_value() == &r.record["notes"]
+                    }
+                    EditorTarget::Session { id } => {
+                        self.session_editor.identity()
+                            == Some((r.campaign_id.as_str(), id.as_str()))
+                    }
+                    EditorTarget::Thread { id } => {
+                        self.thread_editor.identity() == Some((r.campaign_id.as_str(), id.as_str()))
+                    }
                     EditorTarget::Dossier { kind, id } => {
                         self.dossier.identity()
                             == Some((r.campaign_id.as_str(), *kind, id.as_str()))
@@ -1959,6 +2385,7 @@ impl State {
             || self.stop_requested
             || self.reconcile_required.is_some()
             || self.editor_conflict.is_some()
+            || self.recovery_draft.is_some()
     }
     fn guard(&self) -> Guard {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -1997,10 +2424,13 @@ impl State {
         if self.stop_requested && !stopping {
             return Err("Stop must be acknowledged before another operation.".into());
         }
-        if self.editor_conflict.is_some() && !stopping && !self.reconciling {
+        if (self.editor_conflict.is_some() || self.recovery_draft.is_some())
+            && !stopping
+            && !self.reconciling
+        {
             return Err("Resolve the retained record draft before further host changes.".into());
         }
-        self.model.external_draft_dirty = self.external_dirty();
+        self.model.external_draft_dirty = self.external_dirty() || self.recovery_draft.is_some();
         let guard = self.guard();
         let task = Task {
             model: self.model.snapshot(),
@@ -2165,7 +2595,11 @@ impl State {
             self.model.status = "Canceled. Working changes retained.".into();
             return;
         }
-        if self.failed || self.reconcile_required.is_some() || self.editor_conflict.is_some() {
+        if self.failed
+            || self.reconcile_required.is_some()
+            || self.editor_conflict.is_some()
+            || self.recovery_draft.is_some()
+        {
             if matches!(decision, Decision::Discard)
                 && let Some(PendingAction::Exit { quit }) = self.model.pending
             {
@@ -2212,13 +2646,15 @@ impl State {
         });
     }
     pub fn request_exit(&mut self, quit: bool) -> bool {
-        if self.failed || self.reconcile_required.is_some() || self.editor_conflict.is_some() {
-            // An uncertain mutation may have happened even if the last
-            // accepted snapshot was clean. Require explicit discard/close.
+        if self.failed
+            || self.reconcile_required.is_some()
+            || self.editor_conflict.is_some()
+            || self.recovery_draft.is_some()
+        {
+            // Retained text or an uncertain mutation must not be silently
+            // discarded even if the last accepted snapshot was clean.
             self.model.pending = Some(PendingAction::Exit { quit });
-            self.model.status =
-                "Host outcome uncertain; review retained changes. Discard or cancel closing."
-                    .into();
+            self.model.status = "Review retained changes or uncertain host outcome before closing. Discard explicitly or cancel.".into();
             return false;
         }
         if self.busy() || self.stop_requested {
@@ -2247,7 +2683,7 @@ impl State {
     }
     pub fn discard_draft(&mut self) {
         if !self.blocked() {
-            self.model.discard_draft();
+            self.discard_external_draft();
         }
     }
     pub fn cancel_map_move(&mut self) {
@@ -2357,6 +2793,10 @@ impl State {
         if self.model.npc_draft_dirty() {
             self.recovery_draft = Some(self.model.description.text.clone());
         }
+        if self.external_dirty() {
+            self.editor_conflict =
+                Some("Host unavailable; retained draft cannot be retried automatically.".into());
+        }
         self.model.status = error;
         if let Some(worker) = &mut self.worker {
             worker.shutdown();
@@ -2405,11 +2845,17 @@ impl State {
         if !matches {
             // Inert controls prevent normal edits while pending. Preserve
             // text in the unlikely event an IME commit raced the inert frame.
-            if prior_description.text != outcome.model.description.text && prior_dirty {
+            let description_was_acknowledged=outcome.model.editor_ack.as_ref().is_some_and(|ack|{
+                ack.submission.matches_ack(&ack.accepted) && matches!(&ack.submission,EditorSubmission::Npc(submission) if submission.description==prior_description.text)
+            });
+            if !description_was_acknowledged
+                && prior_description.text != outcome.model.description.text
+                && prior_dirty
+            {
                 if same_campaign
                     && prior_selected.as_ref() == outcome.model.selected.as_ref().map(|r| &r.id)
                 {
-                    outcome.model.description = prior_description;
+                    outcome.model.description = prior_description.clone();
                 } else {
                     self.recovery_draft = Some(prior_description.text.clone());
                 }
@@ -2441,7 +2887,7 @@ impl State {
             .as_ref()
             .is_some_and(|ack| !ack.submission.matches_ack(&ack.accepted));
         let editor_result = if let Some(ack) = ack {
-            self.accept_editor_ack(ack)
+            self.accept_editor_ack(ack, &prior_description.text)
         } else {
             Ok(())
         };
@@ -2449,8 +2895,8 @@ impl State {
             self.editor_conflict = Some(error.clone());
             self.model.status = error;
         }
-        self.model.external_draft_dirty = self.external_dirty();
-        if self.external_dirty()
+        self.model.external_draft_dirty = self.external_dirty() || self.recovery_draft.is_some();
+        if (self.draft_dirty() || self.recovery_draft.is_some())
             && let Some(quit) = self.model.exit_ready.take()
         {
             self.model.pending = Some(PendingAction::Exit { quit });
@@ -2464,6 +2910,7 @@ impl State {
         }
         if !same_campaign {
             self.new_dossier_name = TextEdit::new("");
+            self.new_story_title = TextEdit::new("");
             self.tab_drag.clear();
             self.host_rejection = None;
         }
@@ -2525,7 +2972,7 @@ impl State {
                     "Player window closed. Presentation stopped; checkpoint retained.".into();
             }
             if let Some(quit) = self.confirmed_exit_after_stop.take() {
-                if self.external_dirty()
+                if (self.draft_dirty() || self.recovery_draft.is_some())
                     && self.editor_generation != self.submitted_editor_generation
                 {
                     self.model.pending = Some(PendingAction::Exit { quit });
@@ -2663,6 +3110,8 @@ mod tests {
             locations: vec![],
             factions: vec![],
             record_lifecycle: Default::default(),
+            sessions: vec![],
+            threads: vec![],
         });
         ui.model.revision = 7;
         ui.model.workspace=Some(serde_json::from_value(json!({
@@ -2813,6 +3262,191 @@ mod tests {
         ));
     }
 
+    fn npc_editor_fixture() -> State {
+        use serde_json::json;
+        let mut ui = State::new();
+        ui.starting = false;
+        let npc:NpcRecord=serde_json::from_value(json!({
+            "id":"npc-1","name":"Scout","presentation":{"playerDescription":"Public"},
+            "notes":[{"type":"p","children":[{"text":"Secret","bold":true,"futureMark":{"keep":true}}]},{"type":"widget","children":[{"text":"Opaque"}]}]
+        })).unwrap();
+        ui.model.campaign = Some(CampaignOverview {
+            id: "campaign".into(),
+            name: "Synthetic".into(),
+            npcs: vec![npc.clone()],
+            locations: vec![],
+            factions: vec![],
+            record_lifecycle: Default::default(),
+            sessions: vec![],
+            threads: vec![],
+        });
+        ui.model.revision = 7;
+        ui.model.description = TextEdit::new(npc.public_description());
+        ui.model.selected = Some(npc.clone());
+        ui.model.workspace=Some(serde_json::from_value(json!({
+            "campaignId":"campaign","workspaceRevision":1,"persisted":true,"layoutDirty":false,"canGoBack":false,"canGoForward":false,
+            "state":{"activeLayout":1,"layouts":[{"id":1,"name":"Default"}],"working":{"focusedPane":2,"sidebar":{"open":true,"width":240},
+                "tree":{"kind":"pane","id":2,"activeTab":3,"tabs":[{"id":3,"destination":{"kind":"record","recordKind":"npc","recordId":"npc-1"},"position":{}}]}}}
+        })).unwrap());
+        ui.model.editor_record = Some(AcceptedEditor {
+            campaign_id: "campaign".into(),
+            target: EditorTarget::Npc { id: "npc-1".into() },
+            revision: 7,
+            record: serde_json::to_value(npc).unwrap(),
+        });
+        ui.sync_editors(false).unwrap();
+        ui
+    }
+    fn npc_test_view(state: &State, _: &mut rune::Cx<State>) -> rune::El {
+        let kit = rune_kit::Kit::neutral(true);
+        if state.editor_conflict.is_some() {
+            crate::workspace_view::recovery_editor(state, &kit)
+        } else {
+            crate::editor(state, &kit)
+        }
+    }
+    fn type_npc(runtime: &mut rune::Runtime<State>, key: &str, text: &str) {
+        let (x, y) = runtime.find(key).expect("mounted NPC field");
+        runtime.pointer_move(x, y);
+        runtime.pointer_down(x, y);
+        runtime.pointer_up(x, y);
+        settle_inventory(runtime);
+        runtime.paste(text);
+        settle_inventory(runtime);
+    }
+    #[test]
+    fn combined_npc_candidate_and_late_note_ack_preserve_raw_draft() {
+        use serde_json::json;
+        let mut rt = rune::Runtime::new(
+            npc_editor_fixture(),
+            npc_test_view,
+            (850., 750.),
+            rune::Env::new(true, 1.),
+        );
+        settle_inventory(&mut rt);
+        type_npc(&mut rt, "description-field", " updated");
+        type_npc(&mut rt, "npc-notes-leaf-0-c0", " clue");
+        let ui = &mut rt.state;
+        let submission = ui.candidate_editor().unwrap().unwrap();
+        let EditorSubmission::Npc(npc) = &submission else {
+            panic!("combined NPC candidate");
+        };
+        assert_eq!(npc.description, "Public updated");
+        assert_eq!(npc.notes[0]["children"][0]["text"], "Secret clue");
+        assert_eq!(
+            npc.notes[0]["children"][0]["futureMark"],
+            json!({"keep":true})
+        );
+        assert_eq!(npc.notes[1], npc.original.notes[1]);
+        let guard = ui.guard();
+        let mut model = ui.model.snapshot();
+        let mut accepted = serde_json::to_value(&npc.original).unwrap();
+        accepted["presentation"]["playerDescription"] = json!(npc.description);
+        accepted["notes"] = npc.notes.clone();
+        let response = AcceptedEditor {
+            campaign_id: "campaign".into(),
+            target: EditorTarget::Npc { id: "npc-1".into() },
+            revision: 8,
+            record: accepted.clone(),
+        };
+        assert!(submission.matches_ack(&response));
+        model.revision = 8;
+        model.campaign_dirty = true;
+        model.description = TextEdit::new(npc.description.clone());
+        model.selected = Some(serde_json::from_value(accepted).unwrap());
+        model.editor_record = Some(response.clone());
+        model.editor_ack = Some(EditorAck {
+            submission,
+            accepted: response,
+        });
+        type_npc(&mut rt, "description-field", " later");
+        type_npc(&mut rt, "npc-notes-leaf-0-c0", " later");
+        rt.state.adopt(
+            crate::host_worker::Ticket { id: 1, guard },
+            success_outcome(model),
+        );
+        assert_eq!(rt.state.revision, 8);
+        assert!(rt.state.npc_notes.is_dirty());
+        assert!(rt.state.editor_conflict.is_some());
+        assert_eq!(
+            rt.state.npc_notes.candidate().unwrap().as_value()[0]["children"][0]["text"],
+            "Secret clue later"
+        );
+        assert_eq!(
+            rt.state.retained_npc_description(),
+            Some("Public updated later")
+        );
+        rt.invalidate();
+        settle_inventory(&mut rt);
+        assert!(rt.find("retained-npc-description").is_some());
+        assert!(rt.find("retained-npc-notes-leaf-0-c0").is_some());
+    }
+
+    #[test]
+    fn stale_npc_description_callback_cannot_edit_new_record_when_note_mount_fails() {
+        use serde_json::json;
+        let mut ui = npc_editor_fixture();
+        let epoch = ui.npc_epoch;
+        let replacement:NpcRecord=serde_json::from_value(json!({"id":"npc-2","name":"Other","notes":[],"presentation":{"playerDescription":"Other public"}})).unwrap();
+        ui.model.revision = 8;
+        ui.model.selected = Some(replacement.clone());
+        ui.model.description = TextEdit::new(replacement.public_description());
+        let status=serde_json::to_value(json!({
+            "campaignId":"campaign","workspaceRevision":2,"persisted":true,"layoutDirty":false,"canGoBack":true,"canGoForward":false,
+            "state":{"activeLayout":1,"layouts":[{"id":1,"name":"Default"}],"working":{"focusedPane":2,"sidebar":{"open":true,"width":240},
+                "tree":{"kind":"pane","id":2,"activeTab":3,"tabs":[{"id":3,"destination":{"kind":"record","recordKind":"npc","recordId":"npc-2"},"position":{}}]}}}
+        })).unwrap();
+        // The old note editor remains if the new record has an invalid document.
+        ui.model.workspace = Some(serde_json::from_value(status).unwrap());
+        ui.model.editor_record = Some(AcceptedEditor {
+            campaign_id: "campaign".into(),
+            target: EditorTarget::Npc { id: "npc-2".into() },
+            revision: 8,
+            record: serde_json::to_value(replacement).unwrap(),
+        });
+        assert!(ui.sync_editors(false).is_err());
+        ui.npc_description_lens(epoch).text = "late old callback".into();
+        assert_eq!(ui.model.description.text, "Other public");
+    }
+
+    #[test]
+    fn confirmed_stop_then_exit_rechecks_late_npc_description_and_detached_recovery() {
+        let mut rt = rune::Runtime::new(
+            npc_editor_fixture(),
+            npc_test_view,
+            (850., 750.),
+            rune::Env::new(true, 1.),
+        );
+        settle_inventory(&mut rt);
+        let guard = rt.state.guard();
+        rt.state.submitted_editor_generation = rt.state.editor_generation;
+        rt.state.confirmed_exit_after_stop = Some(true);
+        let mut model = rt.state.model.snapshot();
+        model.exit_ready = None;
+        let mut outcome = success_outcome(model);
+        outcome.stopping = true;
+        type_npc(&mut rt, "description-field", " late");
+        rt.state
+            .adopt(crate::host_worker::Ticket { id: 1, guard }, outcome);
+        assert!(rt.state.model.exit_ready.is_none());
+        assert!(matches!(
+            rt.state.pending,
+            Some(PendingAction::Exit { quit: true })
+        ));
+        assert_eq!(rt.state.retained_npc_description(), Some("Public late"));
+        rt.state.model.pending = None;
+        rt.state.recovery_draft = Some("Detached description".into());
+        assert!(!rt.state.request_exit(true));
+        assert!(matches!(
+            rt.state.pending,
+            Some(PendingAction::Exit { quit: true })
+        ));
+        assert_eq!(
+            rt.state.retained_npc_description(),
+            Some("Detached description")
+        );
+    }
+
     #[test]
     fn obsolete_host_guard_never_adopts_stale_model_or_merges_cross_campaign_draft() {
         let mut ui = State::new();
@@ -2823,6 +3457,8 @@ mod tests {
             locations: vec![],
             factions: vec![],
             record_lifecycle: Default::default(),
+            sessions: vec![],
+            threads: vec![],
         });
         ui.model.revision = 2;
         let mut guard = ui.guard();
@@ -2835,6 +3471,8 @@ mod tests {
             locations: vec![],
             factions: vec![],
             record_lifecycle: Default::default(),
+            sessions: vec![],
+            threads: vec![],
         });
         stale.revision = 99;
         ui.adopt(
@@ -2874,6 +3512,8 @@ mod tests {
             locations: vec![],
             factions: vec![],
             record_lifecycle: Default::default(),
+            sessions: vec![],
+            threads: vec![],
         });
         state.revision = 1;
         let camera = Camera {
@@ -2991,6 +3631,8 @@ reply 9 null
             locations: vec![],
             factions: vec![],
             record_lifecycle: Default::default(),
+            sessions: vec![],
+            threads: vec![],
         });
         state.host = Some(Client::scripted_test_host(script));
         state.present(PresenterAction::Stop).unwrap();

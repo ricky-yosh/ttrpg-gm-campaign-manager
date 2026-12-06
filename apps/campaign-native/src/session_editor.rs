@@ -1,0 +1,905 @@
+//! GM-only session draft. The accepted record is authoritative; submission
+//! patches only edited metadata, existing beat order/title/status and note
+//! leaves. Visits, planned places, references and opaque fields are retained.
+//! The host owns revision validation, update RPC and persistence.
+
+use crate::{
+    rich_notes::RichNoteDocument,
+    rich_notes_view::{RichNotesEditor, rich_notes_view},
+};
+use rune::{El, InputBudget, TextEdit, TextStyle, col, color::hex, row, text, text_input};
+use rune_kit::{Button, ButtonVariant, Kit};
+use serde_json::{Value, json};
+use std::{
+    collections::HashSet,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+const MAX_FIELD_CHARS: usize = 16_384;
+const MAX_VISIBLE_BEATS: usize = 256;
+const NOTE_KEYS: [&str; 4] = ["whereLeftOff", "prep", "happened", "summary"];
+const NOTE_LABELS: [&str; 4] = [
+    "Where we left off",
+    "Preparation",
+    "What happened",
+    "Player summary (GM draft)",
+];
+static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BeatStatus {
+    Planned,
+    Happened,
+    Skipped,
+}
+impl BeatStatus {
+    fn parse(value: &Value) -> Result<Self, String> {
+        match value.as_str() {
+            Some("planned") => Ok(Self::Planned),
+            Some("happened") => Ok(Self::Happened),
+            Some("skipped") => Ok(Self::Skipped),
+            _ => Err("Invalid accepted beat status.".into()),
+        }
+    }
+    fn wire(self) -> &'static str {
+        match self {
+            Self::Planned => "planned",
+            Self::Happened => "happened",
+            Self::Skipped => "skipped",
+        }
+    }
+}
+
+struct Field {
+    original: String,
+    edit: TextEdit,
+    editable: bool,
+}
+impl Field {
+    fn new(original: String) -> Self {
+        let editable = original.chars().count() <= MAX_FIELD_CHARS;
+        let edit = TextEdit::new(if editable { original.as_str() } else { "" })
+            .with_input_budget(InputBudget::chars(MAX_FIELD_CHARS));
+        Self {
+            original,
+            edit,
+            editable,
+        }
+    }
+    fn dirty(&self) -> bool {
+        self.editable && self.original != self.edit.text
+    }
+    fn changed(&self) -> Result<Option<&str>, String> {
+        if !self.dirty() {
+            return Ok(None);
+        }
+        if self.edit.text.chars().count() > MAX_FIELD_CHARS {
+            return Err("Session field exceeds the editing limit.".into());
+        }
+        Ok(Some(&self.edit.text))
+    }
+}
+
+struct BeatDraft {
+    original_index: usize,
+    id: String,
+    title: Field,
+    status: BeatStatus,
+    original_status: BeatStatus,
+}
+
+struct Draft {
+    epoch: u64,
+    campaign_id: String,
+    revision: u64,
+    id: String,
+    original: Value,
+    title: Field,
+    number: Field,
+    date: Field,
+    previous: bool,
+    original_previous: bool,
+    notes: [RichNotesEditor; 4],
+    beats: Vec<BeatDraft>,
+}
+
+fn string(record: &Value, key: &str) -> Result<String, String> {
+    record
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| format!("Invalid accepted session {key}."))
+}
+fn blank_notes() -> RichNoteDocument {
+    RichNoteDocument::from_value(json!([{"type":"p","children":[{"text":""}]}]))
+        .expect("static blank note")
+}
+
+impl Draft {
+    fn new(campaign_id: String, revision: u64, original: Value) -> Result<Self, String> {
+        let id = string(&original, "id")?;
+        if campaign_id.trim().is_empty() || id.trim().is_empty() {
+            return Err("Expected accepted campaign and session identity.".into());
+        }
+        let title = Field::new(string(&original, "title")?);
+        let number = original
+            .get("number")
+            .and_then(Value::as_u64)
+            .filter(|n| *n > 0 && *n <= u64::from(u32::MAX))
+            .ok_or("Invalid accepted session number.")?;
+        let date = Field::new(string(&original, "date")?);
+        let previous = original
+            .get("previous")
+            .and_then(Value::as_bool)
+            .ok_or("Invalid accepted session previous flag.")?;
+        let mut notes = Vec::new();
+        for key in NOTE_KEYS {
+            let value = original
+                .get(key)
+                .ok_or_else(|| format!("Missing accepted session {key}."))?
+                .clone();
+            notes.push(RichNotesEditor::new(
+                RichNoteDocument::from_value(value).map_err(|e| e.to_string())?,
+            ));
+        }
+        let notes: [RichNotesEditor; 4] = notes.try_into().ok().expect("four note documents");
+        let accepted_beats = original
+            .get("beats")
+            .and_then(Value::as_array)
+            .ok_or("Invalid accepted session beats.")?;
+        for key in ["visits", "links"] {
+            if !original.get(key).is_some_and(Value::is_array) {
+                return Err(format!("Invalid accepted session {key}."));
+            }
+        }
+        let mut seen = HashSet::new();
+        let mut beats = Vec::with_capacity(accepted_beats.len());
+        for (original_index, beat) in accepted_beats.iter().enumerate() {
+            let id = string(beat, "id")?;
+            if id.trim().is_empty() || !seen.insert(id.clone()) {
+                return Err("Invalid or duplicate accepted beat identity.".into());
+            }
+            let status = BeatStatus::parse(&beat["status"])?;
+            beats.push(BeatDraft {
+                original_index,
+                id,
+                title: Field::new(string(beat, "title")?),
+                status,
+                original_status: status,
+            });
+        }
+        Ok(Self {
+            epoch: NEXT_EPOCH.fetch_add(1, Ordering::Relaxed),
+            campaign_id,
+            revision,
+            id,
+            original,
+            title,
+            number: Field::new(number.to_string()),
+            date,
+            previous,
+            original_previous: previous,
+            notes,
+            beats,
+        })
+    }
+    fn dirty(&self) -> bool {
+        self.title.dirty()
+            || self.number.dirty()
+            || self.date.dirty()
+            || self.previous != self.original_previous
+            || self.notes.iter().any(RichNotesEditor::is_dirty)
+            || self.beats.iter().enumerate().any(|(i, b)| {
+                i != b.original_index || b.title.dirty() || b.status != b.original_status
+            })
+    }
+    fn candidate(&self) -> Result<SessionSubmission, String> {
+        let mut session = self.original.clone();
+        if let Some(title) = self.title.changed()? {
+            if title.trim().is_empty() {
+                return Err("Session title must not be empty.".into());
+            }
+            session["title"] = json!(title.trim());
+        }
+        if let Some(number) = self.number.changed()? {
+            let number: u32 = number
+                .trim()
+                .parse()
+                .ok()
+                .filter(|n| *n > 0)
+                .ok_or("Session number must be a positive 32-bit integer.")?;
+            session["number"] = json!(number);
+        }
+        if let Some(date) = self.date.changed()? {
+            session["date"] = json!(date.trim());
+        }
+        if self.previous != self.original_previous {
+            session["previous"] = json!(self.previous);
+        }
+        for (key, editor) in NOTE_KEYS.into_iter().zip(&self.notes) {
+            if editor.is_dirty() {
+                session[key] = editor.candidate().map_err(|e| e.to_string())?.into_value();
+            }
+        }
+        if self
+            .beats
+            .iter()
+            .enumerate()
+            .any(|(i, b)| i != b.original_index || b.title.dirty() || b.status != b.original_status)
+        {
+            let mut beats = Vec::with_capacity(self.beats.len());
+            for beat in &self.beats {
+                let mut value = self.original["beats"][beat.original_index].clone();
+                if let Some(title) = beat.title.changed()? {
+                    value["title"] = json!(title.trim());
+                }
+                if beat.status != beat.original_status {
+                    value["status"] = json!(beat.status.wire());
+                }
+                beats.push(value);
+            }
+            session["beats"] = Value::Array(beats);
+        }
+        Ok(SessionSubmission {
+            epoch: self.epoch,
+            campaign_id: self.campaign_id.clone(),
+            expected_revision: self.revision,
+            session,
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct SessionSubmission {
+    epoch: u64,
+    campaign_id: String,
+    expected_revision: u64,
+    session: Value,
+}
+impl SessionSubmission {
+    pub(crate) fn campaign_id(&self) -> &str {
+        &self.campaign_id
+    }
+    pub(crate) fn expected_revision(&self) -> u64 {
+        self.expected_revision
+    }
+    pub(crate) fn session(&self) -> &Value {
+        &self.session
+    }
+    pub(crate) fn params(&self) -> Value {
+        json!({"session":self.session,"expectedRevision":self.expected_revision})
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Metadata {
+    Title,
+    Number,
+    Date,
+}
+
+pub(crate) struct SessionEditor {
+    draft: Option<Draft>,
+    stale_input: TextEdit,
+    stale_notes: RichNotesEditor,
+}
+impl Default for SessionEditor {
+    fn default() -> Self {
+        Self {
+            draft: None,
+            stale_input: TextEdit::new(""),
+            stale_notes: RichNotesEditor::new(blank_notes()),
+        }
+    }
+}
+impl SessionEditor {
+    pub(crate) fn open(
+        &mut self,
+        campaign_id: String,
+        revision: u64,
+        session: Value,
+    ) -> Result<(), String> {
+        if self.is_dirty() {
+            return Err("Apply or discard the current session draft before navigating.".into());
+        }
+        self.draft = Some(Draft::new(campaign_id, revision, session)?);
+        Ok(())
+    }
+    pub(crate) fn clear(&mut self) -> Result<(), String> {
+        if self.is_dirty() {
+            return Err("Apply or discard the current session draft before navigating.".into());
+        }
+        self.draft = None;
+        Ok(())
+    }
+    pub(crate) fn identity(&self) -> Option<(&str, &str)> {
+        self.draft
+            .as_ref()
+            .map(|d| (d.campaign_id.as_str(), d.id.as_str()))
+    }
+    pub(crate) fn is_dirty(&self) -> bool {
+        self.draft.as_ref().is_some_and(Draft::dirty)
+    }
+    pub(crate) fn candidate(
+        &self,
+        campaign_id: &str,
+        revision: u64,
+    ) -> Result<SessionSubmission, String> {
+        let draft = self.draft.as_ref().ok_or("No focused session.")?;
+        if draft.campaign_id != campaign_id || draft.revision != revision {
+            return Err(
+                "Session draft revision or campaign no longer matches; reconcile before applying."
+                    .into(),
+            );
+        }
+        draft.candidate()
+    }
+    /// Host reports authoritative accepted revision separately even if this
+    /// draft guard rejects adoption (e.g. a new local edit while in flight).
+    pub(crate) fn accept(
+        &mut self,
+        submission: &SessionSubmission,
+        campaign_id: &str,
+        revision: u64,
+        session: Value,
+    ) -> Result<(), String> {
+        let d = self.draft.as_ref().ok_or("No focused session.")?;
+        if d.epoch != submission.epoch
+            || d.campaign_id != submission.campaign_id
+            || d.campaign_id != campaign_id
+            || d.revision != submission.expected_revision
+            || revision < d.revision
+            || revision > d.revision.saturating_add(1)
+            || session.get("id").and_then(Value::as_str) != Some(d.id.as_str())
+            || d.candidate()?.session != submission.session
+        {
+            return Err("Session response does not match the current draft.".into());
+        }
+        // Core session.update trims these accepted fields, including
+        // unchanged legacy whitespace. Everything else must roundtrip.
+        let mut expected = submission.session.clone();
+        let trim = |value: &mut Value, key: &str| -> Result<(), String> {
+            let normalized = value
+                .get(key)
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("Invalid submitted session {key}."))?
+                .trim()
+                .to_owned();
+            value[key] = Value::String(normalized);
+            Ok(())
+        };
+        trim(&mut expected, "title")?;
+        trim(&mut expected, "date")?;
+        for beat in expected["beats"].as_array_mut().expect("accepted beats") {
+            trim(beat, "title")?;
+        }
+        for link in expected["links"].as_array_mut().expect("accepted links") {
+            trim(link, "targetId")?;
+            trim(link, "label")?;
+        }
+        if session != expected {
+            return Err("Session response does not preserve the submitted fields.".into());
+        }
+        self.draft = Some(Draft::new(campaign_id.to_owned(), revision, session)?);
+        Ok(())
+    }
+    pub(crate) fn rebase_clean(
+        &mut self,
+        campaign_id: &str,
+        revision: u64,
+        session: Value,
+    ) -> Result<(), String> {
+        let d = self.draft.as_ref().ok_or("No focused session.")?;
+        if d.dirty()
+            || d.campaign_id != campaign_id
+            || revision < d.revision
+            || session.get("id").and_then(Value::as_str) != Some(d.id.as_str())
+        {
+            return Err(
+                "Session changed since the draft opened; apply or discard it explicitly.".into(),
+            );
+        }
+        self.draft = Some(Draft::new(campaign_id.to_owned(), revision, session)?);
+        Ok(())
+    }
+    pub(crate) fn discard(&mut self) {
+        if let Some(d) = &self.draft {
+            self.draft = Some(
+                Draft::new(d.campaign_id.clone(), d.revision, d.original.clone())
+                    .expect("accepted session"),
+            );
+        }
+    }
+    fn matches(&self, epoch: u64) -> bool {
+        self.draft.as_ref().is_some_and(|d| d.epoch == epoch)
+    }
+    fn input(&mut self, epoch: u64, field: Metadata) -> &mut TextEdit {
+        if let Some(d) = &mut self.draft
+            && d.epoch == epoch
+        {
+            let field = match field {
+                Metadata::Title => &mut d.title,
+                Metadata::Number => &mut d.number,
+                Metadata::Date => &mut d.date,
+            };
+            if field.editable {
+                return &mut field.edit;
+            }
+        }
+        &mut self.stale_input
+    }
+    fn notes(&mut self, epoch: u64, index: usize) -> &mut RichNotesEditor {
+        if let Some(d) = &mut self.draft
+            && d.epoch == epoch
+            && let Some(editor) = d.notes.get_mut(index)
+        {
+            return editor;
+        }
+        &mut self.stale_notes
+    }
+    fn beat_title(&mut self, epoch: u64, id: &str) -> &mut TextEdit {
+        if let Some(d) = &mut self.draft
+            && d.epoch == epoch
+            && let Some(beat) = d.beats.iter_mut().find(|b| b.id == id)
+            && beat.title.editable
+        {
+            return &mut beat.title.edit;
+        }
+        &mut self.stale_input
+    }
+    fn set_status(&mut self, epoch: u64, id: &str, status: BeatStatus) {
+        if let Some(d) = &mut self.draft
+            && d.epoch == epoch
+            && let Some(beat) = d.beats.iter_mut().find(|b| b.id == id)
+        {
+            beat.status = status;
+        }
+    }
+    fn move_beat(&mut self, epoch: u64, id: &str, delta: isize) {
+        if let Some(d) = &mut self.draft
+            && d.epoch == epoch
+            && let Some(index) = d.beats.iter().position(|b| b.id == id)
+            && let Some(next) = index
+                .checked_add_signed(delta)
+                .filter(|i| *i < d.beats.len())
+        {
+            d.beats.swap(index, next);
+        }
+    }
+}
+
+fn tint(hex_code: &str) -> rune::Color {
+    hex(hex_code).expect("static session color")
+}
+fn heading(message: impl Into<String>) -> El {
+    text(message)
+        .font(TextStyle::new(18., 600.))
+        .color(tint("#eee7da"))
+        .wrap()
+}
+fn muted(message: impl Into<String>) -> El {
+    text(message)
+        .font(TextStyle::new(12., 400.))
+        .color(tint("#a3b2b9"))
+        .wrap()
+}
+fn button<S: 'static>(
+    kit: &Kit,
+    key: String,
+    label: &str,
+    active: bool,
+    enabled: bool,
+    action: impl Fn(&mut S) + 'static,
+) -> El {
+    Button::new(label)
+        .variant(if active {
+            ButtonVariant::Contrast
+        } else {
+            ButtonVariant::Ghost
+        })
+        .disabled(!enabled)
+        .on_press(action)
+        .build(kit)
+        .key(key)
+}
+fn field<S: 'static>(
+    key: String,
+    label: &str,
+    field: &Field,
+    access: impl for<'a> Fn(&'a mut S) -> &'a mut TextEdit + 'static,
+) -> El {
+    let body = if field.editable {
+        text_input(&field.edit, TextStyle::new(14., 400.))
+            .key(key)
+            .label(label)
+            .single_line()
+            .w_full()
+            .min_w(0.)
+            .min_h(30.)
+            .padding(6.)
+            .radius(4.)
+            .fill(tint("#263239"))
+            .border(1., tint("#52686e"))
+            .color(tint("#eee7da"))
+            .max_len(MAX_FIELD_CHARS)
+            .on_edit(access)
+    } else {
+        muted("Existing value retained unchanged (editing limit).")
+    };
+    col()
+        .w_full()
+        .min_w(0.)
+        .gap(3.)
+        .child(muted(label))
+        .child(body)
+}
+
+/// Explicit host callbacks; they must submit the candidate with its accepted
+/// revision or discard it. This helper never invokes an RPC itself.
+pub(crate) fn session_view<S: 'static>(
+    editor: &SessionEditor,
+    kit: &Kit,
+    prefix: &str,
+    lens: fn(&mut S) -> &mut SessionEditor,
+    apply: fn(&mut S),
+    discard: fn(&mut S),
+) -> El {
+    let Some(d) = &editor.draft else {
+        return muted("Select a game session.");
+    };
+    let epoch = d.epoch;
+    let mut panel = col()
+        .w_full()
+        .min_w(0.)
+        .gap(10.)
+        .padding(10.)
+        .child(heading("Game session"))
+        .child(muted(if d.dirty() {
+            "Unsaved session draft"
+        } else {
+            "Accepted working session"
+        }))
+        .child(
+            row()
+                .gap(6.)
+                .child(button(
+                    kit,
+                    format!("{prefix}-apply"),
+                    "Apply changes",
+                    true,
+                    d.dirty(),
+                    move |s: &mut S| {
+                        if lens(s).matches(epoch) {
+                            apply(s);
+                        }
+                    },
+                ))
+                .child(button(
+                    kit,
+                    format!("{prefix}-discard"),
+                    "Discard draft",
+                    false,
+                    d.dirty(),
+                    move |s: &mut S| {
+                        if lens(s).matches(epoch) {
+                            discard(s);
+                        }
+                    },
+                )),
+        )
+        .child(field(
+            format!("{prefix}-title"),
+            "Session title",
+            &d.title,
+            move |s: &mut S| lens(s).input(epoch, Metadata::Title),
+        ))
+        .child(
+            row()
+                .gap(6.)
+                .child(
+                    field(
+                        format!("{prefix}-number"),
+                        "Number",
+                        &d.number,
+                        move |s: &mut S| lens(s).input(epoch, Metadata::Number),
+                    )
+                    .grow(1.),
+                )
+                .child(
+                    field(
+                        format!("{prefix}-date"),
+                        "Date",
+                        &d.date,
+                        move |s: &mut S| lens(s).input(epoch, Metadata::Date),
+                    )
+                    .grow(2.),
+                ),
+        )
+        .child(button(
+            kit,
+            format!("{prefix}-previous"),
+            if d.previous {
+                "Previous session ✓"
+            } else {
+                "Upcoming/current session"
+            },
+            d.previous,
+            true,
+            move |s: &mut S| {
+                if let Some(d) = &mut lens(s).draft
+                    && d.epoch == epoch
+                {
+                    d.previous = !d.previous;
+                }
+            },
+        ))
+        .child(heading("Session notes"));
+    for (i, (key, label)) in NOTE_KEYS.into_iter().zip(NOTE_LABELS).enumerate() {
+        panel = panel.child(
+            col()
+                .w_full()
+                .min_w(0.)
+                .gap(5.)
+                .child(heading(label))
+                .child(rich_notes_view(
+                    &d.notes[i],
+                    &format!("{prefix}-{key}"),
+                    move |s: &mut S| lens(s).notes(epoch, i),
+                )),
+        );
+    }
+    panel = panel.child(heading(format!("Planned beats ({})", d.beats.len())));
+    if d.beats.is_empty() {
+        panel = panel.child(muted("No existing beats."));
+    }
+    for (index, beat) in d.beats.iter().enumerate().take(MAX_VISIBLE_BEATS) {
+        // Stable key by original index, not mutable display order.
+        let key = format!("{prefix}-beat-{}", beat.original_index);
+        let id = beat.id.clone();
+        let mut card = col()
+            .w_full()
+            .min_w(0.)
+            .gap(4.)
+            .padding(7.)
+            .radius(4.)
+            .border(1., tint("#52686e"))
+            .child(muted(format!("Beat {}", index + 1)))
+            .child(field(
+                format!("{key}-title"),
+                "Beat title",
+                &beat.title,
+                move |s: &mut S| lens(s).beat_title(epoch, &id),
+            ));
+        let mut statuses = row().gap(3.);
+        for status in [
+            BeatStatus::Planned,
+            BeatStatus::Happened,
+            BeatStatus::Skipped,
+        ] {
+            let id = beat.id.clone();
+            statuses = statuses.child(button(
+                kit,
+                format!("{key}-{}", status.wire()),
+                status.wire(),
+                beat.status == status,
+                true,
+                move |s: &mut S| lens(s).set_status(epoch, &id, status),
+            ));
+        }
+        let up = beat.id.clone();
+        let down = beat.id.clone();
+        card = card
+            .child(statuses)
+            .child(
+                row()
+                    .gap(5.)
+                    .child(button(
+                        kit,
+                        format!("{key}-up"),
+                        "Move up",
+                        false,
+                        index > 0,
+                        move |s: &mut S| lens(s).move_beat(epoch, &up, -1),
+                    ))
+                    .child(button(
+                        kit,
+                        format!("{key}-down"),
+                        "Move down",
+                        false,
+                        index + 1 < d.beats.len() && index + 1 < MAX_VISIBLE_BEATS,
+                        move |s: &mut S| lens(s).move_beat(epoch, &down, 1),
+                    )),
+            )
+            .child(muted(
+                if d.original["beats"][beat.original_index]
+                    .get("place")
+                    .is_some_and(|p| !p.is_null())
+                {
+                    "Planned place and beat notes retained unchanged."
+                } else {
+                    "Beat notes retained unchanged."
+                },
+            ));
+        panel = panel.child(card);
+    }
+    if d.beats.len() > MAX_VISIBLE_BEATS {
+        panel = panel.child(muted(
+            "Additional beats retained unchanged (display limit).",
+        ));
+    }
+    panel.child(muted(format!("{} recorded visits and {} references retained unchanged. Visit/place authoring is separate; no recorded visits or party knowledge changes from this editor.",d.original["visits"].as_array().map_or(0,Vec::len),d.original["links"].as_array().map_or(0,Vec::len))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::{Cx, Env, Runtime};
+
+    fn fixture() -> Value {
+        json!({
+            "id":"session-1","title":"Market day","number":7,"date":"2026-12-05","previous":false,
+            "whereLeftOff":[{"type":"p","children":[{"text":"Reached the town","bold":true}]}],
+            "prep":[{"type":"h2","children":[{"text":"Private clue","italic":true,"futureMark":{"keep":true}}]},
+                {"type":"custom","children":[{"text":"Opaque"}],"unknown":3}],
+            "happened":[{"type":"p","children":[{"text":"Talked to a guard"}]}],
+            "summary":[{"type":"p","children":[{"text":"Public recap"}]}],
+            "beats":[
+                {"id":"beat-a","title":"Find the courier","status":"planned","notes":[{"type":"p","children":[{"text":"Retain notes"}]}],"place":{"kind":"location","locationId":"old-place"},"future":{"keep":true}},
+                {"id":"beat-b","title":"Return to market","status":"happened","notes":[{"type":"p","children":[{"text":"History"}]}],"place":{"kind":"pin","mapId":"old-map","pinId":"old-pin"}}
+            ],
+            "visits":[{"id":"visit-old","locationId":"old-place","pin":{"mapId":"old-map","pinId":"old-pin"},"note":"Exact history"}],
+            "links":[{"kind":"npc","targetId":"missing-npc","label":"Preserve historical reference"}],
+            "futureOpaque":{"fields":[3,true,null]}
+        })
+    }
+
+    fn editor() -> SessionEditor {
+        let mut editor = SessionEditor::default();
+        editor.open("campaign-1".into(), 8, fixture()).unwrap();
+        editor
+    }
+
+    #[test]
+    fn candidate_edits_only_fields_and_reorders_whole_beat_records() {
+        let mut editor = editor();
+        assert_eq!(
+            editor.candidate("campaign-1", 8).unwrap().session,
+            fixture()
+        );
+        let epoch = editor.draft.as_ref().unwrap().epoch;
+        editor.input(epoch, Metadata::Title).text = " Revised market ".into();
+        editor.input(epoch, Metadata::Number).text = "9".into();
+        editor.input(epoch, Metadata::Date).text = "2026-12-06".into();
+        editor.beat_title(epoch, "beat-a").text = "Changed title".into();
+        editor.set_status(epoch, "beat-a", BeatStatus::Skipped);
+        editor.move_beat(epoch, "beat-a", 1);
+        let submission = editor.candidate("campaign-1", 8).unwrap();
+        let mut expected = fixture();
+        expected["title"] = json!("Revised market");
+        expected["number"] = json!(9);
+        expected["date"] = json!("2026-12-06");
+        expected["beats"][0]["title"] = json!("Changed title");
+        expected["beats"][0]["status"] = json!("skipped");
+        expected["beats"].as_array_mut().unwrap().swap(0, 1);
+        assert_eq!(submission.session, expected);
+        assert_eq!(submission.params()["expectedRevision"], 8);
+        assert_eq!(submission.campaign_id(), "campaign-1");
+        assert_eq!(submission.expected_revision(), 8);
+        assert_eq!(submission.session(), &expected);
+        assert!(
+            editor
+                .accept(&submission, "campaign-1", 10, expected.clone())
+                .is_err()
+        );
+        assert!(
+            editor
+                .accept(&submission, "other-campaign", 9, expected.clone())
+                .is_err()
+        );
+        assert!(editor.is_dirty());
+        assert!(editor.clear().is_err());
+        assert!(editor.candidate("campaign-2", 8).is_err());
+        assert!(editor.candidate("campaign-1", 9).is_err());
+        editor
+            .accept(&submission, "campaign-1", 9, expected.clone())
+            .unwrap();
+        assert!(!editor.is_dirty());
+        assert_eq!(editor.candidate("campaign-1", 9).unwrap().session, expected);
+        // Old callbacks do not edit replacement record or its note leaves.
+        editor.input(epoch, Metadata::Title).text = "late".into();
+        editor.set_status(epoch, "beat-a", BeatStatus::Planned);
+        editor.move_beat(epoch, "beat-b", 1);
+        assert!(!editor.is_dirty());
+    }
+
+    #[test]
+    fn invalid_number_and_stale_completion_never_erase_draft() {
+        let mut editor = editor();
+        let epoch = editor.draft.as_ref().unwrap().epoch;
+        editor.input(epoch, Metadata::Number).text = "0".into();
+        assert!(editor.candidate("campaign-1", 8).is_err());
+        editor.input(epoch, Metadata::Number).text = "10".into();
+        let submitted = editor.candidate("campaign-1", 8).unwrap();
+        let mut dropped = submitted.session().clone();
+        dropped["visits"] = json!([]);
+        assert!(editor.accept(&submitted, "campaign-1", 9, dropped).is_err());
+        let mut dropped = submitted.session().clone();
+        dropped["beats"][0]["place"] = Value::Null;
+        assert!(editor.accept(&submitted, "campaign-1", 9, dropped).is_err());
+        assert_eq!(
+            editor.candidate("campaign-1", 8).unwrap().session(),
+            submitted.session()
+        );
+
+        editor.input(epoch, Metadata::Title).text = "New local draft".into();
+        assert!(
+            editor
+                .accept(&submitted, "campaign-1", 9, submitted.session.clone())
+                .is_err()
+        );
+        assert_eq!(
+            editor.candidate("campaign-1", 8).unwrap().session["title"],
+            "New local draft"
+        );
+        editor.discard();
+        assert_eq!(
+            editor.candidate("campaign-1", 8).unwrap().session,
+            fixture()
+        );
+        editor.clear().unwrap();
+        assert!(editor.identity().is_none());
+    }
+
+    struct Fixture {
+        editor: SessionEditor,
+    }
+    fn view(s: &Fixture, _: &mut Cx<Fixture>) -> El {
+        session_view(
+            &s.editor,
+            &Kit::neutral(true),
+            "session",
+            |s: &mut Fixture| &mut s.editor,
+            |_| {},
+            |s| s.editor.discard(),
+        )
+    }
+    fn settle(rt: &mut Runtime<Fixture>) {
+        for _ in 0..300 {
+            if !rt.frame(1. / 60.) && !rt.has_pending_input() {
+                return;
+            }
+        }
+        panic!("Rune session fixture never settled");
+    }
+    fn tap(rt: &mut Runtime<Fixture>, key: &str) {
+        let (x, y) = rt.find(key).expect("mounted session control");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(rt);
+    }
+    #[test]
+    fn rune_input_produces_lossless_nested_note_and_status_changes() {
+        let mut rt = Runtime::new(
+            Fixture { editor: editor() },
+            view,
+            (1000., 1150.),
+            Env::new(true, 1.),
+        );
+        settle(&mut rt);
+        tap(&mut rt, "session-prep-leaf-0-c0");
+        rt.paste(" — revised");
+        settle(&mut rt);
+        tap(&mut rt, "session-beat-0-skipped");
+        tap(&mut rt, "session-beat-0-down");
+        let mut expected = fixture();
+        expected["prep"][0]["children"][0]["text"] = json!("Private clue — revised");
+        expected["beats"][0]["status"] = json!("skipped");
+        expected["beats"].as_array_mut().unwrap().swap(0, 1);
+        assert_eq!(
+            rt.state.editor.candidate("campaign-1", 8).unwrap().session,
+            expected
+        );
+        assert!(rt.state.editor.is_dirty());
+    }
+}

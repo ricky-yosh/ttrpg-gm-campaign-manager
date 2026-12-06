@@ -12,6 +12,7 @@ use crate::{
         VisibilityTarget,
     },
 };
+use crate::{session_editor::SessionSubmission, thread_editor::ThreadSubmission};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
@@ -93,7 +94,17 @@ pub struct CampaignOverview {
     pub factions: Vec<NamedSummary>,
     #[serde(default, rename = "recordLifecycle")]
     pub record_lifecycle: LifecycleOverview,
+    #[serde(default)]
+    pub sessions: Vec<StorySummary>,
+    #[serde(default)]
+    pub threads: Vec<StorySummary>,
 }
+#[derive(Clone, Debug, Deserialize)]
+pub struct StorySummary {
+    pub id: String,
+    pub title: String,
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct LifecycleOverview {
     #[serde(default)]
@@ -133,6 +144,18 @@ struct InventoryResponse {
     revision: u64,
     inventory: Value,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionResponse {
+    revision: u64,
+    session: Value,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThreadResponse {
+    revision: u64,
+    thread: Value,
+}
 pub(crate) struct EditorRecord {
     pub revision: u64,
     pub record: Value,
@@ -143,7 +166,7 @@ pub struct NpcResponse {
     pub npc: NpcRecord,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct NpcRecord {
     pub id: String,
     pub name: String,
@@ -436,6 +459,10 @@ impl Client {
                 | "faction.create"
                 | "faction.update"
                 | "inventory.update"
+                | "session.create"
+                | "session.update"
+                | "thread.create"
+                | "thread.update"
                 | "workspace.apply"
                 | "token.move"
                 | "map.fog.paint"
@@ -664,6 +691,59 @@ impl Client {
         })
     }
 
+    fn session_call(&mut self, method: &str, params: Value) -> Result<EditorRecord, String> {
+        let response: SessionResponse = self.call(method, params)?;
+        Ok(EditorRecord {
+            revision: response.revision,
+            record: response.session,
+        })
+    }
+    fn thread_call(&mut self, method: &str, params: Value) -> Result<EditorRecord, String> {
+        let response: ThreadResponse = self.call(method, params)?;
+        Ok(EditorRecord {
+            revision: response.revision,
+            record: response.thread,
+        })
+    }
+    pub(crate) fn session(&mut self, id: &str) -> Result<EditorRecord, String> {
+        self.session_call("session.get", json!({"sessionId":id}))
+    }
+    pub(crate) fn thread(&mut self, id: &str) -> Result<EditorRecord, String> {
+        self.thread_call("thread.get", json!({"threadId":id}))
+    }
+    pub(crate) fn create_session(
+        &mut self,
+        title: &str,
+        revision: u64,
+    ) -> Result<EditorRecord, String> {
+        self.session_call(
+            "session.create",
+            json!({"title":title,"expectedRevision":revision}),
+        )
+    }
+    pub(crate) fn create_thread(
+        &mut self,
+        title: &str,
+        revision: u64,
+    ) -> Result<EditorRecord, String> {
+        self.thread_call(
+            "thread.create",
+            json!({"title":title,"expectedRevision":revision}),
+        )
+    }
+    pub(crate) fn update_session(
+        &mut self,
+        submission: &SessionSubmission,
+    ) -> Result<EditorRecord, String> {
+        self.session_call("session.update", submission.params())
+    }
+    pub(crate) fn update_thread(
+        &mut self,
+        submission: &ThreadSubmission,
+    ) -> Result<EditorRecord, String> {
+        self.thread_call("thread.update", submission.params())
+    }
+
     pub fn update_description(
         &mut self,
         npc: &NpcRecord,
@@ -863,6 +943,43 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Package
             "/tmp/synthetic-published.campaign"
         );
         assert!(client.take_uncertain().is_none());
+    }
+
+    #[test]
+    fn combined_npc_description_and_notes_are_one_undoable_host_edit() {
+        let mut client = Client::start().unwrap();
+        let revision = client
+            .new_campaign("Combined NPC synthetic", 0, false)
+            .unwrap()
+            .revision;
+        let created = client.create_npc("Scout", revision).unwrap();
+        let notes = json!([{"type":"p","children":[{"text":"Private clue","bold":true,"futureMark":{"keep":true}}]}]);
+        let updated = client
+            .update_description(
+                &created.npc,
+                created.revision,
+                "Public clue",
+                Some(notes.clone()),
+            )
+            .unwrap();
+        assert_eq!(updated.revision, created.revision + 1);
+        assert_eq!(updated.npc.public_description(), "Public clue");
+        assert_eq!(updated.npc.notes, notes);
+        let _: Value = client
+            .call("history.undo", json!({"expectedRevision":updated.revision}))
+            .unwrap();
+        let restored = client.npc(&created.npc.id).unwrap();
+        assert_eq!(restored.npc.notes, created.npc.notes);
+        assert_eq!(restored.npc.presentation, created.npc.presentation);
+        let _: Value = client
+            .call(
+                "history.redo",
+                json!({"expectedRevision":restored.revision}),
+            )
+            .unwrap();
+        let redone = client.npc(&created.npc.id).unwrap();
+        assert_eq!(redone.npc.public_description(), "Public clue");
+        assert_eq!(redone.npc.notes, notes);
     }
 
     #[test]

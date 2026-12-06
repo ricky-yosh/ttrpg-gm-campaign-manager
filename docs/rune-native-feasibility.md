@@ -530,3 +530,35 @@ and screenshot inspection passed.
 This is the first integrated general record editor slice, not full dossier
 parity: link authoring, image import, archive/restore controls, faction charts,
 full rich-text editing, and other record editors remain separate increments.
+
+## Native NPC notes, sessions and story threads
+
+The GM workspace now opens persisted Session and Story thread directories and
+record tabs, with explicit creation. The NPC public-description and private
+note-leaf changes form one typed update; an accepted semantic edit is one
+undoable history step. Existing Plate text leaves retain their original marks
+and unknown JSON nodes, including unsupported widget placeholders. Session
+metadata, four private note documents, and existing beat status/order are
+editable; historical visits, planned places and links remain preserved.
+Story thread metadata and existing rich-note leaves remain GM-only.
+Drafts remain UI-owned, and guarded acknowledgements, detached recovery,
+failed switches, and late-input exit protection apply to all three editors.
+
+The [real-host scripted verifier](../apps/campaign-native/scripts/verify-story-editors.py)
+passed against a stable v17 real CLI host. Exact request logs verify one
+NPC update for combined public/private edits and one session/thread update
+and creation each. Independent fresh CLI readback confirms marks, opaque
+nodes, untouched leaves, beat place, historical visit and links survive.
+The player frame contains the saved public NPC description only, never
+private note content. Native 63-test suite, strict Clippy, fmt and legacy
+lint passed; independent review and screenshot inspection passed.
+
+- [Guarded private NPC draft](../apps/campaign-native/evidence/story-npc-draft.png)
+- [Saved public NPC output](../apps/campaign-native/evidence/story-saved-player.png)
+- [Restored private thread](../apps/campaign-native/evidence/story-restored-thread.png)
+- [Restored private session](../apps/campaign-native/evidence/story-restored-session.png)
+
+Existing-leaf editing is intentionally lossless, not full Plate-equivalent
+document authoring. Formatting commands, new blocks/images, structural
+editing, beat/visit/place authoring, public story cards and richer link
+navigation are not established by this increment.
