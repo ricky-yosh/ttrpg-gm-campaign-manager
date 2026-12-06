@@ -6,6 +6,7 @@ use crate::{
         CampaignOverview, CampaignState, Client, EditorRecord, NpcRecord, Playback,
         PresenterAction, PresenterStatus, PublicFrame, StageSelection,
     },
+    file_picker::{self, FilePicker, Purpose},
     host_worker::{Event, Guard, SubmitError, Worker},
     inventory_editor::{InventoryEditor, InventorySubmission},
     item_editor::{ItemEditor, ItemSubmission},
@@ -643,8 +644,8 @@ impl Model {
     }
 
     pub fn request_open(&mut self) -> Result<(), String> {
-        let path = self.open_path.text.trim();
-        if path.is_empty() {
+        let path = self.open_path.text.as_str();
+        if path.trim().is_empty() {
             return Err("Enter the campaign package folder to open.".into());
         }
         self.request_switch(PendingAction::Open(PathBuf::from(path)))
@@ -671,7 +672,10 @@ impl Model {
         // Do not clear local drafts or replace the UI on a rejected switch.
         let snapshot = match action {
             PendingAction::New(name) => self.host()?.new_campaign(name, revision, discard)?,
-            PendingAction::Open(path) => self.host()?.open_campaign(path, revision, discard)?,
+            PendingAction::Open(path) => {
+                file_picker::validate_literal(Purpose::OpenCampaign, path, None)?;
+                self.host()?.open_campaign(path, revision, discard)?
+            }
             PendingAction::Exit { .. } => return Err("Invalid campaign switch.".into()),
         };
         self.close_player();
@@ -702,7 +706,20 @@ impl Model {
         Ok(())
     }
 
+    fn check_save_destination(&self) -> Result<(), String> {
+        self.validate_save_target()?;
+        if self.active_path.is_none() {
+            file_picker::validate_literal(
+                Purpose::FirstSave,
+                std::path::Path::new(&self.save_path.text),
+                None,
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn save(&mut self) -> Result<(), String> {
+        self.check_save_destination()?;
         self.flush_workspace_resize()?;
         self.flush_map_camera()?;
         self.validate_save_target()?;
@@ -711,7 +728,7 @@ impl Model {
         let path = self
             .active_path
             .is_none()
-            .then(|| PathBuf::from(self.save_path.text.trim()));
+            .then(|| PathBuf::from(&self.save_path.text));
         if self.external_draft_dirty {
             return Err("Apply the current record draft before saving.".into());
         }
@@ -729,6 +746,46 @@ impl Model {
             .and(maps)
             .and(workspace)
             .map_err(|error| format!("Campaign saved; follow-up refresh incomplete: {error}"))
+    }
+
+    fn save_copy(&mut self, destination: PathBuf) -> Result<(), String> {
+        if self.campaign.is_none() {
+            return Err("Open a saved campaign first.".into());
+        }
+        file_picker::validate_literal(
+            Purpose::SaveCopy,
+            &destination,
+            self.active_path.as_deref(),
+        )?;
+        let expected = destination
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .canonicalize()
+            .map_err(|e| e.to_string())?
+            .join(
+                destination
+                    .file_name()
+                    .ok_or("Choose a destination filename.")?,
+            );
+        let revision = self.revision;
+        let copy = self.host()?.save_copy(&destination, revision).map_err(|e| format!(
+            "{e} Check whether {} was created before attempting another copy; never retry an uncertain copy.", destination.display()
+        ))?;
+        if copy.revision != revision || copy.copy_path != expected || copy.database_version <= 0 {
+            self.host()?.require_reconcile("campaign.saveCopy");
+            return Err(format!(
+                "Unexpected copy acknowledgement. Inspect {} before another copy; no retry.",
+                destination.display()
+            ));
+        }
+        self.status = format!(
+            "Saved copy created: {} · {} assets · database v{}. Source campaign and unsaved work unchanged.",
+            copy.copy_path.display(),
+            copy.asset_count,
+            copy.database_version
+        );
+        Ok(())
     }
 
     pub fn confirm_pending(&mut self, decision: Decision) -> Result<(), String> {
@@ -2269,6 +2326,10 @@ struct Outcome {
 /// decoder is called from this state on the UI thread.
 pub struct State {
     model: Model,
+    file_picker: FilePicker,
+    picker_epoch: u64,
+    pub copy_path: TextEdit,
+    pub show_copy_controls: bool,
     pub dossier: DossierEditor,
     pub npc_notes: RichNotesEditor,
     npc_epoch: u64,
@@ -2324,6 +2385,10 @@ impl State {
     pub fn new() -> Self {
         Self {
             model: Model::empty(),
+            file_picker: FilePicker::default(),
+            picker_epoch: 0,
+            copy_path: TextEdit::new(""),
+            show_copy_controls: false,
             dossier: DossierEditor::default(),
             npc_notes: RichNotesEditor::new(blank_note_document()),
             npc_epoch: 0,
@@ -2680,6 +2745,7 @@ impl State {
         }
         match self.candidate_editor() {
             Ok(submission) => self.report(move |model| {
+                model.check_save_destination()?;
                 if let Some(submission) = submission {
                     model.apply_editor(submission)?;
                 }
@@ -2946,12 +3012,112 @@ impl State {
     }
     pub fn blocked(&self) -> bool {
         self.busy()
+            || self.dialog_pending()
             || self.failed
             || self.stop_requested
             || self.reconcile_required.is_some()
             || self.editor_conflict.is_some()
             || self.recovery_draft.is_some()
     }
+    pub fn dialog_pending(&self) -> bool {
+        self.file_picker.busy()
+    }
+
+    fn picker_guard(&self) -> file_picker::Guard {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let host_guard = self.guard();
+        host_guard.draft_generation.hash(&mut hasher);
+        host_guard.presentation_revision.hash(&mut hasher);
+        self.picker_epoch.hash(&mut hasher);
+        self.model.open_path.text.hash(&mut hasher);
+        self.model.save_path.text.hash(&mut hasher);
+        self.copy_path.text.hash(&mut hasher);
+        format!("{:?}", self.model.pending).hash(&mut hasher);
+        file_picker::Guard {
+            host_generation: self.generation,
+            campaign_id: self.model.campaign.as_ref().map(|c| c.id.clone()),
+            campaign_revision: self.model.revision,
+            active_path: self.model.active_path.clone(),
+            editor_target: None,
+            draft_generation: hasher.finish(),
+        }
+    }
+
+    pub fn browse(&mut self, purpose: Purpose, tx: &mut Tx) {
+        if self.blocked() {
+            return;
+        }
+        let guard = self.picker_guard();
+        let ticket = match self.file_picker.begin(purpose, guard) {
+            Ok(ticket) => ticket,
+            Err(error) => {
+                self.model.status = error;
+                return;
+            }
+        };
+        let options = file_picker::options(
+            purpose,
+            file_picker::Hints {
+                directory: self
+                    .model
+                    .active_path
+                    .as_deref()
+                    .and_then(|p| p.parent())
+                    .map(std::path::Path::to_path_buf),
+                campaign_name: self.model.campaign.as_ref().map(|c| c.name.as_str()),
+            },
+        );
+        self.model.status =
+            "Choose a path or cancel. Nothing is opened or saved until you explicitly confirm."
+                .into();
+        file_picker::show(tx, ticket, options, |s: &mut State, ticket, result, _tx| {
+            s.complete_picker(ticket, result);
+        });
+    }
+
+    fn complete_picker(&mut self, ticket: file_picker::Ticket, result: rune::FileDialogResult) {
+        let current = self.picker_guard();
+        let outcome = self.file_picker.complete(ticket, &current, result);
+        if self.failed || self.reconcile_required.is_some() || self.stop_requested {
+            return;
+        }
+        match outcome {
+            file_picker::Outcome::Selected(selection) => {
+                let field = match selection.purpose {
+                    Purpose::OpenCampaign => &mut self.model.open_path,
+                    Purpose::FirstSave => &mut self.model.save_path,
+                    Purpose::SaveCopy => &mut self.copy_path,
+                    Purpose::Image => return,
+                };
+                *field = TextEdit::new(selection.text());
+                self.model.status = "Path selected. Confirm the separate Open, Save or Create saved copy button to proceed.".into();
+            }
+            file_picker::Outcome::Canceled => {
+                self.model.status =
+                    "File dialog canceled; path and working changes retained.".into()
+            }
+            file_picker::Outcome::Stale => {
+                self.model.status =
+                    "File dialog answer is stale; path and working changes retained.".into()
+            }
+            file_picker::Outcome::Failed(error) => self.model.status = error,
+        }
+    }
+
+    pub fn create_saved_copy(&mut self) {
+        if self.blocked() {
+            return;
+        }
+        if self.copy_path.text.trim().is_empty() {
+            self.model.status = "Choose an unused package path for Save Copy.".into();
+            return;
+        }
+        let path = PathBuf::from(&self.copy_path.text);
+        if let Err(error) = self.submit_inner(Box::new(move |m| m.save_copy(path)), false, false) {
+            self.model.status = error;
+        }
+    }
+
     fn guard(&self) -> Guard {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.model.description.text.hash(&mut hasher);
@@ -2980,6 +3146,17 @@ impl State {
         }
     }
     fn submit(&mut self, operation: Operation, stopping: bool) -> Result<(), String> {
+        self.submit_inner(operation, stopping, true)
+    }
+    fn submit_inner(
+        &mut self,
+        operation: Operation,
+        stopping: bool,
+        checkpoint_scroll: bool,
+    ) -> Result<(), String> {
+        if self.dialog_pending() && !stopping {
+            return Err("Dismiss the file dialog before another host operation.".into());
+        }
         if self.failed {
             return Err("Host unavailable; working state retained. No automatic retry.".into());
         }
@@ -3000,7 +3177,7 @@ impl State {
         // Preferences are independent of campaign authoring. Checkpoint actual
         // user scroll before any ordinary focus/save/switch/close command.
         // Never delay explicit Stop/reconcile with a workspace write.
-        let pending = if !stopping && !self.reconciling {
+        let pending = if checkpoint_scroll && !stopping && !self.reconciling {
             self.catalog_scrolls
                 .borrow()
                 .values()
@@ -3032,7 +3209,7 @@ impl State {
             .submit(guard, task)
         {
             Ok(_) => {
-                if !stopping && !self.reconciling {
+                if checkpoint_scroll && !stopping && !self.reconciling {
                     self.catalog_scrolls.borrow_mut().clear();
                 }
                 self.submitted_editor_generation = self.editor_generation;
@@ -3070,7 +3247,7 @@ impl State {
             .as_str()
     }
     pub fn use_published_path(&mut self) {
-        if self.busy() {
+        if self.busy() || self.dialog_pending() {
             return;
         }
         if let Some(path) = self.published_path().map(str::to_owned) {
@@ -3080,7 +3257,7 @@ impl State {
         }
     }
     pub fn can_reconcile(&self) -> bool {
-        self.reconcile_required.is_some() && !self.busy() && !self.failed
+        self.reconcile_required.is_some() && !self.busy() && !self.dialog_pending() && !self.failed
     }
     pub fn reconcile(&mut self) {
         if !self.can_reconcile() {
@@ -3169,6 +3346,7 @@ impl State {
         }
     }
     fn request_stop(&mut self) {
+        self.picker_epoch = self.picker_epoch.wrapping_add(1);
         self.close_player_ui();
         if self.starting {
             return;
@@ -3208,7 +3386,7 @@ impl State {
         }
     }
     pub fn confirm_pending(&mut self, decision: Decision) {
-        if self.busy() {
+        if self.busy() || self.dialog_pending() {
             return;
         }
         if matches!(decision, Decision::Cancel) {
@@ -3263,6 +3441,9 @@ impl State {
             None
         };
         self.report(move |m| {
+            if matches!(decision, Decision::Save) {
+                m.check_save_destination()?;
+            }
             if let Some(submission) = submission {
                 m.apply_editor(submission)?;
             }
@@ -3270,6 +3451,11 @@ impl State {
         });
     }
     pub fn request_exit(&mut self, quit: bool) -> bool {
+        if self.dialog_pending() {
+            self.model.status =
+                "Dismiss the file dialog, then close again; working changes retained.".into();
+            return false;
+        }
         if self.failed
             || self.reconcile_required.is_some()
             || self.editor_conflict.is_some()
@@ -3414,6 +3600,7 @@ impl State {
         });
     }
     fn fail_closed(&mut self, error: String) {
+        self.picker_epoch = self.picker_epoch.wrapping_add(1);
         self.failed = true;
         self.starting = false;
         self.close_player_ui();
@@ -3462,6 +3649,7 @@ impl State {
         }
         let matches = ticket.matches(&current);
         let prior_campaign = self.model.campaign.as_ref().map(|c| c.id.clone());
+        let prior_path = self.model.active_path.clone();
         let prior_description = self.model.description.clone();
         let prior_selected = self.model.selected.as_ref().map(|r| r.id.clone());
         let prior_dirty = self.model.npc_draft_dirty();
@@ -3589,6 +3777,13 @@ impl State {
             self.model.blank_player();
             self.close_player_ui();
         }
+        if !same_campaign || prior_path != self.model.active_path {
+            self.copy_path = TextEdit::new("");
+            self.show_copy_controls = false;
+            // Even same-ID package copies are independent package identity.
+            // Keep the pending modal occupied until its answer, but invalidate its guard.
+            self.picker_epoch = self.picker_epoch.wrapping_add(1);
+        }
         if !same_campaign {
             self.new_dossier_name = TextEdit::new("");
             self.new_story_title = TextEdit::new("");
@@ -3625,6 +3820,7 @@ impl State {
             return;
         }
         if let Some(method) = outcome.unrecognized_ack {
+            self.picker_epoch = self.picker_epoch.wrapping_add(1);
             self.reconcile_required = Some(method.clone());
             self.model.saved_sources = None;
             self.model.hint_deadline = None;
@@ -3633,6 +3829,11 @@ impl State {
             self.model.status = format!(
                 "Host acknowledged {method}, but its result is unsupported. Refresh explicitly; no automatic retry. Player cleared."
             );
+            if method == "campaign.saveCopy"
+                && let Some(detail) = &outcome.error
+            {
+                self.model.status.push_str(&format!(" {detail}"));
+            }
             if self.stop_requested && !outcome.stopping {
                 self.submit_stop();
             }
@@ -4745,5 +4946,36 @@ reply 9 null
             reopened.selected.as_ref().unwrap().name,
             "Mira of the Lantern"
         );
+    }
+    #[test]
+    fn picker_answer_never_replaces_critical_host_failure_or_stale_path() {
+        let mut state = State::new();
+        state.model.open_path = TextEdit::new("  old.campaign");
+        let guard = state.picker_guard();
+        let ticket = state
+            .file_picker
+            .begin(Purpose::OpenCampaign, guard)
+            .unwrap();
+        state.fail_closed("Critical host failure; no retry".into());
+        assert!(state.dialog_pending());
+        state.complete_picker(ticket, Ok(Some(PathBuf::from("  new.campaign"))));
+        assert!(!state.dialog_pending());
+        assert_eq!(state.model.status, "Critical host failure; no retry");
+        assert_eq!(state.model.open_path.text, "  old.campaign");
+
+        let mut state = State::new();
+        state.model.open_path = TextEdit::new("  old.campaign");
+        let guard = state.picker_guard();
+        let ticket = state
+            .file_picker
+            .begin(Purpose::OpenCampaign, guard)
+            .unwrap();
+        // The independent Stop path invalidates the guard without admitting
+        // a second native dialog while the original modal remains open.
+        state.request_stop();
+        assert!(state.dialog_pending());
+        state.complete_picker(ticket, Ok(Some(PathBuf::from("  new.campaign"))));
+        assert!(!state.dialog_pending());
+        assert_eq!(state.model.open_path.text, "  old.campaign");
     }
 }

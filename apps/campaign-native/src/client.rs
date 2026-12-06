@@ -58,6 +58,22 @@ struct SaveCampaign<'a> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct SaveCampaignCopy<'a> {
+    path: &'a Path,
+    expected_revision: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CampaignCopy {
+    pub revision: u64,
+    pub copy_path: PathBuf,
+    pub asset_count: usize,
+    pub database_version: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct CreateNpc<'a> {
     name: &'a str,
     expected_revision: u64,
@@ -572,6 +588,7 @@ impl Client {
             "campaign.new"
                 | "campaign.open"
                 | "campaign.save"
+                | "campaign.saveCopy"
                 | "npc.create"
                 | "npc.update"
                 | "location.create"
@@ -717,6 +734,16 @@ impl Client {
         self.call(
             "campaign.save",
             SaveCampaign {
+                path,
+                expected_revision: revision,
+            },
+        )
+    }
+
+    pub fn save_copy(&mut self, path: &Path, revision: u64) -> Result<CampaignCopy, String> {
+        self.call(
+            "campaign.saveCopy",
+            SaveCampaignCopy {
                 path,
                 expected_revision: revision,
             },

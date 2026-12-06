@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod client;
+mod file_picker;
 mod host_transport;
 mod host_worker;
 mod inventory_editor;
@@ -240,6 +241,14 @@ pub(crate) fn player_view(state: &PlayerWindow, _: &mut Cx<PlayerWindow>) -> El 
         ))
 }
 
+fn browse_button(kit: &Kit, key: &str, purpose: file_picker::Purpose) -> El {
+    Button::new("Browse…")
+        .variant(ButtonVariant::Ghost)
+        .on_press_tx(move |s: &mut State, tx| s.browse(purpose, tx))
+        .build(kit)
+        .key(key)
+}
+
 fn lifecycle(state: &State, kit: &Kit) -> El {
     let current = state
         .campaign
@@ -292,6 +301,11 @@ fn lifecycle(state: &State, kit: &Kit) -> El {
                     .grow(1.0)
                     .min_w(0.0),
                 )
+                .child(browse_button(
+                    kit,
+                    "browse-open",
+                    file_picker::Purpose::OpenCampaign,
+                ))
                 .child(action_button(kit, "open-campaign", "Open", false, |s| {
                     s.report(Model::request_open)
                 })),
@@ -309,6 +323,21 @@ fn lifecycle(state: &State, kit: &Kit) -> El {
         )
         .grow(1.0)
         .min_w(0.0)
+    };
+    let save_field = if state.active_path.is_none() {
+        row()
+            .grow(1.)
+            .min_w(0.)
+            .gap(4.)
+            .center_y()
+            .child(save_field)
+            .child(browse_button(
+                kit,
+                "browse-save",
+                file_picker::Purpose::FirstSave,
+            ))
+    } else {
+        save_field
     };
     let save = col()
         .grow(2.0)
@@ -330,7 +359,7 @@ fn lifecycle(state: &State, kit: &Kit) -> El {
                 })),
         );
 
-    col()
+    let mut toolbar = col()
         .key("campaign-toolbar")
         .w_full()
         .gap(12.0)
@@ -352,7 +381,58 @@ fn lifecycle(state: &State, kit: &Kit) -> El {
                 )
                 .child(muted(path).grow(1.0).min_w(0.0).key("active-path")),
         )
-        .child(row().w_full().gap(18.0).child(name).child(open).child(save))
+        .child(row().w_full().gap(18.0).child(name).child(open).child(save));
+    if state.active_path.is_some() {
+        toolbar = toolbar.child(
+            row()
+                .gap(8.)
+                .center_y()
+                .child(action_button(
+                    kit,
+                    "toggle-save-copy",
+                    if state.show_copy_controls {
+                        "Hide Save Copy"
+                    } else {
+                        "Save Copy…"
+                    },
+                    false,
+                    |s| s.show_copy_controls = !s.show_copy_controls,
+                ))
+                .child(muted(
+                    "Verified copy of the last committed package; unsaved changes excluded.",
+                )),
+        );
+        if state.show_copy_controls {
+            toolbar = toolbar.child(
+                row()
+                    .gap(8.)
+                    .center_y()
+                    .child(
+                        input(
+                            &state.copy_path,
+                            "copy-path",
+                            "Unused .campaign copy path",
+                            |s| &mut s.copy_path,
+                        )
+                        .grow(1.)
+                        .min_w(0.),
+                    )
+                    .child(browse_button(
+                        kit,
+                        "browse-copy",
+                        file_picker::Purpose::SaveCopy,
+                    ))
+                    .child(action_button(
+                        kit,
+                        "create-saved-copy",
+                        "Create saved copy",
+                        true,
+                        State::create_saved_copy,
+                    )),
+            );
+        }
+    }
+    toolbar
 }
 
 fn pending_banner(state: &State, kit: &Kit) -> Option<El> {
@@ -843,7 +923,11 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
             lifecycle(state, &kit)
         });
     if let Some(banner) = pending_banner(state, &kit) {
-        layout = layout.child(if state.busy() { banner.inert() } else { banner });
+        layout = layout.child(if state.busy() || state.dialog_pending() {
+            banner.inert()
+        } else {
+            banner
+        });
     }
     if let Some(path) = state.published_path() {
         layout = layout.child(
@@ -885,7 +969,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                         false,
                         State::discard_recovered_description,
                     )
-                    .disabled(state.busy()),
+                    .disabled(state.busy() || state.dialog_pending()),
                 ),
         );
     }
@@ -903,7 +987,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                         false,
                         State::discard_external_draft,
                     )
-                    .disabled(state.busy()),
+                    .disabled(state.busy() || state.dialog_pending()),
                 ),
         );
     }
@@ -930,7 +1014,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         .child(
             body.child(if state.editor_conflict.is_some() {
                 let recovery = workspace_view::recovery_editor(state, &kit);
-                if state.busy() {
+                if state.busy() || state.dialog_pending() {
                     recovery.inert()
                 } else {
                     recovery

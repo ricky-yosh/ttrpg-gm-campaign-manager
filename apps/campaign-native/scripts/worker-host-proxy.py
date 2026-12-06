@@ -27,6 +27,11 @@ try:
                 saved=True
                 if mode=="drop-save":
                     log.write(json.dumps(dict(method=method,phase="dropped"))+"\n");break
+            if mode=="drop-copy" and method=="campaign.saveCopy" and "result" in result:
+                log.write(json.dumps(dict(method=method,phase="dropped"))+"\n");break
+            if mode=="bad-copy-ack" and method=="campaign.saveCopy" and "result" in result:
+                result["result"]["revision"]+=1
+                response=json.dumps(result)+"\n"
             if mode=="drop-refresh" and saved and method=="presentation.status":
                 log.write(json.dumps(dict(method=method,phase="dropped"))+"\n");break
             if mode=="bad-open-ack" and method=="campaign.open" and "result" in result:
