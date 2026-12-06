@@ -152,6 +152,14 @@ struct OpenCampaign {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CloseCampaign {
+    expected_revision: u64,
+    #[serde(default)]
+    discard_changes: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SaveCampaign {
     expected_revision: u64,
     path: Option<PathBuf>,
@@ -986,6 +994,7 @@ impl Session {
         method!("campaign.inspect" => Empty);
         method!("campaign.new" => NewCampaign);
         method!("campaign.open" => OpenCampaign);
+        method!("campaign.close" => CloseCampaign);
         method!("campaign.save" => SaveCampaign);
         method!("campaign.saveCopy" => SaveCampaignCopy);
         method!("recovery.checkpoint" => RecoveryCheckpointInput);
@@ -1122,7 +1131,7 @@ impl Session {
                 "history.status"
             ],
             "mutations": [
-                "campaign.new", "campaign.open", "campaign.save", "campaign.saveCopy", "recovery.checkpoint", "recovery.restore", "workspace.apply", "asset.import",
+                "campaign.new", "campaign.open", "campaign.close", "campaign.save", "campaign.saveCopy", "recovery.checkpoint", "recovery.restore", "workspace.apply", "asset.import",
                 "presentation.stage", "presentation.layers.apply", "presentation.tabs.apply", "presentation.play", "presentation.pause",
                 "presentation.resume", "presentation.discard", "presentation.stop", "presentation.new", "presentation.heartbeat",
                 "npc.create", "npc.update", "npc.undo", "npc.redo",
@@ -1142,7 +1151,7 @@ impl Session {
             "methods": Value::Object(methods),
             "limitations": [
                 "One independent campaign session per host; no desktop attachment.",
-                "Authoring changes require explicit save; GM workspace and Presenter checkpoints are independent. EOF discards unsaved authoring work.",
+                "Authoring changes require explicit save; GM workspace and Presenter checkpoints are independent. campaign.close requires stopped Presenter and explicit discard of dirty authoring, releases the package lock without saving/deleting, and keeps the host alive. EOF discards unsaved authoring work.",
                 "Edit history is one in-memory stream per campaign session, bounded to 100 entries and 16 MiB; it is not persisted.",
                 "campaign.inspect returns complete GM data and is not a player-safe endpoint.",
                 "Records archive by default. Archived records are read-only until restoration; historical links remain. Permanent deletion is an undoable destructive edit and requires explicit confirmation, not a privacy purge. Deprecated item.delete/map.delete require confirmed:true; prefer record.deletePreview and record.deletePermanent.",
@@ -1441,6 +1450,7 @@ impl Session {
             }
             "campaign.new" => self.campaign_new(parse::<NewCampaign>(params)?),
             "campaign.open" => self.campaign_open(parse::<OpenCampaign>(params)?).await,
+            "campaign.close" => self.campaign_close(parse::<CloseCampaign>(params)?),
             "campaign.save" => self.campaign_save(parse::<SaveCampaign>(params)?).await,
             "campaign.saveCopy" => {
                 self.campaign_save_copy(parse::<SaveCampaignCopy>(params)?)
@@ -1878,6 +1888,28 @@ impl Session {
         self.workspace_persisted = workspace_persisted;
         self.storage = Some(storage);
         self.replace(campaign);
+        self.dirty = false;
+        Ok(self.inspect())
+    }
+
+    /// Explicitly end the active campaign session while leaving the host
+    /// alive. The committed package and independently saved checkpoints are
+    /// untouched; Stop/Save/Discard remain explicit decisions by the GM.
+    fn campaign_close(&mut self, input: CloseCampaign) -> Result<Value, CoreError> {
+        self.check_revision(input.expected_revision)?;
+        self.check_switch(input.discard_changes)?;
+        if self.campaign.is_none() {
+            return Ok(self.inspect());
+        }
+        self.storage = None;
+        self.campaign = None;
+        self.saved_campaign = None;
+        self.presenter.restore(presenter::Checkpoint::default());
+        self.native_workspace = native_workspace::State::default();
+        self.workspace_revision += 1;
+        self.workspace_persisted = false;
+        self.history.clear();
+        self.revision += 1;
         self.dirty = false;
         Ok(self.inspect())
     }

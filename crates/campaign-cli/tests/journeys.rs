@@ -10171,3 +10171,244 @@ fn session_quick_capture_appends_private_literal_note_without_saving_or_publishi
     );
     reopened.close();
 }
+
+#[test]
+fn guarded_campaign_close_releases_writer_without_saving_and_keeps_host_alive() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("close.campaign");
+    let mut first = Client::new();
+    let discovery = first.ok("system.describe", json!({}));
+    let schema = &discovery["methods"]["campaign.close"];
+    assert_eq!(schema["additionalProperties"], false);
+    assert_eq!(schema["required"], json!(["expectedRevision"]));
+    assert!(discovery["mutations"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("campaign.close")));
+    let empty = first.ok("campaign.inspect", json!({}));
+    assert_eq!(
+        first.ok("campaign.close", json!({"expectedRevision":0})),
+        empty
+    );
+    let unsaved = first.ok(
+        "campaign.new",
+        json!({"name":"Discard unsaved draft","expectedRevision":0}),
+    );
+    let draft = first.ok(
+        "npc.create",
+        json!({"name":"Unsaved record","expectedRevision":revision(&unsaved)}),
+    );
+    let draft_rev = revision(&draft);
+    let draft_workspace = workspace_action(
+        &mut first,
+        json!({"kind":"open","destination":{"kind":"record","recordKind":"npc","recordId":draft["npc"]["id"]}}),
+    );
+    let before = first.ok("campaign.inspect", json!({}));
+    assert_eq!(
+        error_code(&first.request("campaign.close", json!({"expectedRevision":draft_rev}))),
+        "unsaved_changes"
+    );
+    assert_eq!(first.ok("campaign.inspect", json!({})), before);
+    let closed = first.ok(
+        "campaign.close",
+        json!({"expectedRevision":draft_rev,"discardChanges":true}),
+    );
+    assert_eq!(
+        closed,
+        json!({"revision":draft_rev+1,"dirty":false,"path":null,"campaign":null})
+    );
+    assert_eq!(
+        first.ok("history.status", json!({}))["history"]["length"],
+        0
+    );
+    assert_eq!(first.ok("presentation.live", json!({})), Value::Null);
+
+    let new = first.ok(
+        "campaign.new",
+        json!({"name":"Saved source","expectedRevision":revision(&closed)}),
+    );
+    let npc = first.ok(
+        "npc.create",
+        json!({"name":"Committed name","expectedRevision":revision(&new)}),
+    );
+    let npc_id = npc["npc"]["id"].clone();
+    let saved = first.ok(
+        "campaign.save",
+        json!({"path":path,"expectedRevision":revision(&npc)}),
+    );
+    let saved_campaign = saved["campaign"].clone();
+    let workspace = workspace_action(
+        &mut first,
+        json!({"kind":"open","destination":{"kind":"record","recordKind":"npc","recordId":npc_id}}),
+    );
+    assert!(
+        workspace["workspaceRevision"].as_u64().unwrap()
+            > draft_workspace["workspaceRevision"].as_u64().unwrap()
+    );
+    presenter_stage(&mut first, json!({"kind":"npc","npcId":npc_id}));
+    presenter_action(&mut first, "presentation.play");
+    presenter_action(&mut first, "presentation.pause");
+    presenter_stage(&mut first, json!({"kind":"inventory"}));
+    let changed = first.ok(
+        "npc.update",
+        json!({"npcId":npc_id,"name":"Dirty discarded name","expectedRevision":revision(&saved)}),
+    );
+    let rev = revision(&changed);
+    let before = first.ok("campaign.inspect", json!({}));
+    let history = first.ok("history.status", json!({}));
+    let mut presenter = first.ok("presentation.status", json!({}));
+    presenter.as_object_mut().unwrap().remove("elapsedMs");
+    let live = first.ok("presentation.live", json!({}));
+    let mut second = Client::new();
+    let second_empty = second.ok("campaign.inspect", json!({}));
+    assert_eq!(
+        error_code(&second.request("campaign.open", json!({"path":path,"expectedRevision":0}))),
+        "storage"
+    );
+    assert_eq!(second.ok("campaign.inspect", json!({})), second_empty);
+    for (params, code) in [
+        (
+            json!({"expectedRevision":rev-1,"discardChanges":true}),
+            "conflict",
+        ),
+        (
+            json!({"expectedRevision":rev,"discardChanges":true,"path":path}),
+            "invalid_params",
+        ),
+        (
+            json!({"expectedRevision":rev,"discardChanges":true}),
+            "presentation_active",
+        ),
+        (json!({"expectedRevision":rev}), "presentation_active"),
+    ] {
+        assert_eq!(error_code(&first.request("campaign.close", params)), code);
+        assert_eq!(first.ok("campaign.inspect", json!({})), before);
+        assert_eq!(first.ok("history.status", json!({})), history);
+        assert_eq!(first.ok("workspace.status", json!({})), workspace);
+        assert_eq!(first.ok("presentation.live", json!({})), live);
+        let mut after = first.ok("presentation.status", json!({}));
+        after.as_object_mut().unwrap().remove("elapsedMs");
+        assert_eq!(after, presenter);
+    }
+    let stopped = presenter_action(&mut first, "presentation.stop");
+    assert_eq!(
+        error_code(&first.request("campaign.close", json!({"expectedRevision":rev}))),
+        "unsaved_changes"
+    );
+    assert_eq!(first.ok("campaign.inspect", json!({})), before);
+    assert_eq!(first.ok("history.status", json!({})), history);
+    assert_eq!(first.ok("workspace.status", json!({})), workspace);
+    assert_eq!(
+        error_code(&second.request("campaign.open", json!({"path":path,"expectedRevision":0}))),
+        "storage"
+    );
+    let closed = first.ok(
+        "campaign.close",
+        json!({"expectedRevision":rev,"discardChanges":true}),
+    );
+    assert_eq!(
+        closed,
+        json!({"revision":rev+1,"dirty":false,"path":null,"campaign":null})
+    );
+    assert!(path.join("campaign.sqlite").is_file());
+    assert_eq!(
+        first.ok("history.status", json!({}))["history"]["length"],
+        0
+    );
+    assert_eq!(first.ok("presentation.live", json!({})), Value::Null);
+    assert_eq!(
+        error_code(&first.request("workspace.status", json!({}))),
+        "no_campaign"
+    );
+    assert_eq!(
+        error_code(&first.request("presentation.status", json!({}))),
+        "no_campaign"
+    );
+    assert_eq!(
+        first.ok(
+            "campaign.close",
+            json!({"expectedRevision":revision(&closed)})
+        ),
+        closed
+    );
+
+    // The first process is still alive, but no longer owns the package lock.
+    let opened = second.ok("campaign.open", json!({"path":path,"expectedRevision":0}));
+    assert_eq!(opened["campaign"], saved_campaign);
+    assert_eq!(opened["dirty"], false);
+    assert_eq!(
+        second.ok("workspace.status", json!({}))["state"],
+        workspace["state"]
+    );
+    let restored = second.ok("presentation.status", json!({}));
+    for key in [
+        "status",
+        "checkpointPaused",
+        "elapsedMs",
+        "live",
+        "next",
+        "liveSelection",
+        "nextSelection",
+    ] {
+        assert_eq!(restored[key], stopped[key]);
+    }
+    assert_eq!(second.ok("presentation.live", json!({})), Value::Null);
+    assert_eq!(
+        error_code(&first.request(
+            "campaign.open",
+            json!({"path":path,"expectedRevision":revision(&closed)})
+        )),
+        "storage"
+    );
+    assert_eq!(first.ok("campaign.inspect", json!({})), closed);
+    let second_closed = second.ok(
+        "campaign.close",
+        json!({"expectedRevision":revision(&opened)}),
+    );
+    assert_eq!(second_closed["campaign"], Value::Null);
+    assert_eq!(second_closed["revision"], revision(&opened) + 1);
+
+    // Same campaign ID now reopens in the original host, with all three
+    // revisions advanced. Stale workspace/Presenter callbacks cannot apply.
+    let reopened = first.ok(
+        "campaign.open",
+        json!({"path":path,"expectedRevision":revision(&closed)}),
+    );
+    assert_eq!(reopened["campaign"], saved_campaign);
+    assert_eq!(reopened["revision"], revision(&closed) + 1);
+    let reopened_workspace = first.ok("workspace.status", json!({}));
+    assert!(
+        reopened_workspace["workspaceRevision"].as_u64().unwrap()
+            > workspace["workspaceRevision"].as_u64().unwrap()
+    );
+    let reopened_presenter = first.ok("presentation.status", json!({}));
+    assert!(
+        reopened_presenter["presentationRevision"].as_u64().unwrap()
+            > stopped["presentationRevision"].as_u64().unwrap()
+    );
+    assert_eq!(
+        error_code(&first.request(
+            "workspace.apply",
+            workspace_params(
+                &workspace,
+                json!({"kind":"open","destination":{"kind":"settings"}})
+            )
+        )),
+        "conflict"
+    );
+    assert_eq!(error_code(&first.request("presentation.play",json!({"campaignId":stopped["campaignId"],"expectedPresentationRevision":stopped["presentationRevision"]}))),"conflict");
+    assert_eq!(first.ok("presentation.live", json!({})), Value::Null);
+    let final_closed = first.ok(
+        "campaign.close",
+        json!({"expectedRevision":revision(&reopened)}),
+    );
+    assert_eq!(final_closed["campaign"], Value::Null);
+    let new = first.ok(
+        "campaign.new",
+        json!({"name":"Host still alive","expectedRevision":revision(&final_closed)}),
+    );
+    assert_eq!(new["campaign"]["name"], "Host still alive");
+    assert_eq!(new["revision"], revision(&final_closed) + 1);
+    first.close();
+    second.close();
+}

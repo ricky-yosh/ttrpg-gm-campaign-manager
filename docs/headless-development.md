@@ -176,6 +176,7 @@ inspection queries, not player-safe projections.
 | `system.describe` | Protocol version, query/mutation lists, input-schema catalog, limitations |
 | `campaign.new` | Validated unsaved campaign; refuses to discard dirty work without `discardChanges` |
 | `campaign.open` | Loads and validates before replacing state/history; requires explicit dirty-work discard |
+| `campaign.close` | Guarded end of active campaign; stopped Presenter and explicit dirty discard required; releases writer lock without saving or deleting package, keeps host alive |
 | `campaign.save` | First save verifies a private staged package, publishes it without replacing an existing path, and adopts its writer lock; subsequent saves use the open package; use explicit Save Copy for a separate destination |
 | `campaign.saveCopy` | Verify and publish a portable copy of the open package's committed database and all referenced assets, including its saved Presenter and GM workspace checkpoints; leave the source path, revision, dirty state, and history unchanged |
 | `campaign.inspect` | Revision, dirty flag, selected package path, complete GM campaign |
@@ -1285,6 +1286,25 @@ There is one core-owned, chronological edit history per campaign session:
 `npc.undo`/`npc.redo` operate on the same stream and reject when the latest
 campaign edit belongs to another record. `history.undo`/`history.redo` walk the
 whole stream.
+
+### Explicit campaign close
+
+`campaign.close {expectedRevision,discardChanges?}` releases the active
+campaign's writer lock and resets the in-memory campaign, history, native GM
+workspace and Presenter. It leaves the host process alive, and returns the
+normal empty inspection state (`campaign:null,path:null,dirty:false`).
+Campaign, workspace and Presenter revision counters remain monotonic across
+the close and later new/open, so callbacks from the previous session cannot
+silently apply even when reopening the same package.
+
+Close never saves, deletes, or implicitly stops presentation. It requires
+an already stopped Presenter and explicit `discardChanges:true` if accepted
+authoring changes are dirty. A rejected close preserves working state and
+the writer lock. Closing an already empty host with the current revision is
+an idempotent no-op. Saved independent Presenter and workspace checkpoints
+remain part of the original package and can be reopened by another host,
+or the same host after close. EOF remains process termination, not this
+guarded workflow.
 
 ### Storage and compatibility
 
