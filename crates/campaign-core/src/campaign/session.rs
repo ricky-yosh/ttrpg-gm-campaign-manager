@@ -955,6 +955,7 @@ impl Session {
         method!("presentation.discard" => PresenterInput);
         method!("presentation.stop" => PresenterInput);
         method!("presentation.new" => PresenterInput);
+        method!("presentation.heartbeat" => PresenterInput);
         method!("inventory.update" => UpdateInventory);
         method!("item.list" => Empty);
         method!("item.get" => GetItem);
@@ -1045,7 +1046,7 @@ impl Session {
             "mutations": [
                 "campaign.new", "campaign.open", "campaign.save", "campaign.saveCopy", "recovery.checkpoint", "recovery.restore", "workspace.apply", "asset.import",
                 "presentation.stage", "presentation.layers.apply", "presentation.play", "presentation.pause",
-                "presentation.resume", "presentation.discard", "presentation.stop", "presentation.new",
+                "presentation.resume", "presentation.discard", "presentation.stop", "presentation.new", "presentation.heartbeat",
                 "npc.create", "npc.update", "npc.undo", "npc.redo",
                 "location.create", "location.update", "knowledge.set",
                 "faction.create", "faction.update", "inventory.update",
@@ -1068,7 +1069,7 @@ impl Session {
                 "campaign.inspect returns complete GM data and is not a player-safe endpoint.",
                 "Records archive by default. Archived records are read-only until restoration; historical links remain. Permanent deletion is an undoable destructive edit and requires explicit confirmation, not a privacy purge. Deprecated item.delete/map.delete require confirmed:true; prefer record.deletePreview and record.deletePermanent.",
                 "Map calibration, grids, movement previews and raw map records are GM-only. Fog uses a normalized 256×256 mask; visibility and public labels are explicit, private by default. The Presenter publishes saved maps using fresh redacted raster images and visible generic markers only. Private geometric circle/sector overlay previews and retained edits do not target actors, publish player data, or apply any game rules. No combat engine or map renderer is implemented.",
-                "Stateless presentation cards project explicitly selected NPC, location, and faction cards and party inventory from the working copy; they do not publish or alter party knowledge. Stateful playback publishes saved records only and checkpoints Live/Next, pause, elapsed time, independent spotlight/presence and opt-in available-view hints. Hint expiry requires an explicit guarded tick. The host must stay under GM control; forward only presentation.live to the player.",
+                "Stateless presentation cards project explicitly selected NPC, location, and faction cards and party inventory from the working copy; they do not publish or alter party knowledge. Stateful playback publishes saved records only and checkpoints Live/Next, pause, elapsed time, independent spotlight/presence and opt-in available-view hints. Hint expiry requires an explicit guarded tick. Active elapsed time checkpoints through guarded heartbeat at a five-second minimum cadence, without a semantic revision or frame change. The host must stay under GM control; forward only presentation.live to the player.",
                 "First campaign.save verifies a privately staged package, publishes without replacement, and adopts it under a writer lock. published_not_adopted reports a publishedPath when adoption fails; the draft remains unsaved.",
                 "campaign.saveCopy creates a verified copy of the last committed database and referenced assets, including committed workspace and presentation checkpoints. Unsaved authoring changes are excluded; the source session is unchanged.",
                 "workspace.apply manages typed single-window GM layouts, tabs, view positions, and navigation. Saved-package changes checkpoint immediately without saving authoring edits or publishing to the projector; legacy Dockview state is preserved separately.",
@@ -1295,6 +1296,10 @@ impl Session {
                 self.workspace_status()
             }
             "workspace.apply" => self.workspace_apply(parse::<WorkspaceInput>(params)?).await,
+            "presentation.heartbeat" => {
+                self.presenter_heartbeat(parse::<PresenterInput>(params)?, Instant::now())
+                    .await
+            }
             "presentation.status" => {
                 parse::<Empty>(params)?;
                 self.presenter_status()
@@ -1977,12 +1982,40 @@ impl Session {
             .map_err(|error| CoreError::new("validation", error))
     }
 
-    async fn presenter_action(
+    async fn presenter_heartbeat(
         &mut self,
-        action: presenter::Action,
         input: PresenterInput,
-        selection: Option<presenter::Selection>,
+        now: Instant,
     ) -> Result<Value, CoreError> {
+        self.check_presenter_guard(&input)?;
+        let campaign = self
+            .saved_campaign
+            .as_ref()
+            .ok_or_else(|| CoreError::new("no_storage", "Save the campaign before presenting."))?;
+        let storage = self
+            .storage
+            .as_mut()
+            .ok_or_else(|| CoreError::new("no_storage", "Save the campaign before presenting."))?;
+        let candidate = self
+            .presenter
+            .heartbeat(&campaign.id, now)
+            .map_err(|error| CoreError::new("validation", error))?;
+        let checkpointed = candidate.is_some();
+        if let Some(candidate) = candidate {
+            storage
+                .save_checkpoint(&campaign.id, candidate.checkpoint())
+                .await?;
+            self.presenter = candidate;
+        }
+        Ok(json!({
+            "campaignId": campaign.id,
+            "presentationRevision": self.presenter.revision,
+            "checkpointed": checkpointed,
+            "elapsedMs": self.presenter.elapsed_ms(now)
+        }))
+    }
+
+    fn check_presenter_guard(&self, input: &PresenterInput) -> Result<(), CoreError> {
         let active_campaign_id = &self.campaign()?.id;
         if *active_campaign_id != input.campaign_id {
             return Err(CoreError::new(
@@ -1998,6 +2031,16 @@ impl Session {
                 self.presenter.revision,
             ));
         }
+        Ok(())
+    }
+
+    async fn presenter_action(
+        &mut self,
+        action: presenter::Action,
+        input: PresenterInput,
+        selection: Option<presenter::Selection>,
+    ) -> Result<Value, CoreError> {
+        self.check_presenter_guard(&input)?;
         let campaign = self
             .saved_campaign
             .as_ref()
@@ -4520,6 +4563,103 @@ mod tests {
 
     fn session() -> Session {
         Session::with_dependencies(Box::new(FixedClock), Box::new(CounterIds::default()))
+    }
+
+    #[tokio::test]
+    async fn failed_heartbeat_transaction_preserves_checkpoint_and_running_clock_anchor() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("heartbeat-failure.campaign");
+        let mut session = session();
+        session
+            .execute(
+                "campaign.new",
+                json!({"name":"Heartbeat","expectedRevision":0}),
+            )
+            .await
+            .unwrap();
+        session
+            .execute("campaign.save", json!({"path":path,"expectedRevision":1}))
+            .await
+            .unwrap();
+        let campaign_id = session.campaign().unwrap().id.clone();
+        let guard = || PresenterInput {
+            campaign_id: campaign_id.clone(),
+            expected_presentation_revision: 2,
+        };
+        // Establish known deterministic clock and durable initial checkpoint.
+        let start = Instant::now();
+        let campaign = session.saved_campaign.as_ref().unwrap();
+        let initial = session
+            .presenter
+            .transition(presenter::Action::Play, None, campaign, &path, start)
+            .unwrap();
+        assert_eq!(initial.revision, guard().expected_presentation_revision);
+        session
+            .storage
+            .as_mut()
+            .unwrap()
+            .save_checkpoint(&campaign_id, initial.checkpoint())
+            .await
+            .unwrap();
+        session.presenter = initial;
+        let before = session.presenter.checkpoint().clone();
+        session
+            .storage
+            .as_ref()
+            .unwrap()
+            .test_fail_checkpoint(true)
+            .await
+            .unwrap();
+        let at = start + std::time::Duration::from_secs(6);
+        assert!(session.presenter_heartbeat(guard(), at).await.is_err());
+        assert_eq!(session.presenter.checkpoint(), &before);
+        assert_eq!(
+            session.presenter.revision,
+            guard().expected_presentation_revision
+        );
+        assert_eq!(session.presenter.elapsed_ms(at), 6_000);
+        assert_eq!(
+            session
+                .storage
+                .as_ref()
+                .unwrap()
+                .load_checkpoint(&campaign_id)
+                .await
+                .unwrap(),
+            before
+        );
+        session
+            .storage
+            .as_ref()
+            .unwrap()
+            .test_fail_checkpoint(false)
+            .await
+            .unwrap();
+        // Same timestamp remains due: failed transaction never adopted the
+        // candidate anchor or delayed retry by another five seconds.
+        let ack = session.presenter_heartbeat(guard(), at).await.unwrap();
+        assert_eq!(ack["checkpointed"], true);
+        assert_eq!(ack["elapsedMs"], 6_000);
+        assert_eq!(
+            session.presenter.revision,
+            guard().expected_presentation_revision
+        );
+        assert_eq!(
+            session
+                .storage
+                .as_ref()
+                .unwrap()
+                .load_checkpoint(&campaign_id)
+                .await
+                .unwrap(),
+            *session.presenter.checkpoint()
+        );
+        let early = session
+            .presenter_heartbeat(guard(), at + std::time::Duration::from_secs(1))
+            .await
+            .unwrap();
+        assert_eq!(early["checkpointed"], false);
+        assert_eq!(early["elapsedMs"], 7_000);
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]

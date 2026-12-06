@@ -993,7 +993,7 @@ impl Presenter {
         self.started.is_some()
     }
 
-    fn elapsed_ms(&self, now: Instant) -> u64 {
+    pub(super) fn elapsed_ms(&self, now: Instant) -> u64 {
         let current_ms = self
             .started
             .map_or(0, |start| now.saturating_duration_since(start).as_millis());
@@ -1007,6 +1007,57 @@ impl Presenter {
         if self.active() {
             self.started = Some(now);
         }
+    }
+
+    /// Persist accumulated playback time at a bounded cadence without a
+    /// semantic transition. Paused output still accrues presentation time,
+    /// but its independently held hint clock never advances. The caller must
+    /// commit the candidate checkpoint before adopting its clock anchors.
+    pub(super) fn heartbeat(
+        &self,
+        campaign_id: &str,
+        now: Instant,
+    ) -> Result<Option<Self>, String> {
+        const CADENCE: std::time::Duration = std::time::Duration::from_secs(5);
+        let Some(started) = self.started else {
+            return Ok(None);
+        };
+        if now.saturating_duration_since(started) < CADENCE {
+            return Ok(None);
+        }
+        let mut candidate = self.clone();
+        candidate.checkpoint.elapsed_ms = self.elapsed_ms(now);
+        // Keep the sub-millisecond remainder in the running clock rather
+        // than discarding it on each periodic fold.
+        let elapsed = now.saturating_duration_since(started);
+        let whole_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+        candidate.started = started.checked_add(std::time::Duration::from_millis(whole_ms));
+        if candidate.started.is_none() {
+            candidate.started = Some(now);
+        }
+        if !self.checkpoint.paused {
+            let hint_elapsed = self.hint_elapsed_ms(now);
+            if let Some(hint_started) = self.hint_started {
+                let due = self.checkpoint.live.layers.hint_remaining_ms(hint_elapsed) == Some(0);
+                candidate.fold_hint(hint_elapsed);
+                // Durable visible cues keep a positive duration (existing
+                // checkpoint format). A due cue still reports zero in the
+                // running host, so the next explicit expiry tick is not
+                // postponed by the heartbeat. This never removes a public
+                // layer or changes semantic revision.
+                candidate.hint_started = if due {
+                    now.checked_sub(std::time::Duration::from_millis(1))
+                } else {
+                    hint_started.checked_add(std::time::Duration::from_millis(hint_elapsed))
+                };
+                if candidate.hint_started.is_none() {
+                    candidate.hint_started = Some(now);
+                }
+            }
+        }
+        candidate.checkpoint.validate_metadata()?;
+        candidate.checkpoint.validate_status_budget(campaign_id)?;
+        Ok(Some(candidate))
     }
 
     fn hint_elapsed_ms(&self, now: Instant) -> u64 {
@@ -1587,6 +1638,83 @@ mod tests {
             .unwrap();
         assert_eq!(reset.elapsed_ms(now + Duration::from_secs(95)), 0);
         assert!(reset.active());
+    }
+
+    #[test]
+    fn heartbeat_folds_timer_and_due_hint_without_semantic_revision_or_frozen_frame_changes() {
+        let campaign = campaign();
+        let folder = Path::new(".");
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let run = |p: &Presenter, action, selection, ms| {
+            p.transition(action, selection, &campaign, folder, at(ms))
+                .unwrap()
+        };
+        let stopped = Presenter::default();
+        assert!(stopped
+            .heartbeat(&campaign.id, at(99_000))
+            .unwrap()
+            .is_none());
+        let p = run(&stopped, Action::Play, None, 0);
+        let p = run(
+            &p,
+            Action::Layer(LayerAction::ConfigureHint {
+                enabled_views: vec![AvailableView::Inventory],
+            }),
+            None,
+            0,
+        );
+        let p = run(&p, Action::Stage, Some(Selection::Inventory {}), 0);
+        let public = p.live();
+        assert!(p.heartbeat(&campaign.id, at(4_999)).unwrap().is_none());
+        assert!(p.heartbeat(&campaign.id, start).unwrap().is_none());
+        let folded = p
+            .heartbeat(&campaign.id, at(5_000) + Duration::from_micros(750))
+            .unwrap()
+            .unwrap();
+        assert_eq!(folded.revision, p.revision);
+        assert_eq!(folded.checkpoint.elapsed_ms, 5_000);
+        assert_eq!(folded.live(), public);
+        assert_eq!(
+            folded.status(at(5_000) + Duration::from_micros(750))["liveHintRemainingMs"],
+            0
+        );
+        assert_eq!(p.checkpoint.elapsed_ms, 0);
+        assert_eq!(folded.elapsed_ms(at(5_001)), 5_001);
+        assert!(folded.heartbeat(&campaign.id, at(9_999)).unwrap().is_none());
+        let again = folded.heartbeat(&campaign.id, at(10_001)).unwrap().unwrap();
+        assert_eq!(again.checkpoint.elapsed_ms, 10_001);
+        assert_eq!(again.live(), public);
+        let expired = run(
+            &again,
+            Action::Layer(LayerAction::TickHint {}),
+            None,
+            10_001,
+        );
+        assert_eq!(expired.revision, p.revision + 1);
+        assert!(expired.live()["hint"].is_null());
+
+        let held = run(&p, Action::Pause, None, 2_000);
+        let staged = run(&held, Action::Stage, Some(Selection::Blank {}), 3_000);
+        let before = staged.status(at(3_000));
+        let paused = staged.heartbeat(&campaign.id, at(8_000)).unwrap().unwrap();
+        let after = paused.status(at(8_000));
+        assert_eq!(paused.checkpoint.elapsed_ms, 8_000);
+        for key in [
+            "live",
+            "next",
+            "liveHintRemainingMs",
+            "nextHintRemainingMs",
+            "presentationRevision",
+        ] {
+            assert_eq!(after[key], before[key]);
+        }
+        let stopped = run(&paused, Action::Stop, None, 9_000);
+        assert!(stopped
+            .heartbeat(&campaign.id, at(90_000))
+            .unwrap()
+            .is_none());
+        assert_eq!(stopped.elapsed_ms(at(99_000)), 9_000);
     }
 
     #[test]

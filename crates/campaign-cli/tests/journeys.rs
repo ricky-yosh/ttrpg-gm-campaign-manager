@@ -9209,3 +9209,135 @@ fn recovery_from_saved_source_preserves_package_and_presenter_and_embeds_managed
     assert_eq!(opened["campaign"]["npcs"], restored["campaign"]["npcs"]);
     reopened.close();
 }
+
+#[test]
+fn presenter_heartbeat_commits_elapsed_without_semantic_change_and_survives_abrupt_exit() {
+    use std::time::Duration;
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("heartbeat.campaign");
+    let mut client = Client::new();
+    let discovery = client.ok("system.describe", json!({}));
+    assert_eq!(
+        discovery["methods"]["presentation.heartbeat"]["additionalProperties"],
+        false
+    );
+    let new = client.ok(
+        "campaign.new",
+        json!({"name":"Heartbeat","expectedRevision":0}),
+    );
+    let npc = client.ok(
+        "npc.create",
+        json!({"name":"Held card","expectedRevision":revision(&new)}),
+    );
+    let npc_id = npc["npc"]["id"].clone();
+    let saved = client.ok(
+        "campaign.save",
+        json!({"path":path,"expectedRevision":revision(&npc)}),
+    );
+    presenter_stage(&mut client, json!({"kind":"npc","npcId":npc_id}));
+    let stopped = presenter_action(&mut client, "presentation.heartbeat");
+    assert_eq!(stopped["checkpointed"], false);
+    let before = presenter_action(&mut client, "presentation.play");
+    let live = client.ok("presentation.live", json!({}));
+    let mut params = presenter_params(&mut client);
+    params["expectedPresentationRevision"] = json!(0);
+    assert_eq!(
+        error_code(&client.request("presentation.heartbeat", params)),
+        "conflict"
+    );
+    let mut params = presenter_params(&mut client);
+    params["campaignId"] = json!("wrong-campaign");
+    assert_eq!(
+        error_code(&client.request("presentation.heartbeat", params)),
+        "conflict"
+    );
+    let early = presenter_action(&mut client, "presentation.heartbeat");
+    assert_eq!(early["checkpointed"], false);
+    assert_eq!(
+        early["presentationRevision"],
+        before["presentationRevision"]
+    );
+    let mut layer = presenter_params(&mut client);
+    layer["action"] = json!({"kind":"configureHint","enabledViews":["characters"]});
+    client.ok("presentation.layers.apply", layer);
+    let mut layer = presenter_params(&mut client);
+    layer["action"] = json!({"kind":"showHint"});
+    client.ok("presentation.layers.apply", layer);
+    let live_with_hint = client.ok("presentation.live", json!({}));
+    assert_ne!(live_with_hint, live);
+    let before = client.ok("presentation.status", json!({}));
+    let history = client.ok("history.status", json!({}));
+    let workspace = client.ok("workspace.status", json!({}));
+    std::thread::sleep(Duration::from_millis(5050));
+    let persisted = presenter_action(&mut client, "presentation.heartbeat");
+    assert_eq!(persisted["checkpointed"], true);
+    assert_eq!(
+        persisted["presentationRevision"],
+        before["presentationRevision"]
+    );
+    assert!(persisted["elapsedMs"].as_u64().unwrap() >= 5000);
+    assert_eq!(client.ok("presentation.live", json!({})), live_with_hint);
+    let after = client.ok("presentation.status", json!({}));
+    assert_eq!(after["liveHintRemainingMs"], 0);
+    assert_eq!(after["nextHintRemainingMs"], 0);
+    assert_eq!(after["live"], before["live"]);
+    assert_eq!(after["next"], before["next"]);
+    assert_eq!(
+        presenter_action(&mut client, "presentation.heartbeat")["checkpointed"],
+        false
+    );
+    let mut tick = presenter_params(&mut client);
+    tick["action"] = json!({"kind":"tickHint"});
+    let expired = client.ok("presentation.layers.apply", tick);
+    assert_eq!(
+        expired["presentationRevision"].as_u64().unwrap(),
+        persisted["presentationRevision"].as_u64().unwrap() + 1
+    );
+    assert_eq!(client.ok("presentation.live", json!({})), live);
+    // A separate held Pause/Next checkpoint remains byte-identical under heartbeat.
+    presenter_action(&mut client, "presentation.pause");
+    presenter_stage(&mut client, json!({"kind":"inventory"}));
+    let held = client.ok("presentation.status", json!({}));
+    let held_live = client.ok("presentation.live", json!({}));
+    std::thread::sleep(Duration::from_millis(5050));
+    let paused = presenter_action(&mut client, "presentation.heartbeat");
+    assert_eq!(paused["checkpointed"], true);
+    assert_eq!(paused["presentationRevision"], held["presentationRevision"]);
+    assert!(paused["elapsedMs"].as_u64().unwrap() >= held["elapsedMs"].as_u64().unwrap() + 5000);
+    let after_pause = client.ok("presentation.status", json!({}));
+    for key in [
+        "live",
+        "next",
+        "liveHintRemainingMs",
+        "nextHintRemainingMs",
+        "checkpointPaused",
+    ] {
+        assert_eq!(after_pause[key], held[key]);
+    }
+    assert_eq!(client.ok("presentation.live", json!({})), held_live);
+    assert_eq!(client.ok("history.status", json!({})), history);
+    assert_eq!(client.ok("workspace.status", json!({})), workspace);
+    assert_eq!(client.ok("campaign.inspect", json!({})), saved);
+    // Kill without Stop/EOF; only the last committed heartbeat time survives.
+    client.child.kill().unwrap();
+    assert!(!client.child.wait().unwrap().success());
+    drop(client);
+    let mut fresh = Client::new();
+    fresh.ok("campaign.open", json!({"path":path,"expectedRevision":0}));
+    let restored = fresh.ok("presentation.status", json!({}));
+    assert_eq!(restored["status"], "stopped");
+    assert_eq!(restored["checkpointPaused"], true);
+    assert_eq!(restored["elapsedMs"], paused["elapsedMs"]);
+    assert_eq!(restored["live"], held["live"]);
+    assert_eq!(restored["next"], held["next"]);
+    assert_eq!(fresh.ok("presentation.live", json!({})), Value::Null);
+    assert_eq!(
+        presenter_action(&mut fresh, "presentation.heartbeat")["checkpointed"],
+        false
+    );
+    let resumed = presenter_action(&mut fresh, "presentation.play");
+    assert_eq!(resumed["status"], "paused");
+    assert_eq!(fresh.ok("presentation.live", json!({})), held_live);
+    assert!(resumed["elapsedMs"].as_u64().unwrap() >= paused["elapsedMs"].as_u64().unwrap());
+    fresh.close();
+}

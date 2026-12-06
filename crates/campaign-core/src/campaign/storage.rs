@@ -274,6 +274,20 @@ impl Storage {
     }
 
     #[cfg(test)]
+    pub(super) async fn test_fail_checkpoint(&self, fail: bool) -> Result<()> {
+        let sql = if fail {
+            "CREATE TRIGGER fail_heartbeat BEFORE UPDATE ON presentation_checkpoint BEGIN SELECT RAISE(ABORT, 'fixture heartbeat failure'); END"
+        } else {
+            "DROP TRIGGER fail_heartbeat"
+        };
+        self.connection
+            .execute(sql, ())
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    #[cfg(test)]
     pub async fn save(&mut self, campaign: &Campaign) -> Result<()> {
         self.save_with_checkpoint(campaign, None).await
     }

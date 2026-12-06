@@ -419,10 +419,32 @@ write failure leaves the previous frame, revision and campaign state intact.
 Opening a campaign restores the checkpoint as stopped, not automatically
 publishing it; Play explicitly restores held pause and frame. Stopped duration
 does not contribute to the monotonic elapsed timer. A terminated process
-restores the last **committed** elapsed value; a periodic native heartbeat is
-not yet implemented.
+restores the last **committed** elapsed value. The host supports an explicit
+guarded heartbeat for periodic persistence:
 
-The headless state machine and safe composition do not implement native rendering, Presenter tabs/framing, periodic elapsed-time heartbeat, or event streams. Those remain separate acceptance requirements; a passing CLI journey is not GUI or full Presenter parity.
+- `presentation.heartbeat {campaignId,expectedPresentationRevision}` checks
+  the same campaign identity and semantic revision as other Presenter actions.
+  It returns the compact GM acknowledgement
+  `{campaignId,presentationRevision,checkpointed,elapsedMs}` at one monotonic
+  sample. It does not transfer frames or increment semantic revision.
+- While output is active, including Pause, a heartbeat commits elapsed time
+  only after at least five seconds since the last successful timer fold.
+  Stopped and early heartbeats are true no-ops. The core hosts no background
+  timer; a native caller should schedule active heartbeats at this cadence.
+- The same sample folds the active hint clock without changing published
+  Live/Next. Pause holds both hint clocks and exact frames. An overdue visible
+  cue remains visible until its separately guarded expiry tick; the persisted
+  checkpoint retains a positive 1 ms duration for compatibility while the
+  running host reports zero remaining. An expiry tick still increments the
+  semantic revision; heartbeat never does.
+- Candidate checkpoint writes are transactional. A failed write leaves the
+  prior durable checkpoint, runtime clock anchor and semantic state unchanged,
+  allowing retry without waiting another interval. Authoring revision/history,
+  workspace and committed campaign records are unaffected. Abrupt process loss
+  recovers the last committed heartbeat or semantic checkpoint, not uncommitted
+  time after that sample.
+
+The headless state machine and safe composition do not implement native rendering, Presenter tabs/framing, native periodic heartbeat scheduling, or event streams. Those remain separate acceptance requirements; a passing CLI journey is not GUI or full Presenter parity.
 
 ### Native GM workspace checkpoints
 
