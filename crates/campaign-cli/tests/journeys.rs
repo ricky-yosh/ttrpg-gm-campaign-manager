@@ -6200,3 +6200,173 @@ fn map_visibility_relink_cleanup_undo_and_failed_projection_are_atomic() {
     );
     client.close();
 }
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn first_save_atomically_publishes_verified_package_and_retries_without_losing_draft() {
+    let folder = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    let parent = folder.path().join("GM's \"first campaign\" drafts");
+    #[cfg(not(unix))]
+    let parent = folder.path().join("GM's first campaign drafts");
+    std::fs::create_dir(&parent).unwrap();
+    let destination = parent.join("new.campaign");
+    let occupied = parent.join("occupied.campaign");
+    std::fs::write(&occupied, b"not a campaign; do not overwrite").unwrap();
+    let empty = parent.join("empty.campaign");
+    std::fs::create_dir(&empty).unwrap();
+    #[cfg(unix)]
+    let dangling = {
+        let path = parent.join("dangling.campaign");
+        std::os::unix::fs::symlink(parent.join("missing"), &path).unwrap();
+        path
+    };
+    let initial_entries = std::fs::read_dir(&parent).unwrap().count();
+
+    let mut client = Client::new();
+    let created = client.ok(
+        "campaign.new",
+        json!({"name":"First save fixture","expectedRevision":0}),
+    );
+    let npc = client.ok(
+        "npc.create",
+        json!({"name":"Scout","expectedRevision":revision(&created)}),
+    );
+    let npc_id = npc["npc"]["id"].as_str().unwrap();
+    let invalid_note = json!([
+        {"type":"p","children":[{"text":"Private authored draft","bold":true}]},
+        {"type":"img","url":format!("assets/{}.png","0".repeat(64)),"caption":[{"text":"Unresolved draft image"}],"children":[{"text":""}]}
+    ]);
+    let edited = client.ok(
+        "npc.update",
+        json!({
+            "npcId":npc_id,"notes":invalid_note,"expectedRevision":revision(&npc)
+        }),
+    );
+    workspace_action(
+        &mut client,
+        json!({
+            "kind":"open","destination":{"kind":"record","recordKind":"npc","recordId":npc_id}
+        }),
+    );
+    let state = client.ok("campaign.inspect", json!({}));
+    let history = client.ok("history.status", json!({}));
+    let workspace = client.ok("workspace.status", json!({}));
+    let presenter = client.ok("presentation.status", json!({}));
+    assert_eq!(state["dirty"], true);
+    assert_eq!(state["path"], Value::Null);
+    assert_eq!(workspace["persisted"], false);
+    let expected_revision = revision(&edited);
+
+    assert_eq!(
+        error_code(&client.request(
+            "campaign.save",
+            json!({"path":destination,"expectedRevision":expected_revision-1})
+        )),
+        "conflict"
+    );
+    let invalid_paths = [
+        occupied.clone(),
+        empty.clone(),
+        parent.join("wrong-extension"),
+        parent.join("missing-parent").join("new.campaign"),
+    ];
+    for path in invalid_paths {
+        assert_eq!(
+            error_code(&client.request(
+                "campaign.save",
+                json!({"path":path,"expectedRevision":expected_revision})
+            )),
+            "storage"
+        );
+    }
+    #[cfg(unix)]
+    {
+        assert_eq!(
+            error_code(&client.request(
+                "campaign.save",
+                json!({"path":dangling,"expectedRevision":expected_revision})
+            )),
+            "storage"
+        );
+        assert!(dangling.is_symlink());
+    }
+
+    // This reaches the real staged DB save and fails on the unresolved asset.
+    // Retry must remain possible at the same requested destination.
+    let response = client.request(
+        "campaign.save",
+        json!({"path":destination,"expectedRevision":expected_revision}),
+    );
+    assert_eq!(error_code(&response), "storage");
+    assert!(response["error"]["data"].get("publishedPath").is_none());
+    assert!(!destination.exists());
+    assert_eq!(std::fs::read_dir(&parent).unwrap().count(), initial_entries);
+    assert_eq!(
+        std::fs::read(&occupied).unwrap(),
+        b"not a campaign; do not overwrite"
+    );
+    assert_eq!(std::fs::read_dir(&empty).unwrap().count(), 0);
+    assert_eq!(client.ok("campaign.inspect", json!({})), state);
+    assert_eq!(client.ok("history.status", json!({})), history);
+    assert_eq!(client.ok("workspace.status", json!({})), workspace);
+    assert_eq!(client.ok("presentation.status", json!({})), presenter);
+
+    // Correct the unresolved draft through the existing record edit; retain
+    // rich note metadata and workspace rather than rebuilding the campaign.
+    let mut corrected_note = invalid_note;
+    corrected_note[1]["url"] = json!("data:image/png;base64,aW5pdGlhbC1zYXZlLWZpeHR1cmU=");
+    let corrected = client.ok(
+        "npc.update",
+        json!({
+            "npcId":npc_id,"notes":corrected_note,"expectedRevision":expected_revision
+        }),
+    );
+    let before_save = client.ok("campaign.inspect", json!({}));
+    let saved = client.ok(
+        "campaign.save",
+        json!({
+            "path":destination,"expectedRevision":revision(&corrected)
+        }),
+    );
+    assert_eq!(saved["revision"], revision(&corrected) + 1);
+    assert_eq!(saved["path"], json!(destination.canonicalize().unwrap()));
+    assert_eq!(saved["dirty"], false);
+    assert_eq!(saved["campaign"], before_save["campaign"]);
+    assert!(destination.join("campaign.sqlite").is_file());
+    assert_eq!(
+        std::fs::read_dir(destination.join("assets"))
+            .unwrap()
+            .count(),
+        1
+    );
+    assert_eq!(
+        std::fs::read_dir(&parent).unwrap().count(),
+        initial_entries + 1
+    );
+
+    // Adoption transferred ownership to the normal open-package lock.
+    let mut reopened = Client::new();
+    assert_eq!(
+        error_code(&reopened.request(
+            "campaign.open",
+            json!({"path":destination,"expectedRevision":0})
+        )),
+        "storage"
+    );
+    client.close();
+    let persisted = reopened.ok(
+        "campaign.open",
+        json!({"path":destination,"expectedRevision":0}),
+    );
+    assert_eq!(persisted["campaign"], saved["campaign"]);
+    assert_eq!(
+        reopened.ok("npc.get", json!({"npcId":npc_id}))["npc"]["notes"],
+        corrected_note
+    );
+    let restored_workspace = reopened.ok("workspace.status", json!({}));
+    assert_eq!(restored_workspace["persisted"], true);
+    assert_eq!(restored_workspace["state"], workspace["state"]);
+    assert_eq!(reopened.ok("presentation.live", json!({})), Value::Null);
+    reopened.close();
+}

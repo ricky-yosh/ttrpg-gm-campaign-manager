@@ -1,5 +1,5 @@
-//! Private staging and verification helpers for publishing a campaign copy.
-//! The caller must keep the source package's writer lock for the entire copy.
+//! Private same-filesystem staging for first saves and campaign copies.
+//! A copy's caller keeps the source package's writer lock through publication.
 
 use super::assets;
 use serde_json::Value;
@@ -24,12 +24,22 @@ pub(super) struct CopyDestination {
 
 impl CopyDestination {
     pub(super) fn prepare(source: &Path, requested: &Path) -> Result<Self> {
+        Self::prepare_destination(requested, Some(source))
+    }
+
+    /// First-save staging is initially absent so the storage creator can
+    /// initialize it without accepting any preexisting package.
+    pub(super) fn prepare_initial(requested: &Path) -> Result<Self> {
+        Self::prepare_destination(requested, None)
+    }
+
+    fn prepare_destination(requested: &Path, source: Option<&Path>) -> Result<Self> {
         if requested.extension().and_then(|value| value.to_str()) != Some("campaign") {
             return Err("Choose a new folder ending in .campaign.".into());
         }
         let name = requested
             .file_name()
-            .ok_or("Choose a campaign copy name.")?;
+            .ok_or("Choose a campaign folder name.")?;
         let parent = requested
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -39,24 +49,36 @@ impl CopyDestination {
         if !parent.is_dir() {
             return Err("The destination parent must be an existing folder.".into());
         }
-        let source = source.canonicalize().map_err(|error| error.to_string())?;
-        if parent.starts_with(&source) {
-            return Err("A campaign copy cannot be placed inside the source package.".into());
+        if let Some(source) = source {
+            let source = source.canonicalize().map_err(|error| error.to_string())?;
+            if parent.starts_with(&source) {
+                return Err("A campaign copy cannot be placed inside the source package.".into());
+            }
         }
         let destination = parent.join(name);
+        if destination.to_str().is_none() {
+            return Err("Campaign destination path must be UTF-8.".into());
+        }
         // Unlike Path::exists, this also detects a dangling destination symlink.
         match fs::symlink_metadata(&destination) {
-            Ok(_) => return Err("The campaign copy destination already exists.".into()),
+            Ok(_) => return Err("The campaign destination already exists.".into()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.to_string()),
         }
 
         let temporary = Builder::new()
-            .prefix(".campaign-copy-")
+            .prefix(if source.is_some() {
+                ".campaign-copy-"
+            } else {
+                ".campaign-initial-"
+            })
             .tempdir_in(parent)
             .map_err(|error| error.to_string())?;
         let staging = temporary.path().join("staging.campaign");
-        fs::create_dir(&staging).map_err(|error| error.to_string())?;
+        if source.is_some() {
+            // VACUUM INTO requires an existing parent for its output file.
+            fs::create_dir(&staging).map_err(|error| error.to_string())?;
+        }
         Ok(Self {
             _temporary: temporary,
             staging,
@@ -66,6 +88,10 @@ impl CopyDestination {
 
     pub(super) fn staging_package(&self) -> &Path {
         &self.staging
+    }
+
+    pub(super) fn destination(&self) -> &Path {
+        &self.destination
     }
 
     /// Turso 0.8's VACUUM INTO accepts quoted identifiers in addition to
@@ -86,7 +112,7 @@ impl CopyDestination {
     pub(super) fn publish(self) -> Result<PathBuf> {
         rename_no_replace(&self.staging, &self.destination).map_err(|error| {
             if error.kind() == io::ErrorKind::AlreadyExists {
-                "The campaign copy destination already exists.".to_owned()
+                "The campaign destination already exists.".to_owned()
             } else {
                 error.to_string()
             }

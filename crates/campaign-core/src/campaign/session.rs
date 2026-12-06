@@ -18,6 +18,10 @@ pub struct CoreError {
     pub expected_revision: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actual_revision: Option<u64>,
+    /// A first save published this package but could not acquire/verify its
+    /// writer after publication. The original draft remains unsaved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub published_path: Option<PathBuf>,
 }
 
 impl CoreError {
@@ -28,6 +32,7 @@ impl CoreError {
             action: None,
             expected_revision: None,
             actual_revision: None,
+            published_path: None,
         }
     }
 
@@ -43,6 +48,7 @@ impl CoreError {
             action: None,
             expected_revision: Some(expected),
             actual_revision: Some(actual),
+            published_path: None,
         }
     }
 }
@@ -58,6 +64,25 @@ impl std::error::Error for CoreError {}
 impl From<String> for CoreError {
     fn from(message: String) -> Self {
         Self::new("storage", message)
+    }
+}
+
+impl From<storage::InitialSaveError> for CoreError {
+    fn from(error: storage::InitialSaveError) -> Self {
+        match error {
+            storage::InitialSaveError::BeforePublish(reason) => Self::new("storage", reason),
+            storage::InitialSaveError::PublishedNotAdopted { path, reason } => {
+                let mut error = Self::new(
+                    "published_not_adopted",
+                    format!(
+                        "A verified campaign was published to {} but could not be adopted: {reason}. Your draft remains unsaved; open the published package explicitly or choose a new save destination.",
+                        path.display()
+                    ),
+                );
+                error.published_path = Some(path);
+                error
+            }
+        }
     }
 }
 
@@ -639,6 +664,10 @@ struct WorkspaceInput {
     action: native_workspace::Action,
 }
 
+#[cfg(test)]
+type InitialSaveHook =
+    Box<dyn FnMut(storage::InitialSavePhase, &std::path::Path) -> Result<(), String> + Send>;
+
 /// One campaign per host. Revision is monotonic across campaign switches.
 pub struct Session {
     campaign: Option<Campaign>,
@@ -657,6 +686,8 @@ pub struct Session {
     dirty: bool,
     clock: Box<dyn Clock>,
     ids: Box<dyn IdSource>,
+    #[cfg(test)]
+    initial_save_hook: Option<InitialSaveHook>,
 }
 
 impl Default for Session {
@@ -680,6 +711,8 @@ impl Session {
             dirty: false,
             clock,
             ids,
+            #[cfg(test)]
+            initial_save_hook: None,
         }
     }
 
@@ -816,6 +849,7 @@ impl Session {
                 "campaign.inspect returns complete GM data and is not a player-safe endpoint.",
                 "Map calibration, grids, movement previews and raw map records are GM-only. Fog uses a normalized 256×256 mask; visibility and public labels are explicit, private by default. The Presenter publishes saved maps using fresh redacted raster images and visible generic markers only. No attack templates, combat engine or map renderer is implemented.",
                 "Stateless presentation cards project explicitly selected NPC, location, and faction cards and party inventory from the working copy; they do not publish or alter party knowledge. Stateful playback publishes saved records only and checkpoints Live/Next, pause, and elapsed time. The host must stay under GM control; forward only presentation.live to the player.",
+                "First campaign.save verifies a privately staged package, publishes without replacement, and adopts it under a writer lock. published_not_adopted reports a publishedPath when adoption fails; the draft remains unsaved.",
                 "campaign.saveCopy creates a verified copy of the last committed database and referenced assets, including committed workspace and presentation checkpoints. Unsaved authoring changes are excluded; the source session is unchanged.",
                 "workspace.apply manages typed single-window GM layouts, tabs, view positions, and navigation. Saved-package changes checkpoint immediately without saving authoring edits or publishing to the projector; legacy Dockview state is preserved separately.",
                 "Game-session preparation and review are persistent. Presenter presence, hints, tabs, framing, crash recovery, and remaining native UI integration are deferred.",
@@ -1383,17 +1417,32 @@ impl Session {
             let path = input
                 .path
                 .ok_or_else(|| CoreError::new("invalid_params", "First save requires path."))?;
-            let mut storage = storage::Storage::open(&path, true).await?;
-            storage
-                .save_with_state(&campaign, None, Some(&self.native_workspace))
-                .await?;
-            self.storage = Some(storage);
+            let adopted = self.create_initial_storage(&path, &campaign).await?;
+            self.storage = Some(adopted);
         }
         self.saved_campaign = Some(campaign);
         self.workspace_persisted = true;
         self.dirty = false;
         self.revision += 1;
         Ok(self.inspect())
+    }
+
+    async fn create_initial_storage(
+        &mut self,
+        path: &std::path::Path,
+        campaign: &Campaign,
+    ) -> Result<storage::Storage, CoreError> {
+        #[cfg(test)]
+        if let Some(hook) = self.initial_save_hook.take() {
+            return Ok(storage::Storage::create_committed_with_hook(
+                path,
+                campaign,
+                &self.native_workspace,
+                hook,
+            )
+            .await?);
+        }
+        Ok(storage::Storage::create_committed(path, campaign, &self.native_workspace).await?)
     }
 
     fn workspace_status(&self) -> Result<Value, CoreError> {
@@ -3276,6 +3325,268 @@ mod tests {
 
     fn session() -> Session {
         Session::with_dependencies(Box::new(FixedClock), Box::new(CounterIds::default()))
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    async fn first_save_draft() -> Session {
+        let mut session = session();
+        session
+            .execute(
+                "campaign.new",
+                json!({"name":"Unsaved fixture","expectedRevision":0}),
+            )
+            .await
+            .unwrap();
+        let npc = session
+            .execute("npc.create", json!({"name":"Scout","expectedRevision":1}))
+            .await
+            .unwrap();
+        let npc_id = npc["npc"]["id"].clone();
+        session
+            .execute("npc.update", json!({
+                "npcId":npc_id,"expectedRevision":2,
+                "notes":[{"type":"img","url":"data:image/png;base64,Zmlyc3Qtc2F2ZS1maXh0dXJl","children":[{"text":""}]}]
+            }))
+            .await
+            .unwrap();
+        let workspace = session
+            .execute("workspace.status", json!({}))
+            .await
+            .unwrap();
+        session.execute("workspace.apply", json!({
+            "campaignId":workspace["campaignId"],
+            "expectedWorkspaceRevision":workspace["workspaceRevision"],
+            "action":{"kind":"open","destination":{"kind":"record","recordKind":"npc","recordId":npc_id}}
+        })).await.unwrap();
+        session
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    async fn draft_snapshot(session: &mut Session) -> Value {
+        json!({
+            "campaign":session.inspect(),
+            "history":session.execute("history.status",json!({})).await.unwrap(),
+            "workspace":session.execute("workspace.status",json!({})).await.unwrap(),
+            "presenter":session.execute("presentation.status",json!({})).await.unwrap(),
+        })
+    }
+
+    #[tokio::test]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    async fn first_save_rejected_stage_verification_and_destination_race_leave_draft_unchanged() {
+        let folder = tempfile::tempdir().unwrap();
+        let destination = folder.path().join("initial.campaign");
+        let mut session = first_save_draft().await;
+        let before = draft_snapshot(&mut session).await;
+        let revision = session.revision;
+        session.initial_save_hook = Some(Box::new(|phase, path| {
+            if phase == storage::InitialSavePhase::AfterWrite {
+                assert!(path.join("campaign.sqlite").is_file());
+                let image = std::fs::read_dir(path.join("assets"))
+                    .map_err(|error| error.to_string())?
+                    .next()
+                    .ok_or("Fixture image missing.")?
+                    .map_err(|error| error.to_string())?;
+                std::fs::remove_file(image.path()).map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        }));
+        let error = session
+            .execute(
+                "campaign.save",
+                json!({"path":destination,"expectedRevision":revision}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "storage");
+        assert!(error.published_path.is_none());
+        assert!(
+            !destination.exists(),
+            "a failed independent reopen cannot publish"
+        );
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
+        assert_eq!(draft_snapshot(&mut session).await, before);
+
+        session.initial_save_hook = Some(Box::new(|phase, path| {
+            if phase == storage::InitialSavePhase::BeforePublish {
+                // Even an empty directory appearing after validation must
+                // win the race; a plain Unix rename could replace it.
+                std::fs::create_dir(path).map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        }));
+        let error = session
+            .execute(
+                "campaign.save",
+                json!({"path":destination,"expectedRevision":revision}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "storage");
+        assert!(error.published_path.is_none());
+        assert!(destination.is_dir());
+        assert_eq!(std::fs::read_dir(&destination).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+        assert_eq!(draft_snapshot(&mut session).await, before);
+
+        // A new destination succeeds without discarding or rebuilding the draft.
+        let retry = folder.path().join("retry.campaign");
+        let saved = session
+            .execute(
+                "campaign.save",
+                json!({"path":retry,"expectedRevision":revision}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(saved["revision"], revision + 1);
+        assert_eq!(saved["dirty"], false);
+        assert_eq!(saved["path"], json!(retry.canonicalize().unwrap()));
+        assert_eq!(saved["campaign"], before["campaign"]["campaign"]);
+        assert_eq!(
+            session.workspace_status().unwrap()["state"],
+            before["workspace"]["state"]
+        );
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 2);
+    }
+
+    #[tokio::test]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    async fn first_save_postpublication_lock_failure_reports_path_and_preserves_both_packages() {
+        use std::sync::{Arc, Mutex};
+
+        let folder = tempfile::tempdir().unwrap();
+        let destination = folder.path().join("published.campaign");
+        let mut session = first_save_draft().await;
+        let before = draft_snapshot(&mut session).await;
+        let revision = session.revision;
+        let held_lock = Arc::new(Mutex::new(None));
+        let competing_writer = Arc::clone(&held_lock);
+        session.initial_save_hook = Some(Box::new(move |phase, path| {
+            if phase == storage::InitialSavePhase::AfterPublish {
+                *competing_writer.lock().unwrap() = Some(storage::lock_package(path)?);
+            }
+            Ok(())
+        }));
+        let error = session
+            .execute(
+                "campaign.save",
+                json!({"path":destination,"expectedRevision":revision}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "published_not_adopted");
+        assert_eq!(
+            error.published_path.as_deref(),
+            Some(destination.canonicalize().unwrap().as_path())
+        );
+        assert_eq!(
+            serde_json::to_value(&error).unwrap()["publishedPath"],
+            json!(destination.canonicalize().unwrap())
+        );
+        assert!(error.message.contains("draft remains unsaved"));
+        assert_eq!(error.action.as_deref(), Some("campaign.save"));
+        assert_eq!(draft_snapshot(&mut session).await, before);
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+
+        drop(held_lock.lock().unwrap().take());
+        let published = storage::Storage::open(&destination, false).await.unwrap();
+        let records = published.load().await.unwrap();
+        assert_eq!(
+            serde_json::to_value(&records).unwrap(),
+            before["campaign"]["campaign"]
+        );
+        assert_eq!(
+            serde_json::to_value(
+                published
+                    .load_workspace(&records.id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+            )
+            .unwrap(),
+            before["workspace"]["state"]
+        );
+        assert!(
+            published.load_checkpoint(&records.id).await.unwrap()
+                == presenter::Checkpoint::default()
+        );
+        drop(published);
+        let error = session
+            .execute(
+                "campaign.save",
+                json!({"path":destination,"expectedRevision":revision}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.code, "storage",
+            "retry may not overwrite a published package"
+        );
+        assert_eq!(draft_snapshot(&mut session).await, before);
+        let retry = folder.path().join("another.campaign");
+        session
+            .execute(
+                "campaign.save",
+                json!({"path":retry,"expectedRevision":revision}),
+            )
+            .await
+            .unwrap();
+        assert!(destination.join("campaign.sqlite").is_file());
+        assert!(retry.join("campaign.sqlite").is_file());
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 2);
+    }
+
+    #[tokio::test]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    async fn first_save_rejects_adoption_if_a_competing_writer_edited_published_records() {
+        let folder = tempfile::tempdir().unwrap();
+        let destination = folder.path().join("edited.campaign");
+        let mut session = first_save_draft().await;
+        let before = draft_snapshot(&mut session).await;
+        let revision = session.revision;
+        session.initial_save_hook = Some(Box::new(|phase, path| {
+            if phase == storage::InitialSavePhase::AfterPublish {
+                // An independent runtime acts as a cooperating competing writer
+                // between the rename and the first host's adoption attempt.
+                let path = path.to_owned();
+                std::thread::spawn(move || {
+                    tokio::runtime::Builder::new_current_thread()
+                        .build()
+                        .map_err(|error| error.to_string())?
+                        .block_on(async {
+                            let mut competing = storage::Storage::open(&path, false).await?;
+                            let mut records = competing.load().await?;
+                            records.npcs[0].name = "Competing edit".into();
+                            competing.save_with_state(&records, None, None).await
+                        })
+                })
+                .join()
+                .map_err(|_| "Competing fixture writer panicked.".to_owned())??;
+            }
+            Ok(())
+        }));
+        let error = session
+            .execute(
+                "campaign.save",
+                json!({"path":destination,"expectedRevision":revision}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "published_not_adopted");
+        assert!(error
+            .message
+            .contains("changed before its writer could be adopted"));
+        assert_eq!(
+            error.published_path,
+            Some(destination.canonicalize().unwrap())
+        );
+        assert_eq!(draft_snapshot(&mut session).await, before);
+        let reopened = storage::Storage::open(&destination, false).await.unwrap();
+        assert_eq!(
+            reopened.load().await.unwrap().npcs[0].name,
+            "Competing edit"
+        );
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
     }
 
     #[tokio::test]

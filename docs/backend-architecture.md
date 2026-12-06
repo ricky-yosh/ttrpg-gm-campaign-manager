@@ -171,6 +171,17 @@ Use **one folder per campaign**, containing `campaign.sqlite` and `assets/`. SQL
 
 Give imported assets content-hash-based names to avoid duplicates and keep the stored files immutable. Generate smaller thumbnails for browsing and load full-resolution maps only when needed. Validate file type and size on import; show missing or unreadable assets to the GM rather than silently dropping them. Write a new asset to a temporary file, move it into `assets/`, then commit its database reference. If a database operation fails, an unreferenced asset may remain for later cleanup; a committed record must never point to a file that was not installed. Deleting or replacing an image reference should not remove a file while other records or saved presentation frames still use it.
 
+**Native first Save** creates and verifies a private staged package, including
+its database, referenced assets and native workspace, before publishing it
+with a same-filesystem no-replace directory rename. Failure before publication
+does not leave the requested package partially initialized. The core adopts
+the published package only after reopening and verifying it under its normal
+writer lock. A publication that succeeded but could not be adopted reports its
+path and preserves both the published folder and the unsaved draft, rather
+than deleting user data or overwriting it on retry. See the
+[atomic first-save contract](headless-development.md#atomic-first-save-and-adoption)
+for recovery scope and the distinction from the temporary legacy adapter.
+
 **Backup/Save Copy** must capture the database and every asset referenced by that database as one consistent campaign copy. The original SQLite design proposed its online backup API; the current Turso core instead uses its tested `VACUUM INTO` operation to capture the committed database, then copies referenced immutable assets (including checkpoint-only images and references in tolerated legacy fields) from its schema-defined raw JSON columns into a temporary destination folder. External SQL tables are not a supported asset-reference mechanism. Verify the copied files against their stored hashes and confirm the database and checkpoint reopen before atomically publishing without overwriting. The explicit [headless Save Copy contract](headless-development.md#verified-save-copy) leaves the source session unchanged and excludes unsaved working changes. Copying `campaign.sqlite` alone is not a complete backup and may also miss recent writes in SQLite journal sidecars. A portable single-file export can ZIP a verified campaign copy; the editable format remains the folder.
 
 Sources: [SQLite application file format](https://www.sqlite.org/appfileformat.html), [SQLite internal versus external BLOB measurements](https://www.sqlite.org/intern-v-extern-blob.html), and [SQLite online backup API](https://www.sqlite.org/backup.html).

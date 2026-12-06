@@ -174,7 +174,7 @@ inspection queries, not player-safe projections.
 | `system.describe` | Protocol version, query/mutation lists, input-schema catalog, limitations |
 | `campaign.new` | Validated unsaved campaign; refuses to discard dirty work without `discardChanges` |
 | `campaign.open` | Loads and validates before replacing state/history; requires explicit dirty-work discard |
-| `campaign.save` | First save requires a new `.campaign` path; subsequent saves use the open package; use explicit Save Copy for a separate destination |
+| `campaign.save` | First save verifies a private staged package, publishes it without replacing an existing path, and adopts its writer lock; subsequent saves use the open package; use explicit Save Copy for a separate destination |
 | `campaign.saveCopy` | Verify and publish a portable copy of the open package's committed database and all referenced assets, including its saved Presenter and GM workspace checkpoints; leave the source path, revision, dirty state, and history unchanged |
 | `campaign.inspect` | Revision, dirty flag, selected package path, complete GM campaign |
 | `workspace.status` / `workspace.apply` | Typed GM named layouts, split panes, tabs, focus, positions, recently closed tabs and Back/Forward; independent revision and immediate checkpoint for saved packages |
@@ -204,8 +204,9 @@ inspection queries, not player-safe projections.
 
 Application failures use JSON-RPC code `-32000` with a stable `error.data.code`
 (`validation`, `conflict`, `not_found`, `storage`, `unsaved_changes`,
-`no_campaign`, `no_storage`, `presentation_active`) plus the action and, for revision conflicts, the
-expected and actual revisions. Standard parse/request/method/parameter errors use
+`no_campaign`, `no_storage`, `presentation_active`, `published_not_adopted`) plus the action and, for revision conflicts, the
+expected and actual revisions. A first save that published but could not adopt the
+package reports `publishedPath`. Standard parse/request/method/parameter errors use
 standard JSON-RPC codes. Notifications run without responses. Batch requests are
 not supported. Input lines are limited to 16 MiB.
 
@@ -821,6 +822,52 @@ whole stream.
   directories, and real Turso; they do not enable replication, cloud, or
   experimental multi-process features.
 
+#### Atomic first save and adoption
+
+A new campaign remains an unsaved draft until its first successful
+`campaign.save`, which requires an unused `.campaign` path under an existing
+folder. A first save is not an in-place initialization of the requested folder.
+
+The host creates a private hidden `.campaign-initial-*` staging directory
+beside the intended destination, writes the campaign, referenced assets and
+native GM workspace, closes the staging writer, and independently reopens the
+staged package. It validates the normal typed records and checkpoint state,
+verifies image hashes and compares the reopened logical records and workspace
+to the intended saved representation (including canonical asset URLs). It
+then closes all staging database and lock handles and atomically renames the
+verified package into place without replacing any existing destination.
+Linux, macOS and Windows use the same no-replace publication primitives as
+[Save Copy](#verified-save-copy); current execution evidence is Linux only.
+
+Validation, missing/corrupt assets, write failures, verification failures or
+a destination appearing before publication cannot publish a partial package at
+the requested path. They leave the unsaved draft, revision, edit history,
+workspace and Presenter state untouched. Normal error paths clean private
+staging best-effort; the destination may be retried after correcting the
+failure or choosing a different unused path.
+
+The host must reopen the published package and reacquire its ordinary writer
+lock before adopting it. Another writer may reach the new folder first;
+publication and acquiring that lock cannot be treated as one portable
+operation. The host checks the adopted path and reloaded logical
+campaign/workspace/checkpoint/version against the verified staged snapshot.
+If adoption fails (including a busy or changed package), the JSON-RPC error
+has `error.data.code: "published_not_adopted"` and
+`error.data.publishedPath` identifying the published destination. The host
+does **not** delete or overwrite that package, and the draft remains unsaved
+with no active package path or revision change. The GM can choose to open the
+published package explicitly after checking its contents/lock, or save the
+retained draft to a different name. Save to the already published path is not
+an implicit overwrite or adoption.
+
+An abrupt process exit before the rename may leave a hidden, possibly
+recoverable staging directory; an exit after successful rename can leave a
+complete package even if the client did not receive its response. This slice
+does not scan/delete abandoned staging, recover unsaved in-memory drafts,
+guarantee power-loss durability, or choose automatic backup/retention policy.
+The temporary React/Tauri adapter's separate first-save implementation is not
+covered by this native core guarantee.
+
 #### Verified Save Copy
 
 The GM can create a backup without switching campaigns or saving working edits:
@@ -878,6 +925,11 @@ attach to the desktop app.
 - campaign creation, validation, first save, save-in-place, reopen in a fresh
   process, dirty-switch protection, failed-open preservation, stale-revision
   rejection with expected/actual revisions, and busy-package rejection;
+- atomic first-save publication and lock adoption, rejected invalid/missing
+  assets without a destination, unchanged unsaved draft/history/workspace on
+  errors, no overwrite even when an empty destination appears during staging,
+  isolated reopen verification, deterministic post-publication busy/changed
+  package rejection with explicit published path, and a real retry/reopen journey;
 - verified committed Save Copy across database versions 1–12 without migration,
   no overwrite on a destination race, quoted paths, deduplicated references,
   retained images in raw tolerated legacy JSON fields,
@@ -949,7 +1001,7 @@ attach to the desktop app.
    replacement, and desktop cutover are future work.
 4. Verified committed Save Copy and opening a copy are implemented. Crash
    recovery, recovery of unsaved drafts, automatic backup/retention policy,
-   ZIP export, initial-save cleanup, stale staging cleanup after abrupt
+   ZIP export, stale staging cleanup after abrupt
    termination, asset garbage collection, and native GUI wiring remain open.
 5. The core prepares and validates image files using shared Rust conversion
    through `asset.prepareImage`, and imports already-encoded images through

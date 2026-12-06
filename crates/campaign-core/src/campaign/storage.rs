@@ -44,6 +44,39 @@ pub(super) struct CopyReport {
     pub database_version: i64,
 }
 
+/// Failure before publication leaves no requested destination. A publication
+/// can succeed even if the writer lock cannot be reacquired; never roll back
+/// or delete that already verified, visible package.
+#[derive(Debug)]
+pub(super) enum InitialSaveError {
+    BeforePublish(String),
+    PublishedNotAdopted { path: PathBuf, reason: String },
+}
+
+impl From<String> for InitialSaveError {
+    fn from(error: String) -> Self {
+        Self::BeforePublish(error)
+    }
+}
+
+/// Internal test seam for deterministic I/O failures and publication races.
+/// The production caller supplies a no-op closure; it is not an RPC method.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum InitialSavePhase {
+    AfterWrite,
+    BeforePublish,
+    AfterPublish,
+}
+
+#[derive(PartialEq)]
+struct InitialSnapshot {
+    campaign: Value,
+    workspace: Option<native_workspace::State>,
+    checkpoint: presenter::Checkpoint,
+    checkpoint_present: bool,
+    database_version: i64,
+}
+
 pub(super) fn lock_package(folder: &Path) -> Result<File> {
     let file = OpenOptions::new()
         .read(true)
@@ -106,6 +139,109 @@ impl Storage {
         Ok(storage)
     }
 
+    /// Initialize, verify, atomically publish, and then acquire a normal
+    /// writer lock for a first save. The requested path is never passed to
+    /// the create-open path.
+    pub(super) async fn create_committed(
+        destination: &Path,
+        campaign: &Campaign,
+        workspace: &native_workspace::State,
+    ) -> std::result::Result<Self, InitialSaveError> {
+        Self::create_committed_with_hook(destination, campaign, workspace, |_, _| Ok(())).await
+    }
+
+    pub(super) async fn create_committed_with_hook(
+        destination: &Path,
+        campaign: &Campaign,
+        workspace: &native_workspace::State,
+        mut hook: impl FnMut(InitialSavePhase, &Path) -> Result<()>,
+    ) -> std::result::Result<Self, InitialSaveError> {
+        campaign.validate()?;
+        workspace.validate()?;
+        let staging = backup::CopyDestination::prepare_initial(destination)?;
+        let mut writer = Self::open(staging.staging_package(), true).await?;
+        // Use the canonical record representation actually written by the
+        // save path (relative content-hashed URLs), then hydrate its expected
+        // representation without installing any additional assets.
+        let stored = writer
+            .save_impl(campaign, None, Some(workspace), true)
+            .await?;
+        let mut expected_campaign =
+            serde_json::to_value(stored).map_err(|error| error.to_string())?;
+        transform_images(&mut expected_campaign, &writer.folder, false)?;
+        let expected = InitialSnapshot {
+            campaign: expected_campaign,
+            workspace: Some(workspace.clone()),
+            checkpoint: presenter::Checkpoint::default(),
+            checkpoint_present: false,
+            database_version: writer.version().await?,
+        };
+        drop(writer);
+        hook(InitialSavePhase::AfterWrite, staging.staging_package())?;
+
+        // Independent reopen exercises the same persisted-record validation,
+        // image/hash resolution and checkpoints as an ordinary campaign open.
+        let verification = Self::open(staging.staging_package(), false).await?;
+        let verified = verification.initial_snapshot().await?;
+        if verified != expected {
+            return Err(
+                "First-save staging verification did not match the intended campaign."
+                    .to_owned()
+                    .into(),
+            );
+        }
+        drop(expected);
+        drop(verification);
+        hook(InitialSavePhase::BeforePublish, staging.destination())?;
+
+        // All staged DB and advisory lock handles are closed before the
+        // same-filesystem no-replace directory rename (also on Windows).
+        let published = staging.publish()?;
+        let adopted = async {
+            hook(InitialSavePhase::AfterPublish, &published)?;
+            let metadata = fs::symlink_metadata(&published).map_err(|error| error.to_string())?;
+            if !metadata.is_dir()
+                || published
+                    .canonicalize()
+                    .map_err(|error| error.to_string())?
+                    != published
+            {
+                return Err("The published campaign path changed before writer adoption.".into());
+            }
+            let storage = Self::open(&published, false).await?;
+            // Another writer can acquire the lock between publication and
+            // adoption. Do not silently adopt an edited/replaced package.
+            if storage.folder != published || storage.initial_snapshot().await? != verified {
+                return Err(
+                    "The published campaign changed before its writer could be adopted.".into(),
+                );
+            }
+            Ok(storage)
+        }
+        .await;
+        adopted.map_err(|reason| InitialSaveError::PublishedNotAdopted {
+            path: published,
+            reason,
+        })
+    }
+
+    async fn initial_snapshot(&self) -> Result<InitialSnapshot> {
+        let campaign = self.load().await?;
+        let workspace = self.load_workspace(&campaign.id).await?;
+        let checkpoint = self.load_checkpoint(&campaign.id).await?;
+        let checkpoint_present = self
+            .json_row::<Value>("presentation_checkpoint", "checkpoint_json", &campaign.id)
+            .await?
+            .is_some();
+        Ok(InitialSnapshot {
+            campaign: serde_json::to_value(campaign).map_err(|error| error.to_string())?,
+            workspace,
+            checkpoint,
+            checkpoint_present,
+            database_version: self.version().await?,
+        })
+    }
+
     async fn version(&self) -> Result<i64> {
         let mut rows = self
             .connection
@@ -148,7 +284,9 @@ impl Storage {
     ) -> Result<()> {
         // Compatibility fixture writer: emulate the snapshotted legacy
         // workspace being updated by its original frontend.
-        self.save_impl(campaign, checkpoint, None, false).await
+        self.save_impl(campaign, checkpoint, None, false)
+            .await
+            .map(|_| ())
     }
 
     /// Save authoring records and any supplied independent checkpoints in
@@ -160,7 +298,9 @@ impl Storage {
         checkpoint: Option<&presenter::Checkpoint>,
         workspace: Option<&native_workspace::State>,
     ) -> Result<()> {
-        self.save_impl(campaign, checkpoint, workspace, true).await
+        self.save_impl(campaign, checkpoint, workspace, true)
+            .await
+            .map(|_| ())
     }
 
     async fn save_impl(
@@ -169,7 +309,7 @@ impl Storage {
         checkpoint: Option<&presenter::Checkpoint>,
         workspace: Option<&native_workspace::State>,
         preserve_existing_legacy_workspace: bool,
-    ) -> Result<()> {
+    ) -> Result<Campaign> {
         let checkpoint = checkpoint
             .map(|checkpoint| self.prepare_checkpoint(checkpoint))
             .transpose()?;
@@ -206,7 +346,10 @@ impl Storage {
         }
         .await;
         match result {
-            Ok(()) => tx.commit().await.map_err(|e| e.to_string()),
+            Ok(()) => {
+                tx.commit().await.map_err(|e| e.to_string())?;
+                Ok(campaign)
+            }
             Err(error) => {
                 tx.rollback()
                     .await
