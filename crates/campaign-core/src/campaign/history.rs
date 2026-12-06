@@ -155,8 +155,8 @@ struct FieldChange {
     after: Option<Value>,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HistoryStatus {
     pub can_undo: bool,
     pub can_redo: bool,

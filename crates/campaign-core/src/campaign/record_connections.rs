@@ -92,7 +92,7 @@ pub(super) struct ReferenceQuery {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RecordSummary {
     kind: RecordKind,
     id: String,
@@ -137,7 +137,8 @@ enum Relation {
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
-    rename_all_fields = "camelCase"
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
 )]
 enum Context {
     MapPin {
@@ -178,7 +179,7 @@ enum Context {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Edge {
     source: RecordSummary,
     target: RecordSummary,
@@ -191,7 +192,7 @@ struct Edge {
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct ConnectionPage {
     revision: u64,
     record: RecordSummary,

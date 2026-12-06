@@ -190,7 +190,7 @@ pub(super) struct LifecycleList {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct LifecycleSummary {
     pub target: RecordIdentity,
     pub name: String,
@@ -224,7 +224,7 @@ fn summary(
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct LifecyclePage {
     pub revision: u64,
     pub offset: usize,
@@ -397,7 +397,7 @@ pub(super) fn validate_confirmation(
 /// Only operational references are removed. Historical links and notes remain
 /// unchanged; counts describe precisely the cleanup that is planned.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct DeleteImpact {
     pub detached_children: usize,
     pub map_attachments_removed: usize,

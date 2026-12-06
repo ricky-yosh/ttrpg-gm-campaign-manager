@@ -8,6 +8,7 @@
 //! nor earlier recovery files are modified or deleted.
 use super::{assets, native_workspace, Campaign};
 use base64::{engine::general_purpose::STANDARD, Engine};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -30,7 +31,7 @@ const BUDGET_ERROR: &str = "Recovery snapshot exceeds the 112 MiB serialized byt
 
 type Result<T> = std::result::Result<T, String>;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct RecoverySource {
     package_path: String,
@@ -39,8 +40,8 @@ pub(super) struct RecoverySource {
     saved_authoring_sha256: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct RecoverySummary {
     path: PathBuf,
     campaign_id: String,

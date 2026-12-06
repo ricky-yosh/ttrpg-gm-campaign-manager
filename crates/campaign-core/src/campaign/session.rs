@@ -8,7 +8,7 @@ use super::record_connections::RecordKind as LifecycleKind;
 use super::record_lifecycle::{DeleteConfirmation, LifecycleList, RecordIdentity, RecordStatus};
 use super::session_places::{PlaceError, SessionPlaceRef, SessionVisit, MAX_VISITS};
 use super::*;
-use schemars::{schema_for, JsonSchema};
+use schemars::{generate::SchemaSettings, schema_for, JsonSchema};
 use serde_json::{json, Value};
 use std::{path::PathBuf, time::Instant};
 
@@ -215,13 +215,100 @@ struct RecoveryRestoreInput {
     expected_integrity_sha256: Option<String>,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CampaignCopyResult {
     revision: u64,
     copy_path: PathBuf,
     asset_count: usize,
     database_version: i64,
+}
+
+/// Successful result DTOs are serialized by the same structures advertised
+/// in discovery; transport still owns the JSON-RPC envelope and errors.
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ClosedCampaignResult {
+    revision: u64,
+    dirty: bool,
+    path: (),
+    campaign: (),
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LifecycleRecordResult {
+    revision: u64,
+    record: record_lifecycle::LifecycleSummary,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DeletePreviewResult {
+    revision: u64,
+    record: record_lifecycle::LifecycleSummary,
+    impact: record_lifecycle::DeleteImpact,
+    confirmation_message: &'static str,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DeleteRecordResult {
+    revision: u64,
+    deleted: bool,
+    impact: record_lifecycle::DeleteImpact,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DeleteAck {
+    revision: u64,
+    deleted: bool,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HistoryStatusResult {
+    revision: u64,
+    history: HistoryStatus,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HeartbeatResult<'a> {
+    campaign_id: &'a str,
+    presentation_revision: u64,
+    checkpointed: bool,
+    elapsed_ms: u64,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PreparedImageResult {
+    data_url: String,
+    width: u32,
+    height: u32,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AssetImportResult {
+    revision: u64,
+    url: String,
+}
+
+fn output_schema<T: Serialize + JsonSchema>() -> Value {
+    // Serialization rather than deserialization contract: a nullable field
+    // without skip_serializing_if is required in successful results.
+    let schema = SchemaSettings::draft2020_12()
+        .for_serialize()
+        .into_generator()
+        .into_root_schema_for::<T>();
+    serde_json::to_value(schema).expect("output schema serializes")
+}
+
+fn encode_output<T: Serialize + JsonSchema>(result: T) -> Result<Value, CoreError> {
+    serde_json::to_value(result).map_err(json_error)
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -982,6 +1069,7 @@ impl Session {
 
     pub fn discover() -> Value {
         let mut methods = serde_json::Map::new();
+        let mut output_schemas = serde_json::Map::new();
         macro_rules! method {
             ($name:literal => $ty:ty) => {
                 methods.insert(
@@ -989,21 +1077,25 @@ impl Session {
                     serde_json::to_value(schema_for!($ty)).expect("schema serializes"),
                 );
             };
+            ($name:literal => $input:ty, $output:ty) => {
+                method!($name => $input);
+                output_schemas.insert($name.into(), output_schema::<$output>());
+            };
         }
         method!("system.describe" => Empty);
         method!("campaign.inspect" => Empty);
         method!("campaign.new" => NewCampaign);
         method!("campaign.open" => OpenCampaign);
-        method!("campaign.close" => CloseCampaign);
+        method!("campaign.close" => CloseCampaign, ClosedCampaignResult);
         method!("campaign.save" => SaveCampaign);
-        method!("campaign.saveCopy" => SaveCampaignCopy);
-        method!("recovery.checkpoint" => RecoveryCheckpointInput);
-        method!("recovery.inspect" => RecoveryInspectInput);
+        method!("campaign.saveCopy" => SaveCampaignCopy, CampaignCopyResult);
+        method!("recovery.checkpoint" => RecoveryCheckpointInput, recovery::RecoverySummary);
+        method!("recovery.inspect" => RecoveryInspectInput, recovery::RecoverySummary);
         method!("recovery.restore" => RecoveryRestoreInput);
         method!("workspace.status" => Empty);
         method!("workspace.apply" => WorkspaceInput);
-        method!("asset.import" => AssetImport);
-        method!("asset.prepareImage" => PrepareImage);
+        method!("asset.import" => AssetImport, AssetImportResult);
+        method!("asset.prepareImage" => PrepareImage, PreparedImageResult);
         method!("npc.list" => Empty);
         method!("npc.get" => GetNpc);
         method!("presentation.npc" => GetNpc);
@@ -1037,29 +1129,29 @@ impl Session {
         method!("presentation.discard" => PresenterInput);
         method!("presentation.stop" => PresenterInput);
         method!("presentation.new" => PresenterInput);
-        method!("presentation.heartbeat" => PresenterInput);
+        method!("presentation.heartbeat" => PresenterInput, HeartbeatResult<'static>);
         method!("inventory.update" => UpdateInventory);
         method!("item.list" => Empty);
         method!("item.get" => GetItem);
         method!("item.create" => CreateItem);
         method!("item.update" => UpdateItem);
-        method!("item.delete" => DeleteItem);
+        method!("item.delete" => DeleteItem, DeleteAck);
         method!("thread.list" => Empty);
         method!("thread.get" => GetThread);
-        method!("thread.origin.get" => GetThread);
+        method!("thread.origin.get" => GetThread, thread_origin::OriginInspection<'static>);
         method!("thread.create" => CreateThread);
         method!("thread.update" => UpdateThread);
         method!("session.list" => Empty);
         method!("session.get" => GetSession);
-        method!("record.search" => record_search::SearchQuery);
-        method!("record.references" => record_connections::ReferenceQuery);
-        method!("record.backlinks" => record_connections::BacklinkQuery);
-        method!("record.lifecycle.get" => RecordLifecycleGet);
-        method!("record.lifecycle.list" => LifecycleList);
-        method!("record.archive" => SetRecordLifecycle);
-        method!("record.restore" => SetRecordLifecycle);
-        method!("record.deletePreview" => RecordLifecycleGet);
-        method!("record.deletePermanent" => PermanentDeleteRecord);
+        method!("record.search" => record_search::SearchQuery, record_search::SearchPage);
+        method!("record.references" => record_connections::ReferenceQuery, record_connections::ConnectionPage);
+        method!("record.backlinks" => record_connections::BacklinkQuery, record_connections::ConnectionPage);
+        method!("record.lifecycle.get" => RecordLifecycleGet, LifecycleRecordResult);
+        method!("record.lifecycle.list" => LifecycleList, record_lifecycle::LifecyclePage);
+        method!("record.archive" => SetRecordLifecycle, LifecycleRecordResult);
+        method!("record.restore" => SetRecordLifecycle, LifecycleRecordResult);
+        method!("record.deletePreview" => RecordLifecycleGet, DeletePreviewResult);
+        method!("record.deletePermanent" => PermanentDeleteRecord, DeleteRecordResult);
         method!("session.references" => GetSessionReferences);
         method!("session.backlinks" => GetSessionBacklinks);
         method!("session.create" => CreateSession);
@@ -1086,7 +1178,7 @@ impl Session {
         method!("map.update" => UpdateMap);
         method!("map.calibrate" => CalibrateMap);
         method!("map.configure" => ConfigureMap);
-        method!("map.delete" => DeleteMap);
+        method!("map.delete" => DeleteMap, DeleteAck);
         method!("map.fog.paint" => PaintMapFog);
         method!("map.visibility.set" => SetMapVisibility);
         method!("map.visibility.setTitle" => SetMapPublicTitle);
@@ -1108,7 +1200,7 @@ impl Session {
         method!("token.create" => CreateToken);
         method!("token.move" => MoveToken);
         method!("token.remove" => RemoveToken);
-        method!("history.status" => Empty);
+        method!("history.status" => Empty, HistoryStatusResult);
         method!("history.undo" => HistoryInput);
         method!("history.redo" => HistoryInput);
         json!({
@@ -1149,6 +1241,7 @@ impl Session {
                 "record.archive", "record.restore", "record.deletePermanent", "history.undo", "history.redo"
             ],
             "methods": Value::Object(methods),
+            "outputSchemas": Value::Object(output_schemas),
             "limitations": [
                 "One independent campaign session per host; no desktop attachment.",
                 "Authoring changes require explicit save; GM workspace and Presenter checkpoints are independent. campaign.close requires stopped Presenter and explicit discard of dirty authoring, releases the package lock without saving/deleting, and keeps the host alive. EOF discards unsaved authoring work.",
@@ -1163,7 +1256,7 @@ impl Session {
                 "Game-session preparation, explicit visits and planned beat places are persistent GM data. Movement, navigation and playback never record visits. Automatic crash recovery and remaining native UI integration are deferred.",
                 "recovery.checkpoint explicitly captures accepted dirty GM authoring and workspace state to a verified immutable portable file outside campaign packages. recovery.inspect verifies and summarizes it. recovery.restore optionally guards the inspected integrity digest and creates a new unsaved campaign identity with no history, saved package or Presenter state; it never opens or merges the source. No automatic recovery, retention or deletion.",
                 "asset.prepareImage validates and converts compact base64 PNG/JPEG/still WebP input, returns a WebP data URL and actual output dimensions, requires no campaign and does not write anything. asset.import installs already-encoded PNG/JPEG/WebP data URLs into an open saved package; no expectedRevision or conversion.",
-                "Output schemas are not generated; inspect the result of a successful action for its shape."
+                "outputSchemas describes successful results for the advertised subset of methods, generated from their actual serialization DTOs. Other result schemas remain unimplemented."
             ]
         })
     }
@@ -1463,7 +1556,7 @@ impl Session {
                 let input = parse::<RecoveryInspectInput>(params)?;
                 let summary = recovery::inspect(&input.path)
                     .map_err(|error| CoreError::new("storage", error))?;
-                serde_json::to_value(summary).map_err(json_error)
+                encode_output(summary)
             }
             "recovery.restore" => self.recovery_restore(parse::<RecoveryRestoreInput>(params)?),
             "asset.import" => self.asset_import(parse::<AssetImport>(params)?),
@@ -1471,8 +1564,11 @@ impl Session {
                 let input = parse::<PrepareImage>(params)?;
                 let prepared = campaign_media::prepare_image_base64(&input.base64)
                     .map_err(|error| CoreError::new("validation", error))?;
-                Ok(json!({"dataUrl": prepared.data_url,
-                    "width": prepared.width, "height": prepared.height}))
+                encode_output(PreparedImageResult {
+                    data_url: prepared.data_url,
+                    width: prepared.width,
+                    height: prepared.height,
+                })
             }
             "record.lifecycle.get" => {
                 let input = parse::<RecordLifecycleGet>(params)?;
@@ -1481,18 +1577,20 @@ impl Session {
                     .record_lifecycle
                     .describe(campaign, &input.target)
                     .map_err(lifecycle_error)?;
-                Ok(json!({"revision":self.revision,"record":record}))
+                encode_output(LifecycleRecordResult {
+                    revision: self.revision,
+                    record,
+                })
             }
             "record.lifecycle.list" => {
                 let input = parse::<LifecycleList>(params)?;
                 let campaign = self.campaign()?;
-                serde_json::to_value(
+                encode_output(
                     campaign
                         .record_lifecycle
                         .list(campaign, self.revision, input)
                         .map_err(lifecycle_error)?,
                 )
-                .map_err(json_error)
             }
             "record.archive" => self
                 .set_record_lifecycle(parse::<SetRecordLifecycle>(params)?, RecordStatus::Archived),
@@ -1507,10 +1605,8 @@ impl Session {
                     .map_err(lifecycle_error)?;
                 let impact = record_lifecycle::delete_impact(campaign, &input.target)
                     .map_err(lifecycle_error)?;
-                Ok(
-                    json!({"revision":self.revision,"record":record,"impact":impact,
-                    "confirmationMessage":"Permanently remove this record from the working campaign? Undo may restore it; history and existing backups may retain it. Operational placements are cleaned up; historical links remain."}),
-                )
+                encode_output(DeletePreviewResult {revision:self.revision,record,impact,
+                    confirmation_message:"Permanently remove this record from the working campaign? Undo may restore it; history and existing backups may retain it. Operational placements are cleaned up; historical links remain."})
             }
             "record.deletePermanent" => {
                 let input = parse::<PermanentDeleteRecord>(params)?;
@@ -1637,19 +1733,19 @@ impl Session {
                     campaign.record_lifecycle.is_archived(kind, id)
                 })
                 .map_err(|error| CoreError::new("validation", error))?;
-                serde_json::to_value(page).map_err(json_error)
+                encode_output(page)
             }
             "record.references" => {
                 let input = parse::<record_connections::ReferenceQuery>(params)?;
                 let page = record_connections::references(self.campaign()?, self.revision, input)
                     .map_err(|e| CoreError::new("validation", e))?;
-                serde_json::to_value(page).map_err(json_error)
+                encode_output(page)
             }
             "record.backlinks" => {
                 let input = parse::<record_connections::BacklinkQuery>(params)?;
                 let page = record_connections::backlinks(self.campaign()?, self.revision, input)
                     .map_err(|e| CoreError::new("validation", e))?;
-                serde_json::to_value(page).map_err(json_error)
+                encode_output(page)
             }
             "session.references" => self.session_references(parse::<GetSessionReferences>(params)?),
             "session.backlinks" => self.session_backlinks(parse::<GetSessionBacklinks>(params)?),
@@ -1899,7 +1995,12 @@ impl Session {
         self.check_revision(input.expected_revision)?;
         self.check_switch(input.discard_changes)?;
         if self.campaign.is_none() {
-            return Ok(self.inspect());
+            return encode_output(ClosedCampaignResult {
+                revision: self.revision,
+                dirty: false,
+                path: (),
+                campaign: (),
+            });
         }
         self.storage = None;
         self.campaign = None;
@@ -1911,7 +2012,12 @@ impl Session {
         self.history.clear();
         self.revision += 1;
         self.dirty = false;
-        Ok(self.inspect())
+        encode_output(ClosedCampaignResult {
+            revision: self.revision,
+            dirty: false,
+            path: (),
+            campaign: (),
+        })
     }
 
     fn recovery_checkpoint(&self, input: RecoveryCheckpointInput) -> Result<Value, CoreError> {
@@ -1942,7 +2048,7 @@ impl Session {
             self.revision,
         )
         .map_err(|error| CoreError::new("storage", error))?;
-        serde_json::to_value(summary).map_err(json_error)
+        encode_output(summary)
     }
 
     fn recovery_restore(&mut self, input: RecoveryRestoreInput) -> Result<Value, CoreError> {
@@ -2122,13 +2228,12 @@ impl Session {
             CoreError::new("no_storage", "Save the campaign before creating a copy.")
         })?;
         let copied = storage.copy_committed(&input.path).await?;
-        serde_json::to_value(CampaignCopyResult {
+        encode_output(CampaignCopyResult {
             revision: self.revision,
             copy_path: copied.path,
             asset_count: copied.asset_count,
             database_version: copied.database_version,
         })
-        .map_err(json_error)
     }
 
     fn presenter_status(&self) -> Result<Value, CoreError> {
@@ -2163,12 +2268,12 @@ impl Session {
                 .await?;
             self.presenter = candidate;
         }
-        Ok(json!({
-            "campaignId": campaign.id,
-            "presentationRevision": self.presenter.revision,
-            "checkpointed": checkpointed,
-            "elapsedMs": self.presenter.elapsed_ms(now)
-        }))
+        encode_output(HeartbeatResult {
+            campaign_id: &campaign.id,
+            presentation_revision: self.presenter.revision,
+            checkpointed,
+            elapsed_ms: self.presenter.elapsed_ms(now),
+        })
     }
 
     fn check_presenter_guard(&self, input: &PresenterInput) -> Result<(), CoreError> {
@@ -2249,7 +2354,10 @@ impl Session {
             .as_str()
             .ok_or_else(|| CoreError::new("internal", "Imported asset has no URL."))?
             .to_owned();
-        Ok(json!({"revision": self.revision, "url": url}))
+        encode_output(AssetImportResult {
+            revision: self.revision,
+            url,
+        })
     }
 
     fn find_npc(&self, npc_id: &str) -> Result<&Npc, CoreError> {
@@ -2706,7 +2814,10 @@ impl Session {
             };
             self.commit(current, next, label, vec![change])?;
         }
-        Ok(json!({"revision":self.revision,"record":record}))
+        encode_output(LifecycleRecordResult {
+            revision: self.revision,
+            record,
+        })
     }
 
     fn delete_record(&mut self, target: RecordIdentity) -> Result<Value, CoreError> {
@@ -2726,7 +2837,11 @@ impl Session {
             _ => "Permanently delete record",
         };
         self.commit(current, plan.campaign, label, plan.changes)?;
-        Ok(json!({"revision":self.revision,"deleted":true,"impact":plan.impact}))
+        encode_output(DeleteRecordResult {
+            revision: self.revision,
+            deleted: true,
+            impact: plan.impact,
+        })
     }
 
     fn item_delete(&mut self, input: DeleteItem) -> Result<Value, CoreError> {
@@ -2740,7 +2855,10 @@ impl Session {
         };
         require_active(self.campaign()?, target.kind, &target.id)?;
         self.delete_record(target)?;
-        Ok(json!({"revision":self.revision,"deleted":true}))
+        encode_output(DeleteAck {
+            revision: self.revision,
+            deleted: true,
+        })
     }
 
     fn thread_get(&self, input: GetThread) -> Result<Value, CoreError> {
@@ -3849,7 +3967,10 @@ impl Session {
         };
         require_active(self.campaign()?, target.kind, &target.id)?;
         self.delete_record(target)?;
-        Ok(json!({"revision":self.revision,"deleted":true}))
+        encode_output(DeleteAck {
+            revision: self.revision,
+            deleted: true,
+        })
     }
 
     fn scene_create(&mut self, input: CreateScene) -> Result<Value, CoreError> {
@@ -4362,7 +4483,10 @@ impl Session {
                 cursor: 0,
             },
         };
-        Ok(json!({"revision": self.revision, "history": status}))
+        encode_output(HistoryStatusResult {
+            revision: self.revision,
+            history: status,
+        })
     }
 
     fn history_step(&mut self, input: HistoryInput, redo: bool) -> Result<Value, CoreError> {
@@ -6862,5 +6986,95 @@ mod discovery_tests {
         let schema_methods: HashSet<_> = methods.keys().cloned().collect();
         assert_eq!(listed, schema_methods);
         assert!(methods.len() >= 62);
+    }
+
+    #[test]
+    fn output_discovery_exposes_only_real_typed_result_subset_with_required_nullable_fields() {
+        let description = Session::discover();
+        let methods = description["methods"].as_object().unwrap();
+        let outputs = description["outputSchemas"].as_object().unwrap();
+        let expected = [
+            "campaign.close",
+            "campaign.saveCopy",
+            "recovery.checkpoint",
+            "recovery.inspect",
+            "asset.import",
+            "asset.prepareImage",
+            "record.search",
+            "record.references",
+            "record.backlinks",
+            "record.lifecycle.get",
+            "record.lifecycle.list",
+            "record.archive",
+            "record.restore",
+            "record.deletePreview",
+            "record.deletePermanent",
+            "item.delete",
+            "map.delete",
+            "history.status",
+            "presentation.heartbeat",
+            "thread.origin.get",
+        ];
+        assert_eq!(outputs.len(), expected.len());
+        for method in expected {
+            assert!(methods.contains_key(method));
+            assert_eq!(
+                outputs[method]["$schema"],
+                "https://json-schema.org/draft/2020-12/schema"
+            );
+            assert_eq!(outputs[method]["type"], "object");
+            assert_eq!(outputs[method]["additionalProperties"], false);
+        }
+        for untyped in [
+            "campaign.inspect",
+            "campaign.new",
+            "campaign.open",
+            "campaign.save",
+            "recovery.restore",
+            "presentation.status",
+            "presentation.live",
+            "presentation.stage",
+        ] {
+            assert!(methods.contains_key(untyped));
+            assert!(
+                !outputs.contains_key(untyped),
+                "Do not advertise a broad placeholder for {untyped}"
+            );
+        }
+        let assert_required = |schema: &Value, field: &str| {
+            assert!(
+                schema["required"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(field)),
+                "{field}: {schema}"
+            );
+        };
+        let close = &outputs["campaign.close"];
+        for field in ["revision", "dirty", "path", "campaign"] {
+            assert_required(close, field);
+        }
+        assert_eq!(close["properties"]["path"]["type"], "null");
+        assert_eq!(close["properties"]["campaign"]["type"], "null");
+        let search = &outputs["record.search"];
+        assert_required(search, "nextOffset");
+        assert!(search["properties"]["nextOffset"]["type"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("null")));
+        let recovery = &outputs["recovery.inspect"];
+        assert_required(recovery, "source");
+        assert_eq!(recovery, &outputs["recovery.checkpoint"]);
+        let summary = &outputs["history.status"]["$defs"]["HistoryStatus"];
+        for field in ["undoLabel", "redoLabel"] {
+            assert_required(summary, field);
+        }
+        assert!(summary["properties"]["undoLabel"]["type"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("null")));
+        assert_eq!(outputs["record.references"], outputs["record.backlinks"]);
+        assert_eq!(outputs["record.lifecycle.get"], outputs["record.archive"]);
+        assert_eq!(outputs["record.archive"], outputs["record.restore"]);
     }
 }

@@ -46,7 +46,7 @@ pub(super) struct SearchQuery {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Target {
     kind: RecordKind,
     id: String,
@@ -60,7 +60,7 @@ enum Status {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Hit {
     target: Target,
     name: String,
@@ -73,7 +73,7 @@ struct Hit {
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct SearchPage {
     revision: u64,
     offset: usize,

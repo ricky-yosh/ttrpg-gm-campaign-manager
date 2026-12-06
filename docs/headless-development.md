@@ -173,7 +173,7 @@ inspection queries, not player-safe projections.
 
 | Methods | Behavior |
 | --- | --- |
-| `system.describe` | Protocol version, query/mutation lists, input-schema catalog, limitations |
+| `system.describe` | Protocol version, query/mutation lists, input-schema catalog, incremental typed success-result `outputSchemas`, limitations |
 | `campaign.new` | Validated unsaved campaign; refuses to discard dirty work without `discardChanges` |
 | `campaign.open` | Loads and validates before replacing state/history; requires explicit dirty-work discard |
 | `campaign.close` | Guarded end of active campaign; stopped Presenter and explicit dirty discard required; releases writer lock without saving or deleting package, keeps host alive |
@@ -1312,6 +1312,45 @@ remain part of the original package and can be reopened by another host,
 or the same host after close. EOF remains process termination, not this
 guarded workflow.
 
+### Discoverable typed output schemas (incremental)
+
+`system.describe` keeps its existing protocol version, `methods` input
+schema map, and query/mutation lists. Its additive `outputSchemas` map
+describes **successful JSON-RPC result values**, not the surrounding
+JSON-RPC envelope or structured errors. Each advertised schema is generated
+from the actual Rust serialization DTO using the Draft 2020-12 serialization
+contract; nullable fields that always serialize are required, omitted fields
+are not fabricated, and typed object fields reject unknown properties.
+
+The first bounded batch covers `campaign.close`, `campaign.saveCopy`,
+`recovery.checkpoint`, `recovery.inspect`, `asset.import`,
+`asset.prepareImage`, `record.search`, `record.references`,
+`record.backlinks`, `record.lifecycle.get`, `record.lifecycle.list`,
+`record.archive`, `record.restore`, `record.deletePreview`,
+`record.deletePermanent`, the compatibility `item.delete`/`map.delete`
+acknowledgements, `history.status`, `presentation.heartbeat`, and
+`thread.origin.get`. Unmigrated methods are absent from this map rather than
+advertising permissive placeholder schemas. Full campaign aggregates,
+Presenter status/live frame unions and other results remain subsequent
+typed-DTO work. No database or result wire shape changes are introduced.
+
+The Cargo registry regression checks exact coverage and required-nullable
+fields. For standards-based consumer validation against a real default CLI
+child, run the locked host build and test-only Python verifier (requires
+`jsonschema` 4.x; no application dependency or network schema retrieval):
+
+```sh
+cargo build --locked -p campaign-cli --bin campaign
+python3 crates/campaign-cli/tests/verify_output_schemas.py
+```
+
+The verifier validates Draft 2020-12 schemas and successful result instances
+for every advertised method, including empty/nonempty pages, nullable
+recovery source and origin, archived and historical unavailable records, and
+malformed consumer mutations that remove required nullable fields or add
+private data. The discovery map remains a partial contract until the
+remaining actual output DTOs are migrated.
+
 ### Storage and compatibility
 
 - Campaign packages are folders containing `campaign.sqlite` and `assets/`.
@@ -1603,7 +1642,7 @@ attach to the desktop app.
 7. NPC/location/faction/story-thread deletion is not implemented. Item and map
    deletion are implemented and undoable.
 8. General GM reference/backlink queries cover supported directional authored fields; archive-first lifecycle and explicitly confirmed permanent deletion now apply across supported record kinds; arbitrary rich-text mentions, reciprocal relationship authoring, and a player-safe relationship projection remain open.
-9. Output schemas, subscriptions/event streams, operation cancellation, and
+9. Remaining typed output schemas, subscriptions/event streams, operation cancellation, and
    deduplication/operation IDs are not implemented.
 10. Historical compatibility uses representative generated fixtures, not an
     exhaustive collection of every real campaign package.

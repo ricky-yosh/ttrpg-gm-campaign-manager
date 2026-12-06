@@ -24,9 +24,9 @@ impl Write for ResponseBudget {
     }
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct OriginInspection<'a> {
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct OriginInspection<'a> {
     revision: u64,
     thread_id: &'a str,
     origin_ref: Option<&'a ThreadOriginRef>,
@@ -92,7 +92,7 @@ impl OriginError {
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct ResolvedOrigin<'a> {
     session_id: &'a str,
     session_title: Option<&'a str>,
