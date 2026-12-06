@@ -5,7 +5,7 @@ use image::{
     codecs::{jpeg::JpegDecoder, png::PngDecoder, webp::WebPDecoder},
     DynamicImage, ImageDecoder, ImageFormat, Limits,
 };
-pub use redact::redact_map_image_base64;
+pub use redact::{redact_map_image_base64, validate_player_map_raster_base64};
 use std::{borrow::Cow, io::Cursor, sync::Mutex};
 
 static CONVERSION_LOCK: Mutex<()> = Mutex::new(());
@@ -32,9 +32,14 @@ fn decode_error(error: image::ImageError) -> String {
 struct WebpLayout {
     lossless_alpha_offset: Option<usize>,
     extended_flags_offset: Option<usize>,
+    ancillary_or_unknown_chunks: bool,
 }
 
 impl WebpLayout {
+    fn is_clean_lossless(&self) -> bool {
+        self.lossless_alpha_offset.is_some() && !self.ancillary_or_unknown_chunks
+    }
+
     /// VP8L's alpha-used bit is only a hint. For player raster compositing,
     /// decode a private copy as RGBA even when the source hints are false,
     /// rather than accidentally discarding transparency before redaction.
@@ -87,6 +92,7 @@ fn validate_webp_container(bytes: &[u8]) -> Result<WebpLayout, String> {
     let mut layout = WebpLayout {
         lossless_alpha_offset: None,
         extended_flags_offset: None,
+        ancillary_or_unknown_chunks: false,
     };
     while offset < end {
         let header_end = offset
@@ -183,12 +189,14 @@ fn validate_webp_container(bytes: &[u8]) -> Result<WebpLayout, String> {
                     return Err("Ambiguous WebP metadata.".into());
                 }
                 metadata_flags |= flag;
+                layout.ancillary_or_unknown_chunks = true;
             }
             b"ANIM" | b"ANMF" => {
                 return Err("Animated images are not supported. Choose a still image.".into());
             }
-            // Unknown and ancillary chunks remain bounded by the file extent.
-            _ => {}
+            // Source preparation may preserve bounded ancillary data, but
+            // freshly generated player rasters must never carry it.
+            _ => layout.ancillary_or_unknown_chunks = true,
         }
     }
     let frame = frame.ok_or_else(invalid)?;

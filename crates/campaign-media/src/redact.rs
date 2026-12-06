@@ -136,6 +136,46 @@ fn decode_still_map(bytes: &[u8]) -> Result<DynamicImage, String> {
     DynamicImage::from_decoder(decoder).map_err(decode_error)
 }
 
+/// Validate a persisted player map raster at the package-load boundary.
+/// Current public map frames are fresh, opaque, lossless WebP images with
+/// matching declared dimensions and no orientation transform. Verify the
+/// actual image, not only a data URL prefix or content hash.
+pub fn validate_player_map_raster_base64(
+    encoded: &str,
+    expected_width: u32,
+    expected_height: u32,
+) -> Result<(), String> {
+    if expected_width == 0
+        || expected_height == 0
+        || expected_width > MAX_DIMENSION
+        || expected_height > MAX_DIMENSION
+        || u64::from(expected_width) * u64::from(expected_height) > MAX_PIXELS
+        || encoded.len() > MAX_IMAGE_BYTES.div_ceil(3) * 4
+    {
+        return Err("Invalid player map raster dimensions or length.".into());
+    }
+    let _guard = CONVERSION_LOCK
+        .lock()
+        .map_err(|_| "Image conversion is unavailable. Restart the app.".to_string())?;
+    let bytes = STANDARD
+        .decode(encoded)
+        .map_err(|_| "Player map raster could not be read.".to_string())?;
+    if bytes.len() > MAX_IMAGE_BYTES || !super::validate_webp_container(&bytes)?.is_clean_lossless()
+    {
+        return Err(
+            "Player map rasters must be lossless WebP images without ancillary metadata.".into(),
+        );
+    }
+    let decoded = decode_still_map(&bytes)?;
+    if decoded.width() != expected_width || decoded.height() != expected_height {
+        return Err("Player map raster dimensions do not match the checkpoint.".into());
+    }
+    if decoded.into_rgba8().pixels().any(|pixel| pixel[3] != 255) {
+        return Err("Player map rasters must be opaque.".into());
+    }
+    Ok(())
+}
+
 /// Encode a freshly redacted still WebP. `encoded` contains raw source image
 /// bytes as base64 (no MIME prefix). The mask is square, row-major, least-
 /// significant-bit first (1 = revealed). No input/output filesystem mutation.
@@ -235,6 +275,32 @@ mod tests {
             )
             .unwrap();
         image::load_from_memory(&bytes).unwrap().into_rgba8()
+    }
+
+    #[test]
+    fn persisted_player_raster_requires_actual_opaque_lossless_dimensions() {
+        let pixels = RgbaImage::from_fn(3, 2, |x, _| {
+            Rgba([100, 50, 20, if x == 0 { 128 } else { 255 }])
+        });
+        let projection = redact_map_image_base64(&png(&pixels), 3, 2, 1, &[1]).unwrap();
+        let encoded = projection
+            .data_url
+            .strip_prefix("data:image/webp;base64,")
+            .unwrap();
+        validate_player_map_raster_base64(encoded, 3, 2).unwrap();
+        assert!(validate_player_map_raster_base64(encoded, 2, 2).is_err());
+        assert!(validate_player_map_raster_base64("not base64", 3, 2).is_err());
+
+        let transparent = webp::Encoder::from_rgba(pixels.as_raw(), 3, 2)
+            .encode_simple(true, 100.0)
+            .unwrap()
+            .to_vec();
+        assert!(validate_player_map_raster_base64(&STANDARD.encode(transparent), 3, 2).is_err());
+        let lossy = webp::Encoder::from_rgba(pixels.as_raw(), 3, 2)
+            .encode_simple(false, 82.0)
+            .unwrap()
+            .to_vec();
+        assert!(validate_player_map_raster_base64(&STANDARD.encode(lossy), 3, 2).is_err());
     }
 
     #[test]
@@ -359,7 +425,11 @@ mod tests {
             let mut decoder = WebPDecoder::new(Cursor::new(&bytes)).unwrap();
             assert_eq!(decoder.dimensions(), (2, 2));
             assert_eq!(decoder.orientation().unwrap(), expected_orientation);
-            let result = redact_map_image_base64(&STANDARD.encode(bytes), 2, 2, 2, &[0b0101]);
+            let encoded = STANDARD.encode(bytes);
+            // Even identity orientation metadata is unnecessary in an
+            // already-generated public checkpoint and must not be forwarded.
+            assert!(validate_player_map_raster_base64(&encoded, 2, 2).is_err());
+            let result = redact_map_image_base64(&encoded, 2, 2, 2, &[0b0101]);
             if expected_orientation == Orientation::NoTransforms {
                 let decoded = output_pixels(&result.unwrap());
                 assert_eq!(decoded.get_pixel(0, 0), pixels.get_pixel(0, 0));

@@ -91,13 +91,22 @@ The headless core provides a [player-facing NPC card](headless-development.md#pl
 
 **Headless playback milestone:** The core also has a persistent typed
 [Live/Next presenter contract](headless-development.md#persistent-livenext-presenter)
-for explicitly selected saved NPC, location and faction cards, party inventory
-and blank output. Play/Pause/Resume/Discard/Stop/New, separate presentation
+for explicitly selected saved NPC, location and faction cards, party inventory,
+blank output and selected saved maps with redacted fog and visible markers. Play/Pause/Resume/Discard/Stop/New, separate presentation
 revisions, saved-public refresh and frozen checkpoint restoration are
 implemented and tested through JSON-RPC. This is the headless state machine
-only: map fog/publication, known-record directories, NPC presence, spotlights,
-hints, tabs/framing, native projector window controls and monitor selection
+and safe map projection: known-record directories, NPC presence, spotlights,
+hints, tabs/framing, native map rendering and full monitor/window controls
 still require their own implementation and acceptance evidence.
+
+The map projection publishes a fresh redacted raster rather than the GM artwork
+with a renderer overlay, and public marker coordinates/labels only when both
+explicit visibility and terrain reveal permit them. Saved changes refresh an
+already selected active map; ordinary navigation and unsaved edits never
+publish. Deliberately held Pause/Stop checkpoints and Discard retain the exact
+previously published image and markers, even after a newer saved concealment;
+Resume normally publishes the prepared Next frame. See the
+[map fog and publication contract](headless-development.md#map-fog-per-placement-visibility-and-player-safe-map-publication).
 
 ## Presentation safety
 

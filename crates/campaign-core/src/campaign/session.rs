@@ -384,6 +384,8 @@ struct MapUpdate {
     snap: Option<bool>,
     #[serde(default)]
     tokens: Option<Vec<MapToken>>,
+    #[serde(default)]
+    visibility: Option<map_visibility::MapVisibility>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -414,6 +416,42 @@ impl MapGridInput {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct GetMap {
     map_id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PaintMapFog {
+    map_id: String,
+    mode: map_visibility::FogMode,
+    rects: Vec<map_visibility::FogRect>,
+    expected_revision: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetMapVisibility {
+    map_id: String,
+    target: map_visibility::VisibilityTarget,
+    visible: bool,
+    #[serde(default)]
+    public_label: Option<String>,
+    expected_revision: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetMapPublicTitle {
+    map_id: String,
+    #[serde(default)]
+    public_title: Option<String>,
+    expected_revision: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ResetMapVisibility {
+    map_id: String,
+    expected_revision: u64,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -718,6 +756,10 @@ impl Session {
         method!("map.calibrate" => CalibrateMap);
         method!("map.configure" => ConfigureMap);
         method!("map.delete" => DeleteMap);
+        method!("map.fog.paint" => PaintMapFog);
+        method!("map.visibility.set" => SetMapVisibility);
+        method!("map.visibility.setTitle" => SetMapPublicTitle);
+        method!("map.visibility.reset" => ResetMapVisibility);
         method!("creature.definition.list" => Empty);
         method!("creature.definition.get" => GetCreatureDefinition);
         method!("creature.definition.create" => CreateCreatureDefinition);
@@ -761,6 +803,7 @@ impl Session {
                 "thread.create", "thread.update",
                 "session.create", "session.update",
                 "map.create", "map.update", "map.calibrate", "map.configure", "map.delete",
+                "map.fog.paint", "map.visibility.set", "map.visibility.setTitle", "map.visibility.reset",
                 "creature.definition.create", "creature.instance.create",
                 "creature.instance.update", "token.create", "token.move", "token.remove",
                 "history.undo", "history.redo"
@@ -771,11 +814,11 @@ impl Session {
                 "Authoring changes require explicit save; GM workspace and Presenter checkpoints are independent. EOF discards unsaved authoring work.",
                 "Edit history is one in-memory stream per campaign session, bounded to 100 entries and 16 MiB; it is not persisted.",
                 "campaign.inspect returns complete GM data and is not a player-safe endpoint.",
-                "Map calibration, grids, snapping previews, measurement, creature identities, tokens, and movement previews are GM inspection/authoring only; no fog, templates, combat engine, player map projection, or renderer is implemented.",
+                "Map calibration, grids, movement previews and raw map records are GM-only. Fog uses a normalized 256×256 mask; visibility and public labels are explicit, private by default. The Presenter publishes saved maps using fresh redacted raster images and visible generic markers only. No attack templates, combat engine or map renderer is implemented.",
                 "Stateless presentation cards project explicitly selected NPC, location, and faction cards and party inventory from the working copy; they do not publish or alter party knowledge. Stateful playback publishes saved records only and checkpoints Live/Next, pause, and elapsed time. The host must stay under GM control; forward only presentation.live to the player.",
                 "campaign.saveCopy creates a verified copy of the last committed database and referenced assets, including committed workspace and presentation checkpoints. Unsaved authoring changes are excluded; the source session is unchanged.",
                 "workspace.apply manages typed single-window GM layouts, tabs, view positions, and navigation. Saved-package changes checkpoint immediately without saving authoring edits or publishing to the projector; legacy Dockview state is preserved separately.",
-                "Game-session preparation and review are persistent. Presenter maps, presence, hints, tabs, framing, native windows, crash recovery, and remaining native UI integration are deferred.",
+                "Game-session preparation and review are persistent. Presenter presence, hints, tabs, framing, crash recovery, and remaining native UI integration are deferred.",
                 "asset.prepareImage validates and converts compact base64 PNG/JPEG/still WebP input, returns a WebP data URL and actual output dimensions, requires no campaign and does not write anything. asset.import installs already-encoded PNG/JPEG/WebP data URLs into an open saved package; no expectedRevision or conversion.",
                 "Output schemas are not generated; inspect the result of a successful action for its shape."
             ]
@@ -1131,6 +1174,58 @@ impl Session {
             "map.calibrate" => self.map_calibrate(parse::<CalibrateMap>(params)?),
             "map.configure" => self.map_configure(parse::<ConfigureMap>(params)?),
             "map.delete" => self.map_delete(parse::<DeleteMap>(params)?),
+            "map.fog.paint" => {
+                let input = parse::<PaintMapFog>(params)?;
+                let label = match input.mode {
+                    map_visibility::FogMode::Reveal => "Reveal map fog",
+                    map_visibility::FogMode::Conceal => "Conceal map fog",
+                };
+                self.edit_map_visibility(&input.map_id, input.expected_revision, label, |map| {
+                    map.visibility.fog.paint(input.mode, &input.rects)
+                })
+            }
+            "map.visibility.set" => {
+                let input = parse::<SetMapVisibility>(params)?;
+                self.edit_map_visibility(
+                    &input.map_id,
+                    input.expected_revision,
+                    "Set map visibility",
+                    |map| {
+                        map.visibility.set_marker(
+                            &input.target,
+                            input.visible,
+                            input.public_label,
+                            &map.pins,
+                            &map.tokens,
+                            map.party.as_ref(),
+                        )
+                    },
+                )
+            }
+            "map.visibility.setTitle" => {
+                let input = parse::<SetMapPublicTitle>(params)?;
+                self.edit_map_visibility(
+                    &input.map_id,
+                    input.expected_revision,
+                    "Set public map title",
+                    |map| map.visibility.set_title(input.public_title),
+                )
+            }
+            "map.visibility.reset" => {
+                let input = parse::<ResetMapVisibility>(params)?;
+                self.edit_map_visibility(
+                    &input.map_id,
+                    input.expected_revision,
+                    "Reset map visibility",
+                    |map| {
+                        if map.visibility.is_default_hidden() {
+                            return Ok(false);
+                        }
+                        map.visibility = map_visibility::MapVisibility::default();
+                        Ok(true)
+                    },
+                )
+            }
             "creature.definition.list" => {
                 parse::<Empty>(params)?;
                 Ok(json!({
@@ -1271,9 +1366,10 @@ impl Session {
                 .saved_campaign
                 .as_ref()
                 .ok_or_else(|| CoreError::new("internal", "Open storage has no saved campaign."))?;
-            let candidate =
-                self.presenter
-                    .refresh(previous, &campaign, &storage.folder, Instant::now());
+            let candidate = self
+                .presenter
+                .refresh(previous, &campaign, &storage.folder, Instant::now())
+                .map_err(|error| CoreError::new("validation", error))?;
             let checkpoint_changed = candidate.revision != self.presenter.revision;
             storage
                 .save_with_state(
@@ -2051,6 +2147,7 @@ impl Session {
             grid: MapGrid::default(),
             snap: false,
             tokens: Vec::new(),
+            visibility: map_visibility::MapVisibility::default(),
         };
         let position = current.maps.len();
         let mut next = current.clone();
@@ -2084,6 +2181,16 @@ impl Session {
                 "Use token.create, token.move, or token.remove to author map tokens.",
             ));
         }
+        if input
+            .visibility
+            .as_ref()
+            .is_some_and(|visibility| visibility != &before.visibility)
+        {
+            return Err(CoreError::new(
+                "validation",
+                "Use the map fog and visibility actions to change player visibility.",
+            ));
+        }
         let mut map = CampaignMap {
             id: input.id,
             name: input.name.trim().into(),
@@ -2104,13 +2211,37 @@ impl Session {
                 .unwrap_or_else(|| before.grid.clone()),
             snap: input.snap.unwrap_or(before.snap),
             tokens: before.tokens.clone(),
+            visibility: before.visibility.clone(),
         };
+        if !before.visibility.is_default_hidden()
+            && !map_visibility::same_artwork(
+                &before,
+                &map,
+                self.storage
+                    .as_ref()
+                    .map(|storage| storage.folder.as_path()),
+            )
+            .map_err(|error| CoreError::new("validation", error))?
+        {
+            return Err(CoreError::new(
+                "validation",
+                "Reset map visibility before replacing artwork or dimensions.",
+            ));
+        }
         for pin in &mut map.pins {
             if pin.id.trim().is_empty() {
                 pin.id = self.ids.next_id();
             }
             pin.label = pin.label.trim().into();
         }
+        map.visibility.retain_unchanged_placements(
+            &before.pins,
+            &map.pins,
+            &before.tokens,
+            &map.tokens,
+            before.party.as_ref(),
+            map.party.as_ref(),
+        );
         let label = rename_label("map", "name", &before, &map)?;
         let mut next = current.clone();
         next.maps[index] = map.clone();
@@ -2124,6 +2255,44 @@ impl Session {
         };
         self.commit(current, next, &label, vec![change])?;
         Ok(json!({"revision": self.revision, "map": map}))
+    }
+
+    /// Fog and public placement edits are ordinary map authoring commands and
+    /// never publish or write a checkpoint by themselves.
+    fn edit_map_visibility(
+        &mut self,
+        map_id: &str,
+        expected_revision: u64,
+        label: &str,
+        edit: impl FnOnce(&mut CampaignMap) -> Result<bool, String>,
+    ) -> Result<Value, CoreError> {
+        self.check_revision(expected_revision)?;
+        let current = self.campaign()?.clone();
+        let index = current
+            .maps
+            .iter()
+            .position(|map| map.id == map_id)
+            .ok_or_else(|| CoreError::new("not_found", "Map not found."))?;
+        let before = current.maps[index].clone();
+        let mut next = current.clone();
+        let map = &mut next.maps[index];
+        let changed = edit(map).map_err(|error| {
+            let code = if error.ends_with("not found.") {
+                "not_found"
+            } else {
+                "validation"
+            };
+            CoreError::new(code, error)
+        })?;
+        if !changed {
+            return Ok(json!({"revision":self.revision,"map":before}));
+        }
+        let change = update_change(RecordTarget::new(RecordKind::Map, map_id), &before, map)?
+            .ok_or_else(|| {
+                CoreError::new("internal", "Map visibility edit did not change the map.")
+            })?;
+        self.commit(current, next, label, vec![change])?;
+        Ok(json!({"revision":self.revision,"map":self.campaign()?.maps[index]}))
     }
 
     fn map_calibrate(&mut self, input: CalibrateMap) -> Result<Value, CoreError> {
@@ -2334,6 +2503,14 @@ impl Session {
                     pin.destination_map_id = None;
                 }
             }
+            map.visibility.retain_unchanged_placements(
+                &before.pins,
+                &map.pins,
+                &before.tokens,
+                &map.tokens,
+                before.party.as_ref(),
+                map.party.as_ref(),
+            );
             if let Some(change) = update_change(
                 RecordTarget::new(RecordKind::Map, map.id.clone()),
                 &before,
@@ -2638,6 +2815,9 @@ impl Session {
         let removed = token_identity_json(&current, &before.id, &token);
         let mut next = current.clone();
         next.maps[map_index].tokens.remove(token_index);
+        next.maps[map_index]
+            .visibility
+            .forget_token(&input.token_id);
         let Some(change) = update_change(
             RecordTarget::new(RecordKind::Map, before.id.clone()),
             &before,

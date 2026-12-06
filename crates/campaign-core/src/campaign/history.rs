@@ -1092,7 +1092,8 @@ mod tests {
             "grid": {"mode": "none", "visible": false, "size": 64.0,
                 "offsetX": 0.0, "offsetY": 0.0, "orientation": "pointy"},
             "snap": false,
-            "tokens": []
+            "tokens": [],
+            "visibility": super::super::map_visibility::MapVisibility::default()
         });
         let mut map_before = json!({"id": "map-1", "name": "City", "kind": "City",
             "image": {"type": "img", "url": "data:image/png;base64,bWFw"},

@@ -1,11 +1,11 @@
 //! Player output and its checkpoint are independent of campaign authoring history.
 //! Never deserialize or project arbitrary GM records into a player frame.
 
-use super::{assets, Campaign};
+use super::{assets, map_visibility, Campaign, CampaignMap};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{path::Path, time::Instant};
+use std::{borrow::Cow, path::Path, time::Instant};
 
 /// A GM-only instruction; IDs and selections are not part of player output.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -25,6 +25,10 @@ pub(super) enum Selection {
         faction_id: String,
     },
     Inventory {},
+    Map {
+        #[serde(rename = "mapId")]
+        map_id: String,
+    },
 }
 
 impl Default for Selection {
@@ -97,7 +101,7 @@ struct InventoryEntry {
 
 /// The allowlisted owned frame is frozen at publication time. It cannot contain
 /// private notes, references, statblocks, banners or unselected records.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 enum Frame {
     Blank {},
@@ -119,6 +123,13 @@ enum Frame {
     Inventory {
         gold: u64,
         entries: Vec<InventoryEntry>,
+    },
+    Map {
+        title: String,
+        width: u32,
+        height: u32,
+        image: FrameImage,
+        markers: Vec<map_visibility::PublicMarker>,
     },
 }
 
@@ -173,6 +184,14 @@ impl Frame {
                     image: public_image(faction.image.as_ref()),
                 }
             }
+            Selection::Map { map_id } => {
+                let map = campaign
+                    .maps
+                    .iter()
+                    .find(|map| &map.id == map_id)
+                    .ok_or("Map not found in saved campaign.")?;
+                Self::project_map(map, folder)?
+            }
             Selection::Inventory {} => Self::Inventory {
                 gold: campaign.inventory.gold,
                 entries: campaign
@@ -191,6 +210,35 @@ impl Frame {
         })
     }
 
+    fn project_map(map: &CampaignMap, folder: &Path) -> Result<Self, String> {
+        let url = if map.image.url.starts_with("data:") {
+            Cow::Borrowed(map.image.url.as_str())
+        } else {
+            Cow::Owned(assets::read_image_data_url(&map.image.url, folder)?)
+        };
+        let (_, encoded) = url.split_once(',').ok_or("Invalid map artwork data.")?;
+        let tiles = map.visibility.fog.tiles()?;
+        let public = campaign_media::redact_map_image_base64(
+            encoded,
+            map.width,
+            map.height,
+            map_visibility::FOG_RESOLUTION,
+            tiles.as_bytes(),
+        )?;
+        Ok(Self::Map {
+            title: map.visibility.title().to_owned(),
+            width: public.width,
+            height: public.height,
+            image: FrameImage::from_url(&public.data_url, folder)?,
+            markers: map.visibility.public_markers(
+                &tiles,
+                &map.pins,
+                &map.tokens,
+                map.party.as_ref(),
+            ),
+        })
+    }
+
     fn matches(&self, selection: &Selection) -> bool {
         matches!(
             (self, selection),
@@ -199,6 +247,7 @@ impl Frame {
                 | (Self::Location { .. }, Selection::Location { .. })
                 | (Self::Faction { .. }, Selection::Faction { .. })
                 | (Self::Inventory { .. }, Selection::Inventory {})
+                | (Self::Map { .. }, Selection::Map { .. })
         )
     }
 
@@ -206,10 +255,53 @@ impl Frame {
         let image = match self {
             Self::Npc { portrait, .. } => portrait,
             Self::Location { image, .. } | Self::Faction { image, .. } => image,
+            Self::Map {
+                title,
+                width,
+                height,
+                image,
+                markers,
+            } => {
+                map_visibility::validate_public_title(title)?;
+                if *width == 0
+                    || *height == 0
+                    || *width > 16_383
+                    || *height > 16_383
+                    || u64::from(*width) * u64::from(*height) > 40_000_000
+                {
+                    return Err("Invalid player map dimensions.".into());
+                }
+                if !image.url.starts_with("data:image/webp;base64,") {
+                    return Err("Player map checkpoint needs a redacted WebP raster.".into());
+                }
+                for marker in markers {
+                    marker.validate()?;
+                }
+                return image.validate();
+            }
             _ => return Ok(()),
         };
         if let Some(image) = image {
             image.validate()?;
+        }
+        Ok(())
+    }
+
+    /// A persisted map frame was loaded from disk, not generated by this
+    /// runtime. Verify its actual redacted raster at that trust boundary.
+    fn validate_loaded_raster(&self) -> Result<(), String> {
+        if let Self::Map {
+            width,
+            height,
+            image,
+            ..
+        } = self
+        {
+            let encoded = image
+                .url
+                .strip_prefix("data:image/webp;base64,")
+                .ok_or("Player map checkpoint needs a redacted WebP raster.")?;
+            campaign_media::validate_player_map_raster_base64(encoded, *width, *height)?;
         }
         Ok(())
     }
@@ -240,11 +332,20 @@ impl Frame {
             Self::Inventory { gold, entries } => {
                 json!({"kind":"inventory","inventory":{"gold":gold,"entries":entries}})
             }
+            Self::Map {
+                title,
+                width,
+                height,
+                image,
+                markers,
+            } => {
+                json!({"kind":"map","title":title,"width":width,"height":height,"imageUrl":image.url,"markers":markers})
+            }
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SelectedFrame {
     selection: Selection,
@@ -272,7 +373,7 @@ impl SelectedFrame {
 
 /// Durable state contains frozen owned frames as well as GM-only selectors.
 /// The active output handle and monotonic timer start never persist.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Checkpoint {
     paused: bool,
@@ -282,6 +383,15 @@ pub(super) struct Checkpoint {
 }
 
 impl Checkpoint {
+    pub(super) fn validate_loaded(&self) -> Result<(), String> {
+        self.validate()?;
+        self.live.frame.validate_loaded_raster()?;
+        if self.next.frame != self.live.frame {
+            self.next.frame.validate_loaded_raster()?;
+        }
+        Ok(())
+    }
+
     pub(super) fn validate(&self) -> Result<(), String> {
         self.live.validate()?;
         self.next.validate()?;
@@ -432,18 +542,38 @@ impl Presenter {
         campaign: &Campaign,
         folder: &Path,
         now: Instant,
-    ) -> Self {
+    ) -> Result<Self, String> {
         let mut next = self.clone();
         if !self.active() {
-            return next;
+            return Ok(next);
         }
         let selection = &self.checkpoint.next.selection;
-        let before = Frame::project(selection, previous, folder).ok();
-        let after = Frame::project(selection, campaign, folder).ok();
-        if before == after {
-            return next;
+        if let Selection::Map { map_id } = selection {
+            // Compare only projection inputs before re-encoding. Hidden
+            // records and private labels/placements cannot trigger new output.
+            let before = previous.maps.iter().find(|map| &map.id == map_id);
+            let after = campaign.maps.iter().find(|map| &map.id == map_id);
+            match (before, after) {
+                (None, None) => return Ok(next),
+                (Some(before), Some(after)) if same_map_projection(before, after, folder)? => {
+                    return Ok(next)
+                }
+                (_, None) => next.checkpoint.next = SelectedFrame::default(),
+                (_, Some(_)) => {
+                    // A failed redaction must not persist the new campaign
+                    // while keeping a stale previously revealed frame live.
+                    next.checkpoint.next = SelectedFrame::project(selection.clone(), campaign, folder)
+                        .map_err(|error| format!("Could not refresh the selected player map: {error} Stage blank output before saving if necessary."))?;
+                }
+            }
+        } else {
+            let before = Frame::project(selection, previous, folder).ok();
+            let after = Frame::project(selection, campaign, folder).ok();
+            if before == after {
+                return Ok(next);
+            }
+            next.checkpoint.next.refresh(campaign, folder);
         }
-        next.checkpoint.next.refresh(campaign, folder);
         if !next.checkpoint.paused {
             next.checkpoint.live = next.checkpoint.next.clone();
         }
@@ -451,8 +581,35 @@ impl Presenter {
             next.fold_timer(now);
             next.revision += 1;
         }
-        next
+        Ok(next)
     }
+}
+
+/// Inputs that can affect the player view, excluding GM identity, private pin
+/// labels, source records, camera, calibration, and hidden marker positions.
+fn same_map_projection(
+    before: &CampaignMap,
+    after: &CampaignMap,
+    folder: &Path,
+) -> Result<bool, String> {
+    if before.visibility.title() != after.visibility.title()
+        || before.visibility.fog != after.visibility.fog
+        || !map_visibility::same_artwork(before, after, Some(folder))?
+    {
+        return Ok(false);
+    }
+    let tiles = before.visibility.fog.tiles()?;
+    Ok(before.visibility.public_markers(
+        &tiles,
+        &before.pins,
+        &before.tokens,
+        before.party.as_ref(),
+    ) == after.visibility.public_markers(
+        &tiles,
+        &after.pins,
+        &after.tokens,
+        after.party.as_ref(),
+    ))
 }
 
 #[cfg(test)]

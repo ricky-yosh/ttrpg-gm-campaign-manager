@@ -192,7 +192,8 @@ inspection queries, not player-safe projections.
 | `thread.list` / `thread.get` / `thread.create` / `thread.update` | Saved story-thread dossiers, Plate notes, and people/location/faction links |
 | `session.list` / `session.get` / `session.create` / `session.update` | Persistent game-session preparation and review: title, number, date, previous/upcoming grouping, prep/running notes, recap, ordered story beats, and NPC/location/faction/thread/item links |
 | `session.references` / `session.backlinks` | GM-only reference lookup: resolve a session's authored links by kind + stable ID with live names and missing-target state, or list the sessions that reference an exact target pair in campaign order |
-| `map.list` / `map.get` / `map.create` / `map.update` / `map.delete` | Saved map authoring data: kind, image, dimensions, location attachments, pins, party marker, optional calibration, grid, and snap preference; deletion clears incoming map shortcuts |
+| `map.list` / `map.get` / `map.create` / `map.update` / `map.delete` | GM-only saved map authoring data: artwork, locations/pins, party marker, calibration, grid, snap, tokens and fog/visibility; deletion clears incoming map shortcuts and their old public exposure |
+| `map.fog.paint` / `map.visibility.set` / `map.visibility.setTitle` / `map.visibility.reset` | Revision-checked, undoable terrain reveal/conceal and independent public placement/title settings; never publish unsaved edits |
 | `map.calibrate` / `map.configure` | Revision-checked GM authoring for two-point scale calibration, scale units, grid mode/visibility/size/offset/orientation, and snapping; changes are undoable and never move pins or the party marker |
 | `map.snap` / `map.measure` | GM-only read-only geometry: preview nearest square/hex cell centre snapping, or measure a straight/waypoint path with explicit physical or cell policies |
 | `creature.definition.list` / `get` / `create` | Campaign-local, immutable reusable creature definitions with unique source ID/version, name, tagged statblock, and optional token artwork |
@@ -276,7 +277,7 @@ For example, after retrieving the actual IDs and revision with
 
 Use the returned revision for the next mutation. Supported selection kinds are
 `blank`, `npc` (`npcId`), `location` (`locationId`), `faction`
-(`factionId`), and `inventory`, with no additional fields. Selection is an
+(`factionId`), `inventory`, and `map` (`mapId`), with no additional fields. Selection is an
 explicit GM instruction; it does not change party knowledge. Unlike the
 stateless previews, these selections resolve **saved** records only.
 
@@ -297,7 +298,7 @@ stateless previews, these selections resolve **saved** records only.
   `presentationRevision`, `status` (`stopped`, `live`, `paused`),
   `checkpointPaused`, `elapsedMs`, both GM selectors, and both public frames.
   `presentation.live` takes no parameters and returns only the current player
-  frame (same card/inventory shape as the corresponding stateless projection),
+  frame (the card/inventory shape or the safe map projection below),
   `{"kind":"blank"}` for active blank output, or JSON `null` while stopped.
   Forward only this result to the player renderer, never GM status or the
   general RPC connection.
@@ -307,17 +308,24 @@ unrelated record saves never implicitly publish or switch the frame. Successful
 saved changes to the displayed public record refresh its content while live,
 or the selected Next frame while paused, in the same database transaction as
 the campaign save. The stopped checkpoint is held until Play or explicit
-selection. If a future deletion operation removes a selected record, refresh
-clears the affected selection to blank rather than exposing a fallback private
-record. Resume preserves deliberate Discard's held frame after validation.
+selection. If a deletion removes a selected record, refresh clears the affected
+selection to blank rather than exposing a fallback private record. Resume
+preserves deliberate Discard's held frame after validation. For maps this means
+that Pause and stopped/reopened checkpoints deliberately retain previously shown
+terrain, even if new saved fog conceals it; Resume publishes the prepared Next
+frame unless the GM explicitly chooses Discard or stages another selection.
+Concealing terrain cannot retroactively revoke a deliberately held historical
+frame.
 
 The v10 `presentation_checkpoint` table stores typed public snapshots and
 their GM selectors independently from campaign-record history. It uses immutable
 content-hashed image references, including images no longer used by current
 records, and rehydrates those references on open. Images in stateful frames
 must have raster PNG/JPEG/WebP signatures and bounded encoded length;
-unsupported images are omitted, not exposed as raw URLs. The normal import and
-native renderer are responsible for full decoding limits. An asset or database
+unsupported card images are omitted, not exposed as raw URLs. Map frames instead
+require a fresh redacted lossless WebP, and persisted map checkpoints undergo full
+bounded raster decoding and dimension verification on open/backup validation.
+The normal import and native renderer still own card decoding limits. An asset or database
 write failure leaves the previous frame, revision and campaign state intact.
 Opening a campaign restores the checkpoint as stopped, not automatically
 publishing it; Play explicitly restores held pause and frame. Stopped duration
@@ -325,10 +333,11 @@ does not contribute to the monotonic elapsed timer. A terminated process
 restores the last **committed** elapsed value; a periodic native heartbeat is
 not yet implemented.
 
-This slice has no native player window, map projection/visibility, layered
-spotlight or presence, available-view hint, Presenter tabs/framing, events, or
-known-record navigation. Those remain separate acceptance requirements; a
-passing CLI journey is not GUI or full Presenter parity.
+The headless state machine and safe map projection do not implement a native
+map viewer, layered spotlight or presence, available-view hint, Presenter
+tabs/framing, events, or known-record navigation. Those remain separate
+acceptance requirements; a passing CLI journey is not GUI or full Presenter
+parity.
 
 ### Native GM workspace checkpoints
 
@@ -660,8 +669,99 @@ entry (`Move token`). A destination equal to the accepted position is a no-op.
 Stale revisions after movement, calibration/grid changes, token removal, or map
 changes fail normally. Undo/redo restores the exact placement in one step.
 Cross-map transfer, speed/terrain/pathfinding, encounter/initiative/HP rules,
-fog/visibility, player publication, and NPC-from-creature conversion remain
-outside this slice. All token/creature endpoints are GM-only.
+and NPC-from-creature conversion remain outside this slice. All token/creature
+endpoints are GM-only; player markers are separately projected by the saved-map
+visibility contract below.
+
+### Map fog, per-placement visibility and player-safe map publication
+
+Database v12 adds a `visibility` field inside each `map_record` JSON without a
+new table. Older maps and new maps default to fully concealed terrain, hidden
+pins/tokens/party marker and a neutral public title (`Map`). This bounded first
+slice is deliberately conservative; its mask resolution, public labels and
+object-under-fog behavior are implementation defaults, not a final product
+policy for all tactical scenarios.
+
+- Terrain uses a fixed 256×256 normalized mask, independent of source pixel
+  dimensions, tactical grid, camera and renderer. `map.get` / `map.list` expose
+  the **GM-only** `visibility.fog.revealed` canonical base64 bitset (8,192 bytes,
+  row-major, LSB-first; 1 = revealed). Never send it or the raw map record to a
+  player renderer.
+- `map.fog.paint` accepts `mapId`, `mode` (`reveal` or `conceal`), `rects` (1–128
+  rectangles with finite `min`/`max` `{x,y}` in `[0,1]`, positive area), and
+  `expectedRevision`. Reveal rounds inward to wholly contained mask tiles;
+  conceal rounds outward to every tile intersected with positive area. One call
+  is one history entry, and an unchanged mask is a no-op. Invalid rectangles
+  reject the entire stroke rather than clamp or partially apply it.
+- `map.visibility.set` independently shows/hides a target (`{"kind":"pin","pinId":...}`,
+  `{"kind":"token","tokenId":...}`, `{"kind":"party"}`) on an existing map.
+  It accepts `visible`, optional `publicLabel` (pin/token only), `mapId` and
+  `expectedRevision`. Labels are trimmed single-line text, at most 120
+  characters, and omission/null clears a label. `map.visibility.setTitle` sets
+  or clears `publicTitle` with the same limit. The source record name and private
+  pin labels are never fallback public text.
+- Both terrain and object gates must pass for a public marker: explicit
+  `visible` and revealed terrain at its normalized anchor. An anchor exactly on
+  an interior tile edge requires every touching tile to be revealed. Raster
+  pixels separately require their whole footprint to be revealed, so small
+  low-resolution artwork may remain pixel-concealed under an explicitly visible
+  anchor. Fog neither changes party knowledge nor reveals linked records.
+- `map.visibility.reset` restores all hidden/default settings. Generic
+  `map.update` preserves visibility; if the echoed `visibility` field is
+  supplied it must equal the existing value. Changing artwork/dimensions with
+  nondefault fog/visibility is rejected until an explicit reset, preventing
+  accidental reveal transfer. Moving unchanged placements preserves settings;
+  removing placements, reusing/relinking a pin/source/destination, and incoming
+  destination relinks from map deletion prune the old overrides. Each compound
+  edit is one undo step.
+
+Example (use the current map ID and campaign revision):
+
+```json
+{"method":"map.fog.paint","params":{"mapId":"map-1","mode":"reveal","rects":[{"min":{"x":0,"y":0},"max":{"x":0.5,"y":1}}],"expectedRevision":8}}
+{"method":"map.visibility.set","params":{"mapId":"map-1","target":{"kind":"pin","pinId":"pin-1"},"visible":true,"publicLabel":"Door","expectedRevision":9}}
+```
+
+After explicitly saving, stage `{"kind":"map","mapId":"map-1"}` through
+`presentation.stage` with the independent presentation revision/campaign ID.
+The player-only `presentation.live` frame contains exactly `kind:"map"`, public
+`title`, `width`, `height`, `imageUrl` (fresh lossless WebP data URL), and `markers`
+(generic pin/token/party coordinates, optional explicitly public labels). It
+contains no private map name, record or placement IDs, source links, private
+labels, names, stats, private artwork URLs, GM grid/scale or movement previews.
+Player-only measurement/templates, automatic line of sight and combat behavior
+are deliberately outside this slice.
+
+The core decodes the actual still PNG/JPEG/WebP map bytes with image limits,
+requires declared/decoded dimensions to match and rejects nonidentity Exif
+orientation (normalize/remap artwork explicitly rather than silently changing
+old fog coordinates). Every source pixel intersecting an unrevealed mask tile
+is replaced with an opaque neutral color **before** fresh encoding. Visible
+pixels are composited over the same neutral background, removing RGB hidden
+under transparency. Source metadata/bytes are never forwarded as fallback;
+redaction failure rejects the stage. The generated raster stays within the
+current 10 MiB encoded asset limit; decoder limits are not a global memory cap.
+
+Only saving a public change for an already selected active map refreshes its
+frame; ordinary GM navigation, unsaved movement/reveal and measurements never
+switch or publish it. Private-only changes and unrelated saves do not rerasterize
+or change the Presenter revision. A relevant save that cannot safely redact the
+selected map rejects the campaign save and checkpoint together (stage blank
+explicitly if needed); deletion clears the affected selection. Pause freezes the
+owned old raster/markers, while saves update Next only. Play from a stopped
+checkpoint restores its previously shown frame exactly; Discard deliberately
+restores that held frame, not a fresh projection of the latest fog. Choosing
+Resume normally promotes the prepared Next snapshot after validation.
+
+Both Live and Next use immutable hashed redacted image assets, including a
+frozen raster referenced by no current record. Open and verified Save Copy
+rehydrate and validate actual lossless opaque WebP dimensions before accepting
+the checkpoint. Legacy adapters preserve authoritative persisted visibility,
+tokens and native tactical settings across retained-map snapshot saves (even
+if old UI values are omitted or stale), prune removed/relinked placements and
+reject unsafe artwork replacement. Use native Save Copy for new packages with
+nondefault map visibility. This does not make concurrent stale legacy authoring
+supported: the shared package lock still enforces one writer per session/save.
 
 ### History policy
 
@@ -690,9 +790,10 @@ whole stream.
 - Campaign packages are folders containing `campaign.sqlite` and `assets/`.
   Turso may leave a `campaign.sqlite-wal` sidecar; keep the entire package
   together. Use the verified Save Copy operation for an open campaign.
-- The Turso adapter reads database versions 1–11 and writes version 11. Missing
+- The Turso adapter reads database versions 1–12 and writes version 12. Missing
   collections default to empty; older packages upgrade on Save or explicit
-  workspace/presentation checkpoint mutation. Version 11 adds
+  workspace/presentation checkpoint mutation. Version 12 adds map visibility as
+  additive `map_record` JSON, defaulting to fully hidden for old maps. Version 11 adds
   `native_workspace_state`, retaining the original Dockview state separately;
   older packages import recognized legacy views lazily when no native row
   exists. Version 10 adds `presentation_checkpoint`;
@@ -733,7 +834,7 @@ outside the source package. Save Copy needs a saved campaign and the current
 campaign revision. An example successful result is:
 
 ```json
-{"revision":12,"copyPath":"/path/to/backup.campaign","assetCount":3,"databaseVersion":11}
+{"revision":12,"copyPath":"/path/to/backup.campaign","assetCount":3,"databaseVersion":12}
 ```
 
 The revision still identifies the unchanged **source** session. Save Copy
@@ -777,7 +878,7 @@ attach to the desktop app.
 - campaign creation, validation, first save, save-in-place, reopen in a fresh
   process, dirty-switch protection, failed-open preservation, stale-revision
   rejection with expected/actual revisions, and busy-package rejection;
-- verified committed Save Copy across database versions 1–11 without migration,
+- verified committed Save Copy across database versions 1–12 without migration,
   no overwrite on a destination race, quoted paths, deduplicated references,
   retained images in raw tolerated legacy JSON fields,
   rejected missing/corrupt checkpoint-only images without a destination,
@@ -813,11 +914,16 @@ attach to the desktop app.
   stopping and restarting a moved package with frozen old portrait, revision
   and campaign ownership, timer semantics, checkpoint asset rejection and
   transactional rollback, and legacy checkpoint preservation;
+- actual synthetic map rasters with full conceal/partial reveal, independent
+  explicit marker gates and no private IDs/labels, bounded stroke/no-op/stale
+  validation and undo/redo, grouped relink/removal cleanup, artwork guard, saved
+  map refresh, frozen Pause and moved-package/backup restoration, redaction
+  failure rollback, persisted raster rejection and legacy snapshot preservation;
 - independent GM workspace actions, named layout save/discard/revert, typed
   tab/split/position/history, closed-tab restoration, stale request rejection,
   lazy Dockview migration, failed workspace transaction preservation, first
   save atomicity and restore without saving dirty records or changing Live;
-- v1–v11 database reads, v11 writes, v5/v6/v7/v8/v9/v10 upgrades, a complex legacy package
+- v1–v12 database reads, v12 writes, v5/v6/v7/v8/v9/v10/v11 upgrades, a complex legacy package
   round trip through both adapters after moving the package, FK enforcement,
   transaction rollback, asset hashing/verification, and future-version rejection;
 - JSON-RPC parse/request/method/parameter errors, notifications, CLI exit status,
@@ -826,9 +932,10 @@ attach to the desktop app.
 **Known limitations / deferred work:**
 
 1. Player-safe projection and persisted playback cover GM-selected NPC,
-   location, and faction cards and party inventory. Known-record directories,
-   player-safe maps, presentation overlays/presence, hints, tabs/framing,
-   periodic timer checkpoints, and native windows are still deferred. `campaign.inspect`,
+   location, and faction cards, party inventory and selected saved maps with
+   redacted fog/markers. Known-record directories, presentation overlays/presence,
+   hints, tabs/framing, periodic timer checkpoints and full native map/player
+   rendering remain separate work. `campaign.inspect`,
    `map.snap`, and `map.measure` are GM-only.
 2. Session visits, puzzles, full bestiary import/provider synchronization,
    crafting, loot, and other brainstorm-only features are not implemented.
@@ -848,11 +955,12 @@ attach to the desktop app.
    through `asset.prepareImage`, and imports already-encoded images through
    `asset.import` or accepted record edits. Native file pickers and asynchronous
    GUI wiring remain platform work.
-6. Fog, initiative, attack templates, player-visible map state, map
-   presentation, and session visits are not implemented. Core/CLI tokens support
+6. A bounded headless fog/visibility and player-safe map projection is
+   implemented. Initiative, attack templates, dynamic lighting/LOS, the native
+   tactical canvas, and session visits remain open. Core/CLI tokens support
    only one-cell center anchors; multi-cell footprints, token resize/rotate,
    renderer controls, movement budgets, terrain cost, elevation, pathfinding,
-   cross-map transfer, and player-safe projection remain future work.
+   and cross-map transfer remain future work.
 7. NPC/location/faction/story-thread deletion is not implemented. Item and map
    deletion are implemented and undoable.
 8. Reference lookup is session-scoped: `session.backlinks` covers session-owned

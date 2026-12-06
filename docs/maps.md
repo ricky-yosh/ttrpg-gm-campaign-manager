@@ -22,14 +22,14 @@ The resizable, collapsible right preview shows the selected location's artwork, 
 
 Each saved map opens in its own Dockview tab. Back/Forward returns to linked maps; Locate selects and centers a placement. Camera centers are stored in map coordinates, so restoring a view or resizing a pane preserves framing. Camera, preview selection, and inspector settings are saved with the workspace. Legacy prototype and map-library tabs are removed on restoration. Old library history entries become Maps sidebar routes. A temporary empty component and backend layout recognition allow older campaigns to restore before these obsolete tabs are removed; saved map records are retained.
 
-SQLite version 5 adds `map_record`; versions 1–4 load with an empty map collection when the table is absent and upgrade on save. Map images use the campaign's hashed assets directory. Older app builds reject newer package versions. Party knowledge and player output do not change when browsing or moving a marker. The headless core/CLI now implement calibration, grid configuration, snapping previews, measurement, creature identities, token placements, and movement previews/commits. Version 9 adds a campaign-local `creature_catalog`; token placements live inside map records. Fog, attack templates, encounter/initiative rules, session visits, map presentation, and frontend controls remain future features described below.
+SQLite version 5 adds `map_record`; versions 1–4 load with an empty map collection when the table is absent and upgrade on save. Map images use the campaign's hashed assets directory. Older app builds reject newer package versions. Party knowledge and player output do not change from ordinary GM navigation or unsaved movement; saving public changes may refresh an already selected active map without switching the view. The headless core/CLI now implement calibration, grid configuration, snapping previews, measurement, creature identities, token placements, and movement previews/commits. Version 9 adds a campaign-local `creature_catalog`; token placements live inside map records. Version 12 adds bounded headless fog/visibility and player-safe saved-map Presenter frames. Attack templates, encounter/initiative rules, session visits and native tactical canvas controls remain future features described below.
 
 ## Headless map geometry (implemented first slice)
 
 The shared Rust core and CLI implement the non-rendering foundation of the
 tactical map: per-map scale/units, None/Square/Hex grid configuration, snap
 previews, and straight or waypoint measurement. The desktop canvas does not yet
-expose these controls, and there is no player-safe map projection.
+expose these controls. Player-safe map projection is a separate headless slice described below.
 
 Public map points are normalized `{x,y}` in `0..1` with the origin top-left,
 matching saved pins and party markers; grid size and offset are image pixels;
@@ -70,9 +70,9 @@ movement commit. Preview and commit reuse the map measurement and snapping
 rules; previews are side-effect free and a commit stores only the ghost endpoint
 as one history entry. The first slice supports only centre anchors and one-cell
 footprints; multi-cell footprints, resize/rotate, cross-map transfer,
-encounters/initiative/HP, movement budgets, terrain/elevation, pathfinding, fog,
-and player visibility remain future work. All token/creature methods are
-GM-only, with no player-safe map projection or renderer.
+encounters/initiative/HP, movement budgets, terrain/elevation and pathfinding
+remain future work. All token/creature methods are GM-only; player marker
+projection is governed separately, not by token inspection output.
 
 The exact method names, request/response examples, identity rules, and error
 behavior live in [Creature identities, map tokens, and movement
@@ -121,6 +121,16 @@ Maps and locations persist across the campaign; sessions refer to them. A pin ca
 The visit history can determine whether a place has been visited. **Discovered** is a separate state: the party may know about the NPC's house before going there. Whether a pin is currently visible on the player screen is separate again.
 
 ## Player visibility
+
+The native Rust core/CLI now implement a bounded first slice: a normalized
+256×256 reveal/conceal mask, explicit placement visibility and separately
+publicly authored labels/title, default-hidden old and new maps, and saved-map
+Presenter frames that contain only a fresh redacted raster and explicitly
+visible markers in revealed terrain. One accepted stroke is one history step.
+The native map canvas and advanced visibility/lighting remain open. See the
+[headless map fog and publication contract](headless-development.md#map-fog-per-placement-visibility-and-player-safe-map-publication)
+for exact defaults, commands and acceptance behavior.
+
 
 - The GM map can show all pins and private notes. Each pin can be hidden, visible, or revealed during play on the player-facing map.
 - A player-visible pin may have a public label and image without exposing its private GM notes.

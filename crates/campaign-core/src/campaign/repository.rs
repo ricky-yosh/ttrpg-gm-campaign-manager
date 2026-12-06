@@ -4,6 +4,14 @@ use serde_json::Value;
 use std::{collections::HashMap, fs, path::Path};
 
 pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<(), String> {
+    // A reference UI can omit native-only fields or carry an older copy of
+    // visibility while editing placement links. Validate its ordinary record
+    // shape first, then reconcile protected fields with the locked package.
+    let supplied_visibility: Vec<_> = campaign
+        .maps
+        .iter_mut()
+        .map(|map| std::mem::take(&mut map.visibility))
+        .collect();
     campaign.validate()?;
     if folder.extension().and_then(|ext| ext.to_str()) != Some("campaign") {
         return Err("Choose a folder ending in .campaign.".into());
@@ -11,8 +19,19 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
     if folder.exists() && !folder.is_dir() {
         return Err("Campaign package must be a folder.".into());
     }
+    if !folder.join("campaign.sqlite").is_file()
+        && supplied_visibility
+            .iter()
+            .any(|visibility| !visibility.is_default_hidden())
+    {
+        return Err(
+            "Use native campaign.saveCopy to copy a campaign with player map visibility.".into(),
+        );
+    }
     fs::create_dir_all(folder).map_err(|e| e.to_string())?;
     let _lock = super::storage::lock_package(folder)?;
+    reconcile_legacy_map_visibility(folder, &mut campaign, supplied_visibility)?;
+    campaign.validate()?;
     assets::prepare_asset_directory(folder)?;
     for npc in &mut campaign.npcs {
         for node in &mut npc.notes {
@@ -82,6 +101,88 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
     let transaction = connection.transaction().map_err(|e| e.to_string())?;
     write_transaction(&transaction, &campaign)?;
     transaction.commit().map_err(|e| e.to_string())
+}
+
+/// The React reference snapshot is not an authority for native visibility or
+/// native tactical settings. Persisted state is authoritative for retained maps
+/// even when the reference UI echoes stale native values on later autosaves.
+/// Prune only objects the legacy UI actually removes/relinks; reject unsafe
+/// artwork changes and new-package nondefault visibility (use Save Copy).
+fn reconcile_legacy_map_visibility(
+    folder: &Path,
+    campaign: &mut Campaign,
+    supplied_visibility: Vec<map_visibility::MapVisibility>,
+) -> Result<(), String> {
+    let mut saved = HashMap::<String, CampaignMap>::new();
+    let path = folder.join("campaign.sqlite");
+    if path.is_file() {
+        let connection =
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|error| error.to_string())?;
+        let version: i32 = connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|error| error.to_string())?;
+        if version > 12 {
+            return Err(format!(
+                "Campaign database version {version} is newer than this app supports."
+            ));
+        }
+        if table_exists(&connection, "map_record")? {
+            let mut statement = connection
+                .prepare("SELECT id,record_json FROM map_record WHERE campaign_id=?1")
+                .map_err(|error| error.to_string())?;
+            let rows = statement
+                .query_map([&campaign.id], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(|error| error.to_string())?;
+            for row in rows {
+                let (id, json) = row.map_err(|error| error.to_string())?;
+                let map: CampaignMap =
+                    serde_json::from_str(&json).map_err(|error| error.to_string())?;
+                if map.id != id {
+                    return Err("Map record ID does not match its stored ID.".into());
+                }
+                map.visibility
+                    .validate(&map.pins, &map.tokens, map.party.as_ref())?;
+                saved.insert(id, map);
+            }
+        }
+    }
+    for (map, supplied) in campaign.maps.iter_mut().zip(supplied_visibility) {
+        let Some(previous) = saved.remove(&map.id) else {
+            if !supplied.is_default_hidden() {
+                return Err(
+                    "Use native campaign.saveCopy to copy a map with player visibility.".into(),
+                );
+            }
+            continue;
+        };
+        if !previous.visibility.is_default_hidden()
+            && !map_visibility::same_artwork(&previous, map, Some(folder))?
+        {
+            return Err(
+                "Reset map visibility in the native app before replacing artwork or dimensions."
+                    .into(),
+            );
+        }
+        // The legacy UI has no native token or grid/calibration authoring
+        // surface. Do not let omissions or stale echoes overwrite them.
+        map.tokens = previous.tokens.clone();
+        map.grid = previous.grid;
+        map.calibration = previous.calibration;
+        map.snap = previous.snap;
+        map.visibility = previous.visibility;
+        map.visibility.retain_unchanged_placements(
+            &previous.pins,
+            &map.pins,
+            &previous.tokens,
+            &map.tokens,
+            previous.party.as_ref(),
+            map.party.as_ref(),
+        );
+    }
+    Ok(())
 }
 
 fn write_transaction(transaction: &Transaction<'_>, campaign: &Campaign) -> Result<(), String> {
@@ -260,7 +361,7 @@ pub(super) fn read_campaign(folder: &Path) -> Result<Campaign, String> {
     let version: i32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(|e| e.to_string())?;
-    if !(1..=11).contains(&version) {
+    if !(1..=12).contains(&version) {
         return Err(format!("Unsupported campaign database version {version}."));
     }
     let mut statement = connection.prepare("SELECT id,name,schema_version,created_at,updated_at,section,sidebar_width,sidebar_open FROM campaign").map_err(|e| e.to_string())?;

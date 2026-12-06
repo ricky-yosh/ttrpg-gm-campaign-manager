@@ -96,7 +96,7 @@ impl Storage {
             folder,
         };
         let version = storage.version().await?;
-        if (create && version != 0) || (!create && !(1..=11).contains(&version)) {
+        if (create && version != 0) || (!create && !(1..=12).contains(&version)) {
             return Err(format!("Unsupported campaign database version {version}."));
         }
         // Existing packages are migrated on explicit Save or checkpoint mutation.
@@ -180,7 +180,7 @@ impl Storage {
         transform_images(&mut document, &self.folder, true)?;
         let campaign: Campaign = serde_json::from_value(document).map_err(|e| e.to_string())?;
         let version = self.version().await?;
-        if !(1..=11).contains(&version) {
+        if !(1..=12).contains(&version) {
             return Err(format!("Unsupported campaign database version {version}."));
         }
         let tx = self
@@ -267,7 +267,7 @@ impl Storage {
         checkpoint: &presenter::Checkpoint,
     ) -> Result<()> {
         let version = self.version().await?;
-        if !(1..=11).contains(&version) {
+        if !(1..=12).contains(&version) {
             return Err(format!("Unsupported campaign database version {version}."));
         }
         let document = self.prepare_checkpoint(checkpoint)?;
@@ -313,7 +313,7 @@ impl Storage {
         transform_images(&mut document, &self.folder, false)?;
         let checkpoint: presenter::Checkpoint =
             serde_json::from_value(document).map_err(|error| error.to_string())?;
-        checkpoint.validate()?;
+        checkpoint.validate_loaded()?;
         Ok(checkpoint)
     }
 
@@ -325,7 +325,7 @@ impl Storage {
         workspace: &native_workspace::State,
     ) -> Result<()> {
         let version = self.version().await?;
-        if !(1..=11).contains(&version) {
+        if !(1..=12).contains(&version) {
             return Err(format!("Unsupported campaign database version {version}."));
         }
         let document = Self::prepare_workspace(workspace)?;
@@ -1380,7 +1380,7 @@ mod tests {
         );
         drop(session);
         let storage = Storage::open(&path, false).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 11);
+        assert_eq!(storage.version().await.unwrap(), 12);
         let row = storage
             .rows(
                 "SELECT value_json FROM workspace_state WHERE state_key='workspace'",
@@ -1472,7 +1472,7 @@ mod tests {
             .save_checkpoint(&original.id, selected.checkpoint())
             .await
             .unwrap();
-        assert_eq!(storage.version().await.unwrap(), 11);
+        assert_eq!(storage.version().await.unwrap(), 12);
         drop(storage);
 
         // The reference adapter can read/write campaign records without
@@ -1482,7 +1482,7 @@ mod tests {
         legacy.npcs[0].name = "Legacy edit".into();
         CampaignRepository::save(&path, legacy).unwrap();
         let storage = Storage::open(&path, false).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 11);
+        assert_eq!(storage.version().await.unwrap(), 12);
         assert_eq!(storage.load().await.unwrap().npcs[0].name, "Legacy edit");
         assert_eq!(
             storage.load_checkpoint(&original.id).await.unwrap(),
@@ -1677,7 +1677,7 @@ mod tests {
         let original = session_campaign();
         let mut storage = Storage::open(&path, true).await.unwrap();
         storage.save(&original).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 11);
+        assert_eq!(storage.version().await.unwrap(), 12);
         // Thread, item, and session summary images.
         assert_eq!(fs::read_dir(path.join("assets")).unwrap().count(), 3);
         let loaded = storage.load().await.unwrap();
@@ -1697,7 +1697,7 @@ mod tests {
         let mut storage = Storage::open(&moved, false).await.unwrap();
         let loaded = storage.load().await.unwrap();
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 11);
+        assert_eq!(storage.version().await.unwrap(), 12);
 
         // A v7 package has no session table and loads with an empty collection.
         let v7_path = temp.path().join("v7-no-sessions.campaign");
@@ -1715,7 +1715,7 @@ mod tests {
         let mut v7 = Storage::open(&v7_path, false).await.unwrap();
         assert!(v7.load().await.unwrap().sessions.is_empty());
         v7.save(&version_seven_campaign()).await.unwrap();
-        assert_eq!(v7.version().await.unwrap(), 11);
+        assert_eq!(v7.version().await.unwrap(), 12);
         assert!(v7.table_exists("session_record").await.unwrap());
     }
 
@@ -1748,7 +1748,7 @@ mod tests {
         assert!(loaded.sessions.is_empty());
         assert_eq!(loaded.threads.len(), 1);
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 11);
+        assert_eq!(storage.version().await.unwrap(), 12);
         assert!(storage.table_exists("item_catalog").await.unwrap());
         assert!(storage.table_exists("session_record").await.unwrap());
     }
@@ -1774,7 +1774,7 @@ mod tests {
         assert!(loaded.items.is_empty());
         assert!(loaded.sessions.is_empty());
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 11);
+        assert_eq!(storage.version().await.unwrap(), 12);
     }
 
     #[cfg(feature = "legacy-sqlite")]
@@ -1975,6 +1975,184 @@ mod compatibility_fixture {
     }
 
     #[tokio::test]
+    async fn persisted_player_map_requires_valid_raster_and_matching_dimensions() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("map-checkpoint.campaign");
+        let mut original = complex_campaign();
+        original.maps[0].width = 4;
+        original.maps[0].height = 4;
+        original.maps[0].image.url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAFklEQVR4nGOQS9nyH4T/MzCAMQPpAgBxxCGZy1uojAAAAABJRU5ErkJggg==".into();
+        let mut storage = Storage::open(&path, true).await.unwrap();
+        storage.save(&original).await.unwrap();
+        let selected = presenter::Presenter::default()
+            .transition(
+                presenter::Action::Stage,
+                Some(presenter::Selection::Map {
+                    map_id: original.maps[0].id.clone(),
+                }),
+                &original,
+                &path,
+                std::time::Instant::now(),
+            )
+            .unwrap();
+        storage
+            .save_checkpoint(&original.id, selected.checkpoint())
+            .await
+            .unwrap();
+        assert_eq!(
+            storage.load_checkpoint(&original.id).await.unwrap(),
+            *selected.checkpoint()
+        );
+        let rows = storage
+            .rows("SELECT checkpoint_json FROM presentation_checkpoint", ())
+            .await
+            .unwrap();
+        let valid: Value = decode(&rows[0], 0).unwrap();
+        let mut wrong_dimensions = valid.clone();
+        for side in ["live", "next"] {
+            wrong_dimensions[side]["frame"]["width"] = json!(3);
+        }
+        storage
+            .connection
+            .execute(
+                "UPDATE presentation_checkpoint SET checkpoint_json=?1 WHERE campaign_id=?2",
+                params![wrong_dimensions.to_string(), original.id.clone()],
+            )
+            .await
+            .unwrap();
+        assert!(storage.load_checkpoint(&original.id).await.is_err());
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        {
+            let copy = temp.path().join("invalid-map-copy.campaign");
+            assert!(storage.copy_committed(&copy).await.is_err());
+            assert!(!copy.exists());
+        }
+        // Typed shape and a verified content-addressed asset are not enough:
+        // a truncated WebP with a matching asset hash must not be published.
+        let mut invalid_image =
+            json!({"type":"img","url":"data:image/webp;base64,UklGRgQAAABXRUJQ"});
+        transform_images(&mut invalid_image, &path, true).unwrap();
+        let mut wrong_raster = valid.clone();
+        for side in ["live", "next"] {
+            wrong_raster[side]["frame"]["image"] = invalid_image.clone();
+        }
+        storage
+            .connection
+            .execute(
+                "UPDATE presentation_checkpoint SET checkpoint_json=?1 WHERE campaign_id=?2",
+                params![wrong_raster.to_string(), original.id.clone()],
+            )
+            .await
+            .unwrap();
+        assert!(storage.load_checkpoint(&original.id).await.is_err());
+        storage
+            .connection
+            .execute(
+                "UPDATE presentation_checkpoint SET checkpoint_json=?1 WHERE campaign_id=?2",
+                params![valid.to_string(), original.id.clone()],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            storage.load_checkpoint(&original.id).await.unwrap(),
+            *selected.checkpoint()
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_map_autosaves_preserve_native_visibility_tokens_and_geometry() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("legacy-visibility.campaign");
+        let mut original = complex_campaign();
+        let map = &mut original.maps[0];
+        map.tokens.push(MapToken {
+            id: "native-token".into(),
+            source_kind: "npc".into(),
+            source_id: "npc-1".into(),
+            x: 0.25,
+            y: 0.5,
+            anchor: "center".into(),
+            footprint: 1,
+        });
+        map.grid.mode = "square".into();
+        map.grid.visible = true;
+        map.calibration = Some(MapCalibration {
+            units: "feet".into(),
+            pixels_per_unit: 5.0,
+        });
+        map.snap = true;
+        let rect: map_visibility::FogRect =
+            serde_json::from_value(json!({"min":{"x":0.0,"y":0.0},"max":{"x":1.0,"y":1.0}}))
+                .unwrap();
+        map.visibility
+            .fog
+            .paint(map_visibility::FogMode::Reveal, &[rect])
+            .unwrap();
+        for target in [
+            json!({"kind":"pin","pinId":"pin-1"}),
+            json!({"kind":"token","tokenId":"native-token"}),
+            json!({"kind":"party"}),
+        ] {
+            map.visibility
+                .set_marker(
+                    &serde_json::from_value(target).unwrap(),
+                    true,
+                    None,
+                    &map.pins,
+                    &map.tokens,
+                    map.party.as_ref(),
+                )
+                .unwrap();
+        }
+        let mut storage = Storage::open(&path, true).await.unwrap();
+        storage.save(&original).await.unwrap();
+        drop(storage);
+
+        let mut legacy = CampaignRepository::load(&path).unwrap();
+        // Existing React state can echo stale native visibility after relink,
+        // and missing native fields deserialize to defaults.
+        legacy.maps[0].pins[0].destination_map_id = None;
+        legacy.maps[0].tokens.clear();
+        legacy.maps[0].grid = MapGrid::default();
+        legacy.maps[0].calibration = None;
+        legacy.maps[0].snap = false;
+        CampaignRepository::save(&path, legacy.clone()).unwrap();
+        CampaignRepository::save(&path, legacy.clone()).unwrap();
+        let persisted = CampaignRepository::load(&path).unwrap();
+        assert_eq!(persisted.maps[0].pins[0].destination_map_id, None);
+        let visibility = serde_json::to_value(&persisted.maps[0].visibility).unwrap();
+        assert_eq!(visibility["pins"], json!({})); // Relink resets old exposure.
+        assert_eq!(visibility["tokens"]["native-token"]["visible"], true);
+        assert_eq!(visibility["partyVisible"], true);
+        assert_eq!(persisted.maps[0].tokens, original.maps[0].tokens);
+        assert_eq!(persisted.maps[0].grid.mode, "square");
+        assert_eq!(persisted.maps[0].calibration, original.maps[0].calibration);
+        assert!(persisted.maps[0].snap);
+        // Neither a stale nonempty token echo nor omitted visibility wins.
+        legacy.maps[0].tokens = original.maps[0].tokens.clone();
+        legacy.maps[0].tokens[0].x = 0.9;
+        legacy.maps[0].visibility = map_visibility::MapVisibility::default();
+        CampaignRepository::save(&path, legacy.clone()).unwrap();
+        let retained = CampaignRepository::load(&path).unwrap();
+        assert_eq!(retained.maps[0].visibility, persisted.maps[0].visibility);
+        assert_eq!(retained.maps[0].tokens, original.maps[0].tokens);
+        legacy.maps[0].width += 1;
+        assert!(CampaignRepository::save(&path, legacy)
+            .unwrap_err()
+            .contains("Reset map visibility"));
+        let intact = CampaignRepository::load(&path).unwrap();
+        assert_eq!(
+            serde_json::to_value(&intact).unwrap(),
+            serde_json::to_value(&retained).unwrap()
+        );
+        let new_path = temp.path().join("unsafe-save-as.campaign");
+        assert!(CampaignRepository::save(&new_path, retained)
+            .unwrap_err()
+            .contains("campaign.saveCopy"));
+        assert!(!new_path.exists());
+    }
+
+    #[tokio::test]
     async fn complex_legacy_package_round_trips_through_turso_after_moving() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("complex.campaign");
@@ -2157,7 +2335,7 @@ mod compatibility_fixture {
             serde_json::from_value(session.inspect()["campaign"].clone()).unwrap();
         let mut storage = Storage::open(&path, true).await.unwrap();
         storage.save(&original).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 11);
+        assert_eq!(storage.version().await.unwrap(), 12);
         assert!(storage.table_exists("creature_catalog").await.unwrap());
         assert!(fs::read_dir(path.join("assets")).unwrap().count() >= 3);
         drop(storage);
@@ -2265,11 +2443,21 @@ mod historical_versions {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     async fn verified_copy_preserves_every_database_version_without_migration() {
         let temp = tempfile::tempdir().unwrap();
-        for version in 1..=11 {
+        for version in 1..=12 {
             let source_path = temp.path().join(format!("source-v{version}.campaign"));
             let destination = temp.path().join(format!("copy-v{version}.campaign"));
             let mut source = Storage::open(&source_path, true).await.unwrap();
-            source.save(&historical_campaign()).await.unwrap();
+            let mut fixture = historical_campaign();
+            if version == 12 {
+                fixture.maps[0]
+                    .visibility
+                    .set_title(Some("Public map".into()))
+                    .unwrap();
+            }
+            source.save(&fixture).await.unwrap();
+            if (5..12).contains(&version) {
+                strip_map_visibility(&source).await;
+            }
             let workspace = if version >= 11 {
                 let mut workspace = native_workspace::State::default();
                 workspace
@@ -2373,17 +2561,40 @@ mod historical_versions {
         }
     }
 
+    async fn strip_map_visibility(storage: &Storage) {
+        for row in storage
+            .rows("SELECT id,record_json FROM map_record", ())
+            .await
+            .unwrap()
+        {
+            let id: String = row.get(0).unwrap();
+            let mut document: Value = decode(&row, 1).unwrap();
+            document.as_object_mut().unwrap().remove("visibility");
+            storage
+                .connection
+                .execute(
+                    "UPDATE map_record SET record_json=?1 WHERE id=?2",
+                    params![document.to_string(), id],
+                )
+                .await
+                .unwrap();
+        }
+    }
+
     async fn assert_version_round_trip(version: i64, drops: &[&str]) {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join(format!("v{version}.campaign"));
         let original = historical_campaign();
         let mut storage = Storage::open(&path, true).await.unwrap();
         storage.save(&original).await.unwrap();
+        if (5..12).contains(&version) {
+            strip_map_visibility(&storage).await;
+        }
         for table in drops
             .iter()
             .copied()
             .chain((version < 10).then_some("presentation_checkpoint"))
-            .chain(std::iter::once("native_workspace_state"))
+            .chain((version < 11).then_some("native_workspace_state"))
         {
             storage
                 .connection
@@ -2442,8 +2653,12 @@ mod historical_versions {
         assert!(loaded.creature_definitions.is_empty());
         assert!(loaded.creature_instances.is_empty());
         assert!(loaded.maps.iter().all(|map| map.tokens.is_empty()));
+        assert!(loaded
+            .maps
+            .iter()
+            .all(|map| map.visibility.is_default_hidden()));
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 11);
+        assert_eq!(storage.version().await.unwrap(), 12);
         assert!(storage.table_exists("item_catalog").await.unwrap());
         assert!(storage.table_exists("story_thread").await.unwrap());
         assert!(storage.table_exists("session_record").await.unwrap());
@@ -2513,5 +2728,6 @@ mod historical_versions {
         assert_version_round_trip(8, &["creature_catalog"]).await;
         assert_version_round_trip(9, &[]).await;
         assert_version_round_trip(10, &[]).await;
+        assert_version_round_trip(11, &[]).await;
     }
 }

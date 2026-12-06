@@ -5268,7 +5268,7 @@ fn verified_save_copy_preserves_committed_campaign_and_checkpoint_without_touchi
             "revision":revision,
             "copyPath":destination.canonicalize().unwrap(),
             "assetCount":2,
-            "databaseVersion":11
+            "databaseVersion":12
         })
     );
     assert_eq!(client.ok("campaign.inspect", json!({})), state);
@@ -5792,4 +5792,411 @@ fn prepare_real_image_files_without_campaign_mutation_and_reopen_map() {
     assert_eq!(map["map"]["height"], 2);
     assert_eq!(map["map"]["image"]["url"], webp);
     reopened.close();
+}
+
+// Actual asymmetric 4×4 PNG fixture: left half public blue, right half red.
+// Media unit tests verify decoded pixels; this journey exercises the real host,
+// immutable checkpoint assets, and the exact player-facing wire allowlist.
+const MAP_FOG_FIXTURE: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAFklEQVR4nGOQS9nyH4T/MzCAMQPpAgBxxCGZy1uojAAAAABJRU5ErkJggg==";
+
+fn edit_fixture_map(
+    client: &mut Client,
+    method: &str,
+    map_id: &Value,
+    rev: &mut u64,
+    mut params: Value,
+) -> Value {
+    params["mapId"] = map_id.clone();
+    params["expectedRevision"] = json!(*rev);
+    let result = client.ok(method, params);
+    *rev = revision(&result);
+    result["map"].clone()
+}
+
+fn map_fog_fixture(client: &mut Client) -> (u64, Value, Value, Value, Value) {
+    let mut rev = revision(&client.ok(
+        "campaign.new",
+        json!({"name":"Fog fixture","expectedRevision":0}),
+    ));
+    let location = client.ok(
+        "location.create",
+        json!({"name":"PRIVATE_LOCATION","expectedRevision":rev}),
+    );
+    rev = revision(&location);
+    let npc = client.ok(
+        "npc.create",
+        json!({"name":"PRIVATE_NPC","expectedRevision":rev}),
+    );
+    rev = revision(&npc);
+    let destination = client.ok("map.create", json!({"name":"PRIVATE_DESTINATION","kind":"Dungeon","image":{"type":"img","url":MAP_FOG_FIXTURE},"width":4,"height":4,"expectedRevision":rev}));
+    rev = revision(&destination);
+    let destination_id = destination["map"]["id"].clone();
+    let map = client.ok("map.create", json!({
+        "name":"PRIVATE_MAP_NAME","kind":"Dungeon",
+        "image":{"type":"img","url":MAP_FOG_FIXTURE},"width":4,"height":4,
+        "pins":[
+            {"id":"PRIVATE_PIN_LEFT","x":0.25,"y":0.25,"label":"PRIVATE_PIN_LABEL","locationId":location["location"]["id"],"destinationMapId":destination_id},
+            {"id":"PRIVATE_PIN_HIDDEN","x":0.125,"y":0.125,"label":"PRIVATE_HIDDEN_LABEL","locationId":location["location"]["id"],"destinationMapId":null},
+            {"id":"PRIVATE_PIN_RIGHT","x":0.75,"y":0.25,"label":"PRIVATE_RIGHT_LABEL","locationId":location["location"]["id"],"destinationMapId":null}
+        ],"party":{"x":0.25,"y":0.75},"expectedRevision":rev
+    }));
+    rev = revision(&map);
+    let map_id = map["map"]["id"].clone();
+    let left = client.ok("token.create", json!({"mapId":map_id,"sourceKind":"npc","sourceId":npc["npc"]["id"],"x":0.25,"y":0.5,"expectedRevision":rev}));
+    rev = revision(&left);
+    let right = client.ok("token.create", json!({"mapId":map_id,"sourceKind":"npc","sourceId":npc["npc"]["id"],"x":0.75,"y":0.5,"expectedRevision":rev}));
+    rev = revision(&right);
+    (
+        rev,
+        map_id,
+        destination_id,
+        left["token"]["id"].clone(),
+        right["token"]["id"].clone(),
+    )
+}
+
+#[test]
+fn player_map_fog_visibility_and_frozen_checkpoint_are_private_and_persistent() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("fog.campaign");
+    let mut client = Client::new();
+    let (mut rev, map_id, destination_id, left_token, right_token) = map_fog_fixture(&mut client);
+    rev = revision(&client.ok("campaign.save", json!({"path":path,"expectedRevision":rev})));
+    presenter_stage(&mut client, json!({"kind":"map","mapId":map_id}));
+    presenter_action(&mut client, "presentation.play");
+    let concealed = client.ok("presentation.live", json!({}));
+    assert_eq!(
+        concealed,
+        json!({"kind":"map","title":"Map","width":4,"height":4,"imageUrl":concealed["imageUrl"],"markers":[]})
+    );
+    assert!(concealed["imageUrl"]
+        .as_str()
+        .unwrap()
+        .starts_with("data:image/webp;base64,"));
+    assert_ne!(concealed["imageUrl"], MAP_FOG_FIXTURE);
+    let initial_map = client.ok("map.get", json!({"mapId":map_id}))["map"].clone();
+    let initial_history = client.ok("history.status", json!({}));
+    let left_rect = json!({"min":{"x":0.0,"y":0.0},"max":{"x":0.5,"y":1.0}});
+    assert_eq!(
+        error_code(&client.request(
+            "map.fog.paint",
+            json!({"mapId":map_id,"mode":"reveal","rects":[left_rect],"expectedRevision":rev-1})
+        )),
+        "conflict"
+    );
+    assert_eq!(error_code(&client.request("map.fog.paint", json!({"mapId":map_id,"mode":"reveal","rects":[left_rect,{"min":{"x":0.0,"y":0.0},"max":{"x":2.0,"y":1.0}}],"expectedRevision":rev}))), "validation");
+    assert_eq!(
+        client.ok("map.get", json!({"mapId":map_id}))["map"],
+        initial_map
+    );
+    assert_eq!(client.ok("history.status", json!({})), initial_history);
+    let revealed = edit_fixture_map(
+        &mut client,
+        "map.fog.paint",
+        &map_id,
+        &mut rev,
+        json!({"mode":"reveal","rects":[left_rect]}),
+    );
+    let revealed_rev = rev;
+    let revealed_history = client.ok("history.status", json!({}));
+    assert_eq!(revealed_history["history"]["undoLabel"], "Reveal map fog");
+    edit_fixture_map(
+        &mut client,
+        "map.fog.paint",
+        &map_id,
+        &mut rev,
+        json!({"mode":"reveal","rects":[left_rect]}),
+    );
+    assert_eq!(rev, revealed_rev);
+    assert_eq!(client.ok("history.status", json!({})), revealed_history);
+    rev = revision(&client.ok("history.undo", json!({"expectedRevision":rev})));
+    assert_eq!(
+        client.ok("map.get", json!({"mapId":map_id}))["map"]["visibility"],
+        initial_map["visibility"]
+    );
+    rev = revision(&client.ok("history.redo", json!({"expectedRevision":rev})));
+    assert_eq!(
+        client.ok("map.get", json!({"mapId":map_id}))["map"]["visibility"],
+        revealed["visibility"]
+    );
+    edit_fixture_map(
+        &mut client,
+        "map.visibility.setTitle",
+        &map_id,
+        &mut rev,
+        json!({"publicTitle":"Lantern passage"}),
+    );
+    for (target, label) in [
+        (
+            json!({"kind":"pin","pinId":"PRIVATE_PIN_LEFT"}),
+            json!("Door"),
+        ),
+        (
+            json!({"kind":"pin","pinId":"PRIVATE_PIN_RIGHT"}),
+            json!("Far door"),
+        ),
+        (json!({"kind":"token","tokenId":left_token}), Value::Null),
+        (
+            json!({"kind":"token","tokenId":right_token}),
+            json!("Far marker"),
+        ),
+        (json!({"kind":"party"}), Value::Null),
+    ] {
+        edit_fixture_map(
+            &mut client,
+            "map.visibility.set",
+            &map_id,
+            &mut rev,
+            json!({"target":target,"visible":true,"publicLabel":label}),
+        );
+    }
+    // Neither unsaved changes nor reading a different map changes output.
+    client.ok("map.get", json!({"mapId":destination_id}));
+    assert_eq!(client.ok("presentation.live", json!({})), concealed);
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    let partial = client.ok("presentation.live", json!({}));
+    assert_eq!(
+        partial,
+        json!({
+            "kind":"map","title":"Lantern passage","width":4,"height":4,"imageUrl":partial["imageUrl"],
+            "markers":[{"kind":"pin","x":0.25,"y":0.25,"label":"Door"},
+                {"kind":"token","x":0.25,"y":0.5,"label":null},{"kind":"party","x":0.25,"y":0.75}]
+        })
+    );
+    assert_ne!(partial["imageUrl"], concealed["imageUrl"]);
+    assert!(!partial.to_string().contains("PRIVATE_"));
+    assert!(!partial
+        .to_string()
+        .contains(destination_id.as_str().unwrap()));
+    assert!(!partial.to_string().contains(right_token.as_str().unwrap()));
+    let presentation_revision =
+        client.ok("presentation.status", json!({}))["presentationRevision"].clone();
+    let mut private_edit = client.ok("map.get", json!({"mapId":map_id}))["map"].clone();
+    private_edit["pins"][1]["x"] = json!(0.2);
+    private_edit["pins"][1]["label"] = json!("PRIVATE_CHANGED");
+    rev = revision(&client.ok(
+        "map.update",
+        json!({"map":private_edit,"expectedRevision":rev}),
+    ));
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    assert_eq!(client.ok("presentation.live", json!({})), partial);
+    assert_eq!(
+        client.ok("presentation.status", json!({}))["presentationRevision"],
+        presentation_revision
+    );
+
+    presenter_action(&mut client, "presentation.pause");
+    edit_fixture_map(
+        &mut client,
+        "map.fog.paint",
+        &map_id,
+        &mut rev,
+        json!({"mode":"conceal","rects":[left_rect]}),
+    );
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    let next = client.ok("presentation.status", json!({}))["next"].clone();
+    assert_eq!(
+        next,
+        json!({"kind":"map","title":"Lantern passage","width":4,"height":4,"imageUrl":concealed["imageUrl"],"markers":[]})
+    );
+    assert_eq!(client.ok("presentation.live", json!({})), partial);
+    let expected_visibility =
+        client.ok("map.get", json!({"mapId":map_id}))["map"]["visibility"].clone();
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    let backup = {
+        let copy = folder.path().join("fog-copy.campaign");
+        let result = client.ok(
+            "campaign.saveCopy",
+            json!({"path":copy,"expectedRevision":rev}),
+        );
+        assert_eq!(result["databaseVersion"], 12);
+        // Shared original PNG plus frozen partial and fully concealed WebPs.
+        assert_eq!(result["assetCount"], 3);
+        copy
+    };
+    // EOF is not a new publication and must preserve the exact saved pause.
+    assert_eq!(client.ok("campaign.inspect", json!({}))["revision"], rev);
+    client.close();
+    let moved = folder.path().join("moved-fog.campaign");
+    std::fs::rename(path, &moved).unwrap();
+    let mut reopen_paths = vec![moved];
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    reopen_paths.push(backup);
+    for reopened_path in reopen_paths {
+        let mut client = Client::new();
+        client.ok(
+            "campaign.open",
+            json!({"path":reopened_path,"expectedRevision":0}),
+        );
+        assert_eq!(
+            client.ok("map.get", json!({"mapId":map_id}))["map"]["visibility"],
+            expected_visibility
+        );
+        let restored = client.ok("presentation.status", json!({}));
+        assert_eq!(restored["status"], "stopped");
+        assert_eq!(restored["checkpointPaused"], true);
+        assert_eq!(restored["live"], partial);
+        assert_eq!(restored["next"], next);
+        assert_eq!(client.ok("presentation.live", json!({})), Value::Null);
+        assert_eq!(
+            presenter_action(&mut client, "presentation.play")["live"],
+            partial
+        );
+        assert_eq!(
+            presenter_action(&mut client, "presentation.resume")["live"],
+            next
+        );
+        presenter_action(&mut client, "presentation.stop");
+        client.close();
+    }
+}
+
+#[test]
+fn map_visibility_relink_cleanup_undo_and_failed_projection_are_atomic() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("fog-guard.campaign");
+    let mut client = Client::new();
+    let (mut rev, map_id, destination_id, left_token, _) = map_fog_fixture(&mut client);
+    edit_fixture_map(
+        &mut client,
+        "map.fog.paint",
+        &map_id,
+        &mut rev,
+        json!({"mode":"reveal","rects":[{"min":{"x":0.0,"y":0.0},"max":{"x":1.0,"y":1.0}}]}),
+    );
+    edit_fixture_map(
+        &mut client,
+        "map.visibility.set",
+        &map_id,
+        &mut rev,
+        json!({"target":{"kind":"pin","pinId":"PRIVATE_PIN_LEFT"},"visible":true}),
+    );
+    edit_fixture_map(
+        &mut client,
+        "map.visibility.set",
+        &map_id,
+        &mut rev,
+        json!({"target":{"kind":"token","tokenId":left_token},"visible":true}),
+    );
+    let original_map = client.ok("map.get", json!({"mapId":map_id}))["map"].clone();
+    let original_visibility = original_map["visibility"].clone();
+    let mut tampered = original_map.clone();
+    tampered["visibility"]["publicTitle"] = json!("Unauthorized");
+    assert_eq!(
+        error_code(&client.request("map.update", json!({"map":tampered,"expectedRevision":rev}))),
+        "validation"
+    );
+    let mut art_change = original_map.clone();
+    art_change["width"] = json!(5);
+    assert_eq!(
+        error_code(&client.request(
+            "map.update",
+            json!({"map":art_change,"expectedRevision":rev})
+        )),
+        "validation"
+    );
+    assert_eq!(
+        client.ok("map.get", json!({"mapId":map_id}))["map"],
+        original_map
+    );
+    let mut legacy = original_map.clone();
+    legacy.as_object_mut().unwrap().remove("visibility");
+    legacy["name"] = json!("PRIVATE_RENAMED");
+    rev = revision(&client.ok("map.update", json!({"map":legacy,"expectedRevision":rev})));
+    assert_eq!(
+        client.ok("map.get", json!({"mapId":map_id}))["map"]["visibility"],
+        original_visibility
+    );
+    let mut relink = client.ok("map.get", json!({"mapId":map_id}))["map"].clone();
+    relink["pins"][0]["destinationMapId"] = Value::Null;
+    rev = revision(&client.ok("map.update", json!({"map":relink,"expectedRevision":rev})));
+    assert!(
+        client.ok("map.get", json!({"mapId":map_id}))["map"]["visibility"]["pins"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
+    rev = revision(&client.ok("history.undo", json!({"expectedRevision":rev})));
+    assert_eq!(
+        client.ok("map.get", json!({"mapId":map_id}))["map"]["visibility"],
+        original_visibility
+    );
+    rev = revision(&client.ok(
+        "map.delete",
+        json!({"mapId":destination_id,"expectedRevision":rev}),
+    ));
+    assert!(
+        client.ok("map.get", json!({"mapId":map_id}))["map"]["visibility"]["pins"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
+    rev = revision(&client.ok("history.undo", json!({"expectedRevision":rev})));
+    assert_eq!(
+        client.ok("map.get", json!({"mapId":map_id}))["map"]["visibility"],
+        original_visibility
+    );
+    rev = revision(&client.ok(
+        "token.remove",
+        json!({"mapId":map_id,"tokenId":left_token,"expectedRevision":rev}),
+    ));
+    assert!(
+        client.ok("map.get", json!({"mapId":map_id}))["map"]["visibility"]["tokens"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
+    rev = revision(&client.ok("history.undo", json!({"expectedRevision":rev})));
+    assert_eq!(
+        client.ok("map.get", json!({"mapId":map_id}))["map"]["visibility"],
+        original_visibility
+    );
+    rev = revision(&client.ok("campaign.save", json!({"path":path,"expectedRevision":rev})));
+    presenter_stage(&mut client, json!({"kind":"map","mapId":map_id}));
+    presenter_action(&mut client, "presentation.play");
+    let live = client.ok("presentation.live", json!({}));
+    let preview_revision =
+        client.ok("presentation.status", json!({}))["presentationRevision"].clone();
+    let mut replacement = edit_fixture_map(
+        &mut client,
+        "map.visibility.reset",
+        &map_id,
+        &mut rev,
+        json!({}),
+    );
+    // A legacy-compatible stored data URL need not be a decodable image; it
+    // cannot be used for player output. The save and checkpoint are one commit.
+    replacement["image"]["url"] = json!("data:image/png;base64,bWFw");
+    rev = revision(&client.ok(
+        "map.update",
+        json!({"map":replacement,"expectedRevision":rev}),
+    ));
+    assert_eq!(client.ok("presentation.live", json!({})), live);
+    let dirty = client.ok("campaign.inspect", json!({}));
+    let history = client.ok("history.status", json!({}));
+    let failed = client.request("campaign.save", json!({"expectedRevision":rev}));
+    assert_eq!(error_code(&failed), "validation");
+    assert_eq!(client.ok("campaign.inspect", json!({})), dirty);
+    assert_eq!(client.ok("history.status", json!({})), history);
+    assert_eq!(client.ok("presentation.live", json!({})), live);
+    assert_eq!(
+        client.ok("presentation.status", json!({}))["presentationRevision"],
+        preview_revision
+    );
+    client.close();
+    let mut client = Client::new();
+    client.ok("campaign.open", json!({"path":path,"expectedRevision":0}));
+    assert_eq!(
+        client.ok("map.get", json!({"mapId":map_id}))["map"]["visibility"],
+        original_visibility
+    );
+    assert_eq!(
+        client.ok("map.get", json!({"mapId":map_id}))["map"]["image"]["url"],
+        MAP_FOG_FIXTURE
+    );
+    assert_eq!(
+        presenter_action(&mut client, "presentation.play")["live"],
+        live
+    );
+    client.close();
 }
