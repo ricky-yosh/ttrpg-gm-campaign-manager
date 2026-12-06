@@ -3,7 +3,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -132,6 +132,54 @@ fn read_verified_image(url: &str, folder: &Path) -> Result<(Vec<u8>, &'static st
 pub(super) fn read_image_data_url(url: &str, folder: &Path) -> Result<String, String> {
     let (bytes, mime) = read_verified_image(url, folder)?;
     Ok(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
+}
+
+/// Hydrate a player raster under both an individual raw limit and the
+/// caller's remaining serialized URL budget. Check file size before reading
+/// and cap the read itself so a concurrent size change cannot amplify it.
+pub(super) fn read_player_image_data_url(
+    url: &str,
+    folder: &Path,
+    max_url_bytes: usize,
+) -> Result<String, String> {
+    const MAX_RASTER_BYTES: usize = 10 * 1024 * 1024;
+    let (path, mime) = asset_file(url, folder)?;
+    if !matches!(mime, "image/png" | "image/jpeg" | "image/webp") {
+        return Err("Player images must use PNG, JPEG or WebP raster bytes.".into());
+    }
+    let header = format!("data:{mime};base64,");
+    let raw_limit = max_url_bytes
+        .checked_sub(header.len())
+        .map(|available| (available / 4).saturating_mul(3))
+        .unwrap_or(0)
+        .min(MAX_RASTER_BYTES);
+    let validate_size = |metadata: fs::Metadata| {
+        if !metadata.is_file() || metadata.len() == 0 || metadata.len() > raw_limit as u64 {
+            Err(
+                "Player image exceeds the individual or remaining serialized byte limit."
+                    .to_owned(),
+            )
+        } else {
+            Ok(metadata)
+        }
+    };
+    validate_size(fs::metadata(&path).map_err(|error| error.to_string())?)?;
+    let file = fs::File::open(path).map_err(|error| error.to_string())?;
+    let metadata = validate_size(file.metadata().map_err(|error| error.to_string())?)?;
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(raw_limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.is_empty() || bytes.len() > raw_limit {
+        return Err(
+            "Player image exceeds the individual or remaining serialized byte limit.".into(),
+        );
+    }
+    let expected = format!("assets/{:x}.{}", Sha256::digest(&bytes), image_type(mime)?);
+    if expected != url {
+        return Err(format!("Image hash mismatch: {url}"));
+    }
+    Ok(format!("{header}{}", STANDARD.encode(bytes)))
 }
 
 pub(super) fn transform_images(

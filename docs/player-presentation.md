@@ -87,7 +87,7 @@ Identity and speaking status are separate: an unknown person can be the current 
 
 When players ask what they know about an NPC, the GM can open a larger **NPC card** with selected public details and an image. This is a deliberate reference view, distinct from the compact presence overlay. Closing the card returns to the prior map, inventory, or scene view with the NPC presence strip intact.
 
-The headless core provides a [player-facing NPC card](headless-development.md#player-facing-npc-card) for one NPC explicitly selected by the GM. Its payload contains the NPC name, player description, and optional portrait. The same core also projects explicitly selected location and faction cards and the player-facing party inventory. These are read-only projections, not publication or changes to party knowledge. Private catalog and story-thread data are not included. The Presenter remains responsible for choosing when to send a projection to the player surface. Version 15 adds explicit persistent NPC/location/faction knowledge and saved known-only directory selections, independent of presence and selected cards. Directory frames contain allowlisted names, public descriptions, and optional images, without record IDs or relationship details. Pause holds exact Live; new exposure on Play/Resume revalidates saved membership. See the [headless contract](headless-development.md#persistent-party-knowledge-and-known-directories). Native directory controls and presence overlays remain future work.
+The headless core provides a [player-facing NPC card](headless-development.md#player-facing-npc-card) for one NPC explicitly selected by the GM. Its payload contains the NPC name, player description, and optional portrait. The same core also projects explicitly selected location and faction cards and the player-facing party inventory. These are read-only projections, not publication or changes to party knowledge. Private catalog and story-thread data are not included. The Presenter remains responsible for choosing when to send a projection to the player surface. Version 15 adds explicit persistent NPC/location/faction knowledge and saved known-only directory selections, independent of presence and selected cards. Directory frames contain allowlisted names, public descriptions, and optional images, without record IDs or relationship details. Pause holds exact Live; new exposure on Play/Resume revalidates saved membership. See the [headless contract](headless-development.md#persistent-party-knowledge-and-known-directories). Version 17 adds independent saved-only spotlight, presence and available-views hint layers; native directory and composition controls/rendering remain future work.
 
 **Headless playback milestone:** The core also has a persistent typed
 [Live/Next presenter contract](headless-development.md#persistent-livenext-presenter)
@@ -95,9 +95,14 @@ for explicitly selected saved NPC, location and faction cards, party inventory,
 blank output and selected saved maps with redacted fog and visible markers. Play/Pause/Resume/Discard/Stop/New, separate presentation
 revisions, saved-public refresh and frozen checkpoint restoration are
 implemented and tested through JSON-RPC. This is the headless state machine
-and safe map projection: known-record directories, NPC presence, spotlights,
-hints, tabs/framing, native map rendering and full monitor/window controls
-still require their own implementation and acceptance evidence.
+and safe map projection. Version 17 persists separate Live/Next spotlight,
+presence and hint layers (including checkpoint-only assets), hides unknown
+identities with a fixed neutral public payload, preserves exact active paused
+composition, and revalidates archived/deleted sources before new exposure.
+Available-view categories are explicitly enabled; a guarded GM timer tick
+commits hint expiry. Native directory/layer interaction and timer wiring,
+tabs/framing, portrait pixels and full monitor/window controls still require
+their own implementation and acceptance evidence.
 
 The map projection publishes a fresh redacted raster rather than the GM artwork
 with a renderer overlay, and public marker coordinates/labels only when both

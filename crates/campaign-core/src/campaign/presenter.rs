@@ -8,6 +8,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{borrow::Cow, collections::HashSet, path::Path, time::Instant};
 
+#[path = "presenter_layers.rs"]
+mod layers;
+pub(super) use layers::LayerAction;
+use layers::{AvailableView, Layers};
+
 /// A GM-only instruction; IDs and selections are not part of player output.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
@@ -42,6 +47,9 @@ impl Default for Selection {
     }
 }
 
+const MAX_PLAYER_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+const MAX_PLAYER_IMAGE_URL_BYTES: usize = 4 * MAX_PLAYER_IMAGE_BYTES.div_ceil(3) + 32;
+
 /// Restrict persisted images to the asset pipeline's typed image shape; no
 /// generic URLs, original filenames or campaign paths are player-facing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,9 +69,12 @@ enum ImageKind {
 impl FrameImage {
     fn from_url(url: &str, folder: &Path) -> Result<Self, String> {
         let url = if url.starts_with("data:") {
+            if url.len() > MAX_PLAYER_IMAGE_URL_BYTES {
+                return Err("Invalid player image length.".into());
+            }
             url.to_owned()
         } else {
-            assets::read_image_data_url(url, folder)?
+            assets::read_player_image_data_url(url, folder, MAX_PLAYER_IMAGE_URL_BYTES)?
         };
         let image = Self {
             kind: ImageKind::Img,
@@ -74,8 +85,11 @@ impl FrameImage {
     }
 
     fn validate(&self) -> Result<(), String> {
+        if self.url.len() > MAX_PLAYER_IMAGE_URL_BYTES {
+            return Err("Invalid player image length.".into());
+        }
         let (bytes, extension) = assets::decode_image_data_url(&self.url)?;
-        if bytes.is_empty() || bytes.len() > 10 * 1024 * 1024 {
+        if bytes.is_empty() || bytes.len() > MAX_PLAYER_IMAGE_BYTES {
             return Err("Invalid player image length.".into());
         }
         // Do not allow an active content format disguised by a raster MIME
@@ -424,6 +438,8 @@ struct SelectedFrame {
     // Preserve its Live bytes while paused, but never publish it again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     lifecycle_invalidated: bool,
+    #[serde(default, skip_serializing_if = "Layers::is_default")]
+    layers: Layers,
 }
 
 impl SelectedFrame {
@@ -433,7 +449,18 @@ impl SelectedFrame {
             selection,
             frame,
             lifecycle_invalidated: false,
+            layers: Layers::default(),
         })
+    }
+
+    fn replace_base(&mut self, mut base: Self) {
+        std::mem::swap(&mut base.layers, &mut self.layers);
+        *self = base;
+        self.layers.retarget_hint(current_view(&self.selection));
+    }
+
+    fn output(&self) -> Value {
+        self.layers.output(&self.frame)
     }
 
     fn validate(&self) -> Result<(), String> {
@@ -445,12 +472,15 @@ impl SelectedFrame {
                 "Only an explicitly held map can have invalidated lifecycle metadata.".into(),
             );
         }
-        self.frame.validate()
+        self.frame.validate()?;
+        self.layers.validate()
     }
 
     fn refresh(&mut self, campaign: &Campaign, folder: &Path) {
         // A removed record cannot fall back to a private representation.
-        *self = Self::project(self.selection.clone(), campaign, folder).unwrap_or_default();
+        self.replace_base(
+            Self::project(self.selection.clone(), campaign, folder).unwrap_or_default(),
+        );
     }
 }
 
@@ -483,6 +513,17 @@ impl Checkpoint {
         changed
     }
 
+    pub(super) fn validate_layer_budget(&self) -> Result<(), String> {
+        self.live.layers.validate_metadata()?;
+        self.next.layers.validate_metadata()
+    }
+
+    pub(super) fn hydrate_layers(&mut self, folder: &Path) -> Result<(), String> {
+        self.validate_layer_budget()?;
+        self.live.layers.hydrate(folder)?;
+        self.next.layers.hydrate(folder)
+    }
+
     pub(super) fn validate_loaded(&self) -> Result<(), String> {
         self.validate()?;
         self.live.frame.validate_loaded_raster()?;
@@ -502,7 +543,7 @@ impl Checkpoint {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) enum Action {
     Play,
     Pause,
@@ -511,6 +552,7 @@ pub(super) enum Action {
     Discard,
     New,
     Stage,
+    Layer(LayerAction),
 }
 
 /// One runtime per campaign host. Candidate transitions are persisted before
@@ -520,6 +562,7 @@ pub(super) struct Presenter {
     pub(super) revision: u64,
     checkpoint: Checkpoint,
     started: Option<Instant>,
+    hint_started: Option<Instant>,
 }
 
 impl Presenter {
@@ -527,6 +570,7 @@ impl Presenter {
         self.revision += 1;
         self.checkpoint = checkpoint;
         self.started = None;
+        self.hint_started = None;
     }
 
     pub(super) fn active(&self) -> bool {
@@ -549,26 +593,74 @@ impl Presenter {
         }
     }
 
+    fn hint_elapsed_ms(&self, now: Instant) -> u64 {
+        self.hint_started.map_or(0, |start| {
+            u64::try_from(now.saturating_duration_since(start).as_millis()).unwrap_or(u64::MAX)
+        })
+    }
+
+    // Fold only when a meaningful candidate checkpoint is being committed.
+    // This leaves queries and early ticks entirely read-only.
+    fn fold_hint(&mut self, elapsed: u64) {
+        self.checkpoint.live.layers.fold_hint(elapsed);
+        if !self.checkpoint.paused {
+            self.checkpoint.next = self.checkpoint.live.clone();
+        } else {
+            // The caller only folds a newly paused frame. While already
+            // paused the elapsed hint time is zero and Next is independent.
+            self.checkpoint.next.layers.fold_hint(elapsed);
+        }
+    }
+
+    fn restart_hint_clock(&mut self, now: Instant) {
+        self.hint_started = (self.active()
+            && !self.checkpoint.paused
+            && self.checkpoint.live.layers.hint_remaining_ms(0).is_some())
+        .then_some(now);
+    }
+
     pub(super) fn checkpoint(&self) -> &Checkpoint {
         &self.checkpoint
     }
 
     pub(super) fn status(&self, now: Instant) -> Value {
-        json!({
+        let mut status = json!({
             "presentationRevision":self.revision,
             "status":if !self.active() {"stopped"} else if self.checkpoint.paused {"paused"} else {"live"},
             "checkpointPaused":self.checkpoint.paused,
             "elapsedMs":self.elapsed_ms(now),
             "liveSelection":self.checkpoint.live.selection,
             "nextSelection":self.checkpoint.next.selection,
-            "live":self.checkpoint.live.frame.output(),
-            "next":self.checkpoint.next.frame.output()
-        })
+            "live":self.checkpoint.live.output(),
+            "next":self.checkpoint.next.output(),
+        });
+        // Preserve the pre-v17 base-only status wire for clients that have
+        // never enabled composition. These optional fields are GM-only.
+        if !self.checkpoint.live.layers.is_default() || !self.checkpoint.next.layers.is_default() {
+            status["liveLayers"] = self.checkpoint.live.layers.controls();
+            status["nextLayers"] = self.checkpoint.next.layers.controls();
+            status["liveHintRemainingMs"] = json!(self
+                .checkpoint
+                .live
+                .layers
+                .hint_remaining_ms(self.hint_elapsed_ms(now)));
+            status["nextHintRemainingMs"] =
+                json!(self
+                    .checkpoint
+                    .next
+                    .layers
+                    .hint_remaining_ms(if self.checkpoint.paused {
+                        0
+                    } else {
+                        self.hint_elapsed_ms(now)
+                    }));
+        }
+        status
     }
 
     pub(super) fn live(&self) -> Value {
         if self.active() {
-            self.checkpoint.live.frame.output()
+            self.checkpoint.live.output()
         } else {
             Value::Null
         }
@@ -584,6 +676,9 @@ impl Presenter {
         now: Instant,
     ) -> Result<Self, String> {
         let mut next = self.clone();
+        let reset = matches!(&action, Action::New);
+        let elapsed_hint = self.hint_elapsed_ms(now);
+        let mut fresh_hint = false;
         match action {
             Action::Play if !next.active() => {
                 // Restart is a new exposure, unlike the active paused Live.
@@ -607,6 +702,11 @@ impl Presenter {
                     // frames without replacing their exact historical bytes.
                     Frame::project(&next.checkpoint.next.selection, campaign, folder)?;
                 }
+                next.checkpoint
+                    .next
+                    .layers
+                    .show_hint(current_view(&next.checkpoint.next.selection));
+                fresh_hint = next.checkpoint.next.layers.hint_remaining_ms(0).is_some();
                 next.checkpoint.live = next.checkpoint.next.clone();
                 next.checkpoint.paused = false;
             }
@@ -617,6 +717,10 @@ impl Presenter {
                 {
                     revalidate_for_exposure(&mut next.checkpoint.next, campaign, folder)?;
                 }
+                next.checkpoint
+                    .next
+                    .layers
+                    .revalidate_for_exposure(campaign);
             }
             Action::Stop if next.active() => {
                 next.fold_timer(now);
@@ -630,7 +734,46 @@ impl Presenter {
             }
             Action::Stage => {
                 let selection = selection.ok_or("A stage selection is required.")?;
-                next.checkpoint.next = SelectedFrame::project(selection, campaign, folder)?;
+                let changed_base = selection != next.checkpoint.next.selection;
+                let base = SelectedFrame::project(selection, campaign, folder)?;
+                next.checkpoint.next.replace_base(base);
+                if !next.checkpoint.paused {
+                    if changed_base {
+                        next.checkpoint
+                            .next
+                            .layers
+                            .show_hint(current_view(&next.checkpoint.next.selection));
+                        fresh_hint = next.checkpoint.next.layers.hint_remaining_ms(0).is_some();
+                    }
+                    next.checkpoint.live = next.checkpoint.next.clone();
+                }
+            }
+            Action::Layer(action) => {
+                let current = current_view(&next.checkpoint.next.selection);
+                let layers = &mut next.checkpoint.next.layers;
+                match action {
+                    LayerAction::SetSpotlight { selection } => {
+                        layers.set_spotlight(selection, campaign, folder)?
+                    }
+                    LayerAction::DismissSpotlight {} => layers.dismiss_spotlight(),
+                    LayerAction::SetPresence { settings } => {
+                        layers.set_presence(settings, campaign, folder)?
+                    }
+                    LayerAction::ConfigureHint { enabled_views } => {
+                        layers.configure_hint(enabled_views, current)?
+                    }
+                    LayerAction::ShowHint {} => {
+                        layers.show_hint(current);
+                        fresh_hint = layers.hint_remaining_ms(0).is_some();
+                    }
+                    LayerAction::DismissHint {} => layers.dismiss_hint(),
+                    LayerAction::TickHint {} => {
+                        if !next.active() || next.checkpoint.paused {
+                            return Ok(next);
+                        }
+                        next.checkpoint.next.layers.tick_hint(elapsed_hint);
+                    }
+                }
                 if !next.checkpoint.paused {
                     next.checkpoint.live = next.checkpoint.next.clone();
                 }
@@ -641,8 +784,14 @@ impl Presenter {
         }
         let changed = self.active() != next.active()
             || self.checkpoint != next.checkpoint
-            || matches!(action, Action::New);
+            || reset
+            || (fresh_hint && elapsed_hint > 0);
         if changed {
+            if !fresh_hint && elapsed_hint > 0 {
+                next.fold_hint(elapsed_hint);
+            }
+            next.checkpoint.validate_layer_budget()?;
+            next.restart_hint_clock(now);
             next.fold_timer(now);
             next.revision += 1;
         }
@@ -676,6 +825,10 @@ impl Presenter {
             }
         }
         refresh_selected(&mut next.checkpoint.next, previous, campaign, folder)?;
+        next.checkpoint
+            .next
+            .layers
+            .refresh(previous, campaign, folder);
         if !next.checkpoint.paused {
             next.checkpoint.live = next.checkpoint.next.clone();
         } else if destructive && !next.active() {
@@ -684,11 +837,30 @@ impl Presenter {
             revalidate_for_exposure(&mut next.checkpoint.live, campaign, folder)?;
         }
         if self.checkpoint != next.checkpoint {
+            next.fold_hint(self.hint_elapsed_ms(now));
+            next.checkpoint.validate_layer_budget()?;
+            next.restart_hint_clock(now);
             next.fold_timer(now);
             next.revision += 1;
         }
         Ok(next)
     }
+}
+
+fn current_view(selection: &Selection) -> Option<AvailableView> {
+    Some(match selection {
+        Selection::Blank {} => return None,
+        Selection::Npc { .. } => AvailableView::Characters,
+        Selection::Location { .. } => AvailableView::Locations,
+        Selection::Faction { .. } => AvailableView::Factions,
+        Selection::Inventory {} => AvailableView::Inventory,
+        Selection::Directory { directory_kind } => match directory_kind {
+            DirectoryKind::Characters => AvailableView::Characters,
+            DirectoryKind::Locations => AvailableView::Locations,
+            DirectoryKind::Factions => AvailableView::Factions,
+        },
+        Selection::Map { .. } => AvailableView::Maps,
+    })
 }
 
 fn require_active_selection(selection: &Selection, campaign: &Campaign) -> Result<(), String> {
@@ -721,8 +893,9 @@ fn revalidate_for_exposure(
     campaign: &Campaign,
     folder: &Path,
 ) -> Result<bool, String> {
+    selected.layers.revalidate_for_exposure(campaign);
     if !selection_available(&selected.selection, campaign) {
-        *selected = SelectedFrame::default();
+        selected.replace_base(SelectedFrame::default());
         return Ok(true);
     }
     let refresh_map = if let Selection::Map { map_id } = &selected.selection {
@@ -736,7 +909,11 @@ fn revalidate_for_exposure(
         false
     };
     if refresh_map || matches!(selected.selection, Selection::Directory { .. }) {
-        *selected = SelectedFrame::project(selected.selection.clone(), campaign, folder)?;
+        selected.replace_base(SelectedFrame::project(
+            selected.selection.clone(),
+            campaign,
+            folder,
+        )?);
         return Ok(true);
     }
     Ok(false)
@@ -749,7 +926,7 @@ fn refresh_selected(
     folder: &Path,
 ) -> Result<(), String> {
     if !selection_available(&selected.selection, campaign) {
-        *selected = SelectedFrame::default();
+        selected.replace_base(SelectedFrame::default());
         return Ok(());
     }
     if let Selection::Map { map_id } = &selected.selection {
@@ -774,8 +951,8 @@ fn refresh_selected(
                 }
             }
         }
-        *selected = SelectedFrame::project(selected.selection.clone(), campaign, folder)
-            .map_err(|error| format!("Could not refresh the selected player map: {error} Stage blank output before saving if necessary."))?;
+        selected.replace_base(SelectedFrame::project(selected.selection.clone(), campaign, folder)
+            .map_err(|error| format!("Could not refresh the selected player map: {error} Stage blank output before saving if necessary."))?);
     } else {
         let before = Frame::project(&selected.selection, previous, folder).ok();
         let after = Frame::project(&selected.selection, campaign, folder).ok();
@@ -973,6 +1150,112 @@ mod tests {
             .unwrap();
         assert_eq!(reset.elapsed_ms(now + Duration::from_secs(95)), 0);
         assert!(reset.active());
+    }
+
+    #[test]
+    fn hint_clock_is_independent_frozen_and_only_expires_on_committed_tick() {
+        let campaign = campaign();
+        let folder = Path::new(".");
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let run = |p: &Presenter, action, selection, ms| {
+            p.transition(action, selection, &campaign, folder, at(ms))
+                .unwrap()
+        };
+        let layer = |p: &Presenter, action, ms| run(p, Action::Layer(action), None, ms);
+        let mut p = run(&Presenter::default(), Action::Play, None, 0);
+        assert_eq!(p.live(), json!({"kind":"blank"}));
+        p = layer(
+            &p,
+            LayerAction::ConfigureHint {
+                enabled_views: vec![AvailableView::Inventory, AvailableView::Characters],
+            },
+            0,
+        );
+        assert_eq!(p.live(), json!({"kind":"blank"}));
+        p = run(&p, Action::Stage, Some(Selection::Inventory {}), 0);
+        assert_eq!(
+            p.live()["hint"],
+            json!({"views":["inventory","characters"],"current":"inventory"})
+        );
+        let held = p.live();
+        let revision = p.revision;
+        assert_eq!(p.status(at(1_000))["liveHintRemainingMs"], 3_000);
+        assert_eq!(
+            layer(&p, LayerAction::TickHint {}, 1_000).revision,
+            revision
+        );
+        assert_eq!(
+            run(&p, Action::Stage, Some(Selection::Inventory {}), 1_000).revision,
+            revision
+        );
+        p = run(&p, Action::Pause, None, 2_000);
+        assert_eq!(p.live(), held);
+        assert_eq!(p.status(at(25_000))["liveHintRemainingMs"], 2_000);
+        assert_eq!(
+            layer(&p, LayerAction::TickHint {}, 25_000).revision,
+            p.revision
+        );
+        p = run(&p, Action::Stage, Some(Selection::Blank {}), 25_000);
+        assert_eq!(p.live(), held);
+        assert!(p.status(at(25_000))["next"]["hint"]["current"].is_null());
+        p = run(&p, Action::Stage, Some(Selection::Inventory {}), 25_000);
+        assert_eq!(p.status(at(25_000))["next"]["hint"]["current"], "inventory");
+        p = layer(&p, LayerAction::DismissHint {}, 25_000);
+        assert_eq!(p.live(), held);
+        assert_eq!(p.status(at(25_000))["next"]["kind"], "inventory");
+        p = run(&p, Action::Resume, None, 30_000);
+        assert_eq!(p.status(at(30_000))["liveHintRemainingMs"], 4_000);
+        assert_eq!(p.live(), held);
+        assert_eq!(
+            layer(&p, LayerAction::TickHint {}, 33_999).revision,
+            p.revision
+        );
+        p = layer(&p, LayerAction::TickHint {}, 34_000);
+        assert_eq!(p.live()["kind"], "inventory");
+        assert!(p.status(at(34_000))["liveHintRemainingMs"].is_null());
+        p = layer(&p, LayerAction::ShowHint {}, 40_000);
+        p = run(&p, Action::Stop, None, 41_000);
+        assert!(p.live().is_null());
+        assert_eq!(p.status(at(100_000))["liveHintRemainingMs"], 3_000);
+        let mut reopened = Presenter::default();
+        reopened.restore(p.checkpoint.clone());
+        p = run(&reopened, Action::Play, None, 200_000);
+        assert_eq!(p.status(at(201_000))["liveHintRemainingMs"], 2_000);
+        p = layer(&p, LayerAction::DismissHint {}, 201_000);
+        assert_eq!(p.live()["kind"], "inventory");
+        assert!(p.status(at(210_000))["liveHintRemainingMs"].is_null());
+        p.checkpoint.validate().unwrap();
+    }
+
+    #[test]
+    fn aggregate_layer_budget_failure_does_not_adopt_candidate() {
+        let mut campaign = campaign();
+        campaign.npcs.push(
+            serde_json::from_value(json!({
+                "id":"large","name":"\u{0001}".repeat(4 * 1024 * 1024),
+                "notes":[{"type":"p","children":[{"text":""}]}],
+            }))
+            .unwrap(),
+        );
+        let p = Presenter::default();
+        let before = p.checkpoint.clone();
+        let action: LayerAction = serde_json::from_value(json!({
+            "kind":"setPresence","settings":{"visible":true,"entries":[{"npcId":"large","identity":"public"}]}
+        })).unwrap();
+        let error = p
+            .transition(
+                Action::Layer(action),
+                None,
+                &campaign,
+                Path::new("."),
+                Instant::now(),
+            )
+            .unwrap_err();
+        assert!(error.contains("serialized byte limit"));
+        assert_eq!(p.checkpoint, before);
+        assert_eq!(p.revision, 0);
+        assert!(p.live().is_null());
     }
 
     #[test]

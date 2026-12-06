@@ -186,6 +186,7 @@ inspection queries, not player-safe projections.
 | `presentation.npc` / `presentation.location` / `presentation.faction` / `presentation.inventory` | Build typed player-safe selected cards and party inventory from the working copy; GM preview only, no publication or change to party knowledge |
 | `presentation.status` / `presentation.live` | GM checkpoint/status and separate current published player frame (null while stopped) |
 | `presentation.stage` / `presentation.play` / `presentation.pause` / `presentation.resume` / `presentation.discard` / `presentation.stop` / `presentation.new` | Explicit revision-checked playback of saved public fields; persist Live/Next and elapsed time without saving unsaved campaign edits |
+| `presentation.layers.apply` | Guarded saved-only spotlight, NPC presence, and available-views hint composition; independently staged Live/Next, no authoring/knowledge mutation |
 | `npc.undo` / `npc.redo` | Compatibility views over the campaign history; require the latest edit to target that NPC |
 | `location.list` / `location.get` / `location.create` / `location.update` | Saved locations, hierarchy, dossier fields, images, association lists |
 | `knowledge.list` / `knowledge.get` | GM-only persistent party knowledge classifications, including unknown record names and IDs |
@@ -288,7 +289,7 @@ For example, after retrieving the actual IDs and revision with
 
 Use the returned revision for the next mutation. Supported selection kinds are
 `blank`, `npc` (`npcId`), `location` (`locationId`), `faction`
-(`factionId`), `inventory`, and `map` (`mapId`), with no additional fields. Selection is an
+(`factionId`), `inventory`, `directory` (`directoryKind`), and `map` (`mapId`), with no additional fields. Selection is an
 explicit GM instruction; it does not change party knowledge. Unlike the
 stateless previews, these selections resolve **saved** records only.
 
@@ -331,6 +332,56 @@ terrain, even if new saved fog conceals it; Resume publishes the prepared Next
 frame unless the GM explicitly chooses Discard or stages another selection.
 Concealing terrain cannot retroactively revoke a deliberately held historical
 frame.
+
+#### Independent presentation layers (v17)
+
+Use the same campaign ID and presentation revision guard for
+`presentation.layers.apply`. The single typed `action` supports:
+
+| Kind | Other action fields |
+| --- | --- |
+| `setSpotlight` | `selection`: an explicitly chosen saved NPC, location or faction card selector |
+| `dismissSpotlight` | none |
+| `setPresence` | `settings`: `visible`, `placement` (`bottom`, `left`, `right`), ordered `entries` (up to 16 unique `npcId`, `identity` default `unknown` or explicit `public`, `speaking` default false) |
+| `configureHint` | `enabledViews`: unique category names from `inventory`, `maps`, `characters`, `factions`, `locations` |
+| `showHint` / `dismissHint` / `tickHint` | none |
+
+```json
+{"method":"presentation.layers.apply","params":{"campaignId":"<campaign id>","expectedPresentationRevision":2,"action":{"kind":"setPresence","settings":{"visible":true,"placement":"bottom","entries":[{"npcId":"<npc id>","speaking":true}]}}}}
+```
+
+Unknown identities output exactly `{"identity":"unknown","label":"Unknown","speaking":true}`
+(or false). Public identities output only `identity`, `name`, optional
+`portraitUrl`, and `speaking`. No record ID, private image, note, description,
+or underlying selector enters the silhouette. Presence and explicit card
+selection never reveal persistent party knowledge. Hiding the strip preserves its
+prepared entries. Dismissing a spotlight preserves the base and presence.
+A base change preserves prepared layers. If none is visible the original base
+wire shape is unchanged; otherwise `presentation.live` returns
+`{"kind":"composition","base":<public base>,"spotlight":<public card or null>,"presence":<public strip or null>,"hint":<public cue or null>}`.
+No nested arbitrary composition or GM selectors are accepted. Each hydrated Live/Next layer state is limited to 24 MiB of serialized JSON (including escaped text and image URLs), rejecting oversize without mutation rather than truncating an accepted layer. Load validates selector, snapshot variant, presence cardinality/uniqueness and hint metadata before reading layer assets; bounded hash-checked reads enforce both the individual 10 MiB raster and remaining encoded budget. Base directory/map and full host-response budgets remain separate limitations. The optional
+GM status fields `liveLayers`, `nextLayers` contain controls (including private
+NPC selectors), and `liveHintRemainingMs` / `nextHintRemainingMs` report
+countdown or null; they are omitted while both layers are default. Never
+forward these fields to the player.
+
+Available-view cues default disabled (empty categories) for compatible base-only
+output; explicitly configure enabled categories to activate automatic cues on
+actual base selection changes and Resume. Speaker/spotlight edits and saved same-base
+refreshes do not retrigger a cue. `showHint` starts a fresh 4-second display.
+The host reads monotonic remaining time separately from accumulated playback
+time; a GM timer calls guarded `tickHint` when due. Early ticks, ticks while
+paused/stopped, and status/live queries do not write or alter output. The
+visible hint is removed only when an expiry candidate is committed. A system
+without the timer integration keeps the hint visible until an explicit tick or
+dismissal. Pause freezes the exact composed Live frame including hint, changes
+stage Next, and Resume shows a fresh cue if enabled. Stop stores remaining
+duration; Play continues it (or preserves paused state). Save/restore/Copy
+include held layer-only assets. Saved public changes refresh relevant Next
+layers (or Live and Next if unpaused); private edits do not. Archive/delete
+remove affected sources at a new exposure (including Discard/Resume/Play),
+while active paused Live remains held. Unavailable saved sources cannot be
+newly staged.
 
 The v10 `presentation_checkpoint` table stores typed public snapshots and
 their GM selectors independently from campaign-record history. It uses immutable
@@ -986,9 +1037,9 @@ whole stream.
 - Campaign packages are folders containing `campaign.sqlite` and `assets/`.
   Turso may leave a `campaign.sqlite-wal` sidecar; keep the entire package
   together. Use the verified Save Copy operation for an open campaign.
-- The Turso adapter reads database versions 1–16 and writes version 16. Missing
+- The Turso adapter reads database versions 1–17 and writes version 17. Missing
   collections default to empty; older packages upgrade on Save or explicit
-  workspace/presentation checkpoint mutation. Version 16 adds the lifecycle singleton; Version 15 adds the campaign-level party_knowledge table (NPC/faction IDs); existing location classifications are preserved. Version 14 adds default-empty retained geometric overlays in existing map_record JSON. Version 13 adds ordered session visits
+  workspace/presentation checkpoint mutation. Version 17 adds default-empty independent layer composition within the existing presentation checkpoint JSON; Version 16 adds the lifecycle singleton; Version 15 adds the campaign-level party_knowledge table (NPC/faction IDs); existing location classifications are preserved. Version 14 adds default-empty retained geometric overlays in existing map_record JSON. Version 13 adds ordered session visits
   and optional planned beat places in existing `session_record` JSON; earlier rows
   default to empty visits/absent plans. Legacy snapshots preserve complete persisted
   native sessions, including omitted records. Version 12 adds map visibility as
@@ -1177,7 +1228,7 @@ attach to the desktop app.
   composite pin provenance, historical location preservation after relink/removal,
   GM-only plan/visit backlinks, old update compatibility and legacy snapshot
   retention, movement/knowledge/Presenter isolation, saved reopen and verified copy;
-- v1–v16 database reads, v16 writes, v5/v6/v7/v8/v9/v10/v11/v12/v13/v14/v15 upgrades, a complex legacy package
+- v1–v17 database reads, v17 writes, v5/v6/v7/v8/v9/v10/v11/v12/v13/v14/v15/v16 upgrades, a complex legacy package
   round trip through both adapters after moving the package, FK enforcement,
   transaction rollback, asset hashing/verification, and future-version rejection;
 - JSON-RPC parse/request/method/parameter errors, notifications, CLI exit status,
@@ -1187,8 +1238,8 @@ attach to the desktop app.
 
 1. Player-safe projection and persisted playback cover GM-selected NPC,
    location, and faction cards, party inventory and selected saved maps with
-   redacted fog/markers. Known-record directories, presentation overlays/presence,
-   hints, tabs/framing, periodic timer checkpoints and full native map/player
+   redacted fog/markers, known-record directories and persisted spotlight/presence/hint composition. Native composition controls/rendering,
+   hint timer wiring, tabs/framing, periodic timer checkpoints and full native map/player
    rendering remain separate work. `campaign.inspect`,
    `map.snap`, and `map.measure` are GM-only.
 2. Native session visits/editor UI, puzzles, full bestiary import/provider synchronization,
