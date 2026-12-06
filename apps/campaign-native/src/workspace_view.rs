@@ -127,6 +127,32 @@ pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
                 ))
                 .child(button(
                     kit,
+                    "workspace-search",
+                    "Search",
+                    false,
+                    true,
+                    Action::Open {
+                        destination: Destination::Directory {
+                            directory: DirectoryKind::Search,
+                        },
+                        pane_id: None,
+                    },
+                ))
+                .child(button(
+                    kit,
+                    "workspace-archive",
+                    "Archive",
+                    false,
+                    true,
+                    Action::Open {
+                        destination: Destination::Directory {
+                            directory: DirectoryKind::Archive,
+                        },
+                        pane_id: None,
+                    },
+                ))
+                .child(button(
+                    kit,
                     "workspace-characters",
                     "Characters",
                     false,
@@ -379,6 +405,15 @@ pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
 }
 
 fn title(state: &State, destination: &Destination) -> String {
+    if let Some(target) = destination.record_target()
+        && let Some(record) = state
+            .lifecycle_panel
+            .as_ref()
+            .and_then(|p| p.record())
+            .filter(|r| r.target == target)
+    {
+        return record.display_name();
+    }
     match destination {
         Destination::Record {
             record_kind,
@@ -534,6 +569,73 @@ pub fn recovery_editor(state: &State, kit: &Kit) -> El {
 
 fn pane_content(state: &State, kit: &Kit, pane_id: Id, active: Option<&Tab>, focused: bool) -> El {
     let Some(tab) = active else {
+        return pane_record_content(state, kit, pane_id, active, focused);
+    };
+    if focused && let Some(target) = tab.destination.record_target() {
+        if let Some(scope) = state.focused_record_scope()
+            && scope.target == target
+            && let Some(panel) = state
+                .lifecycle_panel
+                .as_ref()
+                .filter(|p| p.scope() == &scope)
+        {
+            let control = crate::record_lifecycle_view::lifecycle_view(
+                panel,
+                kit,
+                "record",
+                &scope,
+                state.blocked() || state.draft_dirty() || state.map_label_dirty(),
+                State::lifecycle_event,
+            );
+            let read_only = !panel.may_edit(&scope);
+            let content = if read_only {
+                col()
+                    .w_full()
+                    .padding(12.)
+                    .gap(8.)
+                    .child(heading(&title(state, &tab.destination)))
+                    .child(muted(if state.editor_archived(&tab.destination) {
+                        "Archived record (read only). Restore explicitly before editing."
+                    } else {
+                        "Finish lifecycle review to return to editing."
+                    }))
+            } else {
+                pane_record_content(state, kit, pane_id, active, focused)
+            };
+            let mut view = col()
+                .w_full()
+                .min_w(0.)
+                .gap(8.)
+                .child(control)
+                .child(content);
+            if let Some(record) = state.read_only_record.as_ref().filter(|r| r.scope == scope) {
+                view = view.child(crate::record_lifecycle_view::read_only_record_view(record));
+            }
+            return view;
+        }
+        if state.focused_record_scope().is_none() {
+            return col()
+                .w_full()
+                .padding(16.)
+                .child(heading(&title(state, &tab.destination)))
+                .child(muted("Record unavailable; historical tab may be closed."));
+        }
+        return col()
+            .w_full()
+            .padding(16.)
+            .child(muted("Record status unavailable; refresh before editing."));
+    }
+    pane_record_content(state, kit, pane_id, active, focused)
+}
+
+fn pane_record_content(
+    state: &State,
+    kit: &Kit,
+    pane_id: Id,
+    active: Option<&Tab>,
+    focused: bool,
+) -> El {
+    let Some(tab) = active else {
         return col()
             .w_full()
             .padding(18.0)
@@ -544,6 +646,20 @@ fn pane_content(state: &State, kit: &Kit, pane_id: Id, active: Option<&Tab>, foc
             ));
     };
     match &tab.destination {
+        Destination::Directory{directory:DirectoryKind::Search}=>{
+            if focused && let Some(context)=state.search_context() {
+                crate::record_search_view::record_search_view(&state.record_search,kit,"record-search",&context,state.blocked()||state.draft_dirty(),State::search_lens,State::search_event)
+            }else{
+                col().w_full().padding(12.).child(button(kit,&format!("focus-pane-{pane_id}"),"Focus search",true,true,Action::Focus{tab_id:tab.id}))
+            }
+        }
+        Destination::Directory{directory:DirectoryKind::Archive}=>{
+            if focused && let Some(c)=&state.campaign && let Some(directory)=&state.archive_directory {
+                crate::record_lifecycle_view::lifecycle_directory_view(directory,kit,"record-archive",&c.id,state.revision,state.blocked()||state.draft_dirty(),State::archive_event)
+            }else{
+                col().w_full().padding(12.).child(button(kit,&format!("focus-pane-{pane_id}"),"Focus archive",true,true,Action::Focus{tab_id:tab.id}))
+            }
+        }
         Destination::Record { .. } if tab.destination.npc_id().is_some() => {
             let id = tab.destination.npc_id().unwrap();
             if focused && state.editor_ready(&tab.destination) && state.selected.as_ref().is_some_and(|npc| npc.id == id) {
@@ -564,7 +680,7 @@ fn pane_content(state: &State, kit: &Kit, pane_id: Id, active: Option<&Tab>, foc
             }
         }
         Destination::Record { .. } if tab.destination.map_id().is_some() => {
-            if focused && state.active_map.is_some() { crate::map_view::gm_map(state, kit) } else { col().w_full().padding(16.0).gap(12.0).child(heading(&title(state, &tab.destination))).child(button(kit, &format!("focus-pane-{pane_id}"), "Focus map", true, true, Action::Focus { tab_id: tab.id })) }
+            if focused && state.active_map.is_some() && !state.editor_archived(&tab.destination) { crate::map_view::gm_map(state, kit) } else { col().w_full().padding(16.0).gap(12.0).child(heading(&title(state, &tab.destination))).child(button(kit, &format!("focus-pane-{pane_id}"), "Focus map", true, true, Action::Focus { tab_id: tab.id })) }
         }
         Destination::Record {record_kind:RecordKind::Location|RecordKind::Faction,..} => {
             if focused && state.editor_ready(&tab.destination) {
@@ -659,6 +775,7 @@ fn pane_content(state: &State, kit: &Kit, pane_id: Id, active: Option<&Tab>, foc
             }
             directory
         }
+        Destination::Record{record_kind:RecordKind::Creature|RecordKind::CreatureDefinition,..}=>col().w_full().padding(16.).child(heading(&title(state,&tab.destination))).child(muted("Creature catalog record (read only). Native creature editing remains separate.")),
         _ => col().w_full().padding(18.0).gap(12.0)
             .child(heading(&title(state, &tab.destination)))
             .child(muted("This semantic destination is preserved by the workspace. Its native editor has not been migrated yet.")),

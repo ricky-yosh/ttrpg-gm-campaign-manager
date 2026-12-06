@@ -225,3 +225,25 @@ unverified. Do not retire the existing
 reference frontend until documented parity gates pass.
 
 See [native feasibility plan](../../docs/rune-native-feasibility.md).
+
+## Record search and archive
+
+Search and Archive are persisted semantic workspace destinations. Use Search
+for explicit name/title/location-ancestry discovery with kind and lifecycle
+filters; select a result to open its exact kind/ID. Archive is the primary
+removal workflow on focused records. Archived records offer Restore and a
+bounded GM-only read-only text summary with historical links; archived maps
+do not mount the editable canvas. Creature definitions and instances are
+separate destinations and currently read-only. Permanent deletion requires
+reviewing operational effects and a second explicit confirmation; it is an
+undoable destructive edit, not a privacy purge.
+
+Run `python3 apps/campaign-native/scripts/verify-record-lifecycle.py /tmp/record-evidence`
+after building the host and native app. It creates only synthetic packages,
+exercises actual Rune controls and real host actions, and checks saved records
+and unchanged Presenter frames through independent CLI readback. See the
+[Archive directory](evidence/record-lifecycle-archive-directory.png),
+[archived NPC](evidence/record-lifecycle-archived-npc.png),
+[deleted record tab](evidence/record-lifecycle-deleted.png),
+[archived map](evidence/record-lifecycle-archived-map.png), and
+[archived creature definition](evidence/record-lifecycle-creature-definition.png).

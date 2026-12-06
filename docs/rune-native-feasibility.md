@@ -648,3 +648,44 @@ strict Clippy/fmt and legacy lint; independent review passed.
 
 Artwork import, archive/restore UI, legacy catalog position import, advanced
 table operations and independent per-tab dirty drafts remain follow-ups.
+
+### Native record search and archive-first lifecycle
+
+The native workspace now opens the persisted v19 Search and Archive
+directories. Search submits bounded explicit name/title/location-ancestry
+queries with kind and Active/Archived/All filters; page and result events are
+revision- and campaign-bound and open exact kind/ID destinations through the
+normal semantic workspace action. Query text and results are local, not
+campaign authoring. All nine record kinds are addressable, including separate
+creature definition and creature instance identities.
+
+The focused record has host-validated Active/Archived status and a primary
+Archive action (or Restore). The permanent deletion control first obtains
+the host's impact preview; Cancel sends no deletion and only a second explicit
+confirmation for the same exact kind/ID and revision can submit deletion.
+Recorded history and existing backups may retain a permanently removed
+record. Working changes require Save; no lifecycle/search action stages
+Presenter output. Archived and unavailable records cannot be staged from the
+focused record. Search/preview queries do not preflush unrelated workspace
+preferences or update campaign history.
+
+The native UI's serial host worker accepts and reconciles the mutation
+acknowledgement before enabling further work. It independently verifies the
+campaign identity, package path, revision, dirty flag, and exact record status
+of the following snapshot. A mismatch requires explicit reconciliation rather
+than replay. Pending edits block navigation/lifecycle actions; map marker label
+drafts have an explicit discard control. Archived maps do not mount the
+editable map canvas. Archived records and currently non-editable creature
+catalog records show a bounded, GM-only read-only text summary, omitting
+artwork and image URLs, with up to the first twenty references/backlinks per
+direction and explicit archived/unavailable historical endpoint status. Full
+read-only structured dossier/artwork rendering and paged relationship
+navigation/authoring remain separate work.
+
+The synthetic verifier `apps/campaign-native/scripts/verify-record-lifecycle.py`
+uses an ordinary native build and the real CLI host, a synthetic-only proxy
+recording method names, and fresh independent package readback. It covers
+same-name NPC/location discovery, all-scope and kind filters, blocked dirty
+navigation/archive, explicit archive/restore, cancel/review/confirmed delete,
+archived map and creature-definition destinations, historic creature
+provenance, and unchanged player Live/Next.

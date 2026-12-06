@@ -104,6 +104,7 @@ pub struct CampaignState {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CampaignOverview {
     pub id: String,
     pub name: String,
@@ -118,6 +119,14 @@ pub struct CampaignOverview {
     pub sessions: Vec<StorySummary>,
     #[serde(default)]
     pub threads: Vec<StorySummary>,
+    #[serde(default)]
+    pub items: Vec<NamedSummary>,
+    #[serde(default)]
+    pub maps: Vec<NamedSummary>,
+    #[serde(default)]
+    pub creature_definitions: Vec<NamedSummary>,
+    #[serde(default)]
+    pub creature_instances: Vec<NamedSummary>,
 }
 #[derive(Clone, Debug, Deserialize)]
 pub struct StorySummary {
@@ -136,6 +145,25 @@ struct ArchivedIdentity {
     id: String,
 }
 impl CampaignOverview {
+    pub(crate) fn contains_record(
+        &self,
+        target: &crate::record_lifecycle_view::RecordTarget,
+    ) -> bool {
+        use crate::record_lifecycle_view::LifecycleKind as K;
+        let id = &target.id;
+        match target.kind {
+            K::Npc => self.npcs.iter().any(|r| &r.id == id),
+            K::Location => self.locations.iter().any(|r| &r.id == id),
+            K::Faction => self.factions.iter().any(|r| &r.id == id),
+            K::Thread => self.threads.iter().any(|r| &r.id == id),
+            K::Session => self.sessions.iter().any(|r| &r.id == id),
+            K::Map => self.maps.iter().any(|r| &r.id == id),
+            K::Item => self.items.iter().any(|r| &r.id == id),
+            K::CreatureDefinition => self.creature_definitions.iter().any(|r| &r.id == id),
+            K::CreatureInstance => self.creature_instances.iter().any(|r| &r.id == id),
+        }
+    }
+
     pub fn is_archived(&self, kind: &str, id: &str) -> bool {
         self.record_lifecycle
             .archived
@@ -600,6 +628,9 @@ impl Client {
                 | "session.update"
                 | "item.create"
                 | "item.update"
+                | "record.archive"
+                | "record.restore"
+                | "record.deletePermanent"
                 | "thread.create"
                 | "thread.update"
                 | "workspace.apply"
@@ -617,7 +648,7 @@ impl Client {
         )
     }
 
-    fn call<P: Serialize, T: DeserializeOwned>(
+    pub(crate) fn call<P: Serialize, T: DeserializeOwned>(
         &mut self,
         method: &str,
         params: P,

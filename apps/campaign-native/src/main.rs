@@ -16,6 +16,8 @@ mod maps;
 mod player_layers_view;
 mod presenter_controls;
 mod public_card_images;
+mod record_lifecycle_view;
+mod record_search_view;
 mod rich_notes;
 mod rich_notes_view;
 mod session_editor;
@@ -644,6 +646,25 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
         action_button(kit, key, label, primary, move |s| s.present(action))
             .disabled(state.blocked() && !matches!(action, PresenterAction::Stop))
     };
+    let lifecycle_gm_only = state
+        .workspace
+        .as_ref()
+        .and_then(|w| w.focused_tab())
+        .is_some_and(|tab| {
+            state.editor_archived(&tab.destination)
+                || matches!(
+                    tab.destination,
+                    workspace::Destination::Directory { .. }
+                        | workspace::Destination::Settings {}
+                        | workspace::Destination::Record {
+                            record_kind: workspace::RecordKind::Creature
+                                | workspace::RecordKind::CreatureDefinition,
+                            ..
+                        }
+                )
+                || (tab.destination.record_target().is_some()
+                    && state.focused_record_scope().is_none())
+        });
     let story_focused = state
         .workspace
         .as_ref()
@@ -661,36 +682,47 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
                 }
             )
         });
-    let (stage_key, stage_label) = match state
+    let selected_archived = state
         .workspace
         .as_ref()
         .and_then(|w| w.focused_tab())
-        .map(|tab| &tab.destination)
-    {
-        Some(workspace::Destination::Inventory {}) => ("stage-inventory", "Stage saved inventory"),
-        Some(workspace::Destination::Record {
-            record_kind: workspace::RecordKind::Location,
-            ..
-        }) => ("stage-location", "Stage saved location"),
-        Some(workspace::Destination::Record {
-            record_kind: workspace::RecordKind::Faction,
-            ..
-        }) => ("stage-faction", "Stage saved faction"),
-        Some(workspace::Destination::Record {
-            record_kind: workspace::RecordKind::Session | workspace::RecordKind::Thread,
-            ..
-        }) => ("stage-story-disabled", "GM-only story record"),
-        Some(
-            workspace::Destination::Record {
-                record_kind: workspace::RecordKind::Item,
-                ..
+        .is_some_and(|tab| state.editor_archived(&tab.destination));
+    let (stage_key, stage_label) = if selected_archived {
+        ("stage-archived-disabled", "Archived · restore to stage")
+    } else {
+        match state
+            .workspace
+            .as_ref()
+            .and_then(|w| w.focused_tab())
+            .map(|tab| &tab.destination)
+        {
+            Some(workspace::Destination::Inventory {}) => {
+                ("stage-inventory", "Stage saved inventory")
             }
-            | workspace::Destination::Directory {
-                directory: workspace::DirectoryKind::Items,
-            },
-        ) => ("stage-item-disabled", "GM-only item catalog"),
-        _ if state.active_map.is_some() => ("stage-map", "Stage saved map"),
-        _ => ("stage-npc", "Stage saved NPC"),
+            Some(workspace::Destination::Record {
+                record_kind: workspace::RecordKind::Location,
+                ..
+            }) => ("stage-location", "Stage saved location"),
+            Some(workspace::Destination::Record {
+                record_kind: workspace::RecordKind::Faction,
+                ..
+            }) => ("stage-faction", "Stage saved faction"),
+            Some(workspace::Destination::Record {
+                record_kind: workspace::RecordKind::Session | workspace::RecordKind::Thread,
+                ..
+            }) => ("stage-story-disabled", "GM-only story record"),
+            Some(
+                workspace::Destination::Record {
+                    record_kind: workspace::RecordKind::Item,
+                    ..
+                }
+                | workspace::Destination::Directory {
+                    directory: workspace::DirectoryKind::Items,
+                },
+            ) => ("stage-item-disabled", "GM-only item catalog"),
+            _ if state.active_map.is_some() => ("stage-map", "Stage saved map"),
+            _ => ("stage-npc", "Stage saved NPC"),
+        }
     };
     let mut body = col()
         .w_full()
@@ -705,7 +737,7 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
                     action_button(kit, stage_key, stage_label, true, |s| {
                         s.report(Model::stage_selected)
                     })
-                    .disabled(state.blocked() || story_focused),
+                    .disabled(state.blocked() || story_focused || lifecycle_gm_only),
                 )
                 .child(
                     action_button(kit, "stage-blank", "Stage blank", false, |s| {

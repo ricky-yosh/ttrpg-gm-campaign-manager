@@ -125,7 +125,23 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                     }))
                     .child(action("map-hide-marker", "Hide selected", |s| {
                         s.set_selected_map_visibility(false)
-                    })),
+                    }))
+                    .child(
+                        action_button(
+                            kit,
+                            "map-discard-label",
+                            "Discard label draft",
+                            false,
+                            |s| {
+                                if !s.blocked()
+                                    && let Some(map) = s.active_map.as_mut()
+                                {
+                                    map.refresh_label();
+                                }
+                            },
+                        )
+                        .disabled(!state.map_label_dirty() || state.blocked()),
+                    ),
             );
     }
     pane

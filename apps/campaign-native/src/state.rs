@@ -21,6 +21,15 @@ use crate::{
         LayerAction, LayerGuard, LayerRequest, SavedSource, SavedSourceCatalog, SpotlightSelection,
     },
     public_card_images::PublicCardImages,
+    record_lifecycle_view::{
+        ConnectionPage, DirectoryEvent, DirectoryIntent, LifecycleCommand, LifecycleDirectory,
+        LifecycleEvent, LifecycleListQuery, LifecycleOperation, LifecyclePageResponse,
+        LifecyclePanel, LifecycleRecordResponse, ReadOnlyRecord, RecordScope, RecordStatus,
+        RecordTarget,
+    },
+    record_search_view::{
+        SearchCommand, SearchContext, SearchEvent, SearchIntent, SearchPage, SearchPanel,
+    },
     rich_notes::RichNoteDocument,
     rich_notes_view::RichNotesEditor,
     session_editor::{SessionEditor, SessionSubmission},
@@ -393,6 +402,10 @@ pub struct Model {
     external_draft_dirty: bool,
     editor_record: Option<AcceptedEditor>,
     pub item_catalog: Option<crate::client::ItemCatalog>,
+    pub(crate) lifecycle_panel: Option<LifecyclePanel>,
+    pub(crate) archive_directory: Option<LifecycleDirectory>,
+    pub(crate) read_only_record: Option<ReadOnlyRecord>,
+    search_ack: Option<(SearchCommand, SearchPage)>,
     editor_ack: Option<EditorAck>,
     editor_discarded: bool,
     pub active_path: Option<PathBuf>,
@@ -435,6 +448,10 @@ impl Model {
             external_draft_dirty: false,
             editor_record: None,
             item_catalog: None,
+            lifecycle_panel: None,
+            archive_directory: None,
+            read_only_record: None,
+            search_ack: None,
             editor_ack: None,
             editor_discarded: false,
             active_path: None,
@@ -477,6 +494,10 @@ impl Model {
             external_draft_dirty: self.external_draft_dirty,
             editor_record: self.editor_record.clone(),
             item_catalog: self.item_catalog.clone(),
+            lifecycle_panel: self.lifecycle_panel.clone(),
+            archive_directory: self.archive_directory.clone(),
+            read_only_record: self.read_only_record.clone(),
+            search_ack: None,
             editor_ack: None,
             editor_discarded: false,
             active_path: self.active_path.clone(),
@@ -534,6 +555,16 @@ impl Model {
             .is_some_and(|record| record.public_description() != self.description.text.as_str())
     }
 
+    pub(crate) fn map_label_dirty(&self) -> bool {
+        self.active_map.as_ref().is_some_and(|map| {
+            map.selected_key().is_some()
+                && map.public_label.text
+                    != map
+                        .selected_visibility()
+                        .and_then(|(_, label)| label)
+                        .unwrap_or("")
+        })
+    }
     pub fn draft_dirty(&self) -> bool {
         self.external_draft_dirty || self.npc_draft_dirty()
     }
@@ -619,6 +650,9 @@ impl Model {
         if reset_selection {
             self.external_draft_dirty = false;
             self.editor_record = None;
+            self.lifecycle_panel = None;
+            self.archive_directory = None;
+            self.read_only_record = None;
             self.selected = None;
             self.description = TextEdit::new("");
             self.npc_name = TextEdit::new("");
@@ -931,6 +965,11 @@ impl Model {
         let focused = focused_tab
             .as_ref()
             .and_then(|tab| tab.destination.npc_id())
+            .filter(|id| {
+                self.campaign.as_ref().is_some_and(|c| {
+                    c.npcs.iter().any(|n| n.id == *id) && !c.is_archived("npc", id)
+                })
+            })
             .map(str::to_owned);
         let focus_changed = self.selected.as_ref().map(|record| &record.id) != focused.as_ref();
         if focus_changed && self.npc_draft_dirty() {
@@ -959,6 +998,317 @@ impl Model {
         let map = self.sync_map_focus(focused_tab.as_ref(), layout_id);
         let editor = self.sync_editor_focus();
         catalog.and(map).and(editor)
+    }
+
+    pub(crate) fn focused_record_scope(&self) -> Option<RecordScope> {
+        let campaign = self.campaign.as_ref()?;
+        let target = self
+            .workspace
+            .as_ref()?
+            .focused_tab()?
+            .destination
+            .record_target()?;
+        if !campaign.contains_record(&target) {
+            return None;
+        }
+        RecordScope::new(&campaign.id, self.revision, target).ok()
+    }
+
+    fn archive_focused(&self) -> bool {
+        self.workspace
+            .as_ref()
+            .and_then(|w| w.focused_tab())
+            .is_some_and(|t| {
+                matches!(
+                    t.destination,
+                    Destination::Directory {
+                        directory: crate::workspace::DirectoryKind::Archive
+                    }
+                )
+            })
+    }
+
+    fn search_focused(&self) -> bool {
+        self.workspace
+            .as_ref()
+            .and_then(|w| w.focused_tab())
+            .is_some_and(|t| {
+                matches!(
+                    t.destination,
+                    Destination::Directory {
+                        directory: crate::workspace::DirectoryKind::Search
+                    }
+                )
+            })
+    }
+
+    fn refresh_record_controls(&mut self) -> Result<(), String> {
+        if let Some(scope) = self.focused_record_scope() {
+            if self
+                .lifecycle_panel
+                .as_ref()
+                .is_none_or(|p| p.scope() != &scope)
+            {
+                self.lifecycle_panel = None;
+                let response: LifecycleRecordResponse = self
+                    .host()?
+                    .call("record.lifecycle.get", scope.status_params())?;
+                let archived = self
+                    .campaign
+                    .as_ref()
+                    .ok_or("No campaign.")?
+                    .is_archived(scope.target.kind.wire(), &scope.target.id);
+                if (response.record.status == RecordStatus::Archived) != archived {
+                    return Err(
+                        "Lifecycle status does not match accepted campaign registry.".into(),
+                    );
+                }
+                self.lifecycle_panel = Some(LifecyclePanel::new(scope, response)?);
+            }
+        } else {
+            self.lifecycle_panel = None;
+        }
+        let readonly = self.lifecycle_panel.as_ref().and_then(|panel| {
+            panel
+                .record()
+                .filter(|r| {
+                    r.status == RecordStatus::Archived
+                        || matches!(
+                            r.target.kind,
+                            crate::record_lifecycle_view::LifecycleKind::CreatureDefinition
+                                | crate::record_lifecycle_view::LifecycleKind::CreatureInstance
+                        )
+                })
+                .map(|_| panel.scope().clone())
+        });
+        if let Some(scope) = readonly {
+            if self
+                .read_only_record
+                .as_ref()
+                .is_none_or(|r| r.scope != scope)
+            {
+                self.read_only_record = None;
+                self.read_only_record = Some(self.load_read_only_record(scope)?);
+            }
+        } else {
+            self.read_only_record = None;
+        }
+        if self.archive_focused() {
+            if self
+                .archive_directory
+                .as_ref()
+                .is_none_or(|d| d.revision() != self.revision)
+            {
+                self.archive_directory = None;
+                self.query_archive(LifecycleListQuery::default())?;
+            }
+        } else {
+            self.archive_directory = None;
+        }
+        Ok(())
+    }
+
+    fn load_read_only_record(&mut self, scope: RecordScope) -> Result<ReadOnlyRecord, String> {
+        use crate::record_lifecycle_view::LifecycleKind as K;
+        use serde_json::{Value, json};
+        let (method, param, key) = match scope.target.kind {
+            K::Npc => ("npc.get", "npcId", "npc"),
+            K::Location => ("location.get", "locationId", "location"),
+            K::Faction => ("faction.get", "factionId", "faction"),
+            K::Thread => ("thread.get", "threadId", "thread"),
+            K::Item => ("item.get", "itemId", "item"),
+            K::Session => ("session.get", "sessionId", "session"),
+            K::Map => ("map.get", "mapId", "map"),
+            K::CreatureDefinition => ("creature.definition.get", "definitionId", "definition"),
+            K::CreatureInstance => ("creature.instance.get", "instanceId", "instance"),
+        };
+        let value: Value = self
+            .host()?
+            .call(method, json!({(param):scope.target.id}))?;
+        if value["revision"].as_u64() != Some(scope.revision)
+            || value[key]["id"].as_str() != Some(&scope.target.id)
+        {
+            return Err("Read-only record identity/revision mismatch.".into());
+        }
+        let detail = ReadOnlyRecord::summarize(&value[key]);
+        drop(value);
+        let references: ConnectionPage = self.host()?.call(
+            "record.references",
+            json!({"kind":scope.target.kind,"sourceId":scope.target.id,"limit":20}),
+        )?;
+        let backlinks: ConnectionPage = self.host()?.call(
+            "record.backlinks",
+            json!({"kind":scope.target.kind,"targetId":scope.target.id,"limit":20}),
+        )?;
+        references.validate(&scope, false)?;
+        backlinks.validate(&scope, true)?;
+        Ok(ReadOnlyRecord {
+            scope,
+            detail,
+            references,
+            backlinks,
+        })
+    }
+
+    fn query_archive(&mut self, query: LifecycleListQuery) -> Result<(), String> {
+        if !self.archive_focused() {
+            return Err("Archive directory not focused.".into());
+        }
+        let campaign = self.campaign.as_ref().ok_or("No campaign.")?.id.clone();
+        let page: LifecyclePageResponse =
+            self.host()?.call("record.lifecycle.list", query.params())?;
+        self.archive_directory = Some(LifecycleDirectory::new(
+            campaign,
+            self.revision,
+            query,
+            page,
+        )?);
+        Ok(())
+    }
+
+    fn query_records(&mut self, command: SearchCommand) -> Result<(), String> {
+        if !self.search_focused()
+            || self.campaign.as_ref().map(|c| &c.id) != Some(&command.context.campaign_id)
+            || self.revision != command.context.revision
+        {
+            return Err("Search context no longer current.".into());
+        }
+        let page: SearchPage = self.host()?.call(command.method(), command.params())?;
+        self.search_ack = Some((command, page));
+        self.status = "GM search completed. Presenter unchanged.".into();
+        Ok(())
+    }
+
+    fn open_record_target(
+        &mut self,
+        context: SearchContext,
+        target: RecordTarget,
+        status: RecordStatus,
+    ) -> Result<(), String> {
+        let campaign = self.campaign.as_ref().ok_or("No campaign.")?;
+        if campaign.id != context.campaign_id
+            || self.revision != context.revision
+            || !campaign.contains_record(&target)
+            || campaign.is_archived(target.kind.wire(), &target.id)
+                != (status == RecordStatus::Archived)
+        {
+            return Err("Record changed; refresh search or archive.".into());
+        }
+        self.workspace_action(WorkspaceAction::Open {
+            destination: Destination::from_target(target),
+            pane_id: None,
+        })
+    }
+
+    fn validate_lifecycle_refresh(
+        snapshot: &CampaignState,
+        scope: &RecordScope,
+        new_revision: u64,
+        path: Option<&std::path::Path>,
+        operation: LifecycleOperation,
+    ) -> Result<(), String> {
+        let campaign = snapshot
+            .campaign
+            .as_ref()
+            .ok_or("Lifecycle acknowledgement has no campaign.")?;
+        let expected_status = match operation {
+            LifecycleOperation::Archive => Some(RecordStatus::Archived),
+            LifecycleOperation::Restore => Some(RecordStatus::Active),
+            LifecycleOperation::DeletePermanent => None,
+            LifecycleOperation::PreviewDelete => {
+                return Err("Preview is not a mutation acknowledgement.".into());
+            }
+        };
+        let actual_status = campaign.contains_record(&scope.target).then(|| {
+            if campaign.is_archived(scope.target.kind.wire(), &scope.target.id) {
+                RecordStatus::Archived
+            } else {
+                RecordStatus::Active
+            }
+        });
+        if campaign.id != scope.campaign_id
+            || snapshot.revision != new_revision
+            || !snapshot.dirty
+            || snapshot.path.as_deref() != path
+            || actual_status != expected_status
+        {
+            return Err(
+                "Lifecycle acknowledgement and authoritative campaign refresh disagree.".into(),
+            );
+        }
+        Ok(())
+    }
+
+    fn lifecycle_command(&mut self, command: LifecycleCommand) -> Result<(), String> {
+        let scope = self.focused_record_scope().ok_or("No current record.")?;
+        if scope != command.scope || self.draft_dirty() || self.map_label_dirty() {
+            return Err("Record or local draft changed.".into());
+        }
+        let mut panel = self
+            .lifecycle_panel
+            .take()
+            .ok_or("Lifecycle unavailable.")?;
+        let method = command.method();
+        let result = match command.operation {
+            LifecycleOperation::PreviewDelete => self
+                .host()?
+                .call(method, command.params())
+                .and_then(|response| panel.accept_preview(&command, &scope, response)),
+            LifecycleOperation::Archive | LifecycleOperation::Restore => {
+                let response = self.host()?.call(method, command.params());
+                match response {
+                    Ok(response) => panel
+                        .accept_status(&command, &scope, response)
+                        .inspect_err(|_| self.host.as_mut().unwrap().require_reconcile(method)),
+                    Err(error) => Err(error),
+                }
+            }
+            LifecycleOperation::DeletePermanent => {
+                let response = self.host()?.call(method, command.params());
+                match response {
+                    Ok(response) => panel
+                        .accept_deleted(&command, &scope, response)
+                        .inspect_err(|_| self.host.as_mut().unwrap().require_reconcile(method)),
+                    Err(error) => Err(error),
+                }
+            }
+        };
+        if let Err(error) = result {
+            let _ = panel.rejected(&command);
+            self.lifecycle_panel = Some(panel);
+            return Err(error);
+        }
+        if command.operation == LifecycleOperation::PreviewDelete {
+            self.lifecycle_panel = Some(panel);
+            return Ok(());
+        }
+        self.revision = panel.scope().revision;
+        self.campaign_dirty = true;
+        self.saved_sources = None;
+        self.lifecycle_panel = Some(panel);
+        // The mutation was accepted even if follow-up queries fail. Block stale
+        // editor/staging until the authoritative campaign has been reconciled.
+        let refreshed = (|| {
+            let snapshot = self.host()?.inspect()?;
+            Self::validate_lifecycle_refresh(
+                &snapshot,
+                &scope,
+                self.revision,
+                self.active_path.as_deref(),
+                command.operation,
+            )?;
+            self.accept_snapshot(snapshot, false);
+            self.refresh_maps()?;
+            self.refresh_workspace()?;
+            self.refresh_record_controls()?;
+            Ok::<_, String>(())
+        })();
+        if refreshed.is_err() {
+            self.host()?.require_reconcile(method);
+        }
+        refreshed?;
+        self.status="Record lifecycle changed in working campaign. Save to commit; Presenter remains saved-only.".into();
+        Ok(())
     }
 
     fn refresh_item_catalog(&mut self) -> Result<(), String> {
@@ -1012,7 +1362,14 @@ impl Model {
             return Ok(());
         };
         let campaign = self.campaign.as_ref().ok_or("No campaign open.")?;
-        if target.is_archived(campaign) {
+        if target.is_archived(campaign)
+            || self
+                .workspace
+                .as_ref()
+                .and_then(|w| w.focused_tab())
+                .and_then(|t| t.destination.record_target())
+                .is_some_and(|t| !campaign.contains_record(&t))
+        {
             self.editor_record = None;
             return Ok(());
         }
@@ -1387,7 +1744,9 @@ impl Model {
             return Ok(());
         }
         let result = self.host()?.map_list()?;
-        self.revision = result.revision;
+        if result.revision != self.revision {
+            return Err("Map list revision does not match accepted campaign.".into());
+        }
         self.map_directory = result.maps;
         Ok(())
     }
@@ -1398,6 +1757,14 @@ impl Model {
             self.active_map = None;
             return Ok(());
         };
+        if !self
+            .campaign
+            .as_ref()
+            .is_some_and(|c| c.maps.iter().any(|m| m.id == id) && !c.is_archived("map", id))
+        {
+            self.active_map = None;
+            return Ok(());
+        }
         let same = self.active_map.as_ref().is_some_and(|map| {
             map.tab_id == tab.id && map.layout_id == layout_id && map.canvas.scene().map_id() == id
         });
@@ -1424,7 +1791,9 @@ impl Model {
         self.active_map = None;
         let response = self.host()?.map(id)?;
         let tokens = self.host()?.tokens(id)?;
-        self.revision = response.revision;
+        if response.revision != self.revision || response.map.id != id {
+            return Err("Focused map identity/revision mismatch.".into());
+        }
         self.active_map = Some(ActiveMap::new(
             tab.id,
             layout_id,
@@ -1446,7 +1815,9 @@ impl Model {
             .clone();
         let response = self.host()?.map(&id)?;
         let tokens = self.host()?.tokens(&id)?;
-        self.revision = response.revision;
+        if response.revision != self.revision || response.map.id != id {
+            return Err("Focused map identity/revision mismatch.".into());
+        }
         self.active_map.as_mut().ok_or("No active map.")?.replace(
             response,
             tokens,
@@ -1702,6 +2073,9 @@ impl Model {
     }
 
     fn check_workspace_draft(&mut self, action: &WorkspaceAction) -> Result<(), String> {
+        if action.may_change_focus() && self.map_label_dirty() {
+            return Err("Apply or discard the proposed map marker label before navigating.".into());
+        }
         self.flush_workspace_resize()?;
         self.flush_map_camera()?;
         if action.may_change_focus() && self.draft_dirty() {
@@ -1987,6 +2361,27 @@ impl Model {
     }
 
     pub fn stage_selected(&mut self) -> Result<(), String> {
+        if let Some(tab) = self.workspace.as_ref().and_then(|w| w.focused_tab()) {
+            match &tab.destination {
+                Destination::Record { .. }
+                    if !self.focused_record_scope().is_some_and(|scope| {
+                        self.campaign.as_ref().is_some_and(|c| {
+                            !c.is_archived(scope.target.kind.wire(), &scope.target.id)
+                        })
+                    }) =>
+                {
+                    return Err("Archived or unavailable record cannot be staged.".into());
+                }
+                Destination::Record {
+                    record_kind: RecordKind::Creature | RecordKind::CreatureDefinition,
+                    ..
+                } => return Err("Creature catalog records are GM only.".into()),
+                Destination::Directory { .. } | Destination::Settings {} => {
+                    return Err("GM directory cannot be staged as a record.".into());
+                }
+                _ => {}
+            }
+        }
         if self
             .workspace
             .as_ref()
@@ -2037,6 +2432,21 @@ impl Model {
     }
 
     pub fn stage(&mut self, selection: StageSelection) -> Result<(), String> {
+        let identity = match &selection {
+            StageSelection::Npc { npc_id } => Some(("npc", npc_id)),
+            StageSelection::Location { location_id } => Some(("location", location_id)),
+            StageSelection::Faction { faction_id } => Some(("faction", faction_id)),
+            StageSelection::Map { map_id } => Some(("map", map_id)),
+            _ => None,
+        };
+        if identity.is_some_and(|(kind, id)| {
+            self.campaign
+                .as_ref()
+                .is_some_and(|c| c.is_archived(kind, id))
+        }) {
+            return Err("Restore archived record before staging.".into());
+        }
+
         let saved_card = match &selection {
             StageSelection::Npc { npc_id } => Some(SpotlightSelection::Npc {
                 npc_id: npc_id.clone(),
@@ -2329,6 +2739,7 @@ pub struct State {
     file_picker: FilePicker,
     picker_epoch: u64,
     pub copy_path: TextEdit,
+    pub(crate) record_search: SearchPanel,
     pub show_copy_controls: bool,
     pub dossier: DossierEditor,
     pub npc_notes: RichNotesEditor,
@@ -2388,6 +2799,7 @@ impl State {
             file_picker: FilePicker::default(),
             picker_epoch: 0,
             copy_path: TextEdit::new(""),
+            record_search: SearchPanel::new(SearchContext::new("no-campaign", 0).unwrap()),
             show_copy_controls: false,
             dossier: DossierEditor::default(),
             npc_notes: RichNotesEditor::new(blank_note_document()),
@@ -2428,6 +2840,96 @@ impl State {
             tab_drag: HashMap::new(),
             player_window: None,
             waker: None,
+        }
+    }
+    pub(crate) fn search_context(&self) -> Option<SearchContext> {
+        SearchContext::new(&self.campaign.as_ref()?.id, self.revision).ok()
+    }
+    pub(crate) fn search_lens(&mut self) -> &mut SearchPanel {
+        &mut self.record_search
+    }
+    pub(crate) fn search_event(&mut self, event: SearchEvent) {
+        if !self.model.search_focused() {
+            return;
+        }
+        let Some(context) = self.search_context() else {
+            return;
+        };
+        let dirty = self.blocked() || self.draft_dirty() || self.model.map_label_dirty();
+        match self.record_search.begin(event, &context, dirty) {
+            Ok(Some(SearchIntent::Query(command))) => {
+                let submitted = command.clone();
+                if let Err(error) =
+                    self.submit_inner(Box::new(move |m| m.query_records(submitted)), false, false)
+                {
+                    let _ = self.record_search.rejected(&command, &error);
+                    self.model.status = error;
+                }
+            }
+            Ok(Some(SearchIntent::Open {
+                context,
+                target,
+                status,
+            })) => self.report(move |m| m.open_record_target(context, target, status)),
+            Ok(None) => {}
+            Err(error) => self.model.status = error,
+        }
+    }
+    pub(crate) fn lifecycle_event(&mut self, event: LifecycleEvent) {
+        let Some(scope) = self.focused_record_scope() else {
+            return;
+        };
+        let dirty = self.blocked() || self.draft_dirty() || self.model.map_label_dirty();
+        let Some(panel) = self.model.lifecycle_panel.as_mut() else {
+            return;
+        };
+        match panel.begin(event, &scope, dirty) {
+            Ok(Some(command)) => {
+                let submitted = command.clone();
+                if let Err(error) = self.submit_inner(
+                    Box::new(move |m| m.lifecycle_command(submitted)),
+                    false,
+                    false,
+                ) {
+                    if let Some(panel) = self.model.lifecycle_panel.as_mut() {
+                        let _ = panel.rejected(&command);
+                    }
+                    self.model.status = error;
+                }
+            }
+            Ok(None) => {}
+            Err(error) => self.model.status = error,
+        }
+    }
+    pub(crate) fn archive_event(&mut self, event: DirectoryEvent) {
+        if !self.model.archive_focused() {
+            return;
+        }
+        let Some(campaign) = self.campaign.as_ref() else {
+            return;
+        };
+        let Some(directory) = self.archive_directory.as_ref() else {
+            return;
+        };
+        match directory.handle(
+            event,
+            &campaign.id,
+            self.revision,
+            self.blocked() || self.draft_dirty() || self.model.map_label_dirty(),
+        ) {
+            Ok(DirectoryIntent::Query(query)) => {
+                if let Err(error) =
+                    self.submit_inner(Box::new(move |m| m.query_archive(query)), false, false)
+                {
+                    self.model.status = error;
+                }
+            }
+            Ok(DirectoryIntent::Open { target, status }) => {
+                if let Some(context) = self.search_context() {
+                    self.report(move |m| m.open_record_target(context, target, status));
+                }
+            }
+            Err(error) => self.model.status = error,
         }
     }
     pub fn catalog_scroll_observer(
@@ -2484,6 +2986,11 @@ impl State {
                 // Temporarily move it into the worker-local state-machine.
                 std::mem::swap(host, &mut model.host);
                 let result = operation(&mut model);
+                let result = if result.is_ok() && !stopping {
+                    model.refresh_record_controls()
+                } else {
+                    result
+                };
                 let uncertain = model.host.as_mut().and_then(Client::take_uncertain);
                 let unavailable = model.host.as_mut().and_then(Client::take_unavailable);
                 let unrecognized_ack = model.host.as_mut().and_then(Client::take_unrecognized_ack);
@@ -2976,8 +3483,8 @@ impl State {
     pub fn editor_archived(&self, destination: &Destination) -> bool {
         self.campaign
             .as_ref()
-            .zip(EditorTarget::from_destination(destination))
-            .is_some_and(|(campaign, target)| target.is_archived(campaign))
+            .zip(destination.record_target())
+            .is_some_and(|(campaign, target)| campaign.is_archived(target.kind.wire(), &target.id))
     }
     pub fn editor_ready(&self, destination: &Destination) -> bool {
         self.loaded_editor.as_ref().is_some_and(|r| {
@@ -3726,6 +4233,30 @@ impl State {
             .and_then(|scope| scope.tab(&self.model))
             .map(|t| t.position.filter.clone());
         self.model = outcome.model;
+        if let Some(panel) = self.model.lifecycle_panel.as_mut()
+            && let Some(command) = panel.pending().cloned()
+        {
+            let _ = panel.rejected(&command);
+        }
+        if let Some(context) = self.search_context() {
+            if !same_campaign || prior_path != self.model.active_path {
+                self.record_search = SearchPanel::new(context.clone());
+            }
+            self.record_search.sync_context(context.clone());
+            if let Some((command, page)) = self.model.search_ack.take() {
+                if let Err(error) = self.record_search.accept(&command, &context, page) {
+                    let _ = self.record_search.rejected(&command, &error);
+                    self.model.status = error;
+                }
+            } else if let Some(command) = self.record_search.pending().cloned() {
+                let error = outcome
+                    .error
+                    .as_deref()
+                    .unwrap_or("Search response unavailable.");
+                let _ = self.record_search.rejected(&command, error);
+            }
+        }
+
         if outcome.error.is_some() {
             self.catalog_mount_epoch = self.catalog_mount_epoch.wrapping_add(1);
         }
@@ -4070,6 +4601,10 @@ mod tests {
             record_lifecycle: Default::default(),
             sessions: vec![],
             threads: vec![],
+            items: vec![],
+            maps: vec![],
+            creature_definitions: vec![],
+            creature_instances: vec![],
         });
         ui.model.revision = 7;
         ui.model.workspace=Some(serde_json::from_value(json!({
@@ -4384,6 +4919,10 @@ mod tests {
             record_lifecycle: Default::default(),
             sessions: vec![],
             threads: vec![],
+            items: vec![],
+            maps: vec![],
+            creature_definitions: vec![],
+            creature_instances: vec![],
         });
         ui.model.revision = 7;
         ui.model.description = TextEdit::new(npc.public_description());
@@ -4567,6 +5106,10 @@ mod tests {
             record_lifecycle: Default::default(),
             sessions: vec![],
             threads: vec![],
+            items: vec![],
+            maps: vec![],
+            creature_definitions: vec![],
+            creature_instances: vec![],
         });
         ui.model.revision = 2;
         let mut guard = ui.guard();
@@ -4581,6 +5124,10 @@ mod tests {
             record_lifecycle: Default::default(),
             sessions: vec![],
             threads: vec![],
+            items: vec![],
+            maps: vec![],
+            creature_definitions: vec![],
+            creature_instances: vec![],
         });
         stale.revision = 99;
         ui.adopt(
@@ -4622,6 +5169,13 @@ mod tests {
             record_lifecycle: Default::default(),
             sessions: vec![],
             threads: vec![],
+            items: vec![],
+            maps: vec![crate::location_faction::NamedSummary {
+                id: "test-map".into(),
+                name: "Synthetic".into(),
+            }],
+            creature_definitions: vec![],
+            creature_instances: vec![],
         });
         state.revision = 1;
         let camera = Camera {
@@ -4741,6 +5295,10 @@ reply 9 null
             record_lifecycle: Default::default(),
             sessions: vec![],
             threads: vec![],
+            items: vec![],
+            maps: vec![],
+            creature_definitions: vec![],
+            creature_instances: vec![],
         });
         state.host = Some(Client::scripted_test_host(script));
         state.present(PresenterAction::Stop).unwrap();
@@ -4977,5 +5535,97 @@ reply 9 null
         state.complete_picker(ticket, Ok(Some(PathBuf::from("  new.campaign"))));
         assert!(!state.dialog_pending());
         assert_eq!(state.model.open_path.text, "  old.campaign");
+    }
+    #[test]
+    fn lifecycle_refresh_requires_exact_authoritative_identity_revision_and_status() {
+        use crate::record_lifecycle_view::LifecycleKind as K;
+        use serde_json::json;
+        let target = RecordTarget::new(K::CreatureDefinition, " same ID ").unwrap();
+        assert_eq!(
+            Destination::from_target(target.clone()).record_target(),
+            Some(target.clone())
+        );
+        let instance = RecordTarget::new(K::CreatureInstance, " same ID ").unwrap();
+        assert_ne!(
+            Destination::from_target(instance.clone()),
+            Destination::from_target(target.clone())
+        );
+        assert_eq!(
+            Destination::from_target(instance)
+                .record_target()
+                .unwrap()
+                .kind,
+            K::CreatureInstance
+        );
+        let scope = RecordScope::new("campaign", 4, target).unwrap();
+        let snapshot = |id: &str,
+                        revision: u64,
+                        dirty: bool,
+                        archived: bool,
+                        keep_definition: bool,
+                        path: Option<&str>| {
+            serde_json::from_value::<CampaignState>(json!({
+                "revision":revision,"dirty":dirty,"path":path,
+                "campaign":{"id":id,"name":"Synthetic","npcs":[],
+                    "creatureDefinitions":if keep_definition {json!([{"id":" same ID ","name":"Definition"}])}else{json!([])},
+                    "creatureInstances":[{"id":" same ID ","name":"Instance"}],
+                    "recordLifecycle":{"archived":if archived {json!([{"kind":"creatureDefinition","id":" same ID "}])}else{json!([])}}
+                }
+            })).unwrap()
+        };
+        let validate = |s: &CampaignState, op| {
+            Model::validate_lifecycle_refresh(
+                s,
+                &scope,
+                5,
+                Some(std::path::Path::new("synthetic.campaign")),
+                op,
+            )
+        };
+        assert!(
+            validate(
+                &snapshot("campaign", 5, true, true, true, Some("synthetic.campaign")),
+                LifecycleOperation::Archive
+            )
+            .is_ok()
+        );
+        assert!(
+            validate(
+                &snapshot("campaign", 5, true, false, true, Some("synthetic.campaign")),
+                LifecycleOperation::Restore
+            )
+            .is_ok()
+        );
+        assert!(
+            validate(
+                &snapshot(
+                    "campaign",
+                    5,
+                    true,
+                    false,
+                    false,
+                    Some("synthetic.campaign")
+                ),
+                LifecycleOperation::DeletePermanent
+            )
+            .is_ok()
+        );
+        for bad in [
+            snapshot("other", 5, true, true, true, Some("synthetic.campaign")),
+            snapshot("campaign", 4, true, true, true, Some("synthetic.campaign")),
+            snapshot("campaign", 5, false, true, true, Some("synthetic.campaign")),
+            snapshot("campaign", 5, true, false, true, Some("synthetic.campaign")),
+            snapshot("campaign", 5, true, true, true, Some("other.campaign")),
+            snapshot("campaign", 5, true, true, false, Some("synthetic.campaign")),
+        ] {
+            assert!(validate(&bad, LifecycleOperation::Archive).is_err());
+        }
+        assert!(
+            validate(
+                &snapshot("campaign", 5, true, false, true, Some("synthetic.campaign")),
+                LifecycleOperation::DeletePermanent
+            )
+            .is_err()
+        );
     }
 }

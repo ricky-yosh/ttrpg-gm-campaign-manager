@@ -12,6 +12,7 @@ pub type Id = u32;
 pub enum RecordKind {
     Npc,
     Creature,
+    CreatureDefinition,
     Location,
     Faction,
     Map,
@@ -24,7 +25,8 @@ impl RecordKind {
     pub fn label(self) -> &'static str {
         match self {
             Self::Npc => "NPC",
-            Self::Creature => "Creature",
+            Self::Creature => "Creature instance",
+            Self::CreatureDefinition => "Creature definition",
             Self::Location => "Location",
             Self::Faction => "Faction",
             Self::Map => "Map",
@@ -46,6 +48,8 @@ pub enum DirectoryKind {
     Threads,
     Sessions,
     Puzzles,
+    Search,
+    Archive,
 }
 
 impl DirectoryKind {
@@ -59,6 +63,8 @@ impl DirectoryKind {
             Self::Threads => "Story threads",
             Self::Sessions => "Sessions",
             Self::Puzzles => "Puzzles",
+            Self::Search => "Search",
+            Self::Archive => "Archive",
         }
     }
 }
@@ -434,6 +440,49 @@ impl Action {
             Self::RevertLayout {} => Some("Discard working changes and restore the saved layout?"),
             Self::DeleteLayout { .. } => Some("Delete this saved named layout?"),
             _ => None,
+        }
+    }
+}
+
+impl Destination {
+    pub(crate) fn record_target(&self) -> Option<crate::record_lifecycle_view::RecordTarget> {
+        use crate::record_lifecycle_view::{LifecycleKind as K, RecordTarget};
+        let Self::Record {
+            record_kind,
+            record_id,
+        } = self
+        else {
+            return None;
+        };
+        let kind = match record_kind {
+            RecordKind::Npc => K::Npc,
+            RecordKind::Creature => K::CreatureInstance,
+            RecordKind::CreatureDefinition => K::CreatureDefinition,
+            RecordKind::Location => K::Location,
+            RecordKind::Faction => K::Faction,
+            RecordKind::Map => K::Map,
+            RecordKind::Item => K::Item,
+            RecordKind::Thread => K::Thread,
+            RecordKind::Session => K::Session,
+        };
+        RecordTarget::new(kind, record_id).ok()
+    }
+    pub(crate) fn from_target(target: crate::record_lifecycle_view::RecordTarget) -> Self {
+        use crate::record_lifecycle_view::LifecycleKind as K;
+        let record_kind = match target.kind {
+            K::Npc => RecordKind::Npc,
+            K::CreatureInstance => RecordKind::Creature,
+            K::CreatureDefinition => RecordKind::CreatureDefinition,
+            K::Location => RecordKind::Location,
+            K::Faction => RecordKind::Faction,
+            K::Map => RecordKind::Map,
+            K::Item => RecordKind::Item,
+            K::Thread => RecordKind::Thread,
+            K::Session => RecordKind::Session,
+        };
+        Self::Record {
+            record_kind,
+            record_id: target.id,
         }
     }
 }
