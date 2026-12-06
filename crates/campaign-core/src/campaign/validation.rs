@@ -305,6 +305,9 @@ impl Campaign {
             if !["idea", "active", "onHold", "resolved"].contains(&thread.status.as_str()) {
                 return Err("Invalid story thread status.".into());
             }
+            if let Some(origin) = &thread.origin_ref {
+                origin.validate()?;
+            }
             for links in [&thread.people, &thread.locations, &thread.factions] {
                 let mut targets = HashSet::new();
                 for link in links {

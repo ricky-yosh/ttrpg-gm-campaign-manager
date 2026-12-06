@@ -26,6 +26,12 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
         .collect();
     let supplied_knowledge = std::mem::take(&mut campaign.party_knowledge);
     let supplied_lifecycle = std::mem::take(&mut campaign.record_lifecycle);
+    // Native thread origin links are not authored by the old snapshot UI.
+    let supplied_thread_origins: Vec<_> = campaign
+        .threads
+        .iter_mut()
+        .map(|thread| thread.origin_ref.take())
+        .collect();
     campaign.validate()?;
     if folder.extension().and_then(|ext| ext.to_str()) != Some("campaign") {
         return Err("Choose a folder ending in .campaign.".into());
@@ -61,6 +67,13 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
     if !folder.join("campaign.sqlite").is_file() && supplied_knowledge != Default::default() {
         return Err("Use native campaign.saveCopy to copy a campaign with party knowledge.".into());
     }
+    if !folder.join("campaign.sqlite").is_file()
+        && supplied_thread_origins.iter().any(Option::is_some)
+    {
+        return Err(
+            "Use native campaign.saveCopy to copy a campaign with thread origin links.".into(),
+        );
+    }
     if !supplied_lifecycle.is_empty() {
         return Err(
             "Use the native app to edit or campaign.saveCopy to copy a campaign with archived records.".into(),
@@ -76,6 +89,7 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
         supplied_templates,
     )?;
     reconcile_legacy_session_places(folder, &mut campaign)?;
+    reconcile_legacy_thread_origins(folder, &mut campaign, supplied_thread_origins)?;
     reconcile_legacy_knowledge(folder, &mut campaign)?;
     campaign.validate()?;
     assets::prepare_asset_directory(folder)?;
@@ -169,7 +183,7 @@ fn reconcile_legacy_map_native_state(
         let version: i32 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(|error| error.to_string())?;
-        if version > 17 {
+        if version > 18 {
             return Err(format!(
                 "Campaign database version {version} is newer than this app supports."
             ));
@@ -294,6 +308,50 @@ fn reconcile_legacy_session_places(folder: &Path, campaign: &mut Campaign) -> Re
         saved.push(session);
     }
     campaign.sessions = saved;
+    Ok(())
+}
+
+fn reconcile_legacy_thread_origins(
+    folder: &Path,
+    campaign: &mut Campaign,
+    supplied: Vec<Option<thread_origin::ThreadOriginRef>>,
+) -> Result<(), String> {
+    let mut saved = HashMap::new();
+    let path = folder.join("campaign.sqlite");
+    if path.is_file() {
+        let connection =
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|error| error.to_string())?;
+        if table_exists(&connection, "story_thread")? {
+            let mut statement = connection
+                .prepare("SELECT id,record_json FROM story_thread WHERE campaign_id=?1")
+                .map_err(|error| error.to_string())?;
+            let rows = statement
+                .query_map([&campaign.id], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(|error| error.to_string())?;
+            for row in rows {
+                let (id, json) = row.map_err(|error| error.to_string())?;
+                let thread: StoryThread =
+                    serde_json::from_str(&json).map_err(|error| error.to_string())?;
+                if id != thread.id {
+                    return Err("Story thread ID does not match its stored ID.".into());
+                }
+                if let Some(origin) = &thread.origin_ref {
+                    origin.validate()?;
+                }
+                saved.insert(id, thread.origin_ref);
+            }
+        }
+    }
+    for (thread, origin) in campaign.threads.iter_mut().zip(supplied) {
+        if let Some(previous) = saved.remove(&thread.id) {
+            thread.origin_ref = previous;
+        } else if origin.is_some() {
+            return Err("Use the native app to author thread origin links or campaign.saveCopy to copy them.".into());
+        }
+    }
     Ok(())
 }
 
@@ -664,7 +722,7 @@ pub(super) fn read_campaign(folder: &Path) -> Result<Campaign, String> {
     let version: i32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(|e| e.to_string())?;
-    if !(1..=17).contains(&version) {
+    if !(1..=18).contains(&version) {
         return Err(format!("Unsupported campaign database version {version}."));
     }
     let mut statement = connection.prepare("SELECT id,name,schema_version,created_at,updated_at,section,sidebar_width,sidebar_open FROM campaign").map_err(|e| e.to_string())?;

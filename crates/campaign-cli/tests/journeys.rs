@@ -5265,7 +5265,7 @@ fn verified_save_copy_preserves_committed_campaign_and_checkpoint_without_touchi
             "revision":revision,
             "copyPath":destination.canonicalize().unwrap(),
             "assetCount":2,
-            "databaseVersion":17
+            "databaseVersion":18
         })
     );
     assert_eq!(client.ok("campaign.inspect", json!({})), state);
@@ -6007,7 +6007,7 @@ fn player_map_fog_visibility_and_frozen_checkpoint_are_private_and_persistent() 
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev}),
         );
-        assert_eq!(result["databaseVersion"], 17);
+        assert_eq!(result["databaseVersion"], 18);
         // Shared original PNG plus frozen partial and fully concealed WebPs.
         assert_eq!(result["assetCount"], 3);
         copy
@@ -6666,7 +6666,7 @@ fn session_places_are_explicit_ordered_historical_and_persistent() {
                 "campaign.saveCopy",
                 json!({"path":copy,"expectedRevision":rev})
             )["databaseVersion"],
-            17
+            18
         );
         copy
     };
@@ -6864,7 +6864,7 @@ fn private_geometric_overlays_are_previewable_retained_and_not_projected() {
                 "campaign.saveCopy",
                 json!({"path":dest,"expectedRevision":rev})
             )["databaseVersion"],
-            17
+            18
         );
         dest
     };
@@ -7095,7 +7095,7 @@ fn persistent_knowledge_directories_are_saved_only_and_never_reexpose_revocation
                 "campaign.saveCopy",
                 json!({"path":dest,"expectedRevision":rev})
             )["databaseVersion"],
-            17
+            18
         );
         dest
     };
@@ -7604,7 +7604,7 @@ fn archive_first_lifecycle_preserves_history_and_requires_confirmed_permanent_de
                 "campaign.saveCopy",
                 json!({"path":copy,"expectedRevision":rev})
             )["databaseVersion"],
-            17
+            18
         );
         copy
     };
@@ -7948,7 +7948,7 @@ fn presenter_layers_are_saved_only_frozen_and_private_with_archive_copy_and_rest
         "campaign.saveCopy",
         json!({"path":copy_path,"expectedRevision":rev}),
     );
-    assert_eq!(copy["databaseVersion"], 17);
+    assert_eq!(copy["databaseVersion"], 18);
     assert_eq!(
         copy["assetCount"], 2,
         "checkpoint-only portrait and authored private portrait must be copied"
@@ -8267,4 +8267,342 @@ fn global_record_search_filters_archives_resolves_paths_and_never_mutates() {
         nested["records"]
     );
     fresh.close();
+}
+
+#[test]
+fn thread_origin_preserves_exact_session_beat_history_and_dossier_atomicity() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("thread-origin.campaign");
+    let mut client = Client::new();
+    let discovery = client.ok("system.describe", json!({}));
+    assert!(discovery["queries"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("thread.origin.get")));
+    assert_eq!(
+        discovery["methods"]["thread.origin.get"]["required"],
+        json!(["threadId"])
+    );
+    assert_eq!(
+        discovery["methods"]["thread.origin.get"]["additionalProperties"],
+        false
+    );
+    assert_eq!(
+        error_code(&client.request("thread.origin.get", json!({"threadId":"missing"}))),
+        "no_campaign"
+    );
+    let mut rev = revision(&client.ok(
+        "campaign.new",
+        json!({"name":"Origin proof","expectedRevision":0}),
+    ));
+    let first=client.ok("session.create",json!({"title":"First visit","beats":[{"id":"same-beat","title":"First clue","status":"planned","notes":[{"type":"p","children":[{"text":"PRIVATE_BEAT_CONTENT"}]}]}],"expectedRevision":rev}));
+    rev = revision(&first);
+    let first_id = first["session"]["id"].clone();
+    let second=client.ok("session.create",json!({"title":"Second visit","beats":[{"id":"same-beat","title":"Namesake clue","status":"planned","notes":[{"type":"p","children":[{"text":""}]}]},{"id":"only-second","title":"Other clue","status":"planned","notes":[{"type":"p","children":[{"text":""}]}]}],"expectedRevision":rev}));
+    rev = revision(&second);
+    let second_id = second["session"]["id"].clone();
+    let thread = client.ok(
+        "thread.create",
+        json!({"title":"Missing ledger","expectedRevision":rev}),
+    );
+    rev = revision(&thread);
+    let thread_id = thread["thread"]["id"].clone();
+    let query = json!({"threadId":thread_id});
+    let origin = json!({"kind":"beat","sessionId":first_id,"beatId":"same-beat"});
+    assert_eq!(
+        client.ok("thread.origin.get", query.clone())["originRef"],
+        Value::Null
+    );
+    rev = revision(&client.ok("campaign.save", json!({"path":path,"expectedRevision":rev})));
+    presenter_stage(&mut client, json!({"kind":"inventory"}));
+    presenter_action(&mut client, "presentation.play");
+    let live = client.ok("presentation.live", json!({}));
+    let presenter = client.ok("presentation.status", json!({}));
+    let workspace = client.ok("workspace.status", json!({}));
+    let session_before = client.ok("session.get", json!({"sessionId":first_id}))["session"].clone();
+    let knowledge_before = client.ok("knowledge.list", json!({}))["records"].clone();
+    let history_before = client.ok("history.status", json!({}));
+    let mut dossier = thread["thread"].clone();
+    dossier["originRef"] = origin.clone();
+    dossier["origin"] = json!("PRIVATE_WRITTEN_ORIGIN");
+    dossier["sourceLabel"] = json!("A rumor");
+    dossier["title"] = json!("Ledger mystery");
+    let saved = client.ok(
+        "thread.update",
+        json!({"thread":dossier,"expectedRevision":rev}),
+    );
+    rev = revision(&saved);
+    assert_eq!(saved["thread"]["originRef"], origin);
+    assert_eq!(saved["thread"]["origin"], "PRIVATE_WRITTEN_ORIGIN");
+    assert_eq!(
+        client.ok("history.status", json!({}))["history"]["length"]
+            .as_u64()
+            .unwrap(),
+        history_before["history"]["length"].as_u64().unwrap() + 1
+    );
+    assert_eq!(
+        revision(&client.ok(
+            "thread.update",
+            json!({"thread":saved["thread"],"expectedRevision":rev})
+        )),
+        rev
+    );
+    rev = revision(&client.ok("history.undo", json!({"expectedRevision":rev})));
+    assert_eq!(
+        client.ok("thread.origin.get", query.clone())["originRef"],
+        Value::Null
+    );
+    assert_eq!(
+        client.ok("thread.get", query.clone())["thread"]["title"],
+        "Missing ledger"
+    );
+    rev = revision(&client.ok("history.redo", json!({"expectedRevision":rev})));
+    assert_eq!(
+        client.ok("thread.origin.get", query.clone())["originRef"],
+        origin
+    );
+    let resolved = client.ok("thread.origin.get", query.clone());
+    assert_eq!(
+        resolved["resolved"],
+        json!({
+            "sessionId":first_id,"sessionTitle":"First visit","sessionTitleTruncated":false,
+            "sessionAvailable":true,"sessionArchived":false,"beatId":"same-beat",
+            "beatTitle":"First clue","beatTitleTruncated":false,"beatAvailable":true
+        })
+    );
+    assert_eq!(
+        client.ok("session.get", json!({"sessionId":first_id}))["session"],
+        session_before
+    );
+    assert_eq!(
+        client.ok("knowledge.list", json!({}))["records"],
+        knowledge_before
+    );
+    assert_eq!(client.ok("workspace.status", json!({})), workspace);
+    assert_eq!(client.ok("presentation.live", json!({})), live);
+    assert_eq!(
+        client.ok("presentation.status", json!({}))["presentationRevision"],
+        presenter["presentationRevision"]
+    );
+    let current = client.ok("thread.get", query.clone())["thread"].clone();
+    for (invalid, code) in [
+        (
+            json!({"kind":"beat","sessionId":first_id,"beatId":"only-second"}),
+            "not_found",
+        ),
+        (json!({"kind":"session","sessionId":"missing"}), "not_found"),
+        (
+            json!({"kind":"beat","sessionId":first_id,"beatId":" "}),
+            "validation",
+        ),
+        (
+            json!({"kind":"session","sessionId":first_id,"beatId":"same-beat"}),
+            "invalid_params",
+        ),
+        (
+            json!({"kind":"beat","sessionId":first_id}),
+            "invalid_params",
+        ),
+    ] {
+        let mut changed = current.clone();
+        changed["originRef"] = invalid;
+        assert_rejected(
+            &mut client,
+            "thread.update",
+            json!({"thread":changed,"expectedRevision":rev}),
+            code,
+        );
+    }
+    assert_rejected(
+        &mut client,
+        "thread.update",
+        json!({"thread":current,"expectedRevision":rev-1}),
+        "conflict",
+    );
+    // Older clients omit the additive field; the accepted origin is preserved.
+    let mut omitted = current.clone();
+    omitted.as_object_mut().unwrap().remove("originRef");
+    omitted["origin"] = json!("Revised written context");
+    rev = revision(&client.ok(
+        "thread.update",
+        json!({"thread":omitted,"expectedRevision":rev}),
+    ));
+    assert_eq!(
+        client.ok("thread.origin.get", query.clone())["originRef"],
+        origin
+    );
+    let mut first_session =
+        client.ok("session.get", json!({"sessionId":first_id}))["session"].clone();
+    first_session["title"] = json!("Renamed visit");
+    first_session["beats"][0]["title"] = json!("Renamed clue");
+    rev = revision(&client.ok(
+        "session.update",
+        json!({"session":first_session,"expectedRevision":rev}),
+    ));
+    let renamed = client.ok("thread.origin.get", query.clone());
+    assert_eq!(renamed["resolved"]["sessionTitle"], "Renamed visit");
+    assert_eq!(renamed["resolved"]["beatTitle"], "Renamed clue");
+    let outgoing = json!({"kind":"thread","sourceId":thread_id});
+    let incoming = json!({"kind":"session","targetId":first_id});
+    let edge = client.ok("record.references", outgoing.clone())["edges"][0].clone();
+    assert_eq!(edge["relation"], "threadOriginBeat");
+    assert_eq!(edge["target"]["id"], first_id);
+    assert_eq!(edge["target"]["name"], "Renamed visit");
+    assert_eq!(
+        edge["context"],
+        json!({"kind":"threadOriginBeat","sessionId":first_id,"beatId":"same-beat","beatAvailable":true})
+    );
+    assert_eq!(edge["label"], Value::Null);
+    assert!(!edge.to_string().contains("Renamed clue"));
+    assert!(!edge.to_string().contains("PRIVATE_BEAT_CONTENT"));
+    assert!(!edge.to_string().contains("PRIVATE_WRITTEN_ORIGIN"));
+    assert_eq!(
+        client.ok("record.backlinks", incoming.clone())["edges"],
+        json!([edge])
+    );
+    assert_eq!(
+        client.ok(
+            "record.backlinks",
+            json!({"kind":"session","targetId":second_id})
+        )["total"],
+        0
+    );
+    let first_target = json!({"kind":"session","id":first_id});
+    rev = revision(&client.ok(
+        "record.archive",
+        json!({"target":first_target,"expectedRevision":rev}),
+    ));
+    assert_eq!(
+        client.ok("thread.origin.get", query.clone())["resolved"]["sessionArchived"],
+        true
+    );
+    assert_eq!(
+        client.ok("record.backlinks", incoming.clone())["record"]["archived"],
+        true
+    );
+    let other = client.ok(
+        "thread.create",
+        json!({"title":"Other origin","expectedRevision":rev}),
+    );
+    rev = revision(&other);
+    let other_id = other["thread"]["id"].clone();
+    let mut other_dossier = other["thread"].clone();
+    other_dossier["originRef"] = origin.clone();
+    assert_rejected(
+        &mut client,
+        "thread.update",
+        json!({"thread":other_dossier,"expectedRevision":rev}),
+        "archived_record",
+    );
+    let mut retained = client.ok("thread.get", query.clone())["thread"].clone();
+    retained["sourceLabel"] = json!("Historical rumor");
+    rev = revision(&client.ok(
+        "thread.update",
+        json!({"thread":retained,"expectedRevision":rev}),
+    ));
+    other_dossier["originRef"] = json!({"kind":"session","sessionId":second_id});
+    rev = revision(&client.ok(
+        "thread.update",
+        json!({"thread":other_dossier,"expectedRevision":rev}),
+    ));
+    let session_only = client.ok("thread.origin.get", json!({"threadId":other_id}));
+    assert_eq!(session_only["resolved"]["beatAvailable"], Value::Null);
+    assert_eq!(
+        client.ok(
+            "record.references",
+            json!({"kind":"thread","sourceId":other_id})
+        )["edges"][0]["relation"],
+        "threadOriginSession"
+    );
+    rev = revision(&client.ok(
+        "record.restore",
+        json!({"target":first_target,"expectedRevision":rev}),
+    ));
+    let mut first_session =
+        client.ok("session.get", json!({"sessionId":first_id}))["session"].clone();
+    first_session["beats"] = json!([]);
+    rev = revision(&client.ok(
+        "session.update",
+        json!({"session":first_session,"expectedRevision":rev}),
+    ));
+    let missing_beat = client.ok("thread.origin.get", query.clone());
+    assert_eq!(missing_beat["originRef"], origin);
+    assert_eq!(missing_beat["resolved"]["sessionAvailable"], true);
+    assert_eq!(missing_beat["resolved"]["beatAvailable"], false);
+    assert_eq!(missing_beat["resolved"]["beatTitle"], Value::Null);
+    assert_eq!(
+        client.ok("record.backlinks", incoming.clone())["edges"][0]["context"]["beatAvailable"],
+        false
+    );
+    rev=revision(&client.ok("record.deletePermanent",json!({"target":first_target,"expectedRevision":rev,"confirmation":{"target":first_target,"confirmed":true}})));
+    let missing_session = client.ok("thread.origin.get", query.clone());
+    assert_eq!(missing_session["originRef"], origin);
+    assert_eq!(missing_session["resolved"]["sessionAvailable"], false);
+    assert_eq!(missing_session["resolved"]["beatAvailable"], false);
+    assert_eq!(
+        client.ok("record.backlinks", incoming.clone())["record"]["available"],
+        false
+    );
+    rev = revision(&client.ok("history.undo", json!({"expectedRevision":rev})));
+    assert_eq!(
+        client.ok("thread.origin.get", query.clone())["resolved"]["sessionAvailable"],
+        true
+    );
+    rev = revision(&client.ok("history.redo", json!({"expectedRevision":rev})));
+    let mut clear = client.ok("thread.get", query.clone())["thread"].clone();
+    clear["originRef"] = Value::Null;
+    rev = revision(&client.ok(
+        "thread.update",
+        json!({"thread":clear,"expectedRevision":rev}),
+    ));
+    assert_eq!(
+        client.ok("thread.origin.get", query.clone())["originRef"],
+        Value::Null
+    );
+    assert_eq!(client.ok("record.backlinks", incoming.clone())["total"], 0);
+    rev = revision(&client.ok("history.undo", json!({"expectedRevision":rev})));
+    assert_eq!(
+        client.ok("thread.origin.get", query.clone())["originRef"],
+        origin
+    );
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    assert_eq!(client.ok("presentation.live", json!({})), live);
+    assert_eq!(
+        client.ok("presentation.status", json!({}))["presentationRevision"],
+        presenter["presentationRevision"]
+    );
+    assert_eq!(
+        client.ok("knowledge.list", json!({}))["records"],
+        knowledge_before
+    );
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    let copy = {
+        let dest = folder.path().join("origin-copy.campaign");
+        assert_eq!(
+            client.ok(
+                "campaign.saveCopy",
+                json!({"path":dest,"expectedRevision":rev})
+            )["databaseVersion"],
+            18
+        );
+        dest
+    };
+    let expected = client.ok("thread.origin.get", query.clone());
+    client.close();
+    let mut paths = vec![path];
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    paths.push(copy);
+    for path in paths {
+        let mut fresh = Client::new();
+        fresh.ok("campaign.open", json!({"path":path,"expectedRevision":0}));
+        let restored = fresh.ok("thread.origin.get", query.clone());
+        assert_eq!(restored["originRef"], expected["originRef"]);
+        assert_eq!(restored["resolved"], expected["resolved"]);
+        assert_eq!(
+            fresh.ok("record.backlinks", incoming.clone())["edges"][0]["context"]["beatAvailable"],
+            false
+        );
+        assert_eq!(fresh.ok("presentation.live", json!({})), Value::Null);
+        fresh.close();
+    }
 }

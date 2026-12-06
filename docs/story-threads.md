@@ -18,7 +18,18 @@ The layout follows the existing dossier cards and theme. At Dockview pane widths
 
 ## Sessions and persistence
 
-Session Related records now offers real thread records and opens their dossiers. Session content remains memory-only, so those session-to-thread links disappear with the session on reload. Persistent thread-to-session origin links and story-beat links are deferred until sessions themselves persist; use the written origin in the meantime. Backlinks on NPC/location/faction pages are also deferred.
+The legacy reference session UI was memory-only; the native Rust core now
+persists sessions and their authored links. Version 18 adds a typed optional
+thread origin pointing to a session or exact session/beat. The link is distinct
+from the written origin and source label; save it atomically with the dossier.
+Renames resolve current titles, archives remain historical, and deletion of
+the target does not erase the reference. The GM can explicitly correct or
+clear it; older snapshot edits preserve omitted links. Generic GM record
+backlinks expose this directional connection without adding reciprocal
+session links. Thread output remains private. See the
+[headless contract](headless-development.md#historical-story-thread-origins).
+Native origin selection controls and general additional beat associations
+remain open.
 
 SQLite version 6 adds `story_thread`, storing JSON within the existing whole-campaign transaction. Versions 1–5 load without threads and upgrade on save. Older builds reject version 6 packages. Rust validates IDs, titles, statuses, note documents, and duplicate connection targets before writing. Images within rich text use the existing hashed campaign assets pipeline, including moved campaign packages. Thread content is excluded from player-window payloads.
 

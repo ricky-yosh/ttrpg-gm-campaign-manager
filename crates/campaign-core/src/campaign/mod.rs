@@ -25,6 +25,7 @@ pub mod service;
 mod session;
 mod session_places;
 mod storage;
+mod thread_origin;
 mod validation;
 
 use assets::transform_images;
@@ -385,6 +386,8 @@ struct StoryThread {
     status: String,
     player_reminder: String,
     origin: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin_ref: Option<thread_origin::ThreadOriginRef>,
     source_label: String,
     current_situation: Vec<Value>,
     gm_possibilities: Vec<Value>,
@@ -697,7 +700,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            17
+            18
         );
         assert!(table_exists(&db, "item_catalog").unwrap());
     }
@@ -796,7 +799,7 @@ mod tests {
             database
                 .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            17
+            18
         );
     }
 
@@ -893,7 +896,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            17
+            18
         );
     }
 
@@ -1128,7 +1131,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            17
+            18
         );
         assert!(table_exists(&db, "location").unwrap());
     }
@@ -1305,7 +1308,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            17
+            18
         );
         assert!(table_exists(&db, "faction").unwrap());
     }
@@ -1460,7 +1463,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            17
+            18
         );
     }
 }

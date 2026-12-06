@@ -947,6 +947,7 @@ impl Session {
         method!("item.delete" => DeleteItem);
         method!("thread.list" => Empty);
         method!("thread.get" => GetThread);
+        method!("thread.origin.get" => GetThread);
         method!("thread.create" => CreateThread);
         method!("thread.update" => UpdateThread);
         method!("session.list" => Empty);
@@ -1014,7 +1015,7 @@ impl Session {
                 "location.list", "location.get", "presentation.location", "knowledge.list", "knowledge.get",
                 "faction.list", "faction.get", "presentation.faction",
                 "presentation.status", "presentation.live",
-                "inventory.get", "presentation.inventory", "item.list", "item.get", "thread.list", "thread.get",
+                "inventory.get", "presentation.inventory", "item.list", "item.get", "thread.list", "thread.get", "thread.origin.get",
                 "session.list", "session.get", "session.references", "session.backlinks",
                 "record.search", "record.references", "record.backlinks", "record.lifecycle.get", "record.lifecycle.list", "record.deletePreview",
                 "session.places", "session.placeBacklinks",
@@ -1484,7 +1485,11 @@ impl Session {
             }
             "thread.get" => self.thread_get(parse::<GetThread>(params)?),
             "thread.create" => self.thread_create(parse::<CreateThread>(params)?),
-            "thread.update" => self.thread_update(parse::<UpdateThread>(params)?),
+            "thread.update" => self.thread_update(params),
+            "thread.origin.get" => {
+                let input = parse::<GetThread>(params)?;
+                self.thread_origin_get(input)
+            }
             "session.list" => {
                 parse::<Empty>(params)?;
                 let campaign = self.campaign()?;
@@ -2464,6 +2469,7 @@ impl Session {
             status: "idea".into(),
             player_reminder: String::new(),
             origin: String::new(),
+            origin_ref: None,
             source_label: String::new(),
             current_situation: notes.clone(),
             gm_possibilities: notes,
@@ -2483,7 +2489,19 @@ impl Session {
         Ok(json!({"revision": self.revision, "thread": thread}))
     }
 
-    fn thread_update(&mut self, input: UpdateThread) -> Result<Value, CoreError> {
+    fn thread_origin_get(&self, input: GetThread) -> Result<Value, CoreError> {
+        let campaign = self.campaign()?;
+        let thread = campaign
+            .threads
+            .iter()
+            .find(|thread| thread.id == input.thread_id)
+            .ok_or_else(|| CoreError::new("not_found", "Story thread not found."))?;
+        thread_origin::inspect(campaign, thread, self.revision)
+            .map_err(|error| CoreError::new("validation", error))
+    }
+
+    fn thread_update(&mut self, params: Value) -> Result<Value, CoreError> {
+        let input = parse::<UpdateThread>(params.clone())?;
         self.check_revision(input.expected_revision)?;
         let current = self.campaign()?.clone();
         require_active(&current, LifecycleKind::Thread, &input.thread.id)?;
@@ -2495,6 +2513,17 @@ impl Session {
         let mut thread = input.thread;
         thread.title = thread.title.trim().into();
         let before = current.threads[index].clone();
+        // Omission from an older full-dossier client is not an explicit
+        // clear. A supplied null clears; a changed nonnull link must resolve.
+        if params["thread"].get("originRef").is_none() {
+            thread.origin_ref = before.origin_ref.clone();
+        } else if thread.origin_ref != before.origin_ref {
+            if let Some(origin) = &thread.origin_ref {
+                origin
+                    .ensure_active(&current)
+                    .map_err(|error| CoreError::new(error.code(), error.message()))?;
+            }
+        }
         require_new_relationships(&current, LifecycleKind::Npc, &before.people, &thread.people)?;
         require_new_relationships(
             &current,

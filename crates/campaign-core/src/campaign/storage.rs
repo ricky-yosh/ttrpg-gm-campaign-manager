@@ -131,7 +131,7 @@ impl Storage {
             folder,
         };
         let version = storage.version().await?;
-        if (create && version != 0) || (!create && !(1..=17).contains(&version)) {
+        if (create && version != 0) || (!create && !(1..=18).contains(&version)) {
             return Err(format!("Unsupported campaign database version {version}."));
         }
         // Existing packages are migrated on explicit Save or checkpoint mutation.
@@ -322,7 +322,7 @@ impl Storage {
         transform_images(&mut document, &self.folder, true)?;
         let campaign: Campaign = serde_json::from_value(document).map_err(|e| e.to_string())?;
         let version = self.version().await?;
-        if !(1..=17).contains(&version) {
+        if !(1..=18).contains(&version) {
             return Err(format!("Unsupported campaign database version {version}."));
         }
         let tx = self
@@ -412,7 +412,7 @@ impl Storage {
         checkpoint: &presenter::Checkpoint,
     ) -> Result<()> {
         let version = self.version().await?;
-        if !(1..=17).contains(&version) {
+        if !(1..=18).contains(&version) {
             return Err(format!("Unsupported campaign database version {version}."));
         }
         let document = self.prepare_checkpoint(checkpoint)?;
@@ -474,7 +474,7 @@ impl Storage {
         workspace: &native_workspace::State,
     ) -> Result<()> {
         let version = self.version().await?;
-        if !(1..=17).contains(&version) {
+        if !(1..=18).contains(&version) {
             return Err(format!("Unsupported campaign database version {version}."));
         }
         let document = Self::prepare_workspace(workspace)?;
@@ -1547,7 +1547,7 @@ mod tests {
         );
         drop(session);
         let storage = Storage::open(&path, false).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 17);
+        assert_eq!(storage.version().await.unwrap(), 18);
         let row = storage
             .rows(
                 "SELECT value_json FROM workspace_state WHERE state_key='workspace'",
@@ -1639,7 +1639,7 @@ mod tests {
             .save_checkpoint(&original.id, selected.checkpoint())
             .await
             .unwrap();
-        assert_eq!(storage.version().await.unwrap(), 17);
+        assert_eq!(storage.version().await.unwrap(), 18);
         drop(storage);
 
         // The reference adapter can read/write campaign records without
@@ -1649,7 +1649,7 @@ mod tests {
         legacy.npcs[0].name = "Legacy edit".into();
         CampaignRepository::save(&path, legacy).unwrap();
         let storage = Storage::open(&path, false).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 17);
+        assert_eq!(storage.version().await.unwrap(), 18);
         assert_eq!(storage.load().await.unwrap().npcs[0].name, "Legacy edit");
         assert_eq!(
             storage.load_checkpoint(&original.id).await.unwrap(),
@@ -1890,7 +1890,7 @@ mod tests {
                 note: "Private visit".into(),
             });
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 17);
+        assert_eq!(storage.version().await.unwrap(), 18);
         drop(storage);
         #[cfg(feature = "legacy-sqlite")]
         {
@@ -1935,7 +1935,7 @@ mod tests {
         let original = session_campaign();
         let mut storage = Storage::open(&path, true).await.unwrap();
         storage.save(&original).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 17);
+        assert_eq!(storage.version().await.unwrap(), 18);
         // Thread, item, and session summary images.
         assert_eq!(fs::read_dir(path.join("assets")).unwrap().count(), 3);
         let loaded = storage.load().await.unwrap();
@@ -1955,7 +1955,7 @@ mod tests {
         let mut storage = Storage::open(&moved, false).await.unwrap();
         let loaded = storage.load().await.unwrap();
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 17);
+        assert_eq!(storage.version().await.unwrap(), 18);
 
         // A v7 package has no session table and loads with an empty collection.
         let v7_path = temp.path().join("v7-no-sessions.campaign");
@@ -1973,7 +1973,7 @@ mod tests {
         let mut v7 = Storage::open(&v7_path, false).await.unwrap();
         assert!(v7.load().await.unwrap().sessions.is_empty());
         v7.save(&version_seven_campaign()).await.unwrap();
-        assert_eq!(v7.version().await.unwrap(), 17);
+        assert_eq!(v7.version().await.unwrap(), 18);
         assert!(v7.table_exists("session_record").await.unwrap());
     }
 
@@ -2006,7 +2006,7 @@ mod tests {
         assert!(loaded.sessions.is_empty());
         assert_eq!(loaded.threads.len(), 1);
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 17);
+        assert_eq!(storage.version().await.unwrap(), 18);
         assert!(storage.table_exists("item_catalog").await.unwrap());
         assert!(storage.table_exists("session_record").await.unwrap());
     }
@@ -2032,7 +2032,7 @@ mod tests {
         assert!(loaded.items.is_empty());
         assert!(loaded.sessions.is_empty());
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 17);
+        assert_eq!(storage.version().await.unwrap(), 18);
     }
 
     #[cfg(feature = "legacy-sqlite")]
@@ -2756,7 +2756,7 @@ mod compatibility_fixture {
             serde_json::from_value(session.inspect()["campaign"].clone()).unwrap();
         let mut storage = Storage::open(&path, true).await.unwrap();
         storage.save(&original).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 17);
+        assert_eq!(storage.version().await.unwrap(), 18);
         assert!(storage.table_exists("creature_catalog").await.unwrap());
         assert!(fs::read_dir(path.join("assets")).unwrap().count() >= 3);
         drop(storage);
@@ -2893,7 +2893,7 @@ mod historical_versions {
         let template = template_fixture();
         loaded.maps[0].templates.push(template.clone());
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 17);
+        assert_eq!(storage.version().await.unwrap(), 18);
         drop(storage);
 
         #[cfg(feature = "legacy-sqlite")]
@@ -2960,7 +2960,7 @@ mod historical_versions {
             .unwrap();
         loaded.party_knowledge = membership;
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 17);
+        assert_eq!(storage.version().await.unwrap(), 18);
         drop(storage);
         #[cfg(feature = "legacy-sqlite")]
         {
@@ -3027,7 +3027,7 @@ mod historical_versions {
             .unwrap();
         loaded.record_lifecycle = lifecycle;
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 17);
+        assert_eq!(storage.version().await.unwrap(), 18);
         drop(storage);
         #[cfg(feature = "legacy-sqlite")]
         {
@@ -3136,7 +3136,7 @@ mod historical_versions {
             .save_checkpoint(&campaign.id, candidate.checkpoint())
             .await
             .unwrap();
-        assert_eq!(storage.version().await.unwrap(), 17);
+        assert_eq!(storage.version().await.unwrap(), 18);
         let expected = candidate.checkpoint().clone();
         drop(storage);
         let storage = Storage::open(&path, false).await.unwrap();
@@ -3155,7 +3155,7 @@ mod historical_versions {
             legacy.npcs[0].name = "Legacy edit".into();
             CampaignRepository::save(&path, legacy).unwrap();
             let storage = Storage::open(&path, false).await.unwrap();
-            assert_eq!(storage.version().await.unwrap(), 17);
+            assert_eq!(storage.version().await.unwrap(), 18);
             assert_eq!(
                 storage.load_checkpoint(&campaign.id).await.unwrap(),
                 expected
@@ -3194,11 +3194,94 @@ mod historical_versions {
         assert!(!path.join(missing_url).exists());
     }
 
+    fn origin_session_fixture() -> CampaignSession {
+        let notes = json!([{"type":"p","children":[{"text":""}]}]);
+        serde_json::from_value(json!({
+            "id":"origin-session","title":"Origin session","number":1,
+            "whereLeftOff":notes,"prep":notes,"happened":notes,"summary":notes,
+            "beats":[{"id":"origin-beat","title":"Origin beat","status":"planned","notes":notes}]
+        }))
+        .unwrap()
+    }
+
+    fn origin_ref_fixture() -> thread_origin::ThreadOriginRef {
+        thread_origin::ThreadOriginRef::Beat {
+            session_id: "origin-session".into(),
+            beat_id: "origin-beat".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn version_17_missing_thread_origin_upgrades_and_retains_legacy_dossier_links() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("v17.campaign");
+        let mut storage = Storage::open(&path, true).await.unwrap();
+        let mut fixture = historical_campaign();
+        fixture.sessions.push(origin_session_fixture());
+        storage.save(&fixture).await.unwrap();
+        let rows = storage
+            .rows("SELECT record_json FROM story_thread", ())
+            .await
+            .unwrap();
+        let old: Value = decode(&rows[0], 0).unwrap();
+        assert!(old.get("originRef").is_none());
+        storage
+            .connection
+            .execute("PRAGMA user_version=17", ())
+            .await
+            .unwrap();
+        drop(storage);
+        let mut storage = Storage::open(&path, false).await.unwrap();
+        assert_eq!(storage.version().await.unwrap(), 17);
+        let mut loaded = storage.load().await.unwrap();
+        assert!(loaded.threads[0].origin_ref.is_none());
+        let origin = origin_ref_fixture();
+        origin.ensure_active(&loaded).unwrap();
+        loaded.threads[0].origin_ref = Some(origin.clone());
+        storage.save(&loaded).await.unwrap();
+        assert_eq!(storage.version().await.unwrap(), 18);
+        drop(storage);
+        #[cfg(feature = "legacy-sqlite")]
+        {
+            let mut stale = CampaignRepository::load(&path).unwrap();
+            stale.threads[0].origin_ref = None;
+            stale.threads[0].title = "Legacy rename".into();
+            stale.sessions.clear();
+            CampaignRepository::save(&path, stale).unwrap();
+            let retained = CampaignRepository::load(&path).unwrap();
+            assert_eq!(retained.threads[0].origin_ref, Some(origin.clone()));
+            assert_eq!(retained.threads[0].title, "Legacy rename");
+            assert_eq!(retained.sessions.len(), 1);
+            let mut stale = retained.clone();
+            stale.threads[0].origin_ref = Some(thread_origin::ThreadOriginRef::Session {
+                session_id: "stale-session".into(),
+            });
+            CampaignRepository::save(&path, stale).unwrap();
+            assert_eq!(
+                CampaignRepository::load(&path).unwrap().threads[0].origin_ref,
+                Some(origin.clone())
+            );
+            let mut new_thread = retained.clone();
+            let mut copy = new_thread.threads[0].clone();
+            copy.id = "new-thread".into();
+            new_thread.threads.push(copy);
+            assert!(CampaignRepository::save(&path, new_thread).is_err());
+            assert_eq!(CampaignRepository::load(&path).unwrap().threads.len(), 1);
+            let new_path = temp.path().join("legacy-copy.campaign");
+            assert!(CampaignRepository::save(&new_path, retained).is_err());
+            assert!(!new_path.exists());
+        }
+        let storage = Storage::open(&path, false).await.unwrap();
+        let retained = storage.load().await.unwrap();
+        assert_eq!(retained.threads[0].origin_ref, Some(origin));
+        assert_eq!(retained.sessions.len(), 1);
+    }
+
     #[tokio::test]
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     async fn verified_copy_preserves_every_database_version_without_migration() {
         let temp = tempfile::tempdir().unwrap();
-        for version in 1..=17 {
+        for version in 1..=18 {
             let source_path = temp.path().join(format!("source-v{version}.campaign"));
             let destination = temp.path().join(format!("copy-v{version}.campaign"));
             let mut source = Storage::open(&source_path, true).await.unwrap();
@@ -3239,6 +3322,10 @@ mod historical_versions {
                     )
                     .unwrap();
                 fixture.record_lifecycle = lifecycle;
+            }
+            if version >= 18 {
+                fixture.sessions.push(origin_session_fixture());
+                fixture.threads[0].origin_ref = Some(origin_ref_fixture());
             }
             source.save(&fixture).await.unwrap();
             if (5..14).contains(&version) {
@@ -3454,7 +3541,7 @@ mod historical_versions {
             .iter()
             .all(|map| map.visibility.is_default_hidden()));
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 17);
+        assert_eq!(storage.version().await.unwrap(), 18);
         assert!(storage.table_exists("item_catalog").await.unwrap());
         assert!(storage.table_exists("story_thread").await.unwrap());
         assert!(storage.table_exists("session_record").await.unwrap());

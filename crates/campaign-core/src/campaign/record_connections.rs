@@ -115,6 +115,8 @@ enum Relation {
     ThreadPerson,
     ThreadLocation,
     ThreadFaction,
+    ThreadOriginSession,
+    ThreadOriginBeat,
     SessionLink,
     SessionBeatLocation,
     SessionBeatPin,
@@ -144,6 +146,11 @@ enum Context {
     MapToken {
         map_id: String,
         token_id: String,
+    },
+    ThreadOriginBeat {
+        session_id: String,
+        beat_id: String,
+        beat_available: bool,
     },
     SessionBeat {
         session_id: String,
@@ -213,6 +220,7 @@ struct Catalog<'a> {
     lifecycle: Option<&'a super::record_lifecycle::RecordLifecycle>,
     names: HashMap<RecordKind, HashMap<&'a str, &'a str>>,
     pins: HashMap<&'a str, HashSet<&'a str>>,
+    beats: HashMap<&'a str, HashSet<&'a str>>,
 }
 
 impl<'a> Catalog<'a> {
@@ -252,6 +260,16 @@ impl<'a> Catalog<'a> {
                 )
             })
             .collect();
+        catalog.beats = campaign
+            .sessions
+            .iter()
+            .map(|session| {
+                (
+                    session.id.as_str(),
+                    session.beats.iter().map(|beat| beat.id.as_str()).collect(),
+                )
+            })
+            .collect();
         catalog
     }
 
@@ -278,6 +296,12 @@ impl<'a> Catalog<'a> {
                 .lifecycle
                 .is_some_and(|lifecycle| lifecycle.is_archived(endpoint.kind, endpoint.id)),
         }
+    }
+
+    fn beat_available(&self, session_id: &str, beat_id: &str) -> bool {
+        self.beats
+            .get(session_id)
+            .is_some_and(|beats| beats.contains(beat_id))
     }
 
     fn pin_available(&self, map_id: &str, pin_id: &str) -> bool {
@@ -426,6 +450,21 @@ fn collect(campaign: &Campaign, out: &mut Collector<'_, '_>) {
                     Some(&link.label),
                     || None,
                 );
+            }
+        }
+        if let Some(origin) = &thread.origin_ref {
+            let target = Endpoint::new(Kind::Session, origin.session_id());
+            if let Some(beat_id) = origin.beat_id() {
+                let catalog = out.catalog;
+                out.add(source, target, ThreadOriginBeat, None, || {
+                    Some(Context::ThreadOriginBeat {
+                        session_id: origin.session_id().into(),
+                        beat_id: beat_id.into(),
+                        beat_available: catalog.beat_available(origin.session_id(), beat_id),
+                    })
+                });
+            } else {
+                out.add(source, target, ThreadOriginSession, None, || None);
             }
         }
     }

@@ -194,6 +194,7 @@ inspection queries, not player-safe projections.
 | `faction.list` / `faction.get` / `faction.create` / `faction.update` | Saved factions with images and private notes; NPC affiliations live on the NPC |
 | `inventory.get` / `inventory.update` | Atomic party inventory replacement with validated gold and entries |
 | `item.list` / `item.get` / `item.create` / `item.update` / `item.delete` | Item catalog, typed custom-field definitions, values, images; deprecated delete alias requires confirmed: true |
+| `thread.origin.get` | GM-only resolved optional thread origin session/beat, including unavailable historical targets |
 | `thread.list` / `thread.get` / `thread.create` / `thread.update` | Saved story-thread dossiers, Plate notes, and people/location/faction links |
 | `session.list` / `session.get` / `session.create` / `session.update` | Persistent game-session preparation and review: title, number, date, previous/upcoming grouping, prep/running notes, recap, ordered story beats, and NPC/location/faction/thread/item links |
 | `record.search` | GM-only bounded search/directory by name/title and location ancestry, with archive scope and exact target IDs |
@@ -740,6 +741,49 @@ and NPC-from-creature conversion remain outside this slice. All token/creature
 endpoints are GM-only; player markers are separately projected by the saved-map
 visibility contract below.
 
+### Historical story-thread origins
+
+Version 18 adds an optional `originRef` to the existing story-thread JSON.
+It is separate from written `origin` and `sourceLabel` and never changes
+session notes, story beats, links, knowledge, visits or player output.
+
+- `{"kind":"session","sessionId":"session-1"}` links to a session.
+- `{"kind":"beat","sessionId":"session-1","beatId":"beat-1"}` links to
+  an exact session/beat composite; another session's same beat ID is
+  not equivalent.
+
+`thread.create` starts unlinked. Include the originRef field in
+`thread.update`'s existing revision-checked whole dossier to change
+the link atomically with title, written context and notes. Omission
+preserves the prior reference; explicit null clears it. An unchanged
+historical reference is allowed even if its target disappeared or was
+archived. Newly changed nonnull references must resolve to an existing
+active session and exact beat. Invalid or stale updates reject without
+mutation. A no-op has no history entry.
+
+`thread.origin.get` takes threadId and returns revision, threadId,
+originRef (nullable), and resolved (nullable). Resolution gives exact
+sessionId, sessionTitle, sessionAvailable, sessionArchived and
+sessionTitleTruncated; for beat origins it also gives beatId, beatTitle,
+beatAvailable, beatTitleTruncated. A session-only origin has null beatId,
+beatTitle and beatAvailable. Missing titles are null and title summaries
+are limited to 512 UTF-8 bytes. The serialized response is capped at 1 MiB; exact IDs are never truncated and oversized responses reject. Archive preserves record availability and
+flag separately. This is GM-only.
+
+`record.references` / `record.backlinks` expose a threadOriginSession or
+threadOriginBeat edge to the owning session. Beat edges carry exact typed
+threadOriginBeat context and beatAvailable, but never beat titles, notes
+or written origin. No reciprocal session-owned link is added. Deletion of
+a beat/session retains the authored historical reference and unavailable
+backlink until the GM explicitly corrects or clears it. Undo restores
+the whole accepted dossier or target deletion as ordinary campaign history.
+
+Older packages default to no link and upgrade on Save. Retained legacy
+thread snapshots preserve the authoritative saved originRef despite
+omission or stale echo; a new legacy thread cannot author one. Use native
+Save Copy for packages with native origin links; copied state retains
+both live and unavailable references.
+
 ### GM global record search
 
 The read-only `record.search` accepts a required string `query` and optional
@@ -797,7 +841,7 @@ to the exact composite map/pin, not another map's same pin ID. Missing
 records still return their retained authored backlinks.
 
 Projection covers NPC associations/relationships, location parent and
-associations, story-thread links, session links/beats/visits, map attachments,
+associations, story-thread links and typed origin references, session links/beats/visits, map attachments,
 pins/destinations/tokens, and creature-instance definition ownership.
 It does not infer reciprocal or transitive links, inspect rich-text mentions,
 or return GM dossiers, image URLs, pin labels, session beat titles or visit notes.
@@ -1072,9 +1116,9 @@ whole stream.
 - Campaign packages are folders containing `campaign.sqlite` and `assets/`.
   Turso may leave a `campaign.sqlite-wal` sidecar; keep the entire package
   together. Use the verified Save Copy operation for an open campaign.
-- The Turso adapter reads database versions 1–17 and writes version 17. Missing
+- The Turso adapter reads database versions 1–18 and writes version 18. Missing
   collections default to empty; older packages upgrade on Save or explicit
-  workspace/presentation checkpoint mutation. Version 17 adds default-empty independent layer composition within the existing presentation checkpoint JSON; Version 16 adds the lifecycle singleton; Version 15 adds the campaign-level party_knowledge table (NPC/faction IDs); existing location classifications are preserved. Version 14 adds default-empty retained geometric overlays in existing map_record JSON. Version 13 adds ordered session visits
+  workspace/presentation checkpoint mutation. Version 18 adds optional typed session/beat origin references in existing story_thread JSON. Version 17 adds default-empty independent layer composition within the existing presentation checkpoint JSON; Version 16 adds the lifecycle singleton; Version 15 adds the campaign-level party_knowledge table (NPC/faction IDs); existing location classifications are preserved. Version 14 adds default-empty retained geometric overlays in existing map_record JSON. Version 13 adds ordered session visits
   and optional planned beat places in existing `session_record` JSON; earlier rows
   default to empty visits/absent plans. Legacy snapshots preserve complete persisted
   native sessions, including omitted records. Version 12 adds map visibility as
@@ -1263,7 +1307,7 @@ attach to the desktop app.
   composite pin provenance, historical location preservation after relink/removal,
   GM-only plan/visit backlinks, old update compatibility and legacy snapshot
   retention, movement/knowledge/Presenter isolation, saved reopen and verified copy;
-- v1–v17 database reads, v17 writes, v5/v6/v7/v8/v9/v10/v11/v12/v13/v14/v15/v16 upgrades, a complex legacy package
+- v1–v18 database reads, v18 writes, v5/v6/v7/v8/v9/v10/v11/v12/v13/v14/v15/v16/v17 upgrades, a complex legacy package
   round trip through both adapters after moving the package, FK enforcement,
   transaction rollback, asset hashing/verification, and future-version rejection;
 - JSON-RPC parse/request/method/parameter errors, notifications, CLI exit status,
