@@ -45,6 +45,7 @@ pub enum RecordKind {
     Map,
     Inventory,
     PartyKnowledge,
+    RecordLifecycle,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -77,6 +78,7 @@ impl RecordTarget {
                 RecordKind::Map => "map",
                 RecordKind::Inventory => "inventory",
                 RecordKind::PartyKnowledge => "party-knowledge",
+                RecordKind::RecordLifecycle => "record-lifecycle",
             },
             self.id
         )
@@ -634,6 +636,12 @@ fn apply_change(
                 return Err(conflict_error());
             }
             match (&change.target.kind, replacement) {
+                (RecordKind::RecordLifecycle, Some(value)) => {
+                    *campaign
+                        .get_mut("recordLifecycle")
+                        .ok_or_else(conflict_error)? = value.clone();
+                    Ok(())
+                }
                 (RecordKind::PartyKnowledge, Some(value)) => {
                     *campaign
                         .get_mut("partyKnowledge")
@@ -666,6 +674,9 @@ fn apply_change(
 }
 
 fn target_value<'a>(campaign: &'a Value, target: &RecordTarget) -> Option<&'a Value> {
+    if target.kind == RecordKind::RecordLifecycle {
+        return campaign.get("recordLifecycle");
+    }
     if target.kind == RecordKind::PartyKnowledge {
         return campaign.get("partyKnowledge");
     }
@@ -683,6 +694,9 @@ fn target_value<'a>(campaign: &'a Value, target: &RecordTarget) -> Option<&'a Va
 }
 
 fn target_value_mut<'a>(campaign: &'a mut Value, target: &RecordTarget) -> Option<&'a mut Value> {
+    if target.kind == RecordKind::RecordLifecycle {
+        return campaign.get_mut("recordLifecycle");
+    }
     if target.kind == RecordKind::PartyKnowledge {
         return campaign.get_mut("partyKnowledge");
     }
@@ -748,7 +762,10 @@ fn list_key(kind: RecordKind) -> &'static str {
         RecordKind::CreatureDefinition => "creatureDefinitions",
         RecordKind::CreatureInstance => "creatureInstances",
         RecordKind::Map => "maps",
-        RecordKind::ItemFields | RecordKind::Inventory | RecordKind::PartyKnowledge => "",
+        RecordKind::ItemFields
+        | RecordKind::Inventory
+        | RecordKind::PartyKnowledge
+        | RecordKind::RecordLifecycle => "",
     }
 }
 

@@ -17,6 +17,7 @@ mod migrations;
 pub mod presentation;
 mod presenter;
 mod record_connections;
+mod record_lifecycle;
 #[cfg(feature = "legacy-sqlite")]
 mod repository;
 pub mod service;
@@ -55,6 +56,8 @@ pub struct Campaign {
     statblock_field_set: StatblockFieldSet,
     #[serde(default)]
     party_knowledge: party_knowledge::PartyKnowledge,
+    #[serde(default)]
+    record_lifecycle: record_lifecycle::RecordLifecycle,
     npcs: Vec<Npc>,
     #[serde(default)]
     locations: Vec<Location>,
@@ -693,7 +696,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            15
+            16
         );
         assert!(table_exists(&db, "item_catalog").unwrap());
     }
@@ -792,7 +795,7 @@ mod tests {
             database
                 .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            15
+            16
         );
     }
 
@@ -889,7 +892,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            15
+            16
         );
     }
 
@@ -1124,7 +1127,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            15
+            16
         );
         assert!(table_exists(&db, "location").unwrap());
     }
@@ -1301,7 +1304,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            15
+            16
         );
         assert!(table_exists(&db, "faction").unwrap());
     }
@@ -1456,7 +1459,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            15
+            16
         );
     }
 }

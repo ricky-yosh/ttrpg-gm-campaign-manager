@@ -1,7 +1,11 @@
 use super::*;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::Value;
-use std::{collections::HashMap, fs, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::Path,
+};
 
 pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<(), String> {
     // A reference UI can omit native-only fields or carry an older copy of
@@ -21,6 +25,7 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
         .map(|map| std::mem::take(&mut map.templates))
         .collect();
     let supplied_knowledge = std::mem::take(&mut campaign.party_knowledge);
+    let supplied_lifecycle = std::mem::take(&mut campaign.record_lifecycle);
     campaign.validate()?;
     if folder.extension().and_then(|ext| ext.to_str()) != Some("campaign") {
         return Err("Choose a folder ending in .campaign.".into());
@@ -56,8 +61,14 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
     if !folder.join("campaign.sqlite").is_file() && supplied_knowledge != Default::default() {
         return Err("Use native campaign.saveCopy to copy a campaign with party knowledge.".into());
     }
+    if !supplied_lifecycle.is_empty() {
+        return Err(
+            "Use the native app to edit or campaign.saveCopy to copy a campaign with archived records.".into(),
+        );
+    }
     fs::create_dir_all(folder).map_err(|e| e.to_string())?;
     let _lock = super::storage::lock_package(folder)?;
+    reject_legacy_archived_write(folder, &campaign.id)?;
     reconcile_legacy_map_native_state(
         folder,
         &mut campaign,
@@ -158,7 +169,7 @@ fn reconcile_legacy_map_native_state(
         let version: i32 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(|error| error.to_string())?;
-        if version > 15 {
+        if version > 16 {
             return Err(format!(
                 "Campaign database version {version} is newer than this app supports."
             ));
@@ -286,6 +297,44 @@ fn reconcile_legacy_session_places(folder: &Path, campaign: &mut Campaign) -> Re
     Ok(())
 }
 
+fn load_lifecycle(
+    connection: &Connection,
+    id: &str,
+) -> Result<record_lifecycle::RecordLifecycle, String> {
+    if !table_exists(connection, "record_lifecycle")? {
+        return Ok(Default::default());
+    }
+    connection
+        .query_row(
+            "SELECT lifecycle_json FROM record_lifecycle WHERE campaign_id=?1",
+            [id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+        .map(|json| serde_json::from_str(&json).map_err(|e| e.to_string()))
+        .transpose()
+        .map(|value| value.unwrap_or_default())
+}
+
+fn reject_legacy_archived_write(folder: &Path, id: &str) -> Result<(), String> {
+    let path = folder.join("campaign.sqlite");
+    if !path.is_file() {
+        return Ok(());
+    }
+    let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| e.to_string())?;
+    // A legacy snapshot cannot enforce archived read-only records or prevent
+    // accidental removal. Refuse writes rather than silently rewriting them.
+    if !load_lifecycle(&connection, id)?.is_empty() {
+        return Err(
+            "This campaign contains archived records. Use the native app to edit or restore them."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 fn load_knowledge(
     connection: &Connection,
     id: &str,
@@ -332,6 +381,108 @@ fn reconcile_legacy_knowledge(folder: &Path, campaign: &mut Campaign) -> Result<
     Ok(())
 }
 
+/// A legacy snapshot can delete active records (including replacing an old
+/// ID with a new one in the same collection). If a native checkpoint exists,
+/// conservatively mark its held maps stale in the same transaction as actual
+/// record removal. This does not rerasterize or rewrite assets, and ordinary
+/// legacy edits retain the prior raw checkpoint exactly.
+fn invalidate_checkpoint_on_record_removal(
+    transaction: &Transaction<'_>,
+    campaign: &Campaign,
+) -> Result<(), String> {
+    let checkpoint = transaction
+        .query_row(
+            "SELECT checkpoint_json FROM presentation_checkpoint WHERE campaign_id=?1",
+            [&campaign.id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    let Some(checkpoint) = checkpoint else {
+        return Ok(());
+    };
+
+    // Identity only: no image hydration or full previous dossier is needed.
+    // The migration has already installed all these tables, so absent
+    // historical collections contribute no rows.
+    let mut current = HashSet::new();
+    macro_rules! ids {
+        ($list:ident, $kind:literal) => {
+            current.extend(
+                campaign
+                    .$list
+                    .iter()
+                    .map(|record| ($kind, record.id.as_str())),
+            );
+        };
+    }
+    ids!(npcs, "npc");
+    ids!(locations, "location");
+    ids!(factions, "faction");
+    ids!(threads, "thread");
+    ids!(sessions, "session");
+    ids!(maps, "map");
+    ids!(items, "item");
+    ids!(creature_definitions, "creatureDefinition");
+    ids!(creature_instances, "creatureInstance");
+
+    let mut statement = transaction
+        .prepare(
+            "SELECT 'npc', id FROM npc WHERE campaign_id=?1
+         UNION ALL SELECT 'location', id FROM location WHERE campaign_id=?1
+         UNION ALL SELECT 'faction', id FROM faction WHERE campaign_id=?1
+         UNION ALL SELECT 'thread', id FROM story_thread WHERE campaign_id=?1
+         UNION ALL SELECT 'session', id FROM session_record WHERE campaign_id=?1
+         UNION ALL SELECT 'map', id FROM map_record WHERE campaign_id=?1
+         UNION ALL SELECT 'item', json_extract(item.value, '$.id')
+             FROM item_catalog AS catalog, json_each(catalog.items_json) AS item
+             WHERE catalog.campaign_id=?1
+         UNION ALL SELECT 'creatureDefinition', json_extract(definition.value, '$.id')
+             FROM creature_catalog AS catalog, json_each(catalog.definitions_json) AS definition
+             WHERE catalog.campaign_id=?1
+         UNION ALL SELECT 'creatureInstance', json_extract(instance.value, '$.id')
+             FROM creature_catalog AS catalog, json_each(catalog.instances_json) AS instance
+             WHERE catalog.campaign_id=?1",
+        )
+        .map_err(|error| error.to_string())?;
+    let mut rows = statement
+        .query([&campaign.id])
+        .map_err(|error| error.to_string())?;
+    let mut removed = false;
+    while let Some(row) = rows.next().map_err(|error| error.to_string())? {
+        let kind = row.get::<_, String>(0).map_err(|error| error.to_string())?;
+        let id = row.get::<_, String>(1).map_err(|error| error.to_string())?;
+        if !current.contains(&(kind.as_str(), id.as_str())) {
+            removed = true;
+            break;
+        }
+    }
+    drop(rows);
+    drop(statement);
+    if !removed {
+        return Ok(());
+    }
+    // Deserialize without hydrating: checkpoint images are immutable stored
+    // asset references. Unknown/malformed shapes fail closed on destructive
+    // writes rather than preserving a potentially stale public checkpoint.
+    let mut checkpoint: presenter::Checkpoint =
+        serde_json::from_str(&checkpoint).map_err(|error| {
+            format!("Cannot safely invalidate the existing Presenter checkpoint: {error}")
+        })?;
+    if checkpoint.invalidate_legacy_map_frames() {
+        transaction
+            .execute(
+                "UPDATE presentation_checkpoint SET checkpoint_json=?1 WHERE campaign_id=?2",
+                params![
+                    serde_json::to_string(&checkpoint).map_err(|error| error.to_string())?,
+                    campaign.id
+                ],
+            )
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
 fn write_transaction(transaction: &Transaction<'_>, campaign: &Campaign) -> Result<(), String> {
     let existing: Option<String> = transaction
         .query_row("SELECT id FROM campaign LIMIT 1", [], |row| row.get(0))
@@ -350,6 +501,9 @@ fn write_transaction(transaction: &Transaction<'_>, campaign: &Campaign) -> Resu
     {
         return Err("Campaign database contains unexpected records.".into());
     }
+    if existing.is_some() {
+        invalidate_checkpoint_on_record_removal(transaction, campaign)?;
+    }
     transaction.execute("INSERT INTO campaign (id,name,schema_version,created_at,updated_at,section,sidebar_width,sidebar_open)
         VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
         ON CONFLICT(id) DO UPDATE SET name=excluded.name,schema_version=excluded.schema_version,
@@ -362,6 +516,7 @@ fn write_transaction(transaction: &Transaction<'_>, campaign: &Campaign) -> Resu
         params![campaign.id, serde_json::to_string(&campaign.statblock_field_set).map_err(|e| e.to_string())?],
     ).map_err(|e| e.to_string())?;
     transaction.execute("INSERT INTO party_knowledge (campaign_id,knowledge_json) VALUES (?1,?2) ON CONFLICT(campaign_id) DO UPDATE SET knowledge_json=excluded.knowledge_json",params![campaign.id,serde_json::to_string(&campaign.party_knowledge).map_err(|e|e.to_string())?]).map_err(|e|e.to_string())?;
+    transaction.execute("INSERT INTO record_lifecycle (campaign_id,lifecycle_json) VALUES (?1,?2) ON CONFLICT(campaign_id) DO UPDATE SET lifecycle_json=excluded.lifecycle_json",params![campaign.id,serde_json::to_string(&campaign.record_lifecycle).map_err(|e|e.to_string())?]).map_err(|e|e.to_string())?;
     transaction
         .execute(
             "INSERT INTO party_inventory (campaign_id,inventory_json) VALUES (?1,?2)
@@ -509,7 +664,7 @@ pub(super) fn read_campaign(folder: &Path) -> Result<Campaign, String> {
     let version: i32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(|e| e.to_string())?;
-    if !(1..=15).contains(&version) {
+    if !(1..=16).contains(&version) {
         return Err(format!("Unsupported campaign database version {version}."));
     }
     let mut statement = connection.prepare("SELECT id,name,schema_version,created_at,updated_at,section,sidebar_width,sidebar_open FROM campaign").map_err(|e| e.to_string())?;
@@ -762,8 +917,10 @@ pub(super) fn read_campaign(folder: &Path) -> Result<Campaign, String> {
             (Vec::new(), Vec::new())
         };
     let party_knowledge = load_knowledge(&connection, &id)?;
+    let record_lifecycle = load_lifecycle(&connection, &id)?;
     let mut campaign = Campaign {
         party_knowledge,
+        record_lifecycle,
         format: "ttrpg-campaign".into(),
         schema_version,
         id,

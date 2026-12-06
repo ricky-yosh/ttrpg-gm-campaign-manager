@@ -16,6 +16,7 @@ type Result<T> = std::result::Result<T, String>;
 const BACKUP_JSON_COLUMNS: &[(&str, &[&str])] = &[
     ("npc_notes", &["document_json"]),
     ("party_knowledge", &["knowledge_json"]),
+    ("record_lifecycle", &["lifecycle_json"]),
     ("campaign_settings", &["statblock_field_set_json"]),
     ("npc_presentation", &["presentation_json"]),
     ("workspace_state", &["value_json"]),
@@ -130,7 +131,7 @@ impl Storage {
             folder,
         };
         let version = storage.version().await?;
-        if (create && version != 0) || (!create && !(1..=15).contains(&version)) {
+        if (create && version != 0) || (!create && !(1..=16).contains(&version)) {
             return Err(format!("Unsupported campaign database version {version}."));
         }
         // Existing packages are migrated on explicit Save or checkpoint mutation.
@@ -321,7 +322,7 @@ impl Storage {
         transform_images(&mut document, &self.folder, true)?;
         let campaign: Campaign = serde_json::from_value(document).map_err(|e| e.to_string())?;
         let version = self.version().await?;
-        if !(1..=15).contains(&version) {
+        if !(1..=16).contains(&version) {
             return Err(format!("Unsupported campaign database version {version}."));
         }
         let tx = self
@@ -411,7 +412,7 @@ impl Storage {
         checkpoint: &presenter::Checkpoint,
     ) -> Result<()> {
         let version = self.version().await?;
-        if !(1..=15).contains(&version) {
+        if !(1..=16).contains(&version) {
             return Err(format!("Unsupported campaign database version {version}."));
         }
         let document = self.prepare_checkpoint(checkpoint)?;
@@ -469,7 +470,7 @@ impl Storage {
         workspace: &native_workspace::State,
     ) -> Result<()> {
         let version = self.version().await?;
-        if !(1..=15).contains(&version) {
+        if !(1..=16).contains(&version) {
             return Err(format!("Unsupported campaign database version {version}."));
         }
         let document = Self::prepare_workspace(workspace)?;
@@ -549,6 +550,10 @@ impl Storage {
                 .unwrap_or_default(),
             party_knowledge: self
                 .json_row("party_knowledge", "knowledge_json", &id)
+                .await?
+                .unwrap_or_default(),
+            record_lifecycle: self
+                .json_row("record_lifecycle", "lifecycle_json", &id)
                 .await?
                 .unwrap_or_default(),
             inventory: self
@@ -801,6 +806,11 @@ async fn write(
             "party_knowledge",
             "knowledge_json",
             serde_json::to_value(&campaign.party_knowledge),
+        ),
+        (
+            "record_lifecycle",
+            "lifecycle_json",
+            serde_json::to_value(&campaign.record_lifecycle),
         ),
         (
             "campaign_settings",
@@ -1533,7 +1543,7 @@ mod tests {
         );
         drop(session);
         let storage = Storage::open(&path, false).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 15);
+        assert_eq!(storage.version().await.unwrap(), 16);
         let row = storage
             .rows(
                 "SELECT value_json FROM workspace_state WHERE state_key='workspace'",
@@ -1625,7 +1635,7 @@ mod tests {
             .save_checkpoint(&original.id, selected.checkpoint())
             .await
             .unwrap();
-        assert_eq!(storage.version().await.unwrap(), 15);
+        assert_eq!(storage.version().await.unwrap(), 16);
         drop(storage);
 
         // The reference adapter can read/write campaign records without
@@ -1635,7 +1645,7 @@ mod tests {
         legacy.npcs[0].name = "Legacy edit".into();
         CampaignRepository::save(&path, legacy).unwrap();
         let storage = Storage::open(&path, false).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 15);
+        assert_eq!(storage.version().await.unwrap(), 16);
         assert_eq!(storage.load().await.unwrap().npcs[0].name, "Legacy edit");
         assert_eq!(
             storage.load_checkpoint(&original.id).await.unwrap(),
@@ -1876,7 +1886,7 @@ mod tests {
                 note: "Private visit".into(),
             });
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 15);
+        assert_eq!(storage.version().await.unwrap(), 16);
         drop(storage);
         #[cfg(feature = "legacy-sqlite")]
         {
@@ -1921,7 +1931,7 @@ mod tests {
         let original = session_campaign();
         let mut storage = Storage::open(&path, true).await.unwrap();
         storage.save(&original).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 15);
+        assert_eq!(storage.version().await.unwrap(), 16);
         // Thread, item, and session summary images.
         assert_eq!(fs::read_dir(path.join("assets")).unwrap().count(), 3);
         let loaded = storage.load().await.unwrap();
@@ -1941,7 +1951,7 @@ mod tests {
         let mut storage = Storage::open(&moved, false).await.unwrap();
         let loaded = storage.load().await.unwrap();
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 15);
+        assert_eq!(storage.version().await.unwrap(), 16);
 
         // A v7 package has no session table and loads with an empty collection.
         let v7_path = temp.path().join("v7-no-sessions.campaign");
@@ -1959,7 +1969,7 @@ mod tests {
         let mut v7 = Storage::open(&v7_path, false).await.unwrap();
         assert!(v7.load().await.unwrap().sessions.is_empty());
         v7.save(&version_seven_campaign()).await.unwrap();
-        assert_eq!(v7.version().await.unwrap(), 15);
+        assert_eq!(v7.version().await.unwrap(), 16);
         assert!(v7.table_exists("session_record").await.unwrap());
     }
 
@@ -1992,7 +2002,7 @@ mod tests {
         assert!(loaded.sessions.is_empty());
         assert_eq!(loaded.threads.len(), 1);
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 15);
+        assert_eq!(storage.version().await.unwrap(), 16);
         assert!(storage.table_exists("item_catalog").await.unwrap());
         assert!(storage.table_exists("session_record").await.unwrap());
     }
@@ -2018,7 +2028,7 @@ mod tests {
         assert!(loaded.items.is_empty());
         assert!(loaded.sessions.is_empty());
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 15);
+        assert_eq!(storage.version().await.unwrap(), 16);
     }
 
     #[cfg(feature = "legacy-sqlite")]
@@ -2304,6 +2314,169 @@ mod compatibility_fixture {
     }
 
     #[tokio::test]
+    async fn legacy_record_removal_invalidates_historical_player_maps_atomically() {
+        for deleted_kind in ["map", "item", "npc"] {
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join("legacy-lifecycle.campaign");
+            let mut original = complex_campaign();
+            let map = &mut original.maps[0];
+            map.width = 4;
+            map.height = 4;
+            map.image.url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAFklEQVR4nGOQS9nyH4T/MzCAMQPpAgBxxCGZy1uojAAAAABJRU5ErkJggg==".into();
+            let reveal: map_visibility::FogRect =
+                serde_json::from_value(json!({"min":{"x":0.0,"y":0.0},"max":{"x":1.0,"y":1.0}}))
+                    .unwrap();
+            map.visibility
+                .fog
+                .paint(map_visibility::FogMode::Reveal, &[reveal])
+                .unwrap();
+            let target = if deleted_kind == "npc" {
+                map.tokens.push(MapToken {
+                    id: "native-token".into(),
+                    source_kind: "npc".into(),
+                    source_id: "npc-1".into(),
+                    x: 0.5,
+                    y: 0.5,
+                    anchor: "center".into(),
+                    footprint: 1,
+                });
+                json!({"kind":"token","tokenId":"native-token"})
+            } else {
+                json!({"kind":"pin","pinId":"pin-1"})
+            };
+            map.visibility
+                .set_marker(
+                    &serde_json::from_value(target).unwrap(),
+                    true,
+                    Some("Former entrance".into()),
+                    &map.pins,
+                    &map.tokens,
+                    map.party.as_ref(),
+                )
+                .unwrap();
+            let mut storage = Storage::open(&path, true).await.unwrap();
+            storage.save(&original).await.unwrap();
+            let now = std::time::Instant::now();
+            let mut selected = presenter::Presenter::default()
+                .transition(
+                    presenter::Action::Stage,
+                    Some(presenter::Selection::Map {
+                        map_id: "map-1".into(),
+                    }),
+                    &original,
+                    &path,
+                    now,
+                )
+                .unwrap();
+            if deleted_kind == "item" {
+                selected = selected
+                    .transition(presenter::Action::Play, None, &original, &path, now)
+                    .unwrap()
+                    .transition(presenter::Action::Pause, None, &original, &path, now)
+                    .unwrap()
+                    .transition(presenter::Action::Stop, None, &original, &path, now)
+                    .unwrap();
+            }
+            assert_eq!(
+                selected.status(now)["live"]["markers"][0]["label"],
+                "Former entrance"
+            );
+            storage
+                .save_checkpoint(&original.id, selected.checkpoint())
+                .await
+                .unwrap();
+            drop(storage);
+
+            // Old snapshots with ordinary edits must retain the exact
+            // checkpoint. In the item case the held marker predates even the
+            // current map: deletion detection must not inspect only current
+            // placement links or collection length.
+            let mut ordinary = CampaignRepository::load(&path).unwrap();
+            ordinary.locations[0].name = "Renamed region".into();
+            if deleted_kind == "item" {
+                ordinary.maps[0].pins.clear();
+            }
+            CampaignRepository::save(&path, ordinary).unwrap();
+            let storage = Storage::open(&path, false).await.unwrap();
+            assert_eq!(
+                storage.load_checkpoint(&original.id).await.unwrap(),
+                *selected.checkpoint()
+            );
+            drop(storage);
+
+            let mut removed = CampaignRepository::load(&path).unwrap();
+            if deleted_kind == "map" {
+                removed.maps.retain(|map| map.id != "map-2");
+                removed.maps[0].pins[0].destination_map_id = None;
+            } else if deleted_kind == "npc" {
+                removed.npcs.retain(|npc| npc.id != "npc-1");
+            } else {
+                // Replacing one identity with another must count as deletion
+                // despite unchanged list length.
+                removed.items[0].id = "new-item".into();
+            }
+
+            let connection = rusqlite::Connection::open(path.join("campaign.sqlite")).unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TRIGGER fail_legacy_checkpoint BEFORE UPDATE ON presentation_checkpoint
+                 BEGIN SELECT RAISE(ABORT, 'legacy checkpoint rejected'); END;",
+                )
+                .unwrap();
+            drop(connection);
+            assert!(CampaignRepository::save(&path, removed.clone())
+                .unwrap_err()
+                .contains("legacy checkpoint rejected"));
+            let intact = CampaignRepository::load(&path).unwrap();
+            assert!(intact.maps.iter().any(|map| map.id == "map-2"));
+            assert_eq!(intact.items[0].id, "item-1");
+            assert!(intact.npcs.iter().any(|npc| npc.id == "npc-1"));
+            let storage = Storage::open(&path, false).await.unwrap();
+            assert_eq!(
+                storage.load_checkpoint(&original.id).await.unwrap(),
+                *selected.checkpoint()
+            );
+            drop(storage);
+
+            let connection = rusqlite::Connection::open(path.join("campaign.sqlite")).unwrap();
+            connection
+                .execute_batch("DROP TRIGGER fail_legacy_checkpoint")
+                .unwrap();
+            drop(connection);
+            CampaignRepository::save(&path, removed).unwrap();
+            let storage = Storage::open(&path, false).await.unwrap();
+            let committed = storage.load().await.unwrap();
+            if deleted_kind == "map" {
+                assert!(!committed.maps.iter().any(|map| map.id == "map-2"));
+            } else if deleted_kind == "npc" {
+                assert!(!committed.npcs.iter().any(|npc| npc.id == "npc-1"));
+                assert_eq!(
+                    committed.maps[0].tokens[0].source_id, "npc-1",
+                    "legacy preservation retains the GM-only orphan placement"
+                );
+            } else {
+                assert_eq!(committed.items[0].id, "new-item");
+            }
+            let checkpoint = storage.load_checkpoint(&original.id).await.unwrap();
+            let document = serde_json::to_value(&checkpoint).unwrap();
+            assert_eq!(document["live"]["lifecycleInvalidated"], true);
+            assert_eq!(document["next"]["lifecycleInvalidated"], true);
+            assert_eq!(
+                document["live"]["frame"]["markers"][0]["label"],
+                "Former entrance"
+            );
+            let mut reopened = presenter::Presenter::default();
+            reopened.restore(checkpoint);
+            let playing = reopened
+                .transition(presenter::Action::Play, None, &committed, &path, now)
+                .unwrap();
+            assert_eq!(playing.live()["markers"], json!([]));
+            assert!(!playing.live().to_string().contains("Former entrance"));
+            assert!(!playing.live().to_string().contains("lifecycleInvalidated"));
+        }
+    }
+
+    #[tokio::test]
     async fn legacy_map_autosaves_preserve_native_visibility_tokens_and_geometry() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("legacy-visibility.campaign");
@@ -2579,7 +2752,7 @@ mod compatibility_fixture {
             serde_json::from_value(session.inspect()["campaign"].clone()).unwrap();
         let mut storage = Storage::open(&path, true).await.unwrap();
         storage.save(&original).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 15);
+        assert_eq!(storage.version().await.unwrap(), 16);
         assert!(storage.table_exists("creature_catalog").await.unwrap());
         assert!(fs::read_dir(path.join("assets")).unwrap().count() >= 3);
         drop(storage);
@@ -2716,7 +2889,7 @@ mod historical_versions {
         let template = template_fixture();
         loaded.maps[0].templates.push(template.clone());
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 15);
+        assert_eq!(storage.version().await.unwrap(), 16);
         drop(storage);
 
         #[cfg(feature = "legacy-sqlite")]
@@ -2783,7 +2956,7 @@ mod historical_versions {
             .unwrap();
         loaded.party_knowledge = membership;
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 15);
+        assert_eq!(storage.version().await.unwrap(), 16);
         drop(storage);
         #[cfg(feature = "legacy-sqlite")]
         {
@@ -2816,10 +2989,87 @@ mod historical_versions {
     }
 
     #[tokio::test]
+    async fn version_15_default_lifecycle_upgrade_and_legacy_archive_write_rejection() {
+        use record_connections::RecordKind;
+        use record_lifecycle::{RecordIdentity, RecordStatus};
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("v15.campaign");
+        let mut storage = Storage::open(&path, true).await.unwrap();
+        let fixture = historical_campaign();
+        storage.save(&fixture).await.unwrap();
+        storage
+            .connection
+            .execute("DROP TABLE record_lifecycle", ())
+            .await
+            .unwrap();
+        storage
+            .connection
+            .execute("PRAGMA user_version=15", ())
+            .await
+            .unwrap();
+        drop(storage);
+        let mut storage = Storage::open(&path, false).await.unwrap();
+        let mut loaded = storage.load().await.unwrap();
+        assert!(loaded.record_lifecycle.is_empty());
+        assert_eq!(loaded.npcs[0].name, fixture.npcs[0].name);
+        assert_eq!(storage.version().await.unwrap(), 15);
+        let target = RecordIdentity {
+            kind: RecordKind::Npc,
+            id: "npc-1".into(),
+        };
+        let mut lifecycle = loaded.record_lifecycle.clone();
+        lifecycle
+            .set(&loaded, &target, RecordStatus::Archived)
+            .unwrap();
+        loaded.record_lifecycle = lifecycle;
+        storage.save(&loaded).await.unwrap();
+        assert_eq!(storage.version().await.unwrap(), 16);
+        drop(storage);
+        #[cfg(feature = "legacy-sqlite")]
+        {
+            let archived = CampaignRepository::load(&path).unwrap();
+            assert_eq!(archived.record_lifecycle, loaded.record_lifecycle);
+            let mut stale = archived.clone();
+            stale.record_lifecycle = Default::default();
+            stale.npcs.clear();
+            assert!(CampaignRepository::save(&path, stale)
+                .unwrap_err()
+                .contains("archived records"));
+            let copy = temp.path().join("legacy-copy.campaign");
+            assert!(CampaignRepository::save(&copy, archived.clone()).is_err());
+            assert!(!copy.exists());
+            assert!(CampaignRepository::save(&path, archived).is_err());
+        }
+        let storage = Storage::open(&path, false).await.unwrap();
+        let reopened = storage.load().await.unwrap();
+        assert_eq!(
+            reopened
+                .record_lifecycle
+                .status(&reopened, &target)
+                .unwrap(),
+            RecordStatus::Archived
+        );
+        assert_eq!(reopened.npcs[0].name, fixture.npcs[0].name);
+        storage
+            .connection
+            .execute(
+                "UPDATE record_lifecycle SET lifecycle_json=?1",
+                [r#"{"archived":[{"kind":"npc","id":"missing"}]}"#],
+            )
+            .await
+            .unwrap();
+        assert!(storage
+            .load()
+            .await
+            .unwrap_err()
+            .contains("existing record"));
+    }
+
+    #[tokio::test]
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     async fn verified_copy_preserves_every_database_version_without_migration() {
         let temp = tempfile::tempdir().unwrap();
-        for version in 1..=15 {
+        for version in 1..=16 {
             let source_path = temp.path().join(format!("source-v{version}.campaign"));
             let destination = temp.path().join(format!("copy-v{version}.campaign"));
             let mut source = Storage::open(&source_path, true).await.unwrap();
@@ -2846,6 +3096,20 @@ mod historical_versions {
                     )
                     .unwrap();
                 fixture.party_knowledge = membership;
+            }
+            if version >= 16 {
+                let mut lifecycle = fixture.record_lifecycle.clone();
+                lifecycle
+                    .set(
+                        &fixture,
+                        &record_lifecycle::RecordIdentity {
+                            kind: record_connections::RecordKind::Npc,
+                            id: "npc-1".into(),
+                        },
+                        record_lifecycle::RecordStatus::Archived,
+                    )
+                    .unwrap();
+                fixture.record_lifecycle = lifecycle;
             }
             source.save(&fixture).await.unwrap();
             if (5..14).contains(&version) {
@@ -2888,6 +3152,7 @@ mod historical_versions {
                 (10, &["presentation_checkpoint"][..]),
                 (11, &["native_workspace_state"][..]),
                 (15, &["party_knowledge"][..]),
+                (16, &["record_lifecycle"][..]),
             ] {
                 if version < introduced {
                     for table in tables {
@@ -2996,6 +3261,7 @@ mod historical_versions {
             .chain((version < 10).then_some("presentation_checkpoint"))
             .chain((version < 11).then_some("native_workspace_state"))
             .chain((version < 15).then_some("party_knowledge"))
+            .chain((version < 16).then_some("record_lifecycle"))
         {
             storage
                 .connection
@@ -3059,7 +3325,7 @@ mod historical_versions {
             .iter()
             .all(|map| map.visibility.is_default_hidden()));
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 15);
+        assert_eq!(storage.version().await.unwrap(), 16);
         assert!(storage.table_exists("item_catalog").await.unwrap());
         assert!(storage.table_exists("story_thread").await.unwrap());
         assert!(storage.table_exists("session_record").await.unwrap());

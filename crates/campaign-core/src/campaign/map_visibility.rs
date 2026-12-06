@@ -499,6 +499,7 @@ impl MapVisibility {
 
     /// Both independent gates are required: deliberate placement visibility
     /// and revealed terrain at the placement anchor. No source record lookup.
+    #[cfg(test)]
     pub(super) fn public_markers(
         &self,
         tiles: &FogTiles,
@@ -506,8 +507,22 @@ impl MapVisibility {
         tokens: &[MapToken],
         party: Option<&MapPoint>,
     ) -> Vec<PublicMarker> {
+        self.public_markers_filtered(tiles, pins, tokens, party, |_| true, |_| true)
+    }
+
+    /// Lifecycle filtering narrows the existing explicit visibility + fog
+    /// gates. It cannot reveal an otherwise hidden placement.
+    pub(super) fn public_markers_filtered(
+        &self,
+        tiles: &FogTiles,
+        pins: &[MapPin],
+        tokens: &[MapToken],
+        party: Option<&MapPoint>,
+        include_pin: impl Fn(&MapPin) -> bool,
+        include_token: impl Fn(&MapToken) -> bool,
+    ) -> Vec<PublicMarker> {
         let mut markers = Vec::new();
-        for pin in pins {
+        for pin in pins.iter().filter(|pin| include_pin(pin)) {
             if let Some(visibility) = self.pins.get(&pin.id) {
                 if visibility.visible && tiles.contains_point(pin.x, pin.y) {
                     markers.push(PublicMarker::Pin {
@@ -518,7 +533,7 @@ impl MapVisibility {
                 }
             }
         }
-        for token in tokens {
+        for token in tokens.iter().filter(|token| include_token(token)) {
             if let Some(visibility) = self.tokens.get(&token.id) {
                 if visibility.visible && tiles.contains_point(token.x, token.y) {
                     markers.push(PublicMarker::Token {

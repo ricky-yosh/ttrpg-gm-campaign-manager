@@ -4,6 +4,8 @@ use super::items;
 use super::map_geometry::{self, image_point, GridCell, Measurement, MeasurementMetric};
 use super::map_templates::{MapTemplate, TemplateOrigin, TemplateShape, MAX_TEMPLATES_PER_MAP};
 use super::party_knowledge::{KnowledgeKind, KnowledgeState, KnowledgeTarget};
+use super::record_connections::RecordKind as LifecycleKind;
+use super::record_lifecycle::{DeleteConfirmation, LifecycleList, RecordIdentity, RecordStatus};
 use super::session_places::{PlaceError, SessionPlaceRef, SessionVisit, MAX_VISITS};
 use super::*;
 use schemars::{schema_for, JsonSchema};
@@ -215,6 +217,27 @@ struct HistoryInput {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RecordLifecycleGet {
+    target: RecordIdentity,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetRecordLifecycle {
+    target: RecordIdentity,
+    expected_revision: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PermanentDeleteRecord {
+    target: RecordIdentity,
+    expected_revision: u64,
+    confirmation: DeleteConfirmation,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct GetNpc {
     npc_id: String,
 }
@@ -292,6 +315,8 @@ struct GetItem {
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct DeleteItem {
+    #[serde(default)]
+    confirmed: bool,
     item_id: String,
     expected_revision: u64,
 }
@@ -618,6 +643,8 @@ struct ResetMapVisibility {
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct DeleteMap {
+    #[serde(default)]
+    confirmed: bool,
     map_id: String,
     expected_revision: u64,
 }
@@ -917,6 +944,12 @@ impl Session {
         method!("session.get" => GetSession);
         method!("record.references" => record_connections::ReferenceQuery);
         method!("record.backlinks" => record_connections::BacklinkQuery);
+        method!("record.lifecycle.get" => RecordLifecycleGet);
+        method!("record.lifecycle.list" => LifecycleList);
+        method!("record.archive" => SetRecordLifecycle);
+        method!("record.restore" => SetRecordLifecycle);
+        method!("record.deletePreview" => RecordLifecycleGet);
+        method!("record.deletePermanent" => PermanentDeleteRecord);
         method!("session.references" => GetSessionReferences);
         method!("session.backlinks" => GetSessionBacklinks);
         method!("session.create" => CreateSession);
@@ -973,7 +1006,7 @@ impl Session {
                 "presentation.status", "presentation.live",
                 "inventory.get", "presentation.inventory", "item.list", "item.get", "thread.list", "thread.get",
                 "session.list", "session.get", "session.references", "session.backlinks",
-                "record.references", "record.backlinks",
+                "record.references", "record.backlinks", "record.lifecycle.get", "record.lifecycle.list", "record.deletePreview",
                 "session.places", "session.placeBacklinks",
                 "map.list", "map.get", "map.snap", "map.measure",
                 "template.preview", "template.list", "template.get",
@@ -998,7 +1031,7 @@ impl Session {
                 "map.fog.paint", "map.visibility.set", "map.visibility.setTitle", "map.visibility.reset",
                 "creature.definition.create", "creature.instance.create",
                 "creature.instance.update", "token.create", "token.move", "token.remove",
-                "history.undo", "history.redo"
+                "record.archive", "record.restore", "record.deletePermanent", "history.undo", "history.redo"
             ],
             "methods": Value::Object(methods),
             "limitations": [
@@ -1006,6 +1039,7 @@ impl Session {
                 "Authoring changes require explicit save; GM workspace and Presenter checkpoints are independent. EOF discards unsaved authoring work.",
                 "Edit history is one in-memory stream per campaign session, bounded to 100 entries and 16 MiB; it is not persisted.",
                 "campaign.inspect returns complete GM data and is not a player-safe endpoint.",
+                "Records archive by default. Archived records are read-only until restoration; historical links remain. Permanent deletion is an undoable destructive edit and requires explicit confirmation, not a privacy purge. Deprecated item.delete/map.delete require confirmed:true; prefer record.deletePreview and record.deletePermanent.",
                 "Map calibration, grids, movement previews and raw map records are GM-only. Fog uses a normalized 256×256 mask; visibility and public labels are explicit, private by default. The Presenter publishes saved maps using fresh redacted raster images and visible generic markers only. Private geometric circle/sector overlay previews and retained edits do not target actors, publish player data, or apply any game rules. No combat engine or map renderer is implemented.",
                 "Stateless presentation cards project explicitly selected NPC, location, and faction cards and party inventory from the working copy; they do not publish or alter party knowledge. Stateful playback publishes saved records only and checkpoints Live/Next, pause, and elapsed time. The host must stay under GM control; forward only presentation.live to the player.",
                 "First campaign.save verifies a privately staged package, publishes without replacement, and adopts it under a writer lock. published_not_adopted reports a publishedPath when adoption fails; the draft remains unsaved.",
@@ -1033,6 +1067,7 @@ impl Session {
     ///
     /// Returns an error if no campaign is active or the NPC ID is unknown.
     pub fn npc_card(&self, npc_id: &str) -> Result<presentation::NpcCard<'_>, CoreError> {
+        require_active(self.campaign()?, LifecycleKind::Npc, npc_id)?;
         let npc = self.find_npc(npc_id)?;
         let package = self
             .storage
@@ -1058,6 +1093,7 @@ impl Session {
         &self,
         location_id: &str,
     ) -> Result<presentation::LocationCard<'_>, CoreError> {
+        require_active(self.campaign()?, LifecycleKind::Location, location_id)?;
         let location = self
             .campaign()?
             .locations
@@ -1086,6 +1122,7 @@ impl Session {
         &self,
         faction_id: &str,
     ) -> Result<presentation::FactionCard<'_>, CoreError> {
+        require_active(self.campaign()?, LifecycleKind::Faction, faction_id)?;
         let faction = self
             .campaign()?
             .factions
@@ -1282,9 +1319,61 @@ impl Session {
                 Ok(json!({"dataUrl": prepared.data_url,
                     "width": prepared.width, "height": prepared.height}))
             }
+            "record.lifecycle.get" => {
+                let input = parse::<RecordLifecycleGet>(params)?;
+                let campaign = self.campaign()?;
+                let record = campaign
+                    .record_lifecycle
+                    .describe(campaign, &input.target)
+                    .map_err(lifecycle_error)?;
+                Ok(json!({"revision":self.revision,"record":record}))
+            }
+            "record.lifecycle.list" => {
+                let input = parse::<LifecycleList>(params)?;
+                let campaign = self.campaign()?;
+                serde_json::to_value(
+                    campaign
+                        .record_lifecycle
+                        .list(campaign, self.revision, input)
+                        .map_err(lifecycle_error)?,
+                )
+                .map_err(json_error)
+            }
+            "record.archive" => self
+                .set_record_lifecycle(parse::<SetRecordLifecycle>(params)?, RecordStatus::Archived),
+            "record.restore" => self
+                .set_record_lifecycle(parse::<SetRecordLifecycle>(params)?, RecordStatus::Active),
+            "record.deletePreview" => {
+                let input = parse::<RecordLifecycleGet>(params)?;
+                let campaign = self.campaign()?;
+                let record = campaign
+                    .record_lifecycle
+                    .describe(campaign, &input.target)
+                    .map_err(lifecycle_error)?;
+                let impact = record_lifecycle::delete_impact(campaign, &input.target)
+                    .map_err(lifecycle_error)?;
+                Ok(
+                    json!({"revision":self.revision,"record":record,"impact":impact,
+                    "confirmationMessage":"Permanently remove this record from the working campaign? Undo may restore it; history and existing backups may retain it. Operational placements are cleaned up; historical links remain."}),
+                )
+            }
+            "record.deletePermanent" => {
+                let input = parse::<PermanentDeleteRecord>(params)?;
+                self.check_revision(input.expected_revision)?;
+                record_lifecycle::validate_confirmation(
+                    self.campaign()?,
+                    &input.target,
+                    &input.confirmation,
+                )
+                .map_err(lifecycle_error)?;
+                self.delete_record(input.target)
+            }
             "npc.list" => {
                 parse::<Empty>(params)?;
-                Ok(json!({"revision": self.revision, "npcs": self.campaign()?.npcs}))
+                let campaign = self.campaign()?;
+                Ok(
+                    json!({"revision": self.revision, "npcs": campaign.npcs.iter().filter(|r| !campaign.record_lifecycle.is_archived(LifecycleKind::Npc, &r.id)).collect::<Vec<_>>()}),
+                )
             }
             "npc.get" => self.npc_get(parse::<GetNpc>(params)?),
             "presentation.npc" => {
@@ -1316,7 +1405,10 @@ impl Session {
             "knowledge.set" => self.knowledge_set(parse::<KnowledgeSet>(params)?),
             "location.list" => {
                 parse::<Empty>(params)?;
-                Ok(json!({"revision": self.revision, "locations": self.campaign()?.locations}))
+                let campaign = self.campaign()?;
+                Ok(
+                    json!({"revision": self.revision, "locations": campaign.locations.iter().filter(|r| !campaign.record_lifecycle.is_archived(LifecycleKind::Location, &r.id)).collect::<Vec<_>>()}),
+                )
             }
             "location.get" => self.location_get(parse::<GetLocation>(params)?),
             "presentation.location" => {
@@ -1327,7 +1419,10 @@ impl Session {
             "location.update" => self.location_update(parse::<UpdateLocation>(params)?),
             "faction.list" => {
                 parse::<Empty>(params)?;
-                Ok(json!({"revision": self.revision, "factions": self.campaign()?.factions}))
+                let campaign = self.campaign()?;
+                Ok(
+                    json!({"revision": self.revision, "factions": campaign.factions.iter().filter(|r| !campaign.record_lifecycle.is_archived(LifecycleKind::Faction, &r.id)).collect::<Vec<_>>()}),
+                )
             }
             "faction.get" => self.faction_get(parse::<GetFaction>(params)?),
             "presentation.faction" => {
@@ -1350,7 +1445,7 @@ impl Session {
                 let campaign = self.campaign()?;
                 Ok(json!({
                     "revision": self.revision,
-                    "items": campaign.items,
+                    "items": campaign.items.iter().filter(|r| !campaign.record_lifecycle.is_archived(LifecycleKind::Item, &r.id)).collect::<Vec<_>>(),
                     "itemFields": campaign.item_fields,
                 }))
             }
@@ -1360,14 +1455,20 @@ impl Session {
             "item.delete" => self.item_delete(parse::<DeleteItem>(params)?),
             "thread.list" => {
                 parse::<Empty>(params)?;
-                Ok(json!({"revision": self.revision, "threads": self.campaign()?.threads}))
+                let campaign = self.campaign()?;
+                Ok(
+                    json!({"revision": self.revision, "threads": campaign.threads.iter().filter(|r| !campaign.record_lifecycle.is_archived(LifecycleKind::Thread, &r.id)).collect::<Vec<_>>()}),
+                )
             }
             "thread.get" => self.thread_get(parse::<GetThread>(params)?),
             "thread.create" => self.thread_create(parse::<CreateThread>(params)?),
             "thread.update" => self.thread_update(parse::<UpdateThread>(params)?),
             "session.list" => {
                 parse::<Empty>(params)?;
-                Ok(json!({"revision": self.revision, "sessions": self.campaign()?.sessions}))
+                let campaign = self.campaign()?;
+                Ok(
+                    json!({"revision": self.revision, "sessions": campaign.sessions.iter().filter(|r| !campaign.record_lifecycle.is_archived(LifecycleKind::Session, &r.id)).collect::<Vec<_>>()}),
+                )
             }
             "session.get" => self.session_get(parse::<GetSession>(params)?),
             "record.references" => {
@@ -1407,7 +1508,10 @@ impl Session {
             }
             "map.list" => {
                 parse::<Empty>(params)?;
-                Ok(json!({"revision": self.revision, "maps": self.campaign()?.maps}))
+                let campaign = self.campaign()?;
+                Ok(
+                    json!({"revision": self.revision, "maps": campaign.maps.iter().filter(|r| !campaign.record_lifecycle.is_archived(LifecycleKind::Map, &r.id)).collect::<Vec<_>>()}),
+                )
             }
             "map.get" => self.map_get(parse::<GetMap>(params)?),
             "template.preview" => self.template_preview(parse::<PreviewTemplate>(params)?),
@@ -1477,9 +1581,10 @@ impl Session {
             }
             "creature.definition.list" => {
                 parse::<Empty>(params)?;
+                let campaign = self.campaign()?;
                 Ok(json!({
                     "revision": self.revision,
-                    "definitions": self.campaign()?.creature_definitions,
+                    "definitions": campaign.creature_definitions.iter().filter(|r| !campaign.record_lifecycle.is_archived(LifecycleKind::CreatureDefinition, &r.id)).collect::<Vec<_>>(),
                 }))
             }
             "creature.definition.get" => {
@@ -1490,9 +1595,10 @@ impl Session {
             }
             "creature.instance.list" => {
                 parse::<Empty>(params)?;
+                let campaign = self.campaign()?;
                 Ok(json!({
                     "revision": self.revision,
-                    "instances": self.campaign()?.creature_instances,
+                    "instances": campaign.creature_instances.iter().filter(|r| !campaign.record_lifecycle.is_archived(LifecycleKind::CreatureInstance, &r.id)).collect::<Vec<_>>(),
                 }))
             }
             "creature.instance.get" => {
@@ -1533,6 +1639,7 @@ impl Session {
             updated_at: now,
             statblock_field_set: StatblockFieldSet::default(),
             party_knowledge: Default::default(),
+            record_lifecycle: Default::default(),
             npcs: Vec::new(),
             locations: Vec::new(),
             factions: Vec::new(),
@@ -1851,12 +1958,33 @@ impl Session {
     fn npc_update(&mut self, input: EditNpc) -> Result<Value, CoreError> {
         self.check_revision(input.expected_revision)?;
         let current = self.campaign()?.clone();
+        require_active(&current, LifecycleKind::Npc, &input.npc_id)?;
         let npc = current
             .npcs
             .iter()
             .find(|npc| npc.id == input.npc_id)
             .cloned()
             .ok_or_else(|| CoreError::new("not_found", "NPC not found."))?;
+        if let Some(presentation) = &input.presentation {
+            require_new_relationships(
+                &current,
+                LifecycleKind::Npc,
+                &npc.presentation.relationships,
+                &presentation.relationships,
+            )?;
+            require_new_relationships(
+                &current,
+                LifecycleKind::Location,
+                &npc.presentation.locations,
+                &presentation.locations,
+            )?;
+            require_new_relationships(
+                &current,
+                LifecycleKind::Faction,
+                &npc.presentation.factions,
+                &presentation.factions,
+            )?;
+        }
         let change = service::UpdateNpc {
             npc_id: input.npc_id,
             name: input.name.unwrap_or_else(|| npc.name.clone()),
@@ -1897,6 +2025,7 @@ impl Session {
     fn npc_history(&mut self, input: HistoryStep, redo: bool) -> Result<Value, CoreError> {
         self.check_revision(input.expected_revision)?;
         let current = self.campaign()?.clone();
+        require_active(&current, LifecycleKind::Npc, &input.npc_id)?;
         let outcome = if redo {
             self.history.redo_npc(current, &input.npc_id)?
         } else {
@@ -1927,6 +2056,12 @@ impl Session {
     fn knowledge_set(&mut self, input: KnowledgeSet) -> Result<Value, CoreError> {
         self.check_revision(input.expected_revision)?;
         let current = self.campaign()?.clone();
+        let kind = match input.target.kind {
+            KnowledgeKind::Npc => LifecycleKind::Npc,
+            KnowledgeKind::Location => LifecycleKind::Location,
+            KnowledgeKind::Faction => LifecycleKind::Faction,
+        };
+        require_active(&current, kind, &input.target.id)?;
         let mut next = current.clone();
         let mut membership = next.party_knowledge.clone();
         if membership
@@ -1977,6 +2112,9 @@ impl Session {
     fn location_create(&mut self, input: CreateLocation) -> Result<Value, CoreError> {
         self.check_revision(input.expected_revision)?;
         let current = self.campaign()?.clone();
+        if let Some(parent_id) = &input.parent_id {
+            require_active(&current, LifecycleKind::Location, parent_id)?;
+        }
         let location = Location {
             id: self.ids.next_id(),
             name: input.name.trim().into(),
@@ -1999,6 +2137,7 @@ impl Session {
     fn location_update(&mut self, input: UpdateLocation) -> Result<Value, CoreError> {
         self.check_revision(input.expected_revision)?;
         let current = self.campaign()?.clone();
+        require_active(&current, LifecycleKind::Location, &input.location.id)?;
         let index = current
             .locations
             .iter()
@@ -2007,6 +2146,23 @@ impl Session {
         let mut location = input.location;
         location.name = location.name.trim().into();
         let before = current.locations[index].clone();
+        if location.parent_id != before.parent_id {
+            if let Some(parent_id) = &location.parent_id {
+                require_active(&current, LifecycleKind::Location, parent_id)?;
+            }
+        }
+        require_new_relationships(
+            &current,
+            LifecycleKind::Npc,
+            &before.associated_npcs,
+            &location.associated_npcs,
+        )?;
+        require_new_relationships(
+            &current,
+            LifecycleKind::Faction,
+            &before.associated_factions,
+            &location.associated_factions,
+        )?;
         if !["unknown", "known", "visited"].contains(&location.party_knowledge.as_str()) {
             return Err(CoreError::new(
                 "validation",
@@ -2065,6 +2221,7 @@ impl Session {
     fn faction_update(&mut self, input: UpdateFaction) -> Result<Value, CoreError> {
         self.check_revision(input.expected_revision)?;
         let current = self.campaign()?.clone();
+        require_active(&current, LifecycleKind::Faction, &input.faction.id)?;
         let index = current
             .factions
             .iter()
@@ -2142,6 +2299,7 @@ impl Session {
     fn item_update(&mut self, input: UpdateItem) -> Result<Value, CoreError> {
         self.check_revision(input.expected_revision)?;
         let current = self.campaign()?.clone();
+        require_active(&current, LifecycleKind::Item, &input.item.id)?;
         let index = current
             .items
             .iter()
@@ -2186,24 +2344,72 @@ impl Session {
         }))
     }
 
-    fn item_delete(&mut self, input: DeleteItem) -> Result<Value, CoreError> {
+    fn set_record_lifecycle(
+        &mut self,
+        input: SetRecordLifecycle,
+        status: RecordStatus,
+    ) -> Result<Value, CoreError> {
         self.check_revision(input.expected_revision)?;
         let current = self.campaign()?.clone();
-        let index = current
-            .items
-            .iter()
-            .position(|item| item.id == input.item_id)
-            .ok_or_else(|| CoreError::new("not_found", "Item not found."))?;
-        let item = current.items[index].clone();
-        let mut next = current.clone();
-        next.items.remove(index);
-        let change = RecordChange::delete(
-            RecordTarget::new(RecordKind::Item, input.item_id),
-            serde_json::to_value(&item).map_err(json_error)?,
-            Some(index),
-        );
-        self.commit(current, next, "Delete item", vec![change])?;
-        Ok(json!({"revision": self.revision, "deleted": true}))
+        let mut lifecycle = current.record_lifecycle.clone();
+        let changed = lifecycle
+            .set(&current, &input.target, status)
+            .map_err(lifecycle_error)?;
+        let record = lifecycle
+            .describe(&current, &input.target)
+            .map_err(lifecycle_error)?;
+        if changed {
+            let mut next = current.clone();
+            next.record_lifecycle = lifecycle;
+            let change = update_change(
+                RecordTarget::new(RecordKind::RecordLifecycle, &current.id),
+                &current.record_lifecycle,
+                &next.record_lifecycle,
+            )?
+            .ok_or_else(|| {
+                CoreError::new("internal", "Record lifecycle changed without history diff.")
+            })?;
+            let label = match status {
+                RecordStatus::Active => "Restore record",
+                RecordStatus::Archived => "Archive record",
+            };
+            self.commit(current, next, label, vec![change])?;
+        }
+        Ok(json!({"revision":self.revision,"record":record}))
+    }
+
+    fn delete_record(&mut self, target: RecordIdentity) -> Result<Value, CoreError> {
+        let current = self.campaign()?.clone();
+        let mut plan = record_lifecycle::plan_delete(&current, &target).map_err(lifecycle_error)?;
+        plan.campaign.record_lifecycle.forget(&target);
+        if let Some(change) = update_change(
+            RecordTarget::new(RecordKind::RecordLifecycle, &current.id),
+            &current.record_lifecycle,
+            &plan.campaign.record_lifecycle,
+        )? {
+            plan.changes.push(change);
+        }
+        let label = match target.kind {
+            LifecycleKind::Item => "Delete item",
+            LifecycleKind::Map => "Delete map",
+            _ => "Permanently delete record",
+        };
+        self.commit(current, plan.campaign, label, plan.changes)?;
+        Ok(json!({"revision":self.revision,"deleted":true,"impact":plan.impact}))
+    }
+
+    fn item_delete(&mut self, input: DeleteItem) -> Result<Value, CoreError> {
+        self.check_revision(input.expected_revision)?;
+        if !input.confirmed {
+            return Err(CoreError::new("confirmation_required", "This destructive compatibility action requires confirmed: true. Use record.archive by default or record.deletePreview and record.deletePermanent."));
+        }
+        let target = RecordIdentity {
+            kind: LifecycleKind::Item,
+            id: input.item_id,
+        };
+        require_active(self.campaign()?, target.kind, &target.id)?;
+        self.delete_record(target)?;
+        Ok(json!({"revision":self.revision,"deleted":true}))
     }
 
     fn thread_get(&self, input: GetThread) -> Result<Value, CoreError> {
@@ -2249,6 +2455,7 @@ impl Session {
     fn thread_update(&mut self, input: UpdateThread) -> Result<Value, CoreError> {
         self.check_revision(input.expected_revision)?;
         let current = self.campaign()?.clone();
+        require_active(&current, LifecycleKind::Thread, &input.thread.id)?;
         let index = current
             .threads
             .iter()
@@ -2257,6 +2464,19 @@ impl Session {
         let mut thread = input.thread;
         thread.title = thread.title.trim().into();
         let before = current.threads[index].clone();
+        require_new_relationships(&current, LifecycleKind::Npc, &before.people, &thread.people)?;
+        require_new_relationships(
+            &current,
+            LifecycleKind::Location,
+            &before.locations,
+            &thread.locations,
+        )?;
+        require_new_relationships(
+            &current,
+            LifecycleKind::Faction,
+            &before.factions,
+            &thread.factions,
+        )?;
         let label = rename_label("story thread", "title", &before, &thread)?;
         let mut next = current.clone();
         next.threads[index] = thread.clone();
@@ -2392,6 +2612,7 @@ impl Session {
             visits: Vec::new(),
         };
         normalize_session(&mut session);
+        require_new_session_links(&current, &[], &session.links)?;
         let position = current.sessions.len();
         let mut next = current.clone();
         next.sessions.push(session.clone());
@@ -2408,6 +2629,7 @@ impl Session {
         let input = parse::<UpdateSession>(params.clone())?;
         self.check_revision(input.expected_revision)?;
         let current = self.campaign()?.clone();
+        require_active(&current, LifecycleKind::Session, &input.session.id)?;
         let index = current
             .sessions
             .iter()
@@ -2416,6 +2638,7 @@ impl Session {
         let mut session = input.session;
         normalize_session(&mut session);
         let before = current.sessions[index].clone();
+        require_new_session_links(&current, &before.links, &session.links)?;
         let supplied = &params["session"];
         if supplied.get("visits").is_some() && session.visits != before.visits {
             return Err(CoreError::new(
@@ -2506,6 +2729,7 @@ impl Session {
     ) -> Result<Value, CoreError> {
         self.check_revision(expected_revision)?;
         let current = self.campaign()?.clone();
+        require_active(&current, LifecycleKind::Session, session_id)?;
         let index = current
             .sessions
             .iter()
@@ -2673,6 +2897,7 @@ impl Session {
             visibility: map_visibility::MapVisibility::default(),
             templates: Vec::new(),
         };
+        require_new_map_links(&current, None, &map)?;
         let position = current.maps.len();
         let mut next = current.clone();
         next.maps.push(map.clone());
@@ -2688,6 +2913,7 @@ impl Session {
     fn map_update(&mut self, input: UpdateMap) -> Result<Value, CoreError> {
         self.check_revision(input.expected_revision)?;
         let current = self.campaign()?.clone();
+        require_active(&current, LifecycleKind::Map, &input.map.id)?;
         let index = current
             .maps
             .iter()
@@ -2784,6 +3010,7 @@ impl Session {
             }
             pin.label = pin.label.trim().into();
         }
+        require_new_map_links(&current, Some(&before), &map)?;
         map.visibility.retain_unchanged_placements(
             &before.pins,
             &map.pins,
@@ -2870,6 +3097,7 @@ impl Session {
     fn template_create(&mut self, input: CreateTemplate) -> Result<Value, CoreError> {
         self.check_revision(input.expected_revision)?;
         let current = self.campaign()?.clone();
+        require_active(&current, LifecycleKind::Map, &input.map_id)?;
         let map_index = current
             .maps
             .iter()
@@ -2882,6 +3110,7 @@ impl Session {
                 format!("A map supports at most {MAX_TEMPLATES_PER_MAP} retained overlays."),
             ));
         }
+        require_active_origin(&current, before, &input.origin)?;
         let preview =
             map_templates::preview(before, &input.origin, &input.shape).map_err(template_error)?;
         let template = MapTemplate {
@@ -2912,6 +3141,7 @@ impl Session {
     fn template_update(&mut self, input: UpdateTemplate) -> Result<Value, CoreError> {
         self.check_revision(input.expected_revision)?;
         let current = self.campaign()?.clone();
+        require_active(&current, LifecycleKind::Map, &input.map_id)?;
         let map_index = current
             .maps
             .iter()
@@ -2924,6 +3154,9 @@ impl Session {
             .position(|template| template.id == input.template_id)
             .ok_or_else(|| CoreError::new("not_found", "Map overlay not found."))?;
         let mut template = before.templates[template_index].clone();
+        if let Some(origin) = &input.origin {
+            require_active_origin(&current, before, origin)?;
+        }
         let origin = input
             .origin
             .as_ref()
@@ -2958,6 +3191,7 @@ impl Session {
     fn template_remove(&mut self, input: RemoveTemplate) -> Result<Value, CoreError> {
         self.check_revision(input.expected_revision)?;
         let current = self.campaign()?.clone();
+        require_active(&current, LifecycleKind::Map, &input.map_id)?;
         let map_index = current
             .maps
             .iter()
@@ -2997,6 +3231,7 @@ impl Session {
     ) -> Result<Value, CoreError> {
         self.check_revision(expected_revision)?;
         let current = self.campaign()?.clone();
+        require_active(&current, LifecycleKind::Map, map_id)?;
         let index = current
             .maps
             .iter()
@@ -3027,6 +3262,7 @@ impl Session {
     fn map_calibrate(&mut self, input: CalibrateMap) -> Result<Value, CoreError> {
         self.check_revision(input.expected_revision)?;
         let current = self.campaign()?.clone();
+        require_active(&current, LifecycleKind::Map, &input.map_id)?;
         let index = current
             .maps
             .iter()
@@ -3061,6 +3297,7 @@ impl Session {
     fn map_configure(&mut self, input: ConfigureMap) -> Result<Value, CoreError> {
         self.check_revision(input.expected_revision)?;
         let current = self.campaign()?.clone();
+        require_active(&current, LifecycleKind::Map, &input.map_id)?;
         let index = current
             .maps
             .iter()
@@ -3204,52 +3441,16 @@ impl Session {
 
     fn map_delete(&mut self, input: DeleteMap) -> Result<Value, CoreError> {
         self.check_revision(input.expected_revision)?;
-        let current = self.campaign()?.clone();
-        let index = current
-            .maps
-            .iter()
-            .position(|map| map.id == input.map_id)
-            .ok_or_else(|| CoreError::new("not_found", "Map not found."))?;
-        let map = current.maps[index].clone();
-        let mut next = current.clone();
-        next.maps.remove(index);
-        let mut changes = vec![RecordChange::delete(
-            RecordTarget::new(RecordKind::Map, input.map_id.clone()),
-            serde_json::to_value(&map).map_err(json_error)?,
-            Some(index),
-        )];
-        for map in &mut next.maps {
-            let needs_clear = map
-                .pins
-                .iter()
-                .any(|pin| pin.destination_map_id.as_deref() == Some(input.map_id.as_str()));
-            if !needs_clear {
-                continue;
-            }
-            let before = map.clone();
-            for pin in &mut map.pins {
-                if pin.destination_map_id.as_deref() == Some(input.map_id.as_str()) {
-                    pin.destination_map_id = None;
-                }
-            }
-            map.visibility.retain_unchanged_placements(
-                &before.pins,
-                &map.pins,
-                &before.tokens,
-                &map.tokens,
-                before.party.as_ref(),
-                map.party.as_ref(),
-            );
-            if let Some(change) = update_change(
-                RecordTarget::new(RecordKind::Map, map.id.clone()),
-                &before,
-                map,
-            )? {
-                changes.push(change);
-            }
+        if !input.confirmed {
+            return Err(CoreError::new("confirmation_required", "This destructive compatibility action requires confirmed: true. Use record.archive by default or record.deletePreview and record.deletePermanent."));
         }
-        self.commit(current, next, "Delete map", changes)?;
-        Ok(json!({"revision": self.revision, "deleted": true}))
+        let target = RecordIdentity {
+            kind: LifecycleKind::Map,
+            id: input.map_id,
+        };
+        require_active(self.campaign()?, target.kind, &target.id)?;
+        self.delete_record(target)?;
+        Ok(json!({"revision":self.revision,"deleted":true}))
     }
 
     fn creature_definition_get(&self, input: GetCreatureDefinition) -> Result<Value, CoreError> {
@@ -3324,6 +3525,11 @@ impl Session {
     ) -> Result<Value, CoreError> {
         self.check_revision(input.expected_revision)?;
         let current = self.campaign()?.clone();
+        require_active(
+            &current,
+            LifecycleKind::CreatureDefinition,
+            &input.definition_id,
+        )?;
         let definition = current
             .creature_definitions
             .iter()
@@ -3367,6 +3573,11 @@ impl Session {
     ) -> Result<Value, CoreError> {
         self.check_revision(input.expected_revision)?;
         let current = self.campaign()?.clone();
+        require_active(
+            &current,
+            LifecycleKind::CreatureInstance,
+            &input.instance_id,
+        )?;
         let index = current
             .creature_instances
             .iter()
@@ -3408,6 +3619,7 @@ impl Session {
     fn token_create(&mut self, input: CreateToken) -> Result<Value, CoreError> {
         self.check_revision(input.expected_revision)?;
         let current = self.campaign()?.clone();
+        require_active(&current, LifecycleKind::Map, &input.map_id)?;
         let map_index = current
             .maps
             .iter()
@@ -3427,6 +3639,15 @@ impl Session {
                 "Token source ID must not be empty.",
             ));
         }
+        require_active(
+            &current,
+            if source_kind == "npc" {
+                LifecycleKind::Npc
+            } else {
+                LifecycleKind::CreatureInstance
+            },
+            &source_id,
+        )?;
         let source_exists = match source_kind.as_str() {
             "npc" => current.npcs.iter().any(|npc| npc.id == source_id),
             "creature" => current
@@ -3529,6 +3750,7 @@ impl Session {
     fn token_remove(&mut self, input: RemoveToken) -> Result<Value, CoreError> {
         self.check_revision(input.expected_revision)?;
         let current = self.campaign()?.clone();
+        require_active(&current, LifecycleKind::Map, &input.map_id)?;
         let map_index = current
             .maps
             .iter()
@@ -3579,6 +3801,8 @@ impl Session {
             .iter()
             .find(|token| token.id == input.token_id)
             .ok_or_else(|| CoreError::new("not_found", "Token placement not found."))?;
+        require_active(campaign, LifecycleKind::Map, &map.id)?;
+        require_active_token(campaign, token)?;
         let (metric, measurement) = compute_token_movement(
             map,
             token,
@@ -3604,6 +3828,7 @@ impl Session {
     fn token_move(&mut self, input: MoveToken) -> Result<Value, CoreError> {
         self.check_revision(input.expected_revision)?;
         let current = self.campaign()?.clone();
+        require_active(&current, LifecycleKind::Map, &input.map_id)?;
         let map_index = current
             .maps
             .iter()
@@ -3616,6 +3841,7 @@ impl Session {
             .position(|token| token.id == input.token_id)
             .ok_or_else(|| CoreError::new("not_found", "Token placement not found."))?;
         let before_token = map.tokens[token_index].clone();
+        require_active_token(&current, &before_token)?;
         let (metric, measurement) = compute_token_movement(
             &map,
             &before_token,
@@ -3695,6 +3921,115 @@ impl Session {
             "history": outcome.status,
         }))
     }
+}
+
+fn lifecycle_error(error: String) -> CoreError {
+    CoreError::new(
+        if error == "Record not found." {
+            "not_found"
+        } else {
+            "validation"
+        },
+        error,
+    )
+}
+
+fn require_active(campaign: &Campaign, kind: LifecycleKind, id: &str) -> Result<(), CoreError> {
+    campaign
+        .record_lifecycle
+        .require_active(kind, id)
+        .map_err(|error| CoreError::new("archived_record", error))
+}
+
+fn require_active_token(campaign: &Campaign, token: &MapToken) -> Result<(), CoreError> {
+    let kind = if token.source_kind == "npc" {
+        LifecycleKind::Npc
+    } else {
+        LifecycleKind::CreatureInstance
+    };
+    require_active(campaign, kind, &token.source_id)
+}
+
+fn require_active_origin(
+    campaign: &Campaign,
+    map: &CampaignMap,
+    origin: &TemplateOrigin,
+) -> Result<(), CoreError> {
+    if let TemplateOrigin::TokenSnapshot { token_id } = origin {
+        if let Some(token) = map.tokens.iter().find(|token| token.id == *token_id) {
+            require_active_token(campaign, token)?;
+        }
+    }
+    Ok(())
+}
+
+fn require_new_relationships(
+    campaign: &Campaign,
+    kind: LifecycleKind,
+    before: &[NpcRelationship],
+    after: &[NpcRelationship],
+) -> Result<(), CoreError> {
+    let existing: std::collections::HashSet<_> =
+        before.iter().map(|link| link.target_id.as_str()).collect();
+    for link in after {
+        if !existing.contains(link.target_id.as_str()) {
+            require_active(campaign, kind, &link.target_id)?;
+        }
+    }
+    Ok(())
+}
+
+fn require_new_session_links(
+    campaign: &Campaign,
+    before: &[SessionLink],
+    after: &[SessionLink],
+) -> Result<(), CoreError> {
+    let existing: std::collections::HashSet<_> = before
+        .iter()
+        .map(|link| (link.kind.as_str(), link.target_id.as_str()))
+        .collect();
+    for link in after {
+        if !existing.contains(&(link.kind.as_str(), link.target_id.as_str())) {
+            if let Some(kind) = LifecycleKind::from_session_link(&link.kind) {
+                require_active(campaign, kind, &link.target_id)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn require_new_map_links(
+    campaign: &Campaign,
+    before: Option<&CampaignMap>,
+    after: &CampaignMap,
+) -> Result<(), CoreError> {
+    let existing_locations: std::collections::HashSet<_> = before
+        .into_iter()
+        .flat_map(|map| &map.location_ids)
+        .map(String::as_str)
+        .collect();
+    let existing_pins: std::collections::HashMap<_, _> = before
+        .into_iter()
+        .flat_map(|map| &map.pins)
+        .map(|pin| (pin.id.as_str(), pin))
+        .collect();
+    for location in &after.location_ids {
+        if !existing_locations.contains(location.as_str()) {
+            require_active(campaign, LifecycleKind::Location, location)?;
+        }
+    }
+    for pin in &after.pins {
+        let previous = existing_pins.get(pin.id.as_str());
+        if previous.is_none_or(|prior| prior.location_id != pin.location_id) {
+            require_active(campaign, LifecycleKind::Location, &pin.location_id)?;
+        }
+        if let Some(destination) = &pin.destination_map_id {
+            if previous.is_none_or(|prior| prior.destination_map_id.as_ref() != Some(destination)) {
+                require_active(campaign, LifecycleKind::Map, destination)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 const MOVEMENT_START_EPSILON_PIXELS: f64 = 1e-6;
@@ -4845,8 +5180,7 @@ mod tests {
         // Deleting a target makes it unavailable but preserves the reference.
         state
             .execute(
-                "item.delete",
-                json!({"itemId":item_id,"expectedRevision":16}),
+                "record.deletePermanent", json!({"target":{"kind":"item","id":item_id},"expectedRevision":16,"confirmation":{"target":{"kind":"item","id":item_id},"confirmed":true}}),
             )
             .await
             .unwrap();
@@ -5851,8 +6185,7 @@ mod tests {
 
         let deleted = state
             .execute(
-                "map.delete",
-                json!({"mapId":map_id,"expectedRevision":revision}),
+                "record.deletePermanent", json!({"target":{"kind":"map","id":map_id},"expectedRevision":revision,"confirmation":{"target":{"kind":"map","id":map_id},"confirmed":true}}),
             )
             .await
             .unwrap();

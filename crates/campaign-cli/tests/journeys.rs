@@ -1093,8 +1093,7 @@ fn full_cross_record_authoring_journey_reopens_in_fresh_process() {
     revision = self::revision(&faction_updated);
 
     let deleted = client.ok(
-        "map.delete",
-        json!({"mapId":map_a_id,"expectedRevision":revision}),
+        "record.deletePermanent", json!({"target":{"kind":"map","id":map_a_id},"expectedRevision":revision,"confirmation":{"target":{"kind":"map","id":map_a_id},"confirmed":true}}),
     );
     revision = self::revision(&deleted);
     let map_b_after_delete = client.ok("map.get", json!({"mapId":map_b_id}));
@@ -1532,8 +1531,7 @@ fn campaign_history_covers_creation_updates_deletion_and_noop_without_restart() 
     );
 
     let deleted = client.ok(
-        "item.delete",
-        json!({"itemId":item_id,"expectedRevision":revision}),
+        "record.deletePermanent", json!({"target":{"kind":"item","id":item_id},"expectedRevision":revision,"confirmation":{"target":{"kind":"item","id":item_id},"confirmed":true}}),
     );
     revision = self::revision(&deleted);
     assert_eq!(
@@ -2041,14 +2039,14 @@ fn validation_rejections_preserve_state_and_history() {
     );
     assert_rejected(
         &mut client,
-        "item.delete",
-        json!({"itemId":"missing","expectedRevision":revision}),
+        "record.deletePermanent",
+        json!({"target":{"kind":"item","id":"missing"},"expectedRevision":revision,"confirmation":{"target":{"kind":"item","id":"missing"},"confirmed":true}}),
         "not_found",
     );
     assert_rejected(
         &mut client,
-        "map.delete",
-        json!({"mapId":"missing","expectedRevision":revision}),
+        "record.deletePermanent",
+        json!({"target":{"kind":"map","id":"missing"},"expectedRevision":revision,"confirmation":{"target":{"kind":"map","id":"missing"},"confirmed":true}}),
         "not_found",
     );
 
@@ -2686,8 +2684,7 @@ fn session_references_and_backlinks_resolve_through_the_cli() {
 
     // Deleting a target keeps the authored reference and its backlink.
     client.ok(
-        "item.delete",
-        json!({"itemId":item_id,"expectedRevision":revision}),
+        "record.deletePermanent", json!({"target":{"kind":"item","id":item_id},"expectedRevision":revision,"confirmation":{"target":{"kind":"item","id":item_id},"confirmed":true}}),
     );
     revision += 1;
     let deleted_references = client.ok("session.references", json!({"sessionId":first_id}));
@@ -4440,8 +4437,7 @@ fn creature_tokens_and_movement_resolve_through_the_cli() {
 
     // Delete/undo a map restores placements but never deletes creature identity.
     let deleted_map = client.ok(
-        "map.delete",
-        json!({"mapId":map_id,"expectedRevision":revision}),
+        "record.deletePermanent", json!({"target":{"kind":"map","id":map_id},"expectedRevision":revision,"confirmation":{"target":{"kind":"map","id":map_id},"confirmed":true}}),
     );
     revision = self::revision(&deleted_map);
     assert_eq!(
@@ -5269,7 +5265,7 @@ fn verified_save_copy_preserves_committed_campaign_and_checkpoint_without_touchi
             "revision":revision,
             "copyPath":destination.canonicalize().unwrap(),
             "assetCount":2,
-            "databaseVersion":15
+            "databaseVersion":16
         })
     );
     assert_eq!(client.ok("campaign.inspect", json!({})), state);
@@ -6010,7 +6006,7 @@ fn player_map_fog_visibility_and_frozen_checkpoint_are_private_and_persistent() 
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev}),
         );
-        assert_eq!(result["databaseVersion"], 15);
+        assert_eq!(result["databaseVersion"], 16);
         // Shared original PNG plus frozen partial and fully concealed WebPs.
         assert_eq!(result["assetCount"], 3);
         copy
@@ -6123,8 +6119,7 @@ fn map_visibility_relink_cleanup_undo_and_failed_projection_are_atomic() {
         original_visibility
     );
     rev = revision(&client.ok(
-        "map.delete",
-        json!({"mapId":destination_id,"expectedRevision":rev}),
+        "record.deletePermanent", json!({"target":{"kind":"map","id":destination_id},"expectedRevision":rev,"confirmation":{"target":{"kind":"map","id":destination_id},"confirmed":true}}),
     ));
     assert!(
         client.ok("map.get", json!({"mapId":map_id}))["map"]["visibility"]["pins"]
@@ -6670,7 +6665,7 @@ fn session_places_are_explicit_ordered_historical_and_persistent() {
                 "campaign.saveCopy",
                 json!({"path":copy,"expectedRevision":rev})
             )["databaseVersion"],
-            15
+            16
         );
         copy
     };
@@ -6868,7 +6863,7 @@ fn private_geometric_overlays_are_previewable_retained_and_not_projected() {
                 "campaign.saveCopy",
                 json!({"path":dest,"expectedRevision":rev})
             )["databaseVersion"],
-            15
+            16
         );
         dest
     };
@@ -7099,7 +7094,7 @@ fn persistent_knowledge_directories_are_saved_only_and_never_reexpose_revocation
                 "campaign.saveCopy",
                 json!({"path":dest,"expectedRevision":rev})
             )["databaseVersion"],
-            15
+            16
         );
         dest
     };
@@ -7304,10 +7299,9 @@ fn directional_record_connections_page_resolve_historical_targets_without_mutati
     assert_eq!(renamed["edges"][0]["target"]["name"], "Renamed village");
     assert_eq!(renamed["edges"][0]["label"], "Resident");
     rev = revision(&client.ok(
-        "item.delete",
-        json!({"itemId":item_id,"expectedRevision":rev}),
+        "record.deletePermanent", json!({"target":{"kind":"item","id":item_id},"expectedRevision":rev,"confirmation":{"target":{"kind":"item","id":item_id},"confirmed":true}}),
     ));
-    rev = revision(&client.ok("map.delete", json!({"mapId":map_id,"expectedRevision":rev})));
+    rev = revision(&client.ok("record.deletePermanent", json!({"target":{"kind":"map","id":map_id},"expectedRevision":rev,"confirmation":{"target":{"kind":"map","id":map_id},"confirmed":true}})));
     let removed = client.ok("record.backlinks", map_q.clone());
     assert_eq!(removed["record"]["available"], false);
     assert_eq!(removed["record"]["name"], Value::Null);
@@ -7348,4 +7342,429 @@ fn directional_record_connections_page_resolve_historical_targets_without_mutati
         missing["edges"]
     );
     fresh.close();
+}
+
+#[test]
+fn archive_first_lifecycle_preserves_history_and_requires_confirmed_permanent_deletion() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("archive.campaign");
+    let mut client = Client::new();
+    let (mut rev, map_id, destination_id, left_token, _) = map_fog_fixture(&mut client);
+    let map = client.ok("map.get", json!({"mapId":map_id}))["map"].clone();
+    let location_id = map["pins"][0]["locationId"].clone();
+    let npc_id = map["tokens"][0]["sourceId"].clone();
+    let npc = json!({"kind":"npc","id":npc_id});
+    let location = json!({"kind":"location","id":location_id});
+    let mut location_record =
+        client.ok("location.get", json!({"locationId":location_id}))["location"].clone();
+    location_record["associatedNpcs"] = json!([{"targetId":npc_id,"label":"Historical contact"}]);
+    rev = revision(&client.ok(
+        "location.update",
+        json!({"location":location_record,"expectedRevision":rev}),
+    ));
+    let child = client.ok(
+        "location.create",
+        json!({"name":"Child place","parentId":location_id,"expectedRevision":rev}),
+    );
+    rev = revision(&child);
+    let child_id = child["location"]["id"].clone();
+    let session = client.ok("session.create", json!({"title":"Previous adventure","links":[{"kind":"npc","targetId":npc_id,"label":"Witness"},{"kind":"location","targetId":location_id,"label":"Place"}],"expectedRevision":rev}));
+    rev = revision(&session);
+    let session_id = session["session"]["id"].clone();
+    rev = revision(&client.ok("session.visit.record", json!({"sessionId":session_id,"place":{"kind":"pin","mapId":map_id,"pinId":"PRIVATE_PIN_LEFT"},"note":"Historical visit","expectedRevision":rev})));
+    let historical = client.ok("session.get", json!({"sessionId":session_id}))["session"].clone();
+    rev = revision(&client.ok(
+        "knowledge.set",
+        json!({"target":npc,"state":"known","expectedRevision":rev}),
+    ));
+    let npc_before = client.ok("npc.get", json!({"npcId":npc_id}))["npc"].clone();
+    rev = revision(&client.ok("campaign.save", json!({"path":path,"expectedRevision":rev})));
+    presenter_stage(&mut client, json!({"kind":"npc","npcId":npc_id}));
+    presenter_action(&mut client, "presentation.play");
+    let held = client.ok("presentation.live", json!({}));
+    assert_eq!(held["kind"], "npc");
+    let before_archive = rev;
+    rev = revision(&client.ok(
+        "record.archive",
+        json!({"target":npc,"expectedRevision":rev}),
+    ));
+    assert_eq!(rev, before_archive + 1);
+    let after_archive = client.ok("history.status", json!({}));
+    assert_eq!(
+        revision(&client.ok(
+            "record.archive",
+            json!({"target":npc,"expectedRevision":rev})
+        )),
+        rev
+    );
+    assert_eq!(client.ok("history.status", json!({})), after_archive);
+    assert_eq!(client.ok("npc.list", json!({}))["npcs"], json!([]));
+    assert_eq!(
+        client.ok("npc.get", json!({"npcId":npc_id}))["npc"],
+        npc_before
+    );
+    assert_eq!(
+        client.ok("token.list", json!({"mapId":map_id}))["tokens"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let links = client.ok("record.backlinks", json!({"kind":"npc","targetId":npc_id}));
+    assert_eq!(links["record"]["available"], true);
+    assert_eq!(links["record"]["archived"], true);
+    assert_eq!(
+        client.ok(
+            "record.lifecycle.list",
+            json!({"status":"archived","limit":1})
+        )["records"][0]["target"],
+        npc
+    );
+    assert_eq!(
+        client.ok("presentation.live", json!({})),
+        held,
+        "unsaved archive must not publish"
+    );
+    assert_rejected(
+        &mut client,
+        "npc.update",
+        json!({"npcId":npc_id,"name":"Changed","expectedRevision":rev}),
+        "archived_record",
+    );
+    assert_rejected(
+        &mut client,
+        "knowledge.set",
+        json!({"target":npc,"state":"unknown","expectedRevision":rev}),
+        "archived_record",
+    );
+    assert_rejected(
+        &mut client,
+        "token.create",
+        json!({"mapId":map_id,"sourceKind":"npc","sourceId":npc_id,"x":0.1,"y":0.1,"expectedRevision":rev}),
+        "archived_record",
+    );
+    assert_rejected(
+        &mut client,
+        "record.restore",
+        json!({"target":npc,"expectedRevision":rev-1}),
+        "conflict",
+    );
+    assert_rejected(
+        &mut client,
+        "session.create",
+        json!({"title":"New archived link","links":[{"kind":"npc","targetId":npc_id}],"expectedRevision":rev}),
+        "archived_record",
+    );
+    rev = revision(&client.ok("history.undo", json!({"expectedRevision":rev})));
+    assert_eq!(
+        client.ok("npc.list", json!({}))["npcs"],
+        json!([npc_before])
+    );
+    rev = revision(&client.ok("history.redo", json!({"expectedRevision":rev})));
+    assert_eq!(client.ok("npc.list", json!({}))["npcs"], json!([]));
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    assert_eq!(
+        client.ok("presentation.live", json!({})),
+        json!({"kind":"blank"})
+    );
+    let mut stage = presenter_params(&mut client);
+    stage["selection"] = json!({"kind":"npc","npcId":npc_id});
+    assert_eq!(
+        error_code(&client.request("presentation.stage", stage)),
+        "validation"
+    );
+    presenter_stage(
+        &mut client,
+        json!({"kind":"directory","directoryKind":"characters"}),
+    );
+    assert_eq!(
+        client.ok("presentation.live", json!({}))["entries"],
+        json!([])
+    );
+    assert_eq!(
+        client.ok("knowledge.get", json!({"target":npc}))["state"],
+        "known"
+    );
+    rev = revision(&client.ok(
+        "record.restore",
+        json!({"target":npc,"expectedRevision":rev}),
+    ));
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    assert_eq!(
+        client.ok("presentation.live", json!({}))["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    rev = revision(&client.ok(
+        "record.archive",
+        json!({"target":location,"expectedRevision":rev}),
+    ));
+    assert_eq!(
+        client.ok("location.get", json!({"locationId":child_id}))["location"]["parentId"],
+        location_id
+    );
+    assert_rejected(
+        &mut client,
+        "location.create",
+        json!({"name":"New child","parentId":location_id,"expectedRevision":rev}),
+        "archived_record",
+    );
+    assert_rejected(
+        &mut client,
+        "session.visit.record",
+        json!({"sessionId":session_id,"place":{"kind":"pin","mapId":map_id,"pinId":"PRIVATE_PIN_LEFT"},"note":"","expectedRevision":rev}),
+        "validation",
+    );
+    let preview = client.ok("record.deletePreview", json!({"target":location}));
+    assert_eq!(preview["record"]["status"], "archived");
+    assert_eq!(preview["impact"]["detachedChildren"], 1);
+    assert_eq!(preview["impact"]["mapPinsRemoved"], 3);
+    assert_eq!(preview["impact"]["pinVisibilityTargetsReset"], 3);
+    assert!(preview["confirmationMessage"]
+        .as_str()
+        .unwrap()
+        .contains("backups"));
+    assert_rejected(
+        &mut client,
+        "record.deletePermanent",
+        json!({"target":location,"expectedRevision":rev-1,"confirmation":{"target":location,"confirmed":true}}),
+        "conflict",
+    );
+    assert_rejected(
+        &mut client,
+        "record.deletePermanent",
+        json!({"target":location,"expectedRevision":rev,"confirmation":{"target":npc,"confirmed":true}}),
+        "validation",
+    );
+    assert_rejected(
+        &mut client,
+        "record.deletePermanent",
+        json!({"target":location,"expectedRevision":rev,"confirmation":{"target":location,"confirmed":false}}),
+        "validation",
+    );
+    assert_rejected(
+        &mut client,
+        "map.delete",
+        json!({"mapId":destination_id,"expectedRevision":rev}),
+        "confirmation_required",
+    );
+    let removed = client.ok("record.deletePermanent",json!({"target":location,"expectedRevision":rev,"confirmation":{"target":location,"confirmed":true}}));
+    rev = revision(&removed);
+    assert_eq!(removed["impact"], preview["impact"]);
+    assert_eq!(
+        client.ok("location.get", json!({"locationId":child_id}))["location"]["parentId"],
+        Value::Null
+    );
+    assert_eq!(
+        client.ok("map.get", json!({"mapId":map_id}))["map"]["pins"],
+        json!([])
+    );
+    assert_eq!(
+        client.ok("session.get", json!({"sessionId":session_id}))["session"],
+        historical
+    );
+    assert_eq!(
+        client.ok(
+            "record.backlinks",
+            json!({"kind":"location","targetId":location_id})
+        )["record"]["available"],
+        false
+    );
+    rev = revision(&client.ok("history.undo", json!({"expectedRevision":rev})));
+    assert_eq!(
+        client.ok("record.lifecycle.get", json!({"target":location}))["record"]["status"],
+        "archived"
+    );
+    assert_eq!(
+        client.ok("map.get", json!({"mapId":map_id}))["map"]["pins"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    rev = revision(&client.ok("history.redo", json!({"expectedRevision":rev})));
+    rev = revision(&client.ok(
+        "record.archive",
+        json!({"target":npc,"expectedRevision":rev}),
+    ));
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    presenter_action(&mut client, "presentation.stop");
+    assert_eq!(
+        client.ok("token.get", json!({"mapId":map_id,"tokenId":left_token}))["token"]["sourceId"],
+        npc_id
+    );
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    let copy = {
+        let copy = folder.path().join("archive-copy.campaign");
+        assert_eq!(
+            client.ok(
+                "campaign.saveCopy",
+                json!({"path":copy,"expectedRevision":rev})
+            )["databaseVersion"],
+            16
+        );
+        copy
+    };
+    client.close();
+    let mut reopen_paths = vec![path];
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    reopen_paths.push(copy);
+    for path in reopen_paths {
+        let mut reopened = Client::new();
+        reopened.ok("campaign.open", json!({"path":path,"expectedRevision":0}));
+        assert_eq!(
+            reopened.ok("record.lifecycle.get", json!({"target":npc}))["record"]["status"],
+            "archived"
+        );
+        assert_eq!(
+            reopened.ok("session.get", json!({"sessionId":session_id}))["session"],
+            historical
+        );
+        assert_eq!(reopened.ok("npc.list", json!({}))["npcs"], json!([]));
+    }
+}
+
+#[test]
+fn lifecycle_blocks_reexposure_of_historical_presenter_markers_and_deleted_records() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("archive-presenter.campaign");
+    let mut client = Client::new();
+    let (mut rev, map_id, _, left, right) = map_fog_fixture(&mut client);
+    let map = client.ok("map.get", json!({"mapId":map_id}))["map"].clone();
+    let npc_id = map["tokens"][0]["sourceId"].clone();
+    let npc = json!({"kind":"npc","id":npc_id});
+    edit_fixture_map(
+        &mut client,
+        "map.fog.paint",
+        &map_id,
+        &mut rev,
+        json!({"mode":"reveal","rects":[{"min":{"x":0,"y":0},"max":{"x":1,"y":1}}]}),
+    );
+    edit_fixture_map(
+        &mut client,
+        "map.visibility.set",
+        &map_id,
+        &mut rev,
+        json!({"target":{"kind":"token","tokenId":left},"visible":true,"publicLabel":"Retired guide"}),
+    );
+    rev = revision(&client.ok("campaign.save", json!({"path":path,"expectedRevision":rev})));
+    presenter_stage(&mut client, json!({"kind":"map","mapId":map_id}));
+    presenter_action(&mut client, "presentation.play");
+    let held = client.ok("presentation.live", json!({}));
+    assert_eq!(held["markers"].as_array().unwrap().len(), 1);
+    rev = revision(&client.ok(
+        "record.archive",
+        json!({"target":npc,"expectedRevision":rev}),
+    ));
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    assert_eq!(
+        client.ok("presentation.live", json!({}))["markers"],
+        json!([])
+    );
+    assert_eq!(
+        client.ok("token.list", json!({"mapId":map_id}))["tokens"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    rev = revision(&client.ok(
+        "record.restore",
+        json!({"target":npc,"expectedRevision":rev}),
+    ));
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    assert_eq!(client.ok("presentation.live", json!({})), held);
+    presenter_action(&mut client, "presentation.pause");
+    // Remove both placements on an ordinary save first, so the historical
+    // held frame predates the saved map's latest placement identity.
+    rev = revision(&client.ok(
+        "token.remove",
+        json!({"mapId":map_id,"tokenId":left,"expectedRevision":rev}),
+    ));
+    rev = revision(&client.ok(
+        "token.remove",
+        json!({"mapId":map_id,"tokenId":right,"expectedRevision":rev}),
+    ));
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    assert_eq!(client.ok("presentation.live", json!({})), held);
+    assert_eq!(
+        client.ok("presentation.status", json!({}))["next"]["markers"],
+        json!([])
+    );
+    rev = revision(&client.ok(
+        "record.archive",
+        json!({"target":npc,"expectedRevision":rev}),
+    ));
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    assert_eq!(
+        client.ok("presentation.live", json!({})),
+        held,
+        "active Pause remains exactly held"
+    );
+    let discarded = presenter_action(&mut client, "presentation.discard");
+    assert_eq!(discarded["live"], held);
+    assert_eq!(
+        discarded["next"]["markers"],
+        json!([]),
+        "cannot stage archived historical marker by Discard"
+    );
+    assert_eq!(
+        presenter_action(&mut client, "presentation.resume")["live"]["markers"],
+        json!([])
+    );
+    // Restore, place again, and delete permanently after an active pause.
+    rev = revision(&client.ok(
+        "record.restore",
+        json!({"target":npc,"expectedRevision":rev}),
+    ));
+    let token=client.ok("token.create",json!({"mapId":map_id,"sourceKind":"npc","sourceId":npc_id,"x":0.25,"y":0.5,"expectedRevision":rev}));
+    rev = revision(&token);
+    edit_fixture_map(
+        &mut client,
+        "map.visibility.set",
+        &map_id,
+        &mut rev,
+        json!({"target":{"kind":"token","tokenId":token["token"]["id"]},"visible":true,"publicLabel":"Temporary guide"}),
+    );
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    let live = client.ok("presentation.live", json!({}));
+    assert_eq!(live["markers"].as_array().unwrap().len(), 1);
+    presenter_action(&mut client, "presentation.pause");
+    rev = revision(&client.ok(
+        "record.deletePermanent",
+        json!({"target":npc,"expectedRevision":rev,"confirmation":{"target":npc,"confirmed":true}}),
+    ));
+    client.ok("campaign.save", json!({"expectedRevision":rev}));
+    assert_eq!(client.ok("presentation.live", json!({})), live);
+    presenter_action(&mut client, "presentation.stop");
+    client.close();
+    let mut client = Client::new();
+    rev = revision(&client.ok("campaign.open", json!({"path":path,"expectedRevision":0})));
+    assert_eq!(
+        presenter_action(&mut client, "presentation.play")["live"]["markers"],
+        json!([])
+    );
+    presenter_action(&mut client, "presentation.resume");
+    // Direct card deletion saved while stopped must not re-expose old card.
+    let npc = client.ok(
+        "npc.create",
+        json!({"name":"Expired record","expectedRevision":rev}),
+    );
+    rev = revision(&npc);
+    let id = npc["npc"]["id"].clone();
+    let target = json!({"kind":"npc","id":id});
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    presenter_stage(&mut client, json!({"kind":"npc","npcId":id}));
+    presenter_action(&mut client, "presentation.stop");
+    rev=revision(&client.ok("record.deletePermanent",json!({"target":target,"expectedRevision":rev,"confirmation":{"target":target,"confirmed":true}})));
+    client.ok("campaign.save", json!({"expectedRevision":rev}));
+    client.close();
+    let mut reopened = Client::new();
+    reopened.ok("campaign.open", json!({"path":path,"expectedRevision":0}));
+    assert_eq!(
+        presenter_action(&mut reopened, "presentation.play")["live"],
+        json!({"kind":"blank"})
+    );
 }

@@ -192,14 +192,15 @@ inspection queries, not player-safe projections.
 | `knowledge.set` | Revision-checked explicit knowledge classification, independent of publication and session visits |
 | `faction.list` / `faction.get` / `faction.create` / `faction.update` | Saved factions with images and private notes; NPC affiliations live on the NPC |
 | `inventory.get` / `inventory.update` | Atomic party inventory replacement with validated gold and entries |
-| `item.list` / `item.get` / `item.create` / `item.update` / `item.delete` | Item catalog, typed custom-field definitions, values, images, deletion |
+| `item.list` / `item.get` / `item.create` / `item.update` / `item.delete` | Item catalog, typed custom-field definitions, values, images; deprecated delete alias requires confirmed: true |
 | `thread.list` / `thread.get` / `thread.create` / `thread.update` | Saved story-thread dossiers, Plate notes, and people/location/faction links |
 | `session.list` / `session.get` / `session.create` / `session.update` | Persistent game-session preparation and review: title, number, date, previous/upcoming grouping, prep/running notes, recap, ordered story beats, and NPC/location/faction/thread/item links |
-| `record.references` / `record.backlinks` | GM-only paginated directional edges across supported authored record fields, with live names, unavailable targets and exact composite context |
+| `record.references` / `record.backlinks` | GM-only paginated directional edges across supported authored record fields, with live names, archive and availability status, and exact composite context |
+| `record.lifecycle.get` / `record.lifecycle.list` / `record.archive` / `record.restore` / `record.deletePreview` / `record.deletePermanent` | GM-only record lifecycle: active/archived inspection, archive and restore, explicit confirmed destructive edit and operational cleanup |
 | `session.references` / `session.backlinks` | GM-only reference lookup: resolve a session's authored links by kind + stable ID with live names and missing-target state, or list the sessions that reference an exact target pair in campaign order |
 | `session.places` / `session.placeBacklinks` | GM-only ordered beat plans and explicit recorded visits, resolved by exact composite map/pin or historical location ID; see [Sessions](sessions.md#planned-places-and-recorded-visits) |
 | `session.visit.record` / `session.visit.update` / `session.visit.remove` / `session.visit.reorder` / `session.beat.setPlace` | Explicit revision-checked session place mutations, undoable and independent of movement, knowledge and Presenter |
-| `map.list` / `map.get` / `map.create` / `map.update` / `map.delete` | GM-only saved map authoring data: artwork, locations/pins, party marker, calibration, grid, snap, tokens and fog/visibility; deletion clears incoming map shortcuts and their old public exposure |
+| `map.list` / `map.get` / `map.create` / `map.update` / `map.delete` | GM-only saved map authoring data: artwork, locations/pins, party marker, calibration, grid, snap, tokens and fog/visibility; deprecated delete alias requires confirmed: true and clears incoming map shortcuts and their old public exposure |
 | `map.fog.paint` / `map.visibility.set` / `map.visibility.setTitle` / `map.visibility.reset` | Revision-checked, undoable terrain reveal/conceal and independent public placement/title settings; never publish unsaved edits |
 | `map.calibrate` / `map.configure` | Revision-checked GM authoring for two-point scale calibration, scale units, grid mode/visibility/size/offset/orientation, and snapping; changes are undoable and never move pins or the party marker |
 | `map.snap` / `map.measure` | GM-only read-only geometry: preview nearest square/hex cell centre snapping, or measure a straight/waypoint path with explicit physical or cell policies |
@@ -318,9 +319,13 @@ unrelated record saves never implicitly publish or switch the frame. Successful
 saved changes to the displayed public record refresh its content while live,
 or the selected Next frame while paused, in the same database transaction as
 the campaign save. The stopped checkpoint is held until Play or explicit
-selection. If a deletion removes a selected record, refresh clears the affected
-selection to blank rather than exposing a fallback private record. Resume
-preserves deliberate Discard's held frame after validation. For maps this means
+selection, subject to lifecycle safety. Archival or deletion blanks removed
+selected records on new exposure and filters known directories and linked
+map markers. An actively paused Live remains byte-identical; a saved archive
+or permanent deletion conservatively invalidates any held map snapshot for
+future exposure, including one containing placements removed on an earlier
+save. Discard, Resume or Play cannot newly publish that stale map. Resume
+otherwise preserves deliberate Discard's held frame after validation. For maps this means
 that Pause and stopped/reopened checkpoints deliberately retain previously shown
 terrain, even if new saved fog conceals it; Resume publishes the prepared Next
 frame unless the GM explicitly chooses Discard or stages another selection.
@@ -697,7 +702,7 @@ No new stored graph, inverse edge, or discovery is created.
 The response has `revision`, `record`, `offset`, `limit`, `total`,
 `nextOffset` (null at end), and ordered `edges`. Each edge identifies source
 and target by kind/ID, current display name (null if unavailable), availability,
-and nameTruncated; it has a typed relation, explicitly authored optional
+and nameTruncated, plus archived (true only for an extant archived record); it has a typed relation, explicitly authored optional
 label and labelTruncated, and optional typed context. Context preserves map,
 pin, token, session, beat and visit identity without treating a nested ID
 as a global record identity. A visit's historical location edge remains
@@ -720,6 +725,73 @@ are never truncated. An exact identity/edge too large to fit is rejected
 rather than skipped. Follow nextOffset (not the requested limit) and restart
 on revision change. Order follows authored record, field and vector order,
 not mutable display names. Session-specific endpoints remain available.
+
+### Archive-first record lifecycle
+
+The GM archives records by default. An archive is an undoable lifecycle
+change, not a deletion or knowledge change. The underlying record, notes,
+images, historical associations, map placements, session visits, and creature
+provenance are preserved. Archived records are excluded from ordinary
+`*.list` directories and active selectors, remain addressable through exact
+kind/ID `*.get`, `record.lifecycle.get`, and reference/backlink inspection, and
+are read-only until restored. `campaign.inspect` retains the entire GM
+campaign and its separate `recordLifecycle.archived` identity collection.
+Existing references can be retained or unlinked; new active links, placement
+sources, and session places cannot target archived records. Map placements
+remain GM historical context but archived source tokens cannot move until the
+source is restored; removal of a placement from an active map is permitted.
+
+Use `record.lifecycle.get` with `{"target":{"kind":"npc","id":"npc-1"}}`
+or `record.lifecycle.list` with optional `kind`, `status` (active/archived),
+`offset`, and `limit` to browse GM-only summaries. Absent filters include all
+records. Pages use stable kind/collection order, at most 256 entries and a
+1 MiB serialized budget; names use flagged 512-byte UTF-8 summaries, while
+identity IDs are exact. Follow nextOffset and restart if the revision changes.
+`record.archive` and `record.restore` both accept target and expectedRevision;
+repeating the same state is a no-op without history or revision changes.
+
+Permanent deletion is a separate, explicit destructive edit. Fetch
+`record.deletePreview` with target before prompting, showing the bounded
+record name, operation impact counts, and confirmation copy. The preview
+does not mutate working data. After explicit user confirmation submit
+`record.deletePermanent` with
+`{"target":{"kind":"npc","id":"npc-1"},"expectedRevision":7,
+"confirmation":{"target":{"kind":"npc","id":"npc-1"},"confirmed":true}}`.
+The exact target and fresh campaign revision bind the confirmation; names
+are for display, not identity. Delete is an ordinary compound undoable edit,
+**not a privacy purge**: existing backups, bounded history and shared
+immutable asset files may retain deleted content. A deletion does not
+cascade to associated records. It removes operational map pins/attachments
+for deleted locations, detaches their direct child locations to the root,
+removes tokens for deleted NPC/creature instances, clears incoming shortcuts
+for deleted maps, prunes affected marker visibility (including changed pin
+links), and removes NPC/faction knowledge membership for the deleted ID.
+Deleted maps remove their own contained placements; creature definitions
+can be removed without deleting independent instance snapshots. Archived and
+deleted targets retain authored historical relationship, thread, session
+link, visit, and beat references where the model supports unavailable
+targets. Item deletion never awards or removes party inventory or shared
+field definitions. Undo restores the compound edit, including previous
+archive status and operational placements.
+
+The deprecated headless `item.delete` and `map.delete` compatibility methods
+remain destructive (never reinterpret deletion as archive) but now require
+explicit `confirmed:true` and expectedRevision; unconfirmed requests reject.
+Use the new preview/confirm API for all new authoring, especially archived
+targets. React/Tauri's existing separate legacy reference path remains a
+compatibility baseline, not the new native archive UI.
+
+Version 16 persists the campaign-owned, strictly validated lifecycle
+singleton in `record_lifecycle`. Versions 1–15 default every record to active.
+The legacy adapter may read archives but refuses writes to a package with
+archived records, or an attempted legacy snapshot save containing archive
+metadata; an old client cannot enforce archive semantics. Native Save Copy
+preserves archive status, historical links and immutable assets. No archived
+record can be deleted by old snapshot omission. On an unarchived legacy package,
+actual record removal (including replacement by a new ID) marks held map
+checkpoints invalid in the same transaction, so a future native Play cannot
+re-expose removed historical markers. Ordinary legacy edits retain the
+exact historical checkpoint.
 
 ### Persistent party knowledge and known directories
 
@@ -864,13 +936,18 @@ current 10 MiB encoded asset limit; decoder limits are not a global memory cap.
 Only saving a public change for an already selected active map refreshes its
 frame; ordinary GM navigation, unsaved movement/reveal and measurements never
 switch or publish it. Private-only changes and unrelated saves do not rerasterize
-or change the Presenter revision. A relevant save that cannot safely redact the
+or change the Presenter revision, except explicit archived/deleted identity
+changes that conservatively invalidate a historical map for future exposure. A relevant save that cannot safely redact the
 selected map rejects the campaign save and checkpoint together (stage blank
 explicitly if needed); deletion clears the affected selection. Pause freezes the
 owned old raster/markers, while saves update Next only. Play from a stopped
 checkpoint restores its previously shown frame exactly; Discard deliberately
-restores that held frame, not a fresh projection of the latest fog. Choosing
-Resume normally promotes the prepared Next snapshot after validation.
+restores that held frame, not a fresh projection of the latest fog, except
+when archive/deletion has invalidated the checkpoint or a selected identity is
+unavailable. Such maps reproject before any new exposure. Archived pin/location
+or shortcut/map identities and archived or unavailable token sources are excluded from new
+map projections without revealing names or IDs. Choosing Resume normally
+promotes the prepared Next snapshot after validation.
 
 Both Live and Next use immutable hashed redacted image assets, including a
 frozen raster referenced by no current record. Open and verified Save Copy
@@ -909,9 +986,9 @@ whole stream.
 - Campaign packages are folders containing `campaign.sqlite` and `assets/`.
   Turso may leave a `campaign.sqlite-wal` sidecar; keep the entire package
   together. Use the verified Save Copy operation for an open campaign.
-- The Turso adapter reads database versions 1–15 and writes version 15. Missing
+- The Turso adapter reads database versions 1–16 and writes version 16. Missing
   collections default to empty; older packages upgrade on Save or explicit
-  workspace/presentation checkpoint mutation. Version 15 adds the campaign-level party_knowledge table (NPC/faction IDs); existing location classifications are preserved. Version 14 adds default-empty retained geometric overlays in existing map_record JSON. Version 13 adds ordered session visits
+  workspace/presentation checkpoint mutation. Version 16 adds the lifecycle singleton; Version 15 adds the campaign-level party_knowledge table (NPC/faction IDs); existing location classifications are preserved. Version 14 adds default-empty retained geometric overlays in existing map_record JSON. Version 13 adds ordered session visits
   and optional planned beat places in existing `session_record` JSON; earlier rows
   default to empty visits/absent plans. Legacy snapshots preserve complete persisted
   native sessions, including omitted records. Version 12 adds map visibility as
@@ -1051,7 +1128,7 @@ attach to the desktop app.
   errors, no overwrite even when an empty destination appears during staging,
   isolated reopen verification, deterministic post-publication busy/changed
   package rejection with explicit published path, and a real retry/reopen journey;
-- verified committed Save Copy across database versions 1–15 without migration,
+- verified committed Save Copy across database versions 1–16 without migration,
   no overwrite on a destination race, quoted paths, deduplicated references,
   retained images in raw tolerated legacy JSON fields,
   rejected missing/corrupt checkpoint-only images without a destination,
@@ -1100,7 +1177,7 @@ attach to the desktop app.
   composite pin provenance, historical location preservation after relink/removal,
   GM-only plan/visit backlinks, old update compatibility and legacy snapshot
   retention, movement/knowledge/Presenter isolation, saved reopen and verified copy;
-- v1–v15 database reads, v15 writes, v5/v6/v7/v8/v9/v10/v11/v12/v13/v14 upgrades, a complex legacy package
+- v1–v16 database reads, v16 writes, v5/v6/v7/v8/v9/v10/v11/v12/v13/v14/v15 upgrades, a complex legacy package
   round trip through both adapters after moving the package, FK enforcement,
   transaction rollback, asset hashing/verification, and future-version rejection;
 - JSON-RPC parse/request/method/parameter errors, notifications, CLI exit status,
@@ -1140,7 +1217,7 @@ attach to the desktop app.
    and cross-map transfer remain future work.
 7. NPC/location/faction/story-thread deletion is not implemented. Item and map
    deletion are implemented and undoable.
-8. General GM reference/backlink queries cover supported directional authored fields; arbitrary rich-text mentions, reciprocal relationship authoring, archive/delete lifecycle, and a player-safe relationship projection remain open.
+8. General GM reference/backlink queries cover supported directional authored fields; archive-first lifecycle and explicitly confirmed permanent deletion now apply across supported record kinds; arbitrary rich-text mentions, reciprocal relationship authoring, and a player-safe relationship projection remain open.
 9. Output schemas, subscriptions/event streams, operation cancellation, and
    deduplication/operation IDs are not implemented.
 10. Historical compatibility uses representative generated fixtures, not an

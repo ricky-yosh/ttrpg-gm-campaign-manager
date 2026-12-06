@@ -361,7 +361,13 @@ impl PartyKnowledge {
                     campaign
                         .npcs
                         .iter()
-                        .filter(|npc| self.npc_ids.contains(&npc.id))
+                        .filter(|npc| {
+                            self.npc_ids.contains(&npc.id)
+                                && !campaign.record_lifecycle.is_archived(
+                                    super::record_connections::RecordKind::Npc,
+                                    &npc.id,
+                                )
+                        })
                         .map(|npc| DirectorySource {
                             record_id: &npc.id,
                             name: &npc.name,
@@ -372,7 +378,10 @@ impl PartyKnowledge {
             }
             DirectoryKind::Locations => {
                 for location in &campaign.locations {
-                    if KnowledgeState::from_location(&location.party_knowledge)?
+                    if !campaign.record_lifecycle.is_archived(
+                        super::record_connections::RecordKind::Location,
+                        &location.id,
+                    ) && KnowledgeState::from_location(&location.party_knowledge)?
                         .includes_in_directory()
                     {
                         entries.push(DirectorySource {
@@ -389,7 +398,13 @@ impl PartyKnowledge {
                     campaign
                         .factions
                         .iter()
-                        .filter(|faction| self.faction_ids.contains(&faction.id))
+                        .filter(|faction| {
+                            self.faction_ids.contains(&faction.id)
+                                && !campaign.record_lifecycle.is_archived(
+                                    super::record_connections::RecordKind::Faction,
+                                    &faction.id,
+                                )
+                        })
                         .map(|faction| DirectorySource {
                             record_id: &faction.id,
                             name: &faction.name,

@@ -6,7 +6,7 @@ use super::{assets, map_visibility, Campaign, CampaignMap};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{borrow::Cow, path::Path, time::Instant};
+use std::{borrow::Cow, collections::HashSet, path::Path, time::Instant};
 
 /// A GM-only instruction; IDs and selections are not part of player output.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -164,6 +164,7 @@ impl Frame {
         let public_image = |image: Option<&super::NpcImage>| {
             image.and_then(|image| FrameImage::from_url(&image.url, folder).ok())
         };
+        require_active_selection(selection, campaign)?;
         Ok(match selection {
             Selection::Blank {} => Self::Blank {},
             Selection::Npc { npc_id } => {
@@ -208,7 +209,7 @@ impl Frame {
                     .iter()
                     .find(|map| &map.id == map_id)
                     .ok_or("Map not found in saved campaign.")?;
-                Self::project_map(map, folder)?
+                Self::project_map(map, campaign, folder)?
             }
             Selection::Directory { directory_kind } => {
                 let kind = match directory_kind {
@@ -259,7 +260,7 @@ impl Frame {
         })
     }
 
-    fn project_map(map: &CampaignMap, folder: &Path) -> Result<Self, String> {
+    fn project_map(map: &CampaignMap, campaign: &Campaign, folder: &Path) -> Result<Self, String> {
         let url = if map.image.url.starts_with("data:") {
             Cow::Borrowed(map.image.url.as_str())
         } else {
@@ -279,12 +280,7 @@ impl Frame {
             width: public.width,
             height: public.height,
             image: FrameImage::from_url(&public.data_url, folder)?,
-            markers: map.visibility.public_markers(
-                &tiles,
-                &map.pins,
-                &map.tokens,
-                map.party.as_ref(),
-            ),
+            markers: map_markers(map, campaign, &tiles),
         })
     }
 
@@ -423,17 +419,31 @@ impl Frame {
 struct SelectedFrame {
     selection: Selection,
     frame: Frame,
+    // GM checkpoint metadata only. An actively held map may predate an
+    // archive/delete operation (even after other saved placement changes).
+    // Preserve its Live bytes while paused, but never publish it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    lifecycle_invalidated: bool,
 }
 
 impl SelectedFrame {
     fn project(selection: Selection, campaign: &Campaign, folder: &Path) -> Result<Self, String> {
         let frame = Frame::project(&selection, campaign, folder)?;
-        Ok(Self { selection, frame })
+        Ok(Self {
+            selection,
+            frame,
+            lifecycle_invalidated: false,
+        })
     }
 
     fn validate(&self) -> Result<(), String> {
         if !self.frame.matches(&self.selection) {
             return Err("Checkpoint selection and public frame kinds do not agree.".into());
+        }
+        if self.lifecycle_invalidated && !matches!(self.selection, Selection::Map { .. }) {
+            return Err(
+                "Only an explicitly held map can have invalidated lifecycle metadata.".into(),
+            );
         }
         self.frame.validate()
     }
@@ -456,6 +466,23 @@ pub(super) struct Checkpoint {
 }
 
 impl Checkpoint {
+    /// A legacy snapshot write may remove records while no presenter is
+    /// running. Keep its historical asset references intact, but require
+    /// re-projection before a later Play/Resume/Discard can expose those maps.
+    #[cfg(feature = "legacy-sqlite")]
+    pub(super) fn invalidate_legacy_map_frames(&mut self) -> bool {
+        let mut changed = false;
+        for selected in [&mut self.live, &mut self.next] {
+            if matches!(selected.selection, Selection::Map { .. })
+                && !selected.lifecycle_invalidated
+            {
+                selected.lifecycle_invalidated = true;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     pub(super) fn validate_loaded(&self) -> Result<(), String> {
         self.validate()?;
         self.live.frame.validate_loaded_raster()?;
@@ -559,21 +586,9 @@ impl Presenter {
         let mut next = self.clone();
         match action {
             Action::Play if !next.active() => {
-                // A stopped checkpoint is not a held active output. Reproject
-                // directories against current saved membership before exposure.
-                if matches!(next.checkpoint.live.selection, Selection::Directory { .. }) {
-                    next.checkpoint.live = SelectedFrame::project(
-                        next.checkpoint.live.selection.clone(),
-                        campaign,
-                        folder,
-                    )?;
-                }
-                if matches!(next.checkpoint.next.selection, Selection::Directory { .. }) {
-                    next.checkpoint.next = SelectedFrame::project(
-                        next.checkpoint.next.selection.clone(),
-                        campaign,
-                        folder,
-                    )?;
+                // Restart is a new exposure, unlike the active paused Live.
+                for selected in [&mut next.checkpoint.live, &mut next.checkpoint.next] {
+                    revalidate_for_exposure(selected, campaign, folder)?;
                 }
                 next.started = Some(now);
             }
@@ -582,16 +597,14 @@ impl Presenter {
                 next.checkpoint.next = next.checkpoint.live.clone();
             }
             Action::Resume if next.active() && next.checkpoint.paused => {
-                // Validate that the chosen record still belongs to the latest
-                // saved campaign, but do not silently replace an unchanged
-                // held frame. Next is already refreshed when records save.
-                if matches!(next.checkpoint.next.selection, Selection::Directory { .. }) {
-                    next.checkpoint.next = SelectedFrame::project(
-                        next.checkpoint.next.selection.clone(),
-                        campaign,
-                        folder,
-                    )?;
-                } else {
+                // Validate before new exposure. An ordinary deliberately
+                // discarded frozen frame remains exact; lifecycle-invalidated
+                // maps instead reproject to remove historical stale markers.
+                let refreshed =
+                    revalidate_for_exposure(&mut next.checkpoint.next, campaign, folder)?;
+                if !refreshed {
+                    // Preserve the prior Resume validation for ordinary held
+                    // frames without replacing their exact historical bytes.
                     Frame::project(&next.checkpoint.next.selection, campaign, folder)?;
                 }
                 next.checkpoint.live = next.checkpoint.next.clone();
@@ -599,6 +612,11 @@ impl Presenter {
             }
             Action::Discard if next.checkpoint.paused => {
                 next.checkpoint.next = next.checkpoint.live.clone();
+                if next.checkpoint.next.lifecycle_invalidated
+                    || !selection_available(&next.checkpoint.next.selection, campaign)
+                {
+                    revalidate_for_exposure(&mut next.checkpoint.next, campaign, folder)?;
+                }
             }
             Action::Stop if next.active() => {
                 next.fold_timer(now);
@@ -641,38 +659,29 @@ impl Presenter {
         now: Instant,
     ) -> Result<Self, String> {
         let mut next = self.clone();
-        if !self.active() {
+        let destructive = super::record_lifecycle::destructive_change(previous, campaign);
+        if !self.active() && !destructive {
             return Ok(next);
         }
-        let selection = &self.checkpoint.next.selection;
-        if let Selection::Map { map_id } = selection {
-            // Compare only projection inputs before re-encoding. Hidden
-            // records and private labels/placements cannot trigger new output.
-            let before = previous.maps.iter().find(|map| &map.id == map_id);
-            let after = campaign.maps.iter().find(|map| &map.id == map_id);
-            match (before, after) {
-                (None, None) => return Ok(next),
-                (Some(before), Some(after)) if same_map_projection(before, after, folder)? => {
-                    return Ok(next)
-                }
-                (_, None) => next.checkpoint.next = SelectedFrame::default(),
-                (_, Some(_)) => {
-                    // A failed redaction must not persist the new campaign
-                    // while keeping a stale previously revealed frame live.
-                    next.checkpoint.next = SelectedFrame::project(selection.clone(), campaign, folder)
-                        .map_err(|error| format!("Could not refresh the selected player map: {error} Stage blank output before saving if necessary."))?;
-                }
+        // A held historical map may contain markers no longer present in the
+        // immediately preceding saved campaign. Any saved archive or delete
+        // invalidates this snapshot for future exposure, without changing
+        // the active paused output. Ordinary saves keep exact frozen frames.
+        if destructive {
+            if matches!(next.checkpoint.live.selection, Selection::Map { .. }) {
+                next.checkpoint.live.lifecycle_invalidated = true;
             }
-        } else {
-            let before = Frame::project(selection, previous, folder).ok();
-            let after = Frame::project(selection, campaign, folder).ok();
-            if before == after {
-                return Ok(next);
+            if matches!(next.checkpoint.next.selection, Selection::Map { .. }) {
+                next.checkpoint.next.lifecycle_invalidated = true;
             }
-            next.checkpoint.next.refresh(campaign, folder);
         }
+        refresh_selected(&mut next.checkpoint.next, previous, campaign, folder)?;
         if !next.checkpoint.paused {
             next.checkpoint.live = next.checkpoint.next.clone();
+        } else if destructive && !next.active() {
+            // Stopped means no active audience hold. Both checkpoints must
+            // be safe for the next Play, even if the checkpoint is paused.
+            revalidate_for_exposure(&mut next.checkpoint.live, campaign, folder)?;
         }
         if self.checkpoint != next.checkpoint {
             next.fold_timer(now);
@@ -682,11 +691,198 @@ impl Presenter {
     }
 }
 
+fn require_active_selection(selection: &Selection, campaign: &Campaign) -> Result<(), String> {
+    use super::record_connections::RecordKind as Kind;
+    let (kind, id) = match selection {
+        Selection::Npc { npc_id } => (Kind::Npc, npc_id),
+        Selection::Location { location_id } => (Kind::Location, location_id),
+        Selection::Faction { faction_id } => (Kind::Faction, faction_id),
+        Selection::Map { map_id } => (Kind::Map, map_id),
+        _ => return Ok(()),
+    };
+    campaign.record_lifecycle.require_active(kind, id)
+}
+
+fn selection_available(selection: &Selection, campaign: &Campaign) -> bool {
+    use super::record_connections::RecordKind as Kind;
+    let (kind, id) = match selection {
+        Selection::Npc { npc_id } => (Kind::Npc, npc_id),
+        Selection::Location { location_id } => (Kind::Location, location_id),
+        Selection::Faction { faction_id } => (Kind::Faction, faction_id),
+        Selection::Map { map_id } => (Kind::Map, map_id),
+        _ => return true,
+    };
+    !campaign.record_lifecycle.is_archived(kind, id)
+        && super::record_lifecycle::record_name(campaign, kind, id).is_some()
+}
+
+fn revalidate_for_exposure(
+    selected: &mut SelectedFrame,
+    campaign: &Campaign,
+    folder: &Path,
+) -> Result<bool, String> {
+    if !selection_available(&selected.selection, campaign) {
+        *selected = SelectedFrame::default();
+        return Ok(true);
+    }
+    let refresh_map = if let Selection::Map { map_id } = &selected.selection {
+        selected.lifecycle_invalidated
+            || campaign
+                .maps
+                .iter()
+                .find(|map| map.id == *map_id)
+                .is_some_and(|map| map_has_unavailable_source(map, campaign))
+    } else {
+        false
+    };
+    if refresh_map || matches!(selected.selection, Selection::Directory { .. }) {
+        *selected = SelectedFrame::project(selected.selection.clone(), campaign, folder)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn refresh_selected(
+    selected: &mut SelectedFrame,
+    previous: &Campaign,
+    campaign: &Campaign,
+    folder: &Path,
+) -> Result<(), String> {
+    if !selection_available(&selected.selection, campaign) {
+        *selected = SelectedFrame::default();
+        return Ok(());
+    }
+    if let Selection::Map { map_id } = &selected.selection {
+        let before = previous
+            .maps
+            .iter()
+            .find(|map| &map.id == map_id)
+            .filter(|map| {
+                !previous
+                    .record_lifecycle
+                    .is_archived(super::record_connections::RecordKind::Map, &map.id)
+            });
+        let after = campaign
+            .maps
+            .iter()
+            .find(|map| &map.id == map_id)
+            .expect("available selected map");
+        if !selected.lifecycle_invalidated {
+            if let Some(before) = before {
+                if same_map_projection(before, previous, after, campaign, folder)? {
+                    return Ok(());
+                }
+            }
+        }
+        *selected = SelectedFrame::project(selected.selection.clone(), campaign, folder)
+            .map_err(|error| format!("Could not refresh the selected player map: {error} Stage blank output before saving if necessary."))?;
+    } else {
+        let before = Frame::project(&selected.selection, previous, folder).ok();
+        let after = Frame::project(&selected.selection, campaign, folder).ok();
+        if before != after {
+            selected.refresh(campaign, folder);
+        }
+    }
+    Ok(())
+}
+
+/// Pre-index active token identities once. A legacy snapshot may retain a
+/// dangling native placement after deleting its source; that placement can
+/// be read by the GM but cannot become a newly published player marker.
+struct MapMarkerScope<'a> {
+    campaign: &'a Campaign,
+    npcs: HashSet<&'a str>,
+    creatures: HashSet<&'a str>,
+}
+
+impl<'a> MapMarkerScope<'a> {
+    fn new(map: &CampaignMap, campaign: &'a Campaign) -> Self {
+        use super::record_connections::RecordKind as Kind;
+        let npcs = if map.tokens.iter().any(|token| token.source_kind == "npc") {
+            campaign
+                .npcs
+                .iter()
+                .filter(|npc| !campaign.record_lifecycle.is_archived(Kind::Npc, &npc.id))
+                .map(|npc| npc.id.as_str())
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        let creatures = if map
+            .tokens
+            .iter()
+            .any(|token| token.source_kind == "creature")
+        {
+            campaign
+                .creature_instances
+                .iter()
+                .filter(|instance| {
+                    !campaign
+                        .record_lifecycle
+                        .is_archived(Kind::CreatureInstance, &instance.id)
+                })
+                .map(|instance| instance.id.as_str())
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        Self {
+            campaign,
+            npcs,
+            creatures,
+        }
+    }
+
+    fn include_pin(&self, pin: &super::MapPin) -> bool {
+        use super::record_connections::RecordKind as Kind;
+        !self
+            .campaign
+            .record_lifecycle
+            .is_archived(Kind::Location, &pin.location_id)
+            && !pin
+                .destination_map_id
+                .as_ref()
+                .is_some_and(|id| self.campaign.record_lifecycle.is_archived(Kind::Map, id))
+    }
+
+    fn include_token(&self, token: &super::MapToken) -> bool {
+        match token.source_kind.as_str() {
+            "npc" => self.npcs.contains(token.source_id.as_str()),
+            "creature" => self.creatures.contains(token.source_id.as_str()),
+            _ => false,
+        }
+    }
+}
+
+fn map_has_unavailable_source(map: &CampaignMap, campaign: &Campaign) -> bool {
+    let scope = MapMarkerScope::new(map, campaign);
+    map.pins.iter().any(|pin| !scope.include_pin(pin))
+        || map.tokens.iter().any(|token| !scope.include_token(token))
+}
+
+fn map_markers(
+    map: &CampaignMap,
+    campaign: &Campaign,
+    tiles: &map_visibility::FogTiles,
+) -> Vec<map_visibility::PublicMarker> {
+    let scope = MapMarkerScope::new(map, campaign);
+    map.visibility.public_markers_filtered(
+        tiles,
+        &map.pins,
+        &map.tokens,
+        map.party.as_ref(),
+        |pin| scope.include_pin(pin),
+        |token| scope.include_token(token),
+    )
+}
+
 /// Inputs that can affect the player view, excluding GM identity, private pin
 /// labels, source records, camera, calibration, and hidden marker positions.
 fn same_map_projection(
     before: &CampaignMap,
+    previous: &Campaign,
     after: &CampaignMap,
+    campaign: &Campaign,
     folder: &Path,
 ) -> Result<bool, String> {
     if before.visibility.title() != after.visibility.title()
@@ -696,17 +892,7 @@ fn same_map_projection(
         return Ok(false);
     }
     let tiles = before.visibility.fog.tiles()?;
-    Ok(before.visibility.public_markers(
-        &tiles,
-        &before.pins,
-        &before.tokens,
-        before.party.as_ref(),
-    ) == after.visibility.public_markers(
-        &tiles,
-        &after.pins,
-        &after.tokens,
-        after.party.as_ref(),
-    ))
+    Ok(map_markers(before, previous, &tiles) == map_markers(after, campaign, &tiles))
 }
 
 #[cfg(test)]

@@ -105,7 +105,12 @@ explicit visibility and terrain reveal permit them. Saved changes refresh an
 already selected active map; ordinary navigation and unsaved edits never
 publish. Deliberately held Pause/Stop checkpoints and Discard retain the exact
 previously published image and markers, even after a newer saved concealment;
-Resume normally publishes the prepared Next frame. See the
+Resume normally publishes the prepared Next frame. Archive or permanent deletion
+is a separate lifecycle safety exception: an actively paused Live remains
+held, but newly exposed frames cannot include archived/deleted record cards or
+markers. Before Discard/Resume or a new Play, lifecycle-invalidated held maps
+reproject from saved records; Player never sees lifecycle flags or identity IDs.
+Known directories exclude archives without altering their stored knowledge. See the
 [map fog and publication contract](headless-development.md#map-fog-per-placement-visibility-and-player-safe-map-publication).
 
 ## Presentation safety

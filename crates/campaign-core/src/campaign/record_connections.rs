@@ -48,7 +48,7 @@ pub(super) enum RecordKind {
 }
 
 impl RecordKind {
-    fn from_session_link(kind: &str) -> Option<Self> {
+    pub(super) fn from_session_link(kind: &str) -> Option<Self> {
         Some(match kind {
             "npc" => Self::Npc,
             "location" => Self::Location,
@@ -98,6 +98,7 @@ struct RecordSummary {
     name: Option<String>,
     name_truncated: bool,
     available: bool,
+    archived: bool,
 }
 
 /// Keep authored field ownership explicit. Two opposing associations can be
@@ -209,13 +210,17 @@ impl<'a> Endpoint<'a> {
 /// records or image/notes payloads, and no persistent index to reconcile.
 #[derive(Default)]
 struct Catalog<'a> {
+    lifecycle: Option<&'a super::record_lifecycle::RecordLifecycle>,
     names: HashMap<RecordKind, HashMap<&'a str, &'a str>>,
     pins: HashMap<&'a str, HashSet<&'a str>>,
 }
 
 impl<'a> Catalog<'a> {
     fn new(campaign: &'a Campaign) -> Self {
-        let mut catalog = Self::default();
+        let mut catalog = Self {
+            lifecycle: Some(&campaign.record_lifecycle),
+            ..Self::default()
+        };
         macro_rules! names {
             ($collection:ident, $kind:ident, $name:ident) => {
                 catalog.names.insert(
@@ -269,6 +274,9 @@ impl<'a> Catalog<'a> {
             available: name.is_some(),
             name,
             name_truncated,
+            archived: self
+                .lifecycle
+                .is_some_and(|lifecycle| lifecycle.is_archived(endpoint.kind, endpoint.id)),
         }
     }
 
@@ -1069,7 +1077,7 @@ mod tests {
         let wire: Value = serde_json::to_value(incoming(&campaign, "npc", "missing-npc")).unwrap();
         assert_eq!(
             wire["record"],
-            json!({"kind":"npc","id":"missing-npc","available":false,"name":null,"nameTruncated":false})
+            json!({"kind":"npc","id":"missing-npc","available":false,"name":null,"nameTruncated":false,"archived":false})
         );
     }
 }

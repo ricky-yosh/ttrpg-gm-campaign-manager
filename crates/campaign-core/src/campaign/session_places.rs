@@ -94,20 +94,37 @@ impl SessionPlaceRef {
     pub(super) fn ensure_existing(&self, campaign: &Campaign) -> Result<String, PlaceError> {
         self.validate().map_err(PlaceError::Validation)?;
         match self {
-            Self::Location { location_id } => find_location(campaign, location_id)
-                .map(|location| location.id.clone())
-                .ok_or_else(|| PlaceError::NotFound("Session place location not found.".into())),
+            Self::Location { location_id } => {
+                campaign
+                    .record_lifecycle
+                    .require_active(super::record_connections::RecordKind::Location, location_id)
+                    .map_err(PlaceError::Validation)?;
+                find_location(campaign, location_id)
+                    .map(|location| location.id.clone())
+                    .ok_or_else(|| PlaceError::NotFound("Session place location not found.".into()))
+            }
             Self::Pin { map_id, pin_id } => {
                 let reference = SessionPinRef {
                     map_id: map_id.clone(),
                     pin_id: pin_id.clone(),
                 };
+                campaign
+                    .record_lifecycle
+                    .require_active(super::record_connections::RecordKind::Map, map_id)
+                    .map_err(PlaceError::Validation)?;
                 let map = reference
                     .map(campaign)
                     .ok_or_else(|| PlaceError::NotFound("Session place map not found.".into()))?;
                 let pin = reference.pin(map).ok_or_else(|| {
                     PlaceError::NotFound("Session place pin not found on this map.".into())
                 })?;
+                campaign
+                    .record_lifecycle
+                    .require_active(
+                        super::record_connections::RecordKind::Location,
+                        &pin.location_id,
+                    )
+                    .map_err(PlaceError::Validation)?;
                 find_location(campaign, &pin.location_id)
                     .map(|location| location.id.clone())
                     .ok_or_else(|| {

@@ -86,4 +86,8 @@ CREATE TABLE IF NOT EXISTS party_knowledge (
     campaign_id TEXT PRIMARY KEY NOT NULL REFERENCES campaign(id) ON DELETE CASCADE,
     knowledge_json TEXT NOT NULL
 );
-PRAGMA user_version = 15;
+CREATE TABLE IF NOT EXISTS record_lifecycle (
+    campaign_id TEXT PRIMARY KEY NOT NULL REFERENCES campaign(id) ON DELETE CASCADE,
+    lifecycle_json TEXT NOT NULL
+);
+PRAGMA user_version = 16;
