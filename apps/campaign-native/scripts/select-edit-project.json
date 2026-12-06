@@ -1,0 +1,46 @@
+{
+  "events": [
+    {
+      "t": 0.1,
+      "window": "gm",
+      "type": "tap",
+      "key": "npc-1",
+      "hold": 0.03
+    },
+    {
+      "t": 0.3,
+      "window": "gm",
+      "type": "tap",
+      "key": "description-field",
+      "hold": 0.03
+    },
+    {
+      "t": 0.42,
+      "window": "gm",
+      "type": "key",
+      "name": "a",
+      "cmd": true
+    },
+    {
+      "t": 0.55,
+      "window": "gm",
+      "type": "type",
+      "text": "A ferryman carrying a green lantern.",
+      "every": 0.02
+    },
+    {
+      "t": 1.4,
+      "window": "gm",
+      "type": "tap",
+      "key": "apply",
+      "hold": 0.03
+    },
+    {
+      "t": 1.6,
+      "window": "gm",
+      "type": "tap",
+      "key": "open-player",
+      "hold": 0.03
+    }
+  ]
+}

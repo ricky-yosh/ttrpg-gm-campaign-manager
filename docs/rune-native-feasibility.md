@@ -166,3 +166,48 @@ rich-note, docking, map or projector requirements silently. Review supported
 OS/release targets and any substantial editor strategy changes with the owner
 before declaring parity. Puzzles remain subject to their separate plugin
 architecture decision.
+
+## First bounded proof results
+
+The isolated [campaign-native workspace](../apps/campaign-native/README.md)
+now uses the exact candidate revision and a dedicated `campaign serve`
+JSON-RPC child host. A real synthetic GM interaction selects an NPC, edits its
+public description and publishes an independent, public-only snapshot window.
+This is evidence for the **first NPC author/player preview** feasibility slice,
+not completion of the other table rows.
+
+Observed checks in Debian 13 / Rust 1.100.1:
+
+| Check | Result |
+| --- | --- |
+| `cargo fetch --manifest-path apps/campaign-native/Cargo.toml` | Exit 0. Committed lockfile resolves the pinned upstream Git source. |
+| Upstream `check_rune_pins.py` against the GUI manifest and lockfile | Exit 0: Rune pins agree. |
+| `cargo build --manifest-path apps/campaign-native/Cargo.toml --locked` | Exit 0 after correcting a toolkit typography token. |
+| `cargo test --manifest-path apps/campaign-native/Cargo.toml --locked` | Exit 0: 3 passing tests, including real CLI projection/revision checks, strict player DTO decoding and a Rune runtime click. |
+| `cargo clippy --manifest-path apps/campaign-native/Cargo.toml --locked --all-targets -- -D warnings` | Exit 0. |
+| Rune initial GM snapshot and accessibility tree | Exit 0 after providing a software Vulkan ICD; shows Mira and a synthetic GM-only marker. |
+| Rune scripted GM select, type, apply and open-player; separate GM/player captures | Exit 0 for both captures. The player tree shows Ivo Reed / “A ferryman carrying a green lantern.” and no private fixture marker. The GM tree still contains the synthetic GM-only note. |
+| Shared virtual Linux desktop native interaction | Observed selected Ivo Reed, keyboard-edited public description to `moonlit harbor`, verified draft did not change preview until Apply, opened a separate native player window showing exactly the committed card and no GM notes, closed it via system window close with GM window still active, then closed GM. Rune used CPU rendering fallback; physical monitor selection remains untested. |
+| Isolated real X11 native window and input via Xvfb | Exit 0: 1100×680 GM and 720×520 player windows become viewable, a native click/keyboard edit publishes “A ferryman carrying a blue lantern.”, and a native Close button removes the player window. The independently captured [actual player screenshot](../apps/campaign-native/evidence/x11-player-edited.png) was visually inspected. |
+
+The initial screenshot attempt reported no suitable graphics adapter because
+the Debian environment had the Vulkan loader but no installed ICD. For the
+successful retry, the distro-matching Mesa package
+`mesa-vulkan-drivers_25.0.7-2+deb13u1_amd64.deb` was extracted into a temporary
+directory and its `libvulkan_lvp.so` ICD selected through `VK_ICD_FILENAMES`
+and `VK_DRIVER_FILES`. No system packages or original campaigns were
+modified. Xvfb/xdotool were similarly extracted for the isolated X11 proof.
+This establishes native input/windowing on a virtual X11 display, **not**
+physical monitor selection, fullscreen behavior or multi-OS parity.
+
+The reproducible [headless check](../apps/campaign-native/scripts/verify-headless.sh)
+asserts the exact player accessibility tree and private-data exclusion, not
+just successful screenshot generation. Static captured examples:
+[GM](../apps/campaign-native/evidence/gm-edited.png) and
+[player](../apps/campaign-native/evidence/player-edited.png).
+
+Known next steps remain asynchronous typed host integration, actual campaign
+open/save, the core presenter lifecycle, native portrait rendering, rich
+notes, maps, persistent docking and real multi-monitor testing. The proof
+uses synchronous local I/O, and Rune emitted a debug startup-blocking warning;
+this is a measured limitation, not the intended production request model.
