@@ -354,6 +354,7 @@ pub(super) fn search(
     scan!(maps, Map, name);
     scan!(creature_definitions, CreatureDefinition, name);
     scan!(creature_instances, CreatureInstance, name);
+    scan!(scenes, Scene, name);
     let next = collector
         .query
         .offset

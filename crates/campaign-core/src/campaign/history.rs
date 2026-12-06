@@ -42,6 +42,7 @@ pub enum RecordKind {
     Session,
     CreatureDefinition,
     CreatureInstance,
+    Scene,
     Map,
     Inventory,
     PartyKnowledge,
@@ -75,6 +76,7 @@ impl RecordTarget {
                 RecordKind::Session => "session",
                 RecordKind::CreatureDefinition => "creature-definition",
                 RecordKind::CreatureInstance => "creature-instance",
+                RecordKind::Scene => "scene",
                 RecordKind::Map => "map",
                 RecordKind::Inventory => "inventory",
                 RecordKind::PartyKnowledge => "party-knowledge",
@@ -719,6 +721,15 @@ fn replace_in_list(
     replacement: &Value,
     position: Option<usize>,
 ) -> Result<(), service::CampaignOperationError> {
+    // Empty scene collections are omitted to preserve historical recovery
+    // digests and the pre-scene campaign wire. A redo/create can restore
+    // the first scene into the absent collection.
+    if target.kind == RecordKind::Scene && campaign.get("scenes").is_none() {
+        campaign
+            .as_object_mut()
+            .ok_or_else(conflict_error)?
+            .insert("scenes".into(), Value::Array(Vec::new()));
+    }
     let records = campaign
         .get_mut(list_key(target.kind))
         .and_then(Value::as_array_mut)
@@ -761,6 +772,7 @@ fn list_key(kind: RecordKind) -> &'static str {
         RecordKind::Session => "sessions",
         RecordKind::CreatureDefinition => "creatureDefinitions",
         RecordKind::CreatureInstance => "creatureInstances",
+        RecordKind::Scene => "scenes",
         RecordKind::Map => "maps",
         RecordKind::ItemFields
         | RecordKind::Inventory

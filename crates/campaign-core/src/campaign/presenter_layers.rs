@@ -409,6 +409,7 @@ pub(crate) enum AvailableView {
     Characters,
     Factions,
     Locations,
+    Scenes,
 }
 
 fn default_views() -> Vec<AvailableView> {
@@ -418,7 +419,7 @@ fn default_views() -> Vec<AvailableView> {
 }
 
 fn validate_views(views: &[AvailableView]) -> Result<(), String> {
-    if views.len() > 5 || views.iter().collect::<HashSet<_>>().len() != views.len() {
+    if views.len() > 6 || views.iter().collect::<HashSet<_>>().len() != views.len() {
         return Err("Available view categories must be unique and supported.".into());
     }
     Ok(())

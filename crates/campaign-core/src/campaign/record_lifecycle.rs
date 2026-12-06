@@ -43,6 +43,7 @@ fn rank(kind: RecordKind) -> u8 {
         RecordKind::Map => 6,
         RecordKind::CreatureDefinition => 7,
         RecordKind::CreatureInstance => 8,
+        RecordKind::Scene => 9,
     }
 }
 
@@ -88,6 +89,7 @@ pub(super) fn record_name<'a>(
         RecordKind::Map => name!(maps, name),
         RecordKind::CreatureDefinition => name!(creature_definitions, name),
         RecordKind::CreatureInstance => name!(creature_instances, name),
+        RecordKind::Scene => name!(scenes, name),
     }
 }
 
@@ -314,6 +316,7 @@ impl RecordLifecycle {
         visit!(maps, Map, name);
         visit!(creature_definitions, CreatureDefinition, name);
         visit!(creature_instances, CreatureInstance, name);
+        visit!(scenes, Scene, name);
         let next = query.offset.saturating_add(records.len());
         Ok(LifecyclePage {
             revision,
@@ -362,6 +365,7 @@ pub(super) fn destructive_change(before: &Campaign, after: &Campaign) -> bool {
         || removed!(maps)
         || removed!(creature_definitions)
         || removed!(creature_instances)
+        || removed!(scenes)
 }
 
 /// Exact identity and explicit confirmation. Expected campaign revision is
@@ -567,6 +571,7 @@ pub(super) fn plan_delete(
         RecordKind::Map => remove!(maps, Map),
         RecordKind::CreatureDefinition => remove!(creature_definitions, CreatureDefinition),
         RecordKind::CreatureInstance => remove!(creature_instances, CreatureInstance),
+        RecordKind::Scene => remove!(scenes, Scene),
     }
     for map in &mut next.maps {
         let changed = match target.kind {

@@ -434,6 +434,9 @@ fn read_verified(path: &Path) -> Result<RestoredRecovery> {
         Ok(None)
     })?;
     drop(canonical);
+    for scene in &data.campaign.scenes {
+        super::scene::validate_loaded_raster(&scene.image.url, scene.width, scene.height)?;
+    }
     let absolute = path.canonicalize().map_err(|e| e.to_string())?;
     let summary = make_summary(absolute, &data, file.integrity_sha256, raw_len)?;
     Ok(RestoredRecovery {

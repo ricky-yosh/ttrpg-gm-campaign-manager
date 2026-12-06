@@ -26,6 +26,7 @@ pub(super) enum RecordKind {
     Creature,
     /// Creature catalog definition; existing "creature" remains an instance.
     CreatureDefinition,
+    Scene,
     Location,
     Faction,
     Map,

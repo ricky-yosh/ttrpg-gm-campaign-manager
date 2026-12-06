@@ -90,4 +90,10 @@ CREATE TABLE IF NOT EXISTS record_lifecycle (
     campaign_id TEXT PRIMARY KEY NOT NULL REFERENCES campaign(id) ON DELETE CASCADE,
     lifecycle_json TEXT NOT NULL
 );
-PRAGMA user_version = 20;
+CREATE TABLE IF NOT EXISTS scene_record (
+    id TEXT PRIMARY KEY NOT NULL,
+    campaign_id TEXT NOT NULL REFERENCES campaign(id) ON DELETE CASCADE,
+    sort_order INTEGER NOT NULL,
+    record_json TEXT NOT NULL
+);
+PRAGMA user_version = 21;

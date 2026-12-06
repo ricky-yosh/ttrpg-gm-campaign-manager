@@ -64,7 +64,7 @@ For example, the GM can keep **Maps**, **Inventory**, and **Characters** open as
 | **Locations** | Places the party knows about, with revealed descriptions and links to player-safe maps when available. |
 | **Full Map** | A larger campaign or city map with only discovered or GM-revealed information. “Full” refers to the map view, not permission to see secret pins or unexplored areas. |
 | **Current Area** | The active battle map or dungeon/exploration map, including player-visible tokens and fog state. |
-| **Scene** | A static mood image or other visual the GM wants to hold on screen between maps and encounters. |
+| **Scene** | A static mood image or other visual the GM explicitly prepares as a saved public scene cue. The private GM label is never projected; only the explicitly authored optional public title and verified image are shown. v21 headless support, native editor/renderer pending. |
 
 The player window should never show GM-only destinations such as private session plans, hidden enemies, or editing settings.
 

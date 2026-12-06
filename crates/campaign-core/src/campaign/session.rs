@@ -724,6 +724,31 @@ struct GetCreatureDefinition {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateScene {
+    gm_name: String,
+    public_title: Option<String>,
+    image_url: String,
+    expected_revision: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UpdateScene {
+    scene_id: String,
+    gm_name: String,
+    public_title: Option<String>,
+    image_url: String,
+    expected_revision: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GetScene {
+    scene_id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CreateCreatureInstance {
     definition_id: String,
     #[serde(default)]
@@ -1020,6 +1045,10 @@ impl Session {
         method!("creature.definition.list" => Empty);
         method!("creature.definition.get" => GetCreatureDefinition);
         method!("creature.definition.create" => CreateCreatureDefinition);
+        method!("scene.list" => Empty);
+        method!("scene.get" => GetScene);
+        method!("scene.create" => CreateScene);
+        method!("scene.update" => UpdateScene);
         method!("creature.instance.list" => Empty);
         method!("creature.instance.get" => GetCreatureInstance);
         method!("creature.instance.create" => CreateCreatureInstance);
@@ -1047,7 +1076,7 @@ impl Session {
                 "session.places", "session.placeBacklinks",
                 "map.list", "map.get", "map.snap", "map.measure",
                 "template.preview", "template.list", "template.get",
-                "creature.definition.list", "creature.definition.get",
+                "scene.list", "scene.get", "creature.definition.list", "creature.definition.get",
                 "creature.instance.list", "creature.instance.get",
                 "token.list", "token.get", "token.previewMove",
                 "history.status"
@@ -1066,7 +1095,7 @@ impl Session {
                 "map.create", "map.update", "map.calibrate", "map.configure", "map.delete",
                 "template.create", "template.update", "template.remove",
                 "map.fog.paint", "map.visibility.set", "map.visibility.setTitle", "map.visibility.reset",
-                "creature.definition.create", "creature.instance.create",
+                "scene.create", "scene.update", "creature.definition.create", "creature.instance.create",
                 "creature.instance.update", "token.create", "token.move", "token.remove",
                 "record.archive", "record.restore", "record.deletePermanent", "history.undo", "history.redo"
             ],
@@ -1676,6 +1705,27 @@ impl Session {
                     "definitions": campaign.creature_definitions.iter().filter(|r| !campaign.record_lifecycle.is_archived(LifecycleKind::CreatureDefinition, &r.id)).collect::<Vec<_>>(),
                 }))
             }
+            "scene.list" => {
+                parse::<Empty>(params)?;
+                let campaign = self.campaign()?;
+                Ok(
+                    json!({"revision":self.revision,"scenes":campaign.scenes.iter()
+                    .filter(|scene| !campaign.record_lifecycle.is_archived(LifecycleKind::Scene,&scene.id))
+                    .map(scene::SceneCue::summary).collect::<Vec<_>>() }),
+                )
+            }
+            "scene.get" => {
+                let input = parse::<GetScene>(params)?;
+                let scene = self
+                    .campaign()?
+                    .scenes
+                    .iter()
+                    .find(|scene| scene.id == input.scene_id)
+                    .ok_or_else(|| CoreError::new("not_found", "Scene not found."))?;
+                Ok(json!({"revision":self.revision,"scene":scene}))
+            }
+            "scene.create" => self.scene_create(parse::<CreateScene>(params)?),
+            "scene.update" => self.scene_update(parse::<UpdateScene>(params)?),
             "creature.definition.get" => {
                 self.creature_definition_get(parse::<GetCreatureDefinition>(params)?)
             }
@@ -1737,6 +1787,7 @@ impl Session {
             sessions: Vec::new(),
             creature_definitions: Vec::new(),
             creature_instances: Vec::new(),
+            scenes: Vec::new(),
             inventory: PartyInventory::default(),
             items: Vec::new(),
             item_fields: Vec::new(),
@@ -3673,6 +3724,67 @@ impl Session {
         Ok(json!({"revision":self.revision,"deleted":true}))
     }
 
+    fn scene_create(&mut self, input: CreateScene) -> Result<Value, CoreError> {
+        self.check_revision(input.expected_revision)?;
+        let current = self.campaign()?.clone();
+        let scene = scene::SceneCue::prepare(
+            self.ids.next_id(),
+            input.gm_name,
+            input.public_title,
+            &input.image_url,
+            None,
+        )
+        .map_err(|error| CoreError::new("validation", error))?;
+        let position = current.scenes.len();
+        let mut next = current.clone();
+        next.scenes.push(scene.clone());
+        let change = RecordChange::create(
+            RecordTarget::new(RecordKind::Scene, scene.id.clone()),
+            serde_json::to_value(&scene).map_err(json_error)?,
+            Some(position),
+        );
+        self.commit(current, next, "Create scene cue", vec![change])?;
+        Ok(json!({"revision":self.revision,"scene":scene}))
+    }
+
+    fn scene_update(&mut self, input: UpdateScene) -> Result<Value, CoreError> {
+        self.check_revision(input.expected_revision)?;
+        let current = self.campaign()?.clone();
+        require_active(&current, LifecycleKind::Scene, &input.scene_id)?;
+        let index = current
+            .scenes
+            .iter()
+            .position(|scene| scene.id == input.scene_id)
+            .ok_or_else(|| CoreError::new("not_found", "Scene not found."))?;
+        let folder = if input.image_url == current.scenes[index].image.url {
+            self.storage
+                .as_ref()
+                .map(|storage| storage.folder.as_path())
+        } else {
+            None
+        };
+        let scene = scene::SceneCue::prepare(
+            input.scene_id,
+            input.gm_name,
+            input.public_title,
+            &input.image_url,
+            folder,
+        )
+        .map_err(|error| CoreError::new("validation", error))?;
+        let Some(change) = update_change(
+            RecordTarget::new(RecordKind::Scene, scene.id.clone()),
+            &current.scenes[index],
+            &scene,
+        )?
+        else {
+            return Ok(json!({"revision":self.revision,"scene":scene}));
+        };
+        let mut next = current.clone();
+        next.scenes[index] = scene.clone();
+        self.commit(current, next, "Update scene cue", vec![change])?;
+        Ok(json!({"revision":self.revision,"scene":scene}))
+    }
+
     fn creature_definition_get(&self, input: GetCreatureDefinition) -> Result<Value, CoreError> {
         let definition = self
             .campaign()?
@@ -4269,6 +4381,7 @@ fn workspace_destination_available(
                 .creature_instances
                 .iter()
                 .any(|record| &record.id == record_id),
+            RecordKind::Scene => campaign.scenes.iter().any(|record| &record.id == record_id),
             RecordKind::CreatureDefinition => campaign
                 .creature_definitions
                 .iter()

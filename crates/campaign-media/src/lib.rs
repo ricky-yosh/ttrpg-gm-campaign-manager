@@ -302,6 +302,37 @@ pub fn prepare_image_base64(encoded: &str) -> Result<PreparedImage, String> {
     })
 }
 
+/// Verify an explicitly prepared public scene still WebP. Unlike the normal
+/// import path, scene cues must not carry ancillary/unknown RIFF metadata.
+/// This never silently converts another format or strips image metadata.
+pub fn validate_prepared_scene_base64(encoded: &str) -> Result<PreparedImage, String> {
+    if encoded.len() > MAX_IMAGE_BYTES.div_ceil(3) * 4 {
+        return Err("Scene image must be 10 MiB or smaller.".into());
+    }
+    let _guard = CONVERSION_LOCK
+        .lock()
+        .map_err(|_| "Image conversion is unavailable. Restart the app.".to_string())?;
+    let bytes = STANDARD
+        .decode(encoded)
+        .map_err(|_| "Scene image could not be read.".to_string())?;
+    if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
+        return Err("Scene image must be between 1 byte and 10 MiB.".into());
+    }
+    let layout = validate_webp_container(&bytes)?;
+    if layout.ancillary_or_unknown_chunks {
+        return Err("Public scene WebP must not contain ancillary metadata. Prepare a clean PNG/JPEG export or a metadata-free WebP.".into());
+    }
+    // Fully decode the actual still raster under the ordinary media limits.
+    let verified = convert_image(&bytes)?;
+    let decoder = WebPDecoder::new(Cursor::new(verified.as_slice())).map_err(decode_error)?;
+    let (width, height) = decoder.dimensions();
+    Ok(PreparedImage {
+        data_url: format!("data:image/webp;base64,{}", STANDARD.encode(verified)),
+        width,
+        height,
+    })
+}
+
 fn convert_encoded<T>(
     encoded: &str,
     output: impl FnOnce(Vec<u8>) -> Result<T, String>,

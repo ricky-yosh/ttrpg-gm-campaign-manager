@@ -22,6 +22,7 @@ mod record_search;
 mod recovery;
 #[cfg(feature = "legacy-sqlite")]
 mod repository;
+mod scene;
 pub mod service;
 mod session;
 mod session_places;
@@ -76,6 +77,8 @@ pub struct Campaign {
     creature_definitions: Vec<CreatureDefinition>,
     #[serde(default)]
     creature_instances: Vec<CreatureInstance>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    scenes: Vec<scene::SceneCue>,
     #[serde(default)]
     inventory: PartyInventory,
     #[serde(default)]
@@ -701,7 +704,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            20
+            21
         );
         assert!(table_exists(&db, "item_catalog").unwrap());
     }
@@ -800,7 +803,7 @@ mod tests {
             database
                 .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            20
+            21
         );
     }
 
@@ -897,7 +900,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            20
+            21
         );
     }
 
@@ -1132,7 +1135,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            20
+            21
         );
         assert!(table_exists(&db, "location").unwrap());
     }
@@ -1309,7 +1312,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            20
+            21
         );
         assert!(table_exists(&db, "faction").unwrap());
     }
@@ -1464,7 +1467,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            20
+            21
         );
     }
 }

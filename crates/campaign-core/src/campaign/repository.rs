@@ -33,6 +33,8 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
         !campaign.creature_definitions.is_empty() || !campaign.creature_instances.is_empty();
     campaign.creature_definitions.clear();
     campaign.creature_instances.clear();
+    let supplied_scenes = !campaign.scenes.is_empty();
+    campaign.scenes.clear();
     // Native thread origin links are not authored by the old snapshot UI.
     let supplied_thread_origins: Vec<_> = campaign
         .threads
@@ -71,6 +73,11 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
             "Use native campaign.saveCopy to copy a campaign with native session places.".into(),
         );
     }
+    if !folder.join("campaign.sqlite").is_file() && supplied_scenes {
+        return Err(
+            "Use native campaign.saveCopy to copy a campaign with native scene cues.".into(),
+        );
+    }
     if !folder.join("campaign.sqlite").is_file() && supplied_creature_catalog {
         return Err(
             "Use native campaign.saveCopy to copy a campaign with native creature records.".into(),
@@ -95,6 +102,7 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
     let _lock = super::storage::lock_package(folder)?;
     reject_legacy_archived_write(folder, &campaign.id)?;
     reconcile_legacy_creature_catalog(folder, &mut campaign, supplied_creature_catalog)?;
+    reconcile_legacy_scenes(folder, &mut campaign, supplied_scenes)?;
     reconcile_legacy_map_native_state(
         folder,
         &mut campaign,
@@ -159,6 +167,11 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
         transform_images(&mut image, folder, true)?;
         map.image = serde_json::from_value(image).map_err(|e| e.to_string())?;
     }
+    for scene in &mut campaign.scenes {
+        let mut image = serde_json::to_value(&scene.image).map_err(|e| e.to_string())?;
+        transform_images(&mut image, folder, true)?;
+        scene.image = serde_json::from_value(image).map_err(|e| e.to_string())?;
+    }
     let db_path = folder.join("campaign.sqlite");
     let mut connection = Connection::open(&db_path).map_err(|e| e.to_string())?;
     connection
@@ -196,7 +209,7 @@ fn reconcile_legacy_map_native_state(
         let version: i32 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(|error| error.to_string())?;
-        if version > 20 {
+        if version > 21 {
             return Err(format!(
                 "Campaign database version {version} is newer than this app supports."
             ));
@@ -354,6 +367,73 @@ fn load_creature_catalog(
 /// Old snapshot writes never create, modify, or resurrect native-only
 /// definitions/instances. This includes a persisted empty catalog, which
 /// may reflect accepted native permanent deletion. The package lock is held.
+fn load_scenes(connection: &Connection, campaign_id: &str) -> Result<Vec<scene::SceneCue>, String> {
+    if !table_exists(connection, "scene_record")? {
+        return Ok(Vec::new());
+    }
+    let mut statement = connection
+        .prepare(scene::STORED_RECORD_QUERY)
+        .map_err(|e| e.to_string())?;
+    let rows = statement
+        .query_map([campaign_id], |row| {
+            Ok((
+                row.get::<_, Option<String>>(0)?,
+                row.get::<_, Option<String>>(1)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut scenes = Vec::new();
+    for row in rows {
+        let (id, raw) = row.map_err(|e| e.to_string())?;
+        if scenes.len() == scene::MAX_SCENES {
+            return Err("At most 256 scene cues are supported.".into());
+        }
+        let id = id.ok_or("Stored scene ID exceeds its byte limit.")?;
+        let raw = raw.ok_or("Stored scene record exceeds its byte limit.")?;
+        let scene: scene::SceneCue = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        if scene.id != id {
+            return Err("Scene row identity mismatch.".into());
+        }
+        scenes.push(scene);
+    }
+    Ok(scenes)
+}
+
+fn reconcile_legacy_scenes(
+    folder: &Path,
+    campaign: &mut Campaign,
+    supplied_nonempty: bool,
+) -> Result<(), String> {
+    let path = folder.join("campaign.sqlite");
+    if path.is_file() {
+        let connection =
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|e| e.to_string())?;
+        if table_exists(&connection, "campaign")? {
+            let exists = connection
+                .query_row(
+                    "SELECT id FROM campaign WHERE id=?1",
+                    [&campaign.id],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?
+                .is_some();
+            if exists {
+                campaign.scenes = load_scenes(&connection, &campaign.id)?;
+                scene::hydrate_library(&mut campaign.scenes, folder)?;
+                return Ok(());
+            }
+        }
+    }
+    if supplied_nonempty {
+        return Err(
+            "Use native campaign.saveCopy to copy a campaign with native scene cues.".into(),
+        );
+    }
+    Ok(())
+}
+
 fn reconcile_legacy_creature_catalog(
     folder: &Path,
     campaign: &mut Campaign,
@@ -562,6 +642,7 @@ fn invalidate_checkpoint_on_record_removal(
     ids!(items, "item");
     ids!(creature_definitions, "creatureDefinition");
     ids!(creature_instances, "creatureInstance");
+    ids!(scenes, "scene");
 
     let mut statement = transaction
         .prepare(
@@ -571,6 +652,7 @@ fn invalidate_checkpoint_on_record_removal(
          UNION ALL SELECT 'thread', id FROM story_thread WHERE campaign_id=?1
          UNION ALL SELECT 'session', id FROM session_record WHERE campaign_id=?1
          UNION ALL SELECT 'map', id FROM map_record WHERE campaign_id=?1
+         UNION ALL SELECT 'scene', id FROM scene_record WHERE campaign_id=?1
          UNION ALL SELECT 'item', json_extract(item.value, '$.id')
              FROM item_catalog AS catalog, json_each(catalog.items_json) AS item
              WHERE catalog.campaign_id=?1
@@ -677,6 +759,16 @@ fn write_transaction(transaction: &Transaction<'_>, campaign: &Campaign) -> Resu
             serde_json::to_string(&campaign.creature_definitions).map_err(|e| e.to_string())?,
             serde_json::to_string(&campaign.creature_instances).map_err(|e| e.to_string())?],
     ).map_err(|e| e.to_string())?;
+    transaction
+        .execute(
+            "DELETE FROM scene_record WHERE campaign_id=?1",
+            [&campaign.id],
+        )
+        .map_err(|e| e.to_string())?;
+    for (index, scene) in campaign.scenes.iter().enumerate() {
+        transaction.execute("INSERT INTO scene_record (id,campaign_id,sort_order,record_json) VALUES (?1,?2,?3,?4)",
+            params![scene.id,campaign.id,index as i64,serde_json::to_string(scene).map_err(|e|e.to_string())?]).map_err(|e|e.to_string())?;
+    }
     transaction
         .execute("DELETE FROM npc WHERE campaign_id = ?1", [&campaign.id])
         .map_err(|e| e.to_string())?;
@@ -801,7 +893,7 @@ pub(super) fn read_campaign(folder: &Path) -> Result<Campaign, String> {
     let version: i32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(|e| e.to_string())?;
-    if !(1..=20).contains(&version) {
+    if !(1..=21).contains(&version) {
         return Err(format!("Unsupported campaign database version {version}."));
     }
     let mut statement = connection.prepare("SELECT id,name,schema_version,created_at,updated_at,section,sidebar_width,sidebar_open FROM campaign").map_err(|e| e.to_string())?;
@@ -1034,6 +1126,7 @@ pub(super) fn read_campaign(folder: &Path) -> Result<Campaign, String> {
         (Vec::new(), Vec::new())
     };
     let (creature_definitions, creature_instances) = load_creature_catalog(&connection, &id)?;
+    let scenes = load_scenes(&connection, &id)?;
     let party_knowledge = load_knowledge(&connection, &id)?;
     let record_lifecycle = load_lifecycle(&connection, &id)?;
     let mut campaign = Campaign {
@@ -1054,6 +1147,7 @@ pub(super) fn read_campaign(folder: &Path) -> Result<Campaign, String> {
         sessions,
         creature_definitions,
         creature_instances,
+        scenes,
         inventory,
         items,
         item_fields,
@@ -1062,6 +1156,7 @@ pub(super) fn read_campaign(folder: &Path) -> Result<Campaign, String> {
         sidebar: Sidebar { width, open },
     };
     campaign.validate()?;
+    scene::hydrate_library(&mut campaign.scenes, folder)?;
     for item in &mut campaign.items {
         items::transform_item_image(item, folder, false)?;
     }

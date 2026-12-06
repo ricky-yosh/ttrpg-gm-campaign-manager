@@ -51,6 +51,10 @@ pub(super) enum Selection {
         #[serde(rename = "mapId")]
         map_id: String,
     },
+    Scene {
+        #[serde(rename = "sceneId")]
+        scene_id: String,
+    },
 }
 
 impl Default for Selection {
@@ -266,6 +270,12 @@ enum PublicFrame<'a> {
         image_url: &'a str,
         markers: &'a [map_visibility::PublicMarker],
     },
+    Scene {
+        title: Option<&'a str>,
+        width: u32,
+        height: u32,
+        image_url: &'a str,
+    },
 }
 
 fn check_card_text(name: &str, description: &str) -> Result<(), String> {
@@ -315,6 +325,12 @@ enum Frame {
         image: FrameImage,
         markers: Vec<map_visibility::PublicMarker>,
     },
+    Scene {
+        title: Option<String>,
+        width: u32,
+        height: u32,
+        image: FrameImage,
+    },
 }
 
 impl Default for Frame {
@@ -334,6 +350,20 @@ impl Frame {
         require_active_selection(selection, campaign)?;
         let frame = match selection {
             Selection::Blank {} => Self::Blank {},
+            Selection::Scene { scene_id } => {
+                let scene = campaign
+                    .scenes
+                    .iter()
+                    .find(|scene| &scene.id == scene_id)
+                    .ok_or("Scene not found in saved campaign.")?;
+                let url = scene.public_image(folder)?;
+                Self::Scene {
+                    title: scene.public_title.clone(),
+                    width: scene.width,
+                    height: scene.height,
+                    image: FrameImage::from_url(&url, folder)?,
+                }
+            }
             Selection::Npc { npc_id } => {
                 let npc = campaign
                     .npcs
@@ -521,6 +551,7 @@ impl Frame {
                 | (Self::Faction { .. }, Selection::Faction { .. })
                 | (Self::Inventory { .. }, Selection::Inventory {})
                 | (Self::Map { .. }, Selection::Map { .. })
+                | (Self::Scene { .. }, Selection::Scene { .. })
         )
     }
 
@@ -563,6 +594,21 @@ impl Frame {
                 marker.validate()?;
             }
         }
+        if let Self::Scene {
+            title,
+            width,
+            height,
+            ..
+        } = self
+        {
+            super::scene::validate_dimensions(*width, *height)?;
+            if title
+                .as_ref()
+                .is_some_and(|title| title.trim().is_empty() || title.len() > 512)
+            {
+                return Err("Invalid public scene title.".into());
+            }
+        }
         Ok(())
     }
 
@@ -586,6 +632,14 @@ impl Frame {
             | Self::Faction {
                 image: Some(image), ..
             } => image.validate()?,
+            Self::Scene { image, .. } => {
+                if !image.url.starts_with("data:image/webp;base64,") {
+                    return Err(
+                        "Player scene checkpoint needs a prepared still WebP raster.".into(),
+                    );
+                }
+                image.validate()?;
+            }
             Self::Map { image, .. } => {
                 if !image.url.starts_with("data:image/webp;base64,") {
                     return Err("Player map checkpoint needs a redacted WebP raster.".into());
@@ -618,6 +672,11 @@ impl Frame {
             | Self::Faction {
                 image: Some(image), ..
             } => image_ref(image)?,
+            Self::Scene { image, .. }
+                if assets::validate_player_asset_reference(&image.url)? != "image/webp" =>
+            {
+                return Err("Player scene checkpoint needs a prepared still WebP raster.".into());
+            }
             Self::Map { image, .. }
                 if assets::validate_player_asset_reference(&image.url)? != "image/webp" =>
             {
@@ -662,7 +721,7 @@ impl Frame {
             | Self::Faction {
                 image: Some(image), ..
             } => hydrate(image)?,
-            Self::Map { image, .. } => hydrate(image)?,
+            Self::Map { image, .. } | Self::Scene { image, .. } => hydrate(image)?,
             _ => {}
         }
         self.validate()
@@ -684,6 +743,15 @@ impl Frame {
                 .ok_or("Player map checkpoint needs a redacted WebP raster.")?;
             campaign_media::validate_player_map_raster_base64(encoded, *width, *height)?;
         }
+        if let Self::Scene {
+            width,
+            height,
+            image,
+            ..
+        } = self
+        {
+            super::scene::validate_loaded_raster(&image.url, *width, *height)?;
+        }
         Ok(())
     }
 
@@ -692,6 +760,17 @@ impl Frame {
     fn public(&self) -> PublicFrame<'_> {
         match self {
             Self::Blank {} => PublicFrame::Blank {},
+            Self::Scene {
+                title,
+                width,
+                height,
+                image,
+            } => PublicFrame::Scene {
+                title: title.as_deref(),
+                width: *width,
+                height: *height,
+                image_url: &image.url,
+            },
             Self::Npc {
                 name,
                 description,
@@ -1424,6 +1503,7 @@ fn current_view(selection: &Selection) -> Option<AvailableView> {
             DirectoryKind::Factions => AvailableView::Factions,
         },
         Selection::Map { .. } => AvailableView::Maps,
+        Selection::Scene { .. } => AvailableView::Scenes,
     })
 }
 
@@ -1434,6 +1514,7 @@ fn require_active_selection(selection: &Selection, campaign: &Campaign) -> Resul
         Selection::Location { location_id } => (Kind::Location, location_id),
         Selection::Faction { faction_id } => (Kind::Faction, faction_id),
         Selection::Map { map_id } => (Kind::Map, map_id),
+        Selection::Scene { scene_id } => (Kind::Scene, scene_id),
         _ => return Ok(()),
     };
     campaign.record_lifecycle.require_active(kind, id)
@@ -1446,6 +1527,7 @@ fn selection_available(selection: &Selection, campaign: &Campaign) -> bool {
         Selection::Location { location_id } => (Kind::Location, location_id),
         Selection::Faction { faction_id } => (Kind::Faction, faction_id),
         Selection::Map { map_id } => (Kind::Map, map_id),
+        Selection::Scene { scene_id } => (Kind::Scene, scene_id),
         _ => return true,
     };
     !campaign.record_lifecycle.is_archived(kind, id)
@@ -1493,7 +1575,24 @@ fn refresh_selected(
         selected.replace_base(SelectedFrame::default());
         return Ok(());
     }
-    if let Selection::Map { map_id } = &selected.selection {
+    if let Selection::Scene { scene_id } = &selected.selection {
+        let before = previous.scenes.iter().find(|cue| &cue.id == scene_id);
+        let after = campaign
+            .scenes
+            .iter()
+            .find(|cue| &cue.id == scene_id)
+            .expect("available selected scene");
+        if before.is_some_and(|before| {
+            before.public_title == after.public_title
+                && before.image == after.image
+                && before.width == after.width
+                && before.height == after.height
+        }) {
+            return Ok(());
+        }
+        selected.replace_base(SelectedFrame::project(selected.selection.clone(),campaign,folder)
+            .map_err(|error|format!("Could not refresh the selected player scene: {error} Stage blank output before saving if necessary."))?);
+    } else if let Selection::Map { map_id } = &selected.selection {
         let before = previous
             .maps
             .iter()

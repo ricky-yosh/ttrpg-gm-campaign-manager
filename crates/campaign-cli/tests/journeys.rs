@@ -5265,7 +5265,7 @@ fn verified_save_copy_preserves_committed_campaign_and_checkpoint_without_touchi
             "revision":revision,
             "copyPath":destination.canonicalize().unwrap(),
             "assetCount":2,
-            "databaseVersion":20
+            "databaseVersion":21
         })
     );
     assert_eq!(client.ok("campaign.inspect", json!({})), state);
@@ -6007,7 +6007,7 @@ fn player_map_fog_visibility_and_frozen_checkpoint_are_private_and_persistent() 
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev}),
         );
-        assert_eq!(result["databaseVersion"], 20);
+        assert_eq!(result["databaseVersion"], 21);
         // Shared original PNG plus frozen partial and fully concealed WebPs.
         assert_eq!(result["assetCount"], 3);
         copy
@@ -6666,7 +6666,7 @@ fn session_places_are_explicit_ordered_historical_and_persistent() {
                 "campaign.saveCopy",
                 json!({"path":copy,"expectedRevision":rev})
             )["databaseVersion"],
-            20
+            21
         );
         copy
     };
@@ -6864,7 +6864,7 @@ fn private_geometric_overlays_are_previewable_retained_and_not_projected() {
                 "campaign.saveCopy",
                 json!({"path":dest,"expectedRevision":rev})
             )["databaseVersion"],
-            20
+            21
         );
         dest
     };
@@ -7095,7 +7095,7 @@ fn persistent_knowledge_directories_are_saved_only_and_never_reexpose_revocation
                 "campaign.saveCopy",
                 json!({"path":dest,"expectedRevision":rev})
             )["databaseVersion"],
-            20
+            21
         );
         dest
     };
@@ -7604,7 +7604,7 @@ fn archive_first_lifecycle_preserves_history_and_requires_confirmed_permanent_de
                 "campaign.saveCopy",
                 json!({"path":copy,"expectedRevision":rev})
             )["databaseVersion"],
-            20
+            21
         );
         copy
     };
@@ -7948,7 +7948,7 @@ fn presenter_layers_are_saved_only_frozen_and_private_with_archive_copy_and_rest
         "campaign.saveCopy",
         json!({"path":copy_path,"expectedRevision":rev}),
     );
-    assert_eq!(copy["databaseVersion"], 20);
+    assert_eq!(copy["databaseVersion"], 21);
     assert_eq!(
         copy["assetCount"], 2,
         "checkpoint-only portrait and authored private portrait must be copied"
@@ -8583,7 +8583,7 @@ fn thread_origin_preserves_exact_session_beat_history_and_dossier_atomicity() {
                 "campaign.saveCopy",
                 json!({"path":dest,"expectedRevision":rev})
             )["databaseVersion"],
-            20
+            21
         );
         dest
     };
@@ -8853,7 +8853,7 @@ fn search_archive_and_creature_definition_workspace_destinations_are_exact_and_i
                 "campaign.saveCopy",
                 json!({"path":copy,"expectedRevision":rev})
             )["databaseVersion"],
-            20
+            21
         );
         copy
     };
@@ -9499,7 +9499,7 @@ fn presenter_tabs_viewports_are_saved_only_independent_and_frozen_with_exact_res
         "campaign.saveCopy",
         json!({"path":copy_path,"expectedRevision":rev}),
     );
-    assert_eq!(copy["databaseVersion"], 20);
+    assert_eq!(copy["databaseVersion"], 21);
     let resumed = presenter_action(&mut client, "presentation.resume");
     assert_eq!(resumed["live"]["viewport"], changed_scroll);
     assert_eq!(resumed["live"]["base"]["kind"], "inventory");
@@ -9597,4 +9597,244 @@ fn presenter_tabs_viewports_are_saved_only_independent_and_frozen_with_exact_res
         reset_tabs
     );
     fresh.close();
+}
+
+#[test]
+fn explicitly_authored_scene_cues_are_saved_only_portable_and_archive_safe() {
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAEUlEQVR4nGP4z1D/H4YZkDkAwLMO74j5T2kAAAAASUVORK5CYII=";
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("scenes.campaign");
+    let copy = folder.path().join("scenes-copy.campaign");
+    let recovery = folder.path().join("scene-draft.campaign-recovery.json");
+    let fork = folder.path().join("scene-recovered.campaign");
+    let mut client = Client::new();
+    let discovery = client.ok("system.describe", json!({}));
+    for method in ["scene.list", "scene.get", "scene.create", "scene.update"] {
+        assert_eq!(discovery["methods"][method]["additionalProperties"], false);
+    }
+    let first = client.ok("asset.prepareImage", json!({"base64":PNG}));
+    let second = client.ok(
+        "asset.prepareImage",
+        json!({"base64":MAP_FOG_FIXTURE.split_once(',').unwrap().1}),
+    );
+    let first_url = first["dataUrl"].clone();
+    let second_url = second["dataUrl"].clone();
+    let new = client.ok(
+        "campaign.new",
+        json!({"name":"Scenes","expectedRevision":0}),
+    );
+    let saved = client.ok(
+        "campaign.save",
+        json!({"path":path,"expectedRevision":revision(&new)}),
+    );
+    let mut rev = revision(&saved);
+    let imported = client.ok("asset.import", json!({"data":second_url}));
+    let before = client.ok("campaign.inspect", json!({}));
+    let history = client.ok("history.status", json!({}));
+    for url in [
+        json!("https://example.invalid/private-image.png"),
+        json!("file:///tmp/private.png"),
+        imported["url"].clone(),
+        json!(format!("data:image/png;base64,{PNG}")),
+        json!("data:image/webp;base64,aW1hZ2U="),
+    ] {
+        let rejected = client.request(
+            "scene.create",
+            json!({"gmName":"Rejected","imageUrl":url,"expectedRevision":rev}),
+        );
+        assert_eq!(error_code(&rejected), "validation");
+        assert_eq!(client.ok("campaign.inspect", json!({})), before);
+        assert_eq!(client.ok("history.status", json!({})), history);
+    }
+    let created = client.ok(
+        "scene.create",
+        json!({"gmName":"PRIVATE_SCENE_CUE","imageUrl":first_url,"expectedRevision":rev}),
+    );
+    rev = revision(&created);
+    let scene = created["scene"]["id"].clone();
+    let selection = json!({"kind":"scene","sceneId":scene});
+    assert_eq!(created["scene"]["width"], 3);
+    assert_eq!(created["scene"]["height"], 2);
+    assert_eq!(created["scene"]["publicTitle"], Value::Null);
+    assert_eq!(
+        client.ok("scene.get", json!({"sceneId":scene}))["scene"],
+        created["scene"]
+    );
+    let list = client.ok("scene.list", json!({}));
+    assert_eq!(list["scenes"][0]["gmName"], "PRIVATE_SCENE_CUE");
+    assert!(list["scenes"][0].get("image").is_none());
+    let mut params = presenter_params(&mut client);
+    params["selection"] = selection.clone();
+    assert!(client
+        .request("presentation.stage", params)
+        .get("error")
+        .is_some());
+    rev = revision(&client.ok("history.undo", json!({"expectedRevision":rev})));
+    assert!(client.ok("scene.list", json!({}))["scenes"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    rev = revision(&client.ok("history.redo", json!({"expectedRevision":rev})));
+    assert_eq!(
+        client.ok("scene.get", json!({"sceneId":scene}))["scene"],
+        created["scene"]
+    );
+    let target = json!({"kind":"scene","id":scene});
+    let search = client.ok(
+        "record.search",
+        json!({"query":"PRIVATE_SCENE_CUE","kind":"scene"}),
+    );
+    assert_eq!(search["records"][0]["target"], target);
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    let opened = presenter_tabs_action(&mut client, json!({"kind":"open","selection":selection}));
+    let tab = opened["tabs"]["activeTabId"].clone();
+    presenter_action(&mut client, "presentation.play");
+    let held = client.ok("presentation.live", json!({}));
+    assert_eq!(
+        held,
+        json!({"kind":"scene","title":null,"width":3,"height":2,"imageUrl":first_url})
+    );
+    assert!(!held.to_string().contains("PRIVATE_SCENE_CUE"));
+    assert!(!held.to_string().contains(scene.as_str().unwrap()));
+    let status = client.ok("presentation.status", json!({}));
+    let renamed=client.ok("scene.update",json!({"sceneId":scene,"gmName":"PRIVATE_RENAMED_CUE","imageUrl":first_url,"expectedRevision":rev}));
+    rev = revision(&renamed);
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    assert_eq!(
+        client.ok("presentation.status", json!({}))["presentationRevision"],
+        status["presentationRevision"]
+    );
+    assert_eq!(client.ok("presentation.live", json!({})), held);
+    presenter_action(&mut client, "presentation.pause");
+    let changed=client.ok("scene.update",json!({"sceneId":scene,"gmName":"PRIVATE_RENAMED_CUE","publicTitle":"Moonlit courtyard","imageUrl":second_url,"expectedRevision":rev}));
+    rev = revision(&changed);
+    let status = client.ok("presentation.status", json!({}));
+    assert_eq!(status["live"], held);
+    assert_eq!(status["next"], held);
+    let snapshot = client.ok(
+        "recovery.checkpoint",
+        json!({"path":recovery,"expectedRevision":rev}),
+    );
+    assert_eq!(snapshot["campaignId"], saved["campaign"]["id"]);
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    let staged = client.ok("presentation.status", json!({}));
+    let next = json!({"kind":"scene","title":"Moonlit courtyard","width":4,"height":4,"imageUrl":second_url});
+    assert_eq!(staged["live"], held);
+    assert_eq!(staged["next"], next);
+    assert_eq!(staged["tabs"]["activeTabId"], tab);
+    assert_eq!(
+        client.ok(
+            "campaign.saveCopy",
+            json!({"path":copy,"expectedRevision":rev})
+        )["databaseVersion"],
+        21
+    );
+    let resumed = presenter_action(&mut client, "presentation.resume");
+    assert_eq!(resumed["live"], next);
+    presenter_action(&mut client, "presentation.pause");
+    rev = revision(&client.ok(
+        "record.archive",
+        json!({"target":target,"expectedRevision":rev}),
+    ));
+    assert!(client.ok("scene.list", json!({}))["scenes"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(client.request("scene.update",json!({"sceneId":scene,"gmName":"Rejected","imageUrl":second_url,"expectedRevision":rev})).get("error").is_some());
+    assert_eq!(client.ok("presentation.live", json!({})), next);
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    let invalid = client.ok("presentation.status", json!({}));
+    assert_eq!(invalid["live"], next);
+    assert_eq!(invalid["next"]["kind"], "blank");
+    assert_eq!(invalid["tabs"]["activeTabId"], Value::Null);
+    let mut params = presenter_params(&mut client);
+    params["action"] = json!({"kind":"activate","tabId":tab});
+    assert!(client
+        .request("presentation.tabs.apply", params)
+        .get("error")
+        .is_some());
+    let archived_search = client.ok(
+        "record.search",
+        json!({"query":"PRIVATE_RENAMED_CUE","kind":"scene","scope":"archived"}),
+    );
+    assert_eq!(archived_search["records"][0]["target"], target);
+    let discarded = presenter_action(&mut client, "presentation.discard");
+    assert_eq!(discarded["next"]["kind"], "blank");
+    assert_eq!(discarded["live"], next);
+    presenter_action(&mut client, "presentation.resume");
+    assert_eq!(client.ok("presentation.live", json!({}))["kind"], "blank");
+    rev = revision(&client.ok(
+        "record.restore",
+        json!({"target":target,"expectedRevision":rev}),
+    ));
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    presenter_tabs_action(&mut client, json!({"kind":"activate","tabId":tab}));
+    assert_eq!(client.ok("presentation.live", json!({})), next);
+    let preview = client.ok("record.deletePreview", json!({"target":target}));
+    assert!(preview.is_object());
+    assert!(client
+        .request(
+            "record.deletePermanent",
+            json!({"target":target,"expectedRevision":rev,"confirmation":{"target":target,"confirmed":false}})
+        )
+        .get("error")
+        .is_some());
+    rev = revision(&client.ok(
+        "record.deletePermanent",
+        json!({"target":target,"expectedRevision":rev,"confirmation":{"target":target,"confirmed":true}}),
+    ));
+    rev = revision(&client.ok("history.undo", json!({"expectedRevision":rev})));
+    assert_eq!(
+        client.ok("scene.get", json!({"sceneId":scene}))["scene"],
+        changed["scene"]
+    );
+    rev = revision(&client.ok("history.redo", json!({"expectedRevision":rev})));
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    assert_eq!(client.ok("presentation.live", json!({}))["kind"], "blank");
+    assert_eq!(
+        error_code(&client.request("scene.get", json!({"sceneId":scene}))),
+        "not_found"
+    );
+    assert_eq!(client.ok("campaign.inspect", json!({}))["revision"], rev);
+    client.close();
+
+    let mut copied = Client::new();
+    copied.ok("campaign.open", json!({"path":copy,"expectedRevision":0}));
+    let checkpoint = copied.ok("presentation.status", json!({}));
+    assert_eq!(checkpoint["status"], "stopped");
+    assert_eq!(checkpoint["live"], held);
+    assert_eq!(checkpoint["next"], next);
+    assert_eq!(checkpoint["tabs"]["activeTabId"], tab);
+    assert_eq!(
+        copied.ok("scene.get", json!({"sceneId":scene}))["scene"],
+        changed["scene"]
+    );
+    assert_eq!(copied.ok("presentation.live", json!({})), Value::Null);
+    presenter_action(&mut copied, "presentation.play");
+    assert_eq!(copied.ok("presentation.live", json!({})), held);
+    copied.close();
+
+    let mut restored = Client::new();
+    let draft = restored.ok(
+        "recovery.restore",
+        json!({"path":recovery,"expectedRevision":0}),
+    );
+    assert_eq!(draft["dirty"], true);
+    assert_eq!(
+        restored.ok("scene.get", json!({"sceneId":scene}))["scene"],
+        changed["scene"]
+    );
+    assert_eq!(restored.ok("presentation.live", json!({})), Value::Null);
+    restored.ok(
+        "campaign.save",
+        json!({"path":fork,"expectedRevision":revision(&draft)}),
+    );
+    restored.close();
+    let mut reopened = Client::new();
+    reopened.ok("campaign.open", json!({"path":fork,"expectedRevision":0}));
+    assert_eq!(
+        reopened.ok("scene.get", json!({"sceneId":scene}))["scene"],
+        changed["scene"]
+    );
+    reopened.close();
 }

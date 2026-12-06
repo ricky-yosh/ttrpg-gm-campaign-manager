@@ -502,7 +502,61 @@ checkpoint mutation upgrades the database atomically. Failed writes preserve
 the old version and checkpoint. Legacy reference saves and verified Save Copy
 preserve the typed tab/viewport checkpoint. The native Presenter tab strip,
 framing gestures, normalized viewport renderer and mode restoration are
-separate native integration work; no new scene/crafting projection is implied.
+separate native integration work; crafting projection remains deferred.
+
+### Explicit public scene cues
+
+v21 adds a dedicated saved campaign collection for explicitly authored static
+public scene images. It does not turn GM notes, map originals, NPC banners,
+portrait/token art, or any other existing record image into a scene source.
+
+- `scene.create {gmName,publicTitle?,imageUrl,expectedRevision}` accepts a
+  deliberately prepared inline clean still-WebP data URL (for example
+  `asset.prepareImage` output from a chosen PNG/JPEG export). Dimensions
+  are derived from verified decoded bytes, not caller supplied. Arbitrary
+  filesystem/HTTP URLs, existing asset paths and embedded artwork selectors
+  cannot create a cue. The optional public title is separate from the private
+  GM name; empty/omitted public title means no public label.
+- `scene.update {sceneId,gmName,publicTitle?,imageUrl,expectedRevision}`
+  replaces the cue atomically; a new image must be an explicit clean inline
+  upload. An unchanged exact internally managed reference may be retained.
+  `scene.get {sceneId}` returns the single GM cue, and `scene.list {}`
+  returns active cue summaries (no image bytes). Explicit upload of identical
+  pixels is intentional authoring, not inferred private-artwork reuse.
+- Scene cues participate in the same kind-qualified `record.search`,
+  lifecycle/archive/restore, confirmed permanent deletion and undo/redo as
+  other campaign records. Historical Presenter tabs retain exact scene
+  identity but cannot reactivate an archived or missing saved cue.
+- After saving, `presentation.stage` or opening/activating a Presenter tab
+  with `{kind:"scene",sceneId}` deliberately selects the saved scene.
+  Player output is strictly `{kind:"scene",title,width,height,imageUrl}`;
+  title is null unless explicitly authored, and no cue ID, GM name,
+  filename or other source is serialized. Scene is a static fit view (no
+  map viewport or scroll); optional enabled-view category `scenes` can
+  name it in the hint. Existing base/card/map wire shapes are unchanged.
+
+Scene library limits: 256 cues, bounded 512-byte ID/name/title, 64 MiB aggregate
+encoded image URLs, 10 MiB individual image bytes, 40 million pixels and
+16,383 maximum dimension, verified actual still WebP. Public scene WebP with
+ancillary/unknown RIFF metadata (including EXIF/XMP) is rejected rather than
+silently stripped; use a clean prepared export. Normal image import behavior
+is unchanged. Stored scene row count/metadata are bounded before transfer,
+and hash-verified image hydration charges the cumulative encoded budget
+before asset reads. No external image fetch or source fallback is permitted.
+
+Save refreshes only changed public scene title/image/dimensions; private
+GM-name edits do not change Presenter state. While paused, old Live remains
+exact even after a saved replacement or archive; Next refreshes or safely
+blanks. Resume/Discard/Play never newly expose a missing/archived scene.
+Save Copy preserves scene and checkpoint-only image assets; detached draft
+recovery embeds and verifies scene bytes without copying Presenter state.
+
+v21 adds `scene_record`, default-empty for all historical packages. Opening
+v20 alone does not write. Legacy reference writes retain authoritative native
+cues (including empty after deletion) instead of importing stale snapshot
+arrays, and legacy Save As with native cues is rejected before creating a
+package. Native scene editor/selector/rendering and optional session-beat
+media links remain separate work; no inferred record-artwork reuse.
 
 ### Native GM workspace checkpoints
 
@@ -523,7 +577,7 @@ Apply semantic actions against the returned campaign and workspace revision:
 
 The same typed action schema in `system.describe` defines the exact supported
 parameters. Select a record using `recordKind` (`npc`, `creature`,
-`creatureDefinition`, `location`, `faction`, `map`, `item`, `thread`, or
+`creatureDefinition`, `location`, `faction`, `map`, `item`, `thread`, `scene`, or
 `session`) and exact `recordId` (nonempty, at most 256 UTF-8 bytes), an
 explicit `directory` destination, or `inventory` / `settings`. The existing
 `creature` wire kind still means a campaign-local instance; `creatureDefinition`
@@ -908,7 +962,7 @@ both live and unavailable references.
 
 The read-only `record.search` accepts a required string `query` and optional
 `kind` (npc, location, faction, thread, item, session, map,
-creatureDefinition, creatureInstance), `scope` (active by default, archived,
+creatureDefinition, creatureInstance, scene), `scope` (active by default, archived,
 or all), `offset` (default 0), and `limit` (default 100, maximum 256).
 
 Whitespace-separated terms use case-insensitive Unicode lowercase substring
@@ -944,7 +998,7 @@ change is needed.
 `{"kind":"npc","sourceId":"npc-1","offset":0,"limit":100}`;
 `record.backlinks` returns incoming edges using `targetId` instead.
 Kinds: npc, location, faction, thread, item, session, map,
-creatureDefinition, creatureInstance. IDs are exact (including whitespace
+creatureDefinition, creatureInstance, scene. IDs are exact (including whitespace
 where supported by legacy records); empty IDs reject. Both queries read the
 current working campaign without editing it and include its revision.
 No new stored graph, inverse edge, or discovery is created.
@@ -1236,9 +1290,9 @@ whole stream.
 - Campaign packages are folders containing `campaign.sqlite` and `assets/`.
   Turso may leave a `campaign.sqlite-wal` sidecar; keep the entire package
   together. Use the verified Save Copy operation for an open campaign.
-- The Turso adapter reads database versions 1–20 and writes version 20. Missing
+- The Turso adapter reads database versions 1–21 and writes version 21. Missing
   collections default to empty; older packages upgrade on Save or explicit
-  workspace/presentation checkpoint mutation. Version 20 adds default-empty private Presenter tabs and optional normalized Live/Next viewport in the existing checkpoint JSON. Version 19 adds typed Search/Archive directory and CreatureDefinition workspace destinations without changing existing destination meanings or record tables. Version 18 adds optional typed session/beat origin references in existing story_thread JSON. Version 17 adds default-empty independent layer composition within the existing presentation checkpoint JSON; Version 16 adds the lifecycle singleton; Version 15 adds the campaign-level party_knowledge table (NPC/faction IDs); existing location classifications are preserved. Version 14 adds default-empty retained geometric overlays in existing map_record JSON. Version 13 adds ordered session visits
+  workspace/presentation checkpoint mutation. Version 21 adds the scene_record table and explicit saved Scene cues. Version 20 adds default-empty private Presenter tabs and optional normalized Live/Next viewport in the existing checkpoint JSON. Version 19 adds typed Search/Archive directory and CreatureDefinition workspace destinations without changing existing destination meanings or record tables. Version 18 adds optional typed session/beat origin references in existing story_thread JSON. Version 17 adds default-empty independent layer composition within the existing presentation checkpoint JSON; Version 16 adds the lifecycle singleton; Version 15 adds the campaign-level party_knowledge table (NPC/faction IDs); existing location classifications are preserved. Version 14 adds default-empty retained geometric overlays in existing map_record JSON. Version 13 adds ordered session visits
   and optional planned beat places in existing `session_record` JSON; earlier rows
   default to empty visits/absent plans. Legacy snapshots preserve complete persisted
   native sessions, including omitted records. Version 12 adds map visibility as
@@ -1470,7 +1524,7 @@ attach to the desktop app.
   composite pin provenance, historical location preservation after relink/removal,
   GM-only plan/visit backlinks, old update compatibility and legacy snapshot
   retention, movement/knowledge/Presenter isolation, saved reopen and verified copy;
-- v1–v20 database reads, v20 writes, v5/v6/v7/v8/v9/v10/v11/v12/v13/v14/v15/v16/v17/v18/v19 upgrades, a complex legacy package
+- v1–v21 database reads, v21 writes, v5/v6/v7/v8/v9/v10/v11/v12/v13/v14/v15/v16/v17/v18/v19/v20 upgrades, a complex legacy package
   round trip through both adapters after moving the package, FK enforcement,
   transaction rollback, asset hashing/verification, and future-version rejection;
 - JSON-RPC parse/request/method/parameter errors, notifications, CLI exit status,
@@ -1479,7 +1533,7 @@ attach to the desktop app.
 **Known limitations / deferred work:**
 
 1. Player-safe projection and persisted playback cover GM-selected NPC,
-   location, and faction cards, party inventory and selected saved maps with
+   location, and faction cards, party inventory, explicit saved scene cues and selected saved maps with
    redacted fog/markers, known-record directories and persisted spotlight/presence/hint composition. Native composition controls/rendering,
    native tabs/framing controls, periodic heartbeat scheduling and full native map/player
    rendering remain separate work. `campaign.inspect`,

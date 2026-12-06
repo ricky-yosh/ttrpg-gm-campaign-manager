@@ -45,6 +45,7 @@ pub(super) enum RecordKind {
     Map,
     CreatureDefinition,
     CreatureInstance,
+    Scene,
 }
 
 impl RecordKind {
@@ -250,6 +251,7 @@ impl<'a> Catalog<'a> {
         names!(maps, Map, name);
         names!(creature_definitions, CreatureDefinition, name);
         names!(creature_instances, CreatureInstance, name);
+        names!(scenes, Scene, name);
         catalog.pins = campaign
             .maps
             .iter()
