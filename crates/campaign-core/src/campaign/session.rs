@@ -4109,6 +4109,10 @@ fn workspace_destination_available(
                 .creature_instances
                 .iter()
                 .any(|record| &record.id == record_id),
+            RecordKind::CreatureDefinition => campaign
+                .creature_definitions
+                .iter()
+                .any(|record| &record.id == record_id),
             RecordKind::Location => campaign
                 .locations
                 .iter()

@@ -442,10 +442,19 @@ Apply semantic actions against the returned campaign and workspace revision:
 ```
 
 The same typed action schema in `system.describe` defines the exact supported
-parameters. Select a record using `recordKind` (`npc`, `creature`, `location`,
-`faction`, `map`, `item`, `thread`, or `session`) and `recordId`, an explicit
-`directory` destination, or `inventory` / `settings`. The Puzzles directory
-is not available until its product architecture is implemented. Actions:
+parameters. Select a record using `recordKind` (`npc`, `creature`,
+`creatureDefinition`, `location`, `faction`, `map`, `item`, `thread`, or
+`session`) and exact `recordId` (nonempty, at most 256 UTF-8 bytes), an
+explicit `directory` destination, or `inventory` / `settings`. The existing
+`creature` wire kind still means a campaign-local instance; `creatureDefinition`
+means its separate catalog definition. Search and archive each have their own
+persistent directory destination (`{"kind":"directory","directory":"search"}`
+and `{"kind":"directory","directory":"archive"}`). They are GM-only tabs;
+queries do not become navigation until the GM opens an exact result. Archived
+records remain available to open read-only, missing records do not. The
+Puzzles directory remains unavailable. Search/directory query drafts are local
+UI state and do not change the campaign or its checkpoint solely by typing.
+Actions:
 
 | Action kind | Semantics |
 | --- | --- |
@@ -478,7 +487,11 @@ persistence failure preserves the previous workspace, campaign/history, and
 Presenter. Navigating in GM mode never changes the projector.
 
 Database v11 stores this checkpoint in `native_workspace_state`, separate from
-the existing Dockview JSON in `workspace_state`. When no native row exists,
+the existing Dockview JSON in `workspace_state`. Version 19 adds the typed
+Search/Archive directory and CreatureDefinition record destination variants
+to the existing checkpoint JSON; older checkpoints remain valid. A changed
+workspace action upgrades the database atomically with its new checkpoint,
+without saving dirty authoring records or changing Presenter. When no native row exists,
 opening a package conservatively translates recognized named layouts, pane
 order/selection, tabs, positions and bounded history from legacy data, without
 writing or changing the original row. Unknown/unavailable legacy records and
@@ -489,6 +502,12 @@ Dockview document. An explicit workspace change or campaign Save persists the
 native checkpoint; native authoring saves leave all existing raw legacy
 workspace rows untouched. The updated legacy adapter can still edit its own
 legacy Dockview data and preserves the separate native checkpoint independently.
+A retained full legacy snapshot also preserves the new typed workspace tabs.
+The older reference client does not author the native creature catalog; if it
+omits the catalog arrays on a save, the current adapter may remove active
+creature definitions/instances and leave their tabs unavailable. Use the
+native app for campaigns with native catalog records until legacy catalog
+preservation is hardened.
 Missing records referenced by a persisted native workspace (for example after
 discarding an unsaved new NPC) remain unavailable tabs that can be closed; the
 navigation traversal skips them. Corrupt native checkpoint rows reject Open
@@ -1133,9 +1152,9 @@ whole stream.
 - Campaign packages are folders containing `campaign.sqlite` and `assets/`.
   Turso may leave a `campaign.sqlite-wal` sidecar; keep the entire package
   together. Use the verified Save Copy operation for an open campaign.
-- The Turso adapter reads database versions 1–18 and writes version 18. Missing
+- The Turso adapter reads database versions 1–19 and writes version 19. Missing
   collections default to empty; older packages upgrade on Save or explicit
-  workspace/presentation checkpoint mutation. Version 18 adds optional typed session/beat origin references in existing story_thread JSON. Version 17 adds default-empty independent layer composition within the existing presentation checkpoint JSON; Version 16 adds the lifecycle singleton; Version 15 adds the campaign-level party_knowledge table (NPC/faction IDs); existing location classifications are preserved. Version 14 adds default-empty retained geometric overlays in existing map_record JSON. Version 13 adds ordered session visits
+  workspace/presentation checkpoint mutation. Version 19 adds typed Search/Archive directory and CreatureDefinition workspace destinations without changing existing destination meanings or record tables. Version 18 adds optional typed session/beat origin references in existing story_thread JSON. Version 17 adds default-empty independent layer composition within the existing presentation checkpoint JSON; Version 16 adds the lifecycle singleton; Version 15 adds the campaign-level party_knowledge table (NPC/faction IDs); existing location classifications are preserved. Version 14 adds default-empty retained geometric overlays in existing map_record JSON. Version 13 adds ordered session visits
   and optional planned beat places in existing `session_record` JSON; earlier rows
   default to empty visits/absent plans. Legacy snapshots preserve complete persisted
   native sessions, including omitted records. Version 12 adds map visibility as
@@ -1324,7 +1343,7 @@ attach to the desktop app.
   composite pin provenance, historical location preservation after relink/removal,
   GM-only plan/visit backlinks, old update compatibility and legacy snapshot
   retention, movement/knowledge/Presenter isolation, saved reopen and verified copy;
-- v1–v18 database reads, v18 writes, v5/v6/v7/v8/v9/v10/v11/v12/v13/v14/v15/v16/v17 upgrades, a complex legacy package
+- v1–v19 database reads, v19 writes, v5/v6/v7/v8/v9/v10/v11/v12/v13/v14/v15/v16/v17/v18 upgrades, a complex legacy package
   round trip through both adapters after moving the package, FK enforcement,
   transaction rollback, asset hashing/verification, and future-version rejection;
 - JSON-RPC parse/request/method/parameter errors, notifications, CLI exit status,

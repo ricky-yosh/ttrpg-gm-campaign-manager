@@ -700,7 +700,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            18
+            19
         );
         assert!(table_exists(&db, "item_catalog").unwrap());
     }
@@ -799,7 +799,7 @@ mod tests {
             database
                 .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            18
+            19
         );
     }
 
@@ -896,7 +896,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            18
+            19
         );
     }
 
@@ -1131,7 +1131,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            18
+            19
         );
         assert!(table_exists(&db, "location").unwrap());
     }
@@ -1308,7 +1308,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            18
+            19
         );
         assert!(table_exists(&db, "faction").unwrap());
     }
@@ -1463,7 +1463,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            18
+            19
         );
     }
 }

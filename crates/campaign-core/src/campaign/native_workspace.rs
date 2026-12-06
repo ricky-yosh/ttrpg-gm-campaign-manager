@@ -24,6 +24,8 @@ type Id = u32;
 pub(super) enum RecordKind {
     Npc,
     Creature,
+    /// Creature catalog definition; existing "creature" remains an instance.
+    CreatureDefinition,
     Location,
     Faction,
     Map,
@@ -42,6 +44,8 @@ pub(super) enum DirectoryKind {
     Items,
     Threads,
     Sessions,
+    Search,
+    Archive,
     Puzzles,
 }
 

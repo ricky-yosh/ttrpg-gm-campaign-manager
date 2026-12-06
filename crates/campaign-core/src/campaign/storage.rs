@@ -131,7 +131,7 @@ impl Storage {
             folder,
         };
         let version = storage.version().await?;
-        if (create && version != 0) || (!create && !(1..=18).contains(&version)) {
+        if (create && version != 0) || (!create && !(1..=19).contains(&version)) {
             return Err(format!("Unsupported campaign database version {version}."));
         }
         // Existing packages are migrated on explicit Save or checkpoint mutation.
@@ -322,7 +322,7 @@ impl Storage {
         transform_images(&mut document, &self.folder, true)?;
         let campaign: Campaign = serde_json::from_value(document).map_err(|e| e.to_string())?;
         let version = self.version().await?;
-        if !(1..=18).contains(&version) {
+        if !(1..=19).contains(&version) {
             return Err(format!("Unsupported campaign database version {version}."));
         }
         let tx = self
@@ -417,7 +417,7 @@ impl Storage {
         checkpoint: &presenter::Checkpoint,
     ) -> Result<()> {
         let version = self.version().await?;
-        if !(1..=18).contains(&version) {
+        if !(1..=19).contains(&version) {
             return Err(format!("Unsupported campaign database version {version}."));
         }
         let document = self.prepare_checkpoint(checkpoint, campaign_id)?;
@@ -481,7 +481,7 @@ impl Storage {
         workspace: &native_workspace::State,
     ) -> Result<()> {
         let version = self.version().await?;
-        if !(1..=18).contains(&version) {
+        if !(1..=19).contains(&version) {
             return Err(format!("Unsupported campaign database version {version}."));
         }
         let document = Self::prepare_workspace(workspace)?;
@@ -1554,7 +1554,7 @@ mod tests {
         );
         drop(session);
         let storage = Storage::open(&path, false).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 18);
+        assert_eq!(storage.version().await.unwrap(), 19);
         let row = storage
             .rows(
                 "SELECT value_json FROM workspace_state WHERE state_key='workspace'",
@@ -1646,7 +1646,7 @@ mod tests {
             .save_checkpoint(&original.id, selected.checkpoint())
             .await
             .unwrap();
-        assert_eq!(storage.version().await.unwrap(), 18);
+        assert_eq!(storage.version().await.unwrap(), 19);
         drop(storage);
 
         // The reference adapter can read/write campaign records without
@@ -1656,7 +1656,7 @@ mod tests {
         legacy.npcs[0].name = "Legacy edit".into();
         CampaignRepository::save(&path, legacy).unwrap();
         let storage = Storage::open(&path, false).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 18);
+        assert_eq!(storage.version().await.unwrap(), 19);
         assert_eq!(storage.load().await.unwrap().npcs[0].name, "Legacy edit");
         assert_eq!(
             storage.load_checkpoint(&original.id).await.unwrap(),
@@ -1897,7 +1897,7 @@ mod tests {
                 note: "Private visit".into(),
             });
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 18);
+        assert_eq!(storage.version().await.unwrap(), 19);
         drop(storage);
         #[cfg(feature = "legacy-sqlite")]
         {
@@ -1942,7 +1942,7 @@ mod tests {
         let original = session_campaign();
         let mut storage = Storage::open(&path, true).await.unwrap();
         storage.save(&original).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 18);
+        assert_eq!(storage.version().await.unwrap(), 19);
         // Thread, item, and session summary images.
         assert_eq!(fs::read_dir(path.join("assets")).unwrap().count(), 3);
         let loaded = storage.load().await.unwrap();
@@ -1962,7 +1962,7 @@ mod tests {
         let mut storage = Storage::open(&moved, false).await.unwrap();
         let loaded = storage.load().await.unwrap();
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 18);
+        assert_eq!(storage.version().await.unwrap(), 19);
 
         // A v7 package has no session table and loads with an empty collection.
         let v7_path = temp.path().join("v7-no-sessions.campaign");
@@ -1980,7 +1980,7 @@ mod tests {
         let mut v7 = Storage::open(&v7_path, false).await.unwrap();
         assert!(v7.load().await.unwrap().sessions.is_empty());
         v7.save(&version_seven_campaign()).await.unwrap();
-        assert_eq!(v7.version().await.unwrap(), 18);
+        assert_eq!(v7.version().await.unwrap(), 19);
         assert!(v7.table_exists("session_record").await.unwrap());
     }
 
@@ -2013,7 +2013,7 @@ mod tests {
         assert!(loaded.sessions.is_empty());
         assert_eq!(loaded.threads.len(), 1);
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 18);
+        assert_eq!(storage.version().await.unwrap(), 19);
         assert!(storage.table_exists("item_catalog").await.unwrap());
         assert!(storage.table_exists("session_record").await.unwrap());
     }
@@ -2039,7 +2039,7 @@ mod tests {
         assert!(loaded.items.is_empty());
         assert!(loaded.sessions.is_empty());
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 18);
+        assert_eq!(storage.version().await.unwrap(), 19);
     }
 
     #[cfg(feature = "legacy-sqlite")]
@@ -2763,7 +2763,7 @@ mod compatibility_fixture {
             serde_json::from_value(session.inspect()["campaign"].clone()).unwrap();
         let mut storage = Storage::open(&path, true).await.unwrap();
         storage.save(&original).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 18);
+        assert_eq!(storage.version().await.unwrap(), 19);
         assert!(storage.table_exists("creature_catalog").await.unwrap());
         assert!(fs::read_dir(path.join("assets")).unwrap().count() >= 3);
         drop(storage);
@@ -2900,7 +2900,7 @@ mod historical_versions {
         let template = template_fixture();
         loaded.maps[0].templates.push(template.clone());
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 18);
+        assert_eq!(storage.version().await.unwrap(), 19);
         drop(storage);
 
         #[cfg(feature = "legacy-sqlite")]
@@ -2967,7 +2967,7 @@ mod historical_versions {
             .unwrap();
         loaded.party_knowledge = membership;
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 18);
+        assert_eq!(storage.version().await.unwrap(), 19);
         drop(storage);
         #[cfg(feature = "legacy-sqlite")]
         {
@@ -3034,7 +3034,7 @@ mod historical_versions {
             .unwrap();
         loaded.record_lifecycle = lifecycle;
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 18);
+        assert_eq!(storage.version().await.unwrap(), 19);
         drop(storage);
         #[cfg(feature = "legacy-sqlite")]
         {
@@ -3143,7 +3143,7 @@ mod historical_versions {
             .save_checkpoint(&campaign.id, candidate.checkpoint())
             .await
             .unwrap();
-        assert_eq!(storage.version().await.unwrap(), 18);
+        assert_eq!(storage.version().await.unwrap(), 19);
         let expected = candidate.checkpoint().clone();
         drop(storage);
         let storage = Storage::open(&path, false).await.unwrap();
@@ -3162,7 +3162,7 @@ mod historical_versions {
             legacy.npcs[0].name = "Legacy edit".into();
             CampaignRepository::save(&path, legacy).unwrap();
             let storage = Storage::open(&path, false).await.unwrap();
-            assert_eq!(storage.version().await.unwrap(), 18);
+            assert_eq!(storage.version().await.unwrap(), 19);
             assert_eq!(
                 storage.load_checkpoint(&campaign.id).await.unwrap(),
                 expected
@@ -3302,7 +3302,7 @@ mod historical_versions {
         origin.ensure_active(&loaded).unwrap();
         loaded.threads[0].origin_ref = Some(origin.clone());
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 18);
+        assert_eq!(storage.version().await.unwrap(), 19);
         drop(storage);
         #[cfg(feature = "legacy-sqlite")]
         {
@@ -3340,11 +3340,158 @@ mod historical_versions {
         assert_eq!(retained.sessions.len(), 1);
     }
 
+    fn identical_creature_ids_fixture(campaign: &mut Campaign) {
+        // ID equality across kinds is legal. Workspace navigation must use
+        // the exact kind and ID, not guess from a shared display name or ID.
+        let statblock = json!({"fieldSetId":"dnd-5.5e","fieldSetVersion":1,"data":{}});
+        campaign.creature_definitions.push(serde_json::from_value(json!({
+            "id":" shared ","name":"Catalog creature","sourceId":"catalog-entry","sourceVersion":"1","statblock":statblock
+        })).unwrap());
+        campaign.creature_instances.push(
+            serde_json::from_value(json!({
+                "id":" shared ","name":"Placed creature","definitionId":" shared ",
+                "sourceId":"catalog-entry","sourceVersion":"1","statblock":statblock
+            }))
+            .unwrap(),
+        );
+    }
+
+    #[tokio::test]
+    async fn version_18_workspace_opens_without_write_and_v19_destinations_checkpoint_independently(
+    ) {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("v18-workspace.campaign");
+        let mut storage = Storage::open(&path, true).await.unwrap();
+        let mut fixture = historical_campaign();
+        identical_creature_ids_fixture(&mut fixture);
+        storage.save(&fixture).await.unwrap();
+        let mut previous = native_workspace::State::default();
+        previous
+            .apply(
+                native_workspace::Action::Open {
+                    destination: native_workspace::Destination::Settings {},
+                    pane_id: None,
+                },
+                |_| true,
+            )
+            .unwrap();
+        storage
+            .save_workspace(&fixture.id, &previous)
+            .await
+            .unwrap();
+        storage
+            .connection
+            .execute("PRAGMA user_version=18", ())
+            .await
+            .unwrap();
+        drop(storage);
+
+        // A genuine persisted old workspace contains only previously
+        // supported destination shapes and is not migrated on read.
+        let storage = Storage::open(&path, false).await.unwrap();
+        assert_eq!(storage.version().await.unwrap(), 18);
+        assert_eq!(
+            storage.load_workspace(&fixture.id).await.unwrap(),
+            Some(previous.clone())
+        );
+        let before = serde_json::to_value(storage.load().await.unwrap()).unwrap();
+        drop(storage);
+        let mut session = Session::default();
+        session
+            .execute("campaign.open", json!({"path":path,"expectedRevision":0}))
+            .await
+            .unwrap();
+        let mut workspace = session
+            .execute("workspace.status", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(workspace["state"], serde_json::to_value(&previous).unwrap());
+        drop(session);
+        let storage = Storage::open(&path, false).await.unwrap();
+        assert_eq!(
+            storage.version().await.unwrap(),
+            18,
+            "Open/status must not migrate"
+        );
+        assert_eq!(
+            storage.load_workspace(&fixture.id).await.unwrap(),
+            Some(previous)
+        );
+        drop(storage);
+        let mut session = Session::default();
+        session
+            .execute("campaign.open", json!({"path":path,"expectedRevision":0}))
+            .await
+            .unwrap();
+        workspace = session
+            .execute("workspace.status", json!({}))
+            .await
+            .unwrap();
+        let campaign_before = session.inspect();
+        let history_before = session.execute("history.status", json!({})).await.unwrap();
+        for destination in [
+            json!({"kind":"directory","directory":"search"}),
+            json!({"kind":"directory","directory":"archive"}),
+            json!({"kind":"record","recordKind":"creatureDefinition","recordId":" shared "}),
+            json!({"kind":"record","recordKind":"creature","recordId":" shared "}),
+        ] {
+            workspace = session.execute("workspace.apply",json!({
+                "campaignId":fixture.id,"expectedWorkspaceRevision":workspace["workspaceRevision"],
+                "action":{"kind":"open","destination":destination}
+            })).await.unwrap();
+            let tree = &workspace["state"]["working"]["tree"];
+            let tab = tree["tabs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tab| tab["id"] == tree["activeTab"])
+                .unwrap();
+            assert_eq!(tab["destination"], destination);
+        }
+        assert_eq!(session.inspect(), campaign_before);
+        assert_eq!(
+            session.execute("history.status", json!({})).await.unwrap(),
+            history_before
+        );
+        let final_state = workspace["state"].clone();
+        drop(session);
+
+        let storage = Storage::open(&path, false).await.unwrap();
+        assert_eq!(storage.version().await.unwrap(), 19);
+        assert_eq!(
+            serde_json::to_value(storage.load().await.unwrap()).unwrap(),
+            before
+        );
+        assert_eq!(
+            serde_json::to_value(storage.load_workspace(&fixture.id).await.unwrap().unwrap())
+                .unwrap(),
+            final_state
+        );
+        drop(storage);
+        #[cfg(feature = "legacy-sqlite")]
+        {
+            let mut legacy = CampaignRepository::load(&path).unwrap();
+            legacy.npcs[0].name = "Legacy ordinary edit".into();
+            CampaignRepository::save(&path, legacy).unwrap();
+            let storage = Storage::open(&path, false).await.unwrap();
+            assert_eq!(storage.version().await.unwrap(), 19);
+            assert_eq!(
+                storage.load().await.unwrap().npcs[0].name,
+                "Legacy ordinary edit"
+            );
+            assert_eq!(
+                serde_json::to_value(storage.load_workspace(&fixture.id).await.unwrap().unwrap())
+                    .unwrap(),
+                final_state
+            );
+        }
+    }
+
     #[tokio::test]
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     async fn verified_copy_preserves_every_database_version_without_migration() {
         let temp = tempfile::tempdir().unwrap();
-        for version in 1..=18 {
+        for version in 1..=19 {
             let source_path = temp.path().join(format!("source-v{version}.campaign"));
             let destination = temp.path().join(format!("copy-v{version}.campaign"));
             let mut source = Storage::open(&source_path, true).await.unwrap();
@@ -3390,6 +3537,9 @@ mod historical_versions {
                 fixture.sessions.push(origin_session_fixture());
                 fixture.threads[0].origin_ref = Some(origin_ref_fixture());
             }
+            if version >= 19 {
+                identical_creature_ids_fixture(&mut fixture);
+            }
             source.save(&fixture).await.unwrap();
             if (5..14).contains(&version) {
                 strip_map_field(&source, "templates").await;
@@ -3408,6 +3558,35 @@ mod historical_versions {
                         |_| true,
                     )
                     .unwrap();
+                if version >= 19 {
+                    use native_workspace::{Action, Destination, DirectoryKind, RecordKind};
+                    for destination in [
+                        Destination::Directory {
+                            directory: DirectoryKind::Search,
+                        },
+                        Destination::Directory {
+                            directory: DirectoryKind::Archive,
+                        },
+                        Destination::Record {
+                            record_kind: RecordKind::CreatureDefinition,
+                            record_id: " shared ".into(),
+                        },
+                        Destination::Record {
+                            record_kind: RecordKind::Creature,
+                            record_id: " shared ".into(),
+                        },
+                    ] {
+                        workspace
+                            .apply(
+                                Action::Open {
+                                    destination,
+                                    pane_id: None,
+                                },
+                                |_| true,
+                            )
+                            .unwrap();
+                    }
+                }
                 source
                     .save_workspace("historical", &workspace)
                     .await
@@ -3604,7 +3783,7 @@ mod historical_versions {
             .iter()
             .all(|map| map.visibility.is_default_hidden()));
         storage.save(&loaded).await.unwrap();
-        assert_eq!(storage.version().await.unwrap(), 18);
+        assert_eq!(storage.version().await.unwrap(), 19);
         assert!(storage.table_exists("item_catalog").await.unwrap());
         assert!(storage.table_exists("story_thread").await.unwrap());
         assert!(storage.table_exists("session_record").await.unwrap());

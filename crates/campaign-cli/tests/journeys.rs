@@ -5265,7 +5265,7 @@ fn verified_save_copy_preserves_committed_campaign_and_checkpoint_without_touchi
             "revision":revision,
             "copyPath":destination.canonicalize().unwrap(),
             "assetCount":2,
-            "databaseVersion":18
+            "databaseVersion":19
         })
     );
     assert_eq!(client.ok("campaign.inspect", json!({})), state);
@@ -6007,7 +6007,7 @@ fn player_map_fog_visibility_and_frozen_checkpoint_are_private_and_persistent() 
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev}),
         );
-        assert_eq!(result["databaseVersion"], 18);
+        assert_eq!(result["databaseVersion"], 19);
         // Shared original PNG plus frozen partial and fully concealed WebPs.
         assert_eq!(result["assetCount"], 3);
         copy
@@ -6666,7 +6666,7 @@ fn session_places_are_explicit_ordered_historical_and_persistent() {
                 "campaign.saveCopy",
                 json!({"path":copy,"expectedRevision":rev})
             )["databaseVersion"],
-            18
+            19
         );
         copy
     };
@@ -6864,7 +6864,7 @@ fn private_geometric_overlays_are_previewable_retained_and_not_projected() {
                 "campaign.saveCopy",
                 json!({"path":dest,"expectedRevision":rev})
             )["databaseVersion"],
-            18
+            19
         );
         dest
     };
@@ -7095,7 +7095,7 @@ fn persistent_knowledge_directories_are_saved_only_and_never_reexpose_revocation
                 "campaign.saveCopy",
                 json!({"path":dest,"expectedRevision":rev})
             )["databaseVersion"],
-            18
+            19
         );
         dest
     };
@@ -7604,7 +7604,7 @@ fn archive_first_lifecycle_preserves_history_and_requires_confirmed_permanent_de
                 "campaign.saveCopy",
                 json!({"path":copy,"expectedRevision":rev})
             )["databaseVersion"],
-            18
+            19
         );
         copy
     };
@@ -7948,7 +7948,7 @@ fn presenter_layers_are_saved_only_frozen_and_private_with_archive_copy_and_rest
         "campaign.saveCopy",
         json!({"path":copy_path,"expectedRevision":rev}),
     );
-    assert_eq!(copy["databaseVersion"], 18);
+    assert_eq!(copy["databaseVersion"], 19);
     assert_eq!(
         copy["assetCount"], 2,
         "checkpoint-only portrait and authored private portrait must be copied"
@@ -8583,7 +8583,7 @@ fn thread_origin_preserves_exact_session_beat_history_and_dossier_atomicity() {
                 "campaign.saveCopy",
                 json!({"path":dest,"expectedRevision":rev})
             )["databaseVersion"],
-            18
+            19
         );
         dest
     };
@@ -8722,4 +8722,225 @@ fn presenter_base_budget_rejects_oversize_directory_and_failed_refresh_is_atomic
     );
     assert!(fresh.ok("presentation.live", json!({})).is_null());
     fresh.close();
+}
+
+#[test]
+fn search_archive_and_creature_definition_workspace_destinations_are_exact_and_independent() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("search-workspace.campaign");
+    let mut client = Client::new();
+    let mut rev = revision(&client.ok(
+        "campaign.new",
+        json!({"name":"Search and archive workspace","expectedRevision":0}),
+    ));
+    let definition = client.ok(
+        "creature.definition.create",
+        json!({
+            "sourceId":"catalog-source","sourceVersion":"1","name":"Lantern guide",
+            "statblock":{"fieldSetId":"dnd-5.5e","fieldSetVersion":1,"data":{}},
+            "expectedRevision":rev
+        }),
+    );
+    rev = revision(&definition);
+    let definition_id = definition["definition"]["id"].clone();
+    let instance = client.ok(
+        "creature.instance.create",
+        json!({"definitionId":definition_id,"name":"Lantern guide","expectedRevision":rev}),
+    );
+    rev = revision(&instance);
+    let instance_id = instance["instance"]["id"].clone();
+    let target = json!({"kind":"creatureDefinition","id":definition_id});
+    rev = revision(&client.ok(
+        "record.archive",
+        json!({"target":target,"expectedRevision":rev}),
+    ));
+    rev = revision(&client.ok("campaign.save", json!({"path":path,"expectedRevision":rev})));
+    presenter_stage(&mut client, json!({"kind":"inventory"}));
+    let presenting = presenter_action(&mut client, "presentation.play");
+    let live = client.ok("presentation.live", json!({}));
+    let dirty = client.ok(
+        "npc.create",
+        json!({"name":"Unsaved private draft","expectedRevision":rev}),
+    );
+    rev = revision(&dirty);
+    let dirty_snapshot = client.ok("campaign.inspect", json!({}));
+    let history = client.ok("history.status", json!({}));
+    let initial = client.ok("workspace.status", json!({}));
+    let search = json!({"kind":"directory","directory":"search"});
+    let archive = json!({"kind":"directory","directory":"archive"});
+    let def = json!({"kind":"record","recordKind":"creatureDefinition","recordId":definition_id});
+    let placed = json!({"kind":"record","recordKind":"creature","recordId":instance_id});
+
+    // Search/list query targets map to the corresponding exact persistent
+    // workspace destinations. The old creature wire still means instance.
+    let results = client.ok(
+        "record.search",
+        json!({"query":"lantern guide","scope":"all"}),
+    );
+    assert_eq!(results["records"].as_array().unwrap().len(), 2);
+    assert_eq!(results["records"][0]["target"], target);
+    assert_eq!(results["records"][0]["status"], "archived");
+    assert_eq!(
+        results["records"][1]["target"],
+        json!({"kind":"creatureInstance","id":instance_id})
+    );
+    assert_eq!(results["records"][1]["status"], "active");
+    let archived = client.ok("record.lifecycle.list", json!({"status":"archived"}));
+    assert_eq!(archived["records"][0]["target"], target);
+
+    let mut tabs = Vec::new();
+    for destination in [&search, &archive, &def, &placed] {
+        let opened = workspace_action(
+            &mut client,
+            json!({"kind":"open","destination":destination}),
+        );
+        assert_eq!(active_workspace_tab(&opened)["destination"], *destination);
+        tabs.push(active_workspace_tab(&opened)["id"].clone());
+        assert_eq!(opened["persisted"], true);
+    }
+    assert_eq!(
+        tabs.iter().collect::<std::collections::HashSet<_>>().len(),
+        4
+    );
+    let before_rejected = client.ok("workspace.status", json!({}));
+    for destination in [
+        json!({"kind":"record","recordKind":"creature","recordId":definition_id}),
+        json!({"kind":"record","recordKind":"creatureDefinition","recordId":instance_id}),
+        json!({"kind":"record","recordKind":"creatureDefinition","recordId":"missing"}),
+        json!({"kind":"record","recordKind":"creatureDefinition","recordId":"x".repeat(257)}),
+    ] {
+        let rejected = client.request(
+            "workspace.apply",
+            workspace_params(
+                &before_rejected,
+                json!({"kind":"open","destination":destination}),
+            ),
+        );
+        assert_eq!(error_code(&rejected), "validation");
+        assert_eq!(client.ok("workspace.status", json!({})), before_rejected);
+    }
+    let stale = client.request(
+        "workspace.apply",
+        workspace_params(&initial, json!({"kind":"open","destination":archive})),
+    );
+    assert_eq!(error_code(&stale), "conflict");
+    assert_eq!(client.ok("workspace.status", json!({})), before_rejected);
+    let back = workspace_action(&mut client, json!({"kind":"navigate","direction":"back"}));
+    // Archived definitions are still real identities for read-only navigation.
+    assert_eq!(active_workspace_tab(&back)["destination"], def);
+    let forward = workspace_action(
+        &mut client,
+        json!({"kind":"navigate","direction":"forward"}),
+    );
+    assert_eq!(active_workspace_tab(&forward)["destination"], placed);
+    workspace_action(&mut client, json!({"kind":"close","tabId":tabs[3]}));
+    let reopened_tab = workspace_action(&mut client, json!({"kind":"reopen"}));
+    assert_eq!(active_workspace_tab(&reopened_tab)["destination"], placed);
+    let final_before_delete = reopened_tab["state"].clone();
+    assert_eq!(client.ok("campaign.inspect", json!({})), dirty_snapshot);
+    assert_eq!(client.ok("history.status", json!({})), history);
+    assert_eq!(client.ok("presentation.live", json!({})), live);
+    assert_eq!(
+        client.ok("presentation.status", json!({}))["presentationRevision"],
+        presenting["presentationRevision"]
+    );
+
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    let copy = {
+        let copy = folder.path().join("workspace-copy.campaign");
+        assert_eq!(
+            client.ok(
+                "campaign.saveCopy",
+                json!({"path":copy,"expectedRevision":rev})
+            )["databaseVersion"],
+            19
+        );
+        copy
+    };
+    // Build a clear history segment Archive → definition → instance, then
+    // remove the definition. Back skips precisely the unavailable record,
+    // without clearing its old tab or its instance's historical provenance.
+    for destination in [&archive, &def, &placed] {
+        workspace_action(
+            &mut client,
+            json!({"kind":"open","destination":destination}),
+        );
+    }
+    rev = revision(&client.ok(
+        "record.deletePermanent",
+        json!({
+            "target":target,"expectedRevision":rev,"confirmation":{"target":target,"confirmed":true}
+        }),
+    ));
+    let instance = client.ok("creature.instance.get", json!({"instanceId":instance_id}));
+    assert_eq!(instance["instance"]["definitionId"], definition_id);
+    assert_eq!(
+        client.ok(
+            "record.backlinks",
+            json!({"kind":"creatureDefinition","targetId":definition_id})
+        )["record"]["available"],
+        false
+    );
+    let back = workspace_action(&mut client, json!({"kind":"navigate","direction":"back"}));
+    assert_eq!(active_workspace_tab(&back)["destination"], archive);
+    assert!(back["state"]["working"]["tree"]["tabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|tab| tab["destination"] == def));
+    let rejected = client.request(
+        "workspace.apply",
+        workspace_params(&back, json!({"kind":"open","destination":def})),
+    );
+    assert_eq!(error_code(&rejected), "validation");
+    rev = revision(&client.ok("history.undo", json!({"expectedRevision":rev})));
+    let restored = workspace_action(&mut client, json!({"kind":"open","destination":def}));
+    assert_eq!(active_workspace_tab(&restored)["destination"], def);
+    assert_eq!(
+        client.ok("record.lifecycle.get", json!({"target":target}))["record"]["status"],
+        "archived"
+    );
+    rev = revision(&client.ok("history.redo", json!({"expectedRevision":rev})));
+    let saved_workspace = client.ok("workspace.status", json!({}))["state"].clone();
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    assert_eq!(
+        client.ok("workspace.status", json!({}))["state"],
+        saved_workspace
+    );
+    assert_eq!(client.ok("presentation.live", json!({})), live);
+    assert_eq!(client.ok("campaign.inspect", json!({}))["revision"], rev);
+    client.close();
+
+    let mut fresh = Client::new();
+    fresh.ok("campaign.open", json!({"path":path,"expectedRevision":0}));
+    assert_eq!(
+        fresh.ok("workspace.status", json!({}))["state"],
+        saved_workspace
+    );
+    assert_eq!(
+        fresh.ok("creature.instance.get", json!({"instanceId":instance_id}))["instance"]
+            ["definitionId"],
+        definition_id
+    );
+    assert_eq!(fresh.ok("presentation.live", json!({})), Value::Null);
+    let skipped = workspace_action(&mut fresh, json!({"kind":"navigate","direction":"back"}));
+    assert_ne!(active_workspace_tab(&skipped)["destination"], def);
+    fresh.close();
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    {
+        let mut copied = Client::new();
+        let committed = copied.ok("campaign.open", json!({"path":copy,"expectedRevision":0}));
+        assert!(committed["campaign"]["npcs"].as_array().unwrap().is_empty());
+        assert_eq!(
+            copied.ok("record.lifecycle.get", json!({"target":target}))["record"]["status"],
+            "archived"
+        );
+        assert_eq!(
+            copied.ok("workspace.status", json!({}))["state"],
+            final_before_delete
+        );
+        copied.close();
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    let _ = final_before_delete;
 }
