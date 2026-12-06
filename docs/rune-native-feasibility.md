@@ -1,7 +1,7 @@
 # Native Rune GUI feasibility plan
 
-**Status: research and proposed implementation/acceptance plan, not a passing
-GUI milestone.** Native Rust/Rune is the current migration target. React/Tauri
+**Status: initial and incremental native GUI proofs have passed; full GUI
+parity remains incomplete.** Native Rust/Rune is the current migration target. React/Tauri
 remains a reference until the required workflows pass; the historical Blood
 handoff is not the target. This document supplements the
 [headless architecture](headless-core-plan.md#proposed-architecture) and its
@@ -211,3 +211,92 @@ open/save, the core presenter lifecycle, native portrait rendering, rich
 notes, maps, persistent docking and real multi-monitor testing. The proof
 uses synchronous local I/O, and Rune emitted a debug startup-blocking warning;
 this is a measured limitation, not the intended production request model.
+
+## Real campaign lifecycle and persisted Presenter increment
+
+The initial fixture-only app has become an incremental campaign application.
+Normal builds start with no campaign open. New, Open and Save use typed
+JSON-RPC and the real package lifecycle; NPC creation and description edits
+use the same working campaign. Separate path inputs distinguish the first
+save destination from the Open target. A dirty switch or normal GM close
+requires explicit Save, Discard or Cancel; a failed open leaves the previous
+campaign and editor draft intact. File pickers and richer native authoring
+remain deferred.
+
+The GM Presenter panel uses the persisted `presentation.status`,
+`presentation.stage`, Play, Pause, Resume, Discard, Stop and New operations
+rather than a local snapshot state machine. Campaign save refreshes the
+checkpoint through the core. The GM displays exactly one preview, with an
+explicit Live/Next toggle (Next becomes the default on Pause, Live on
+Resume/Stop); changing the preview is GM-local and does not publish.
+The independent typed player window accepts
+only `presentation.live` frames; the GUI never sends the GM status,
+selectors, campaign or NPC records into it. Player OS close dispatches the
+same Stop action as the GM button. Control-only metadata decoding permits
+safe Stop, normal GM exit and an explicit reset even when a future frame is
+unsupported; unknown frames are not rendered or forwarded.
+
+Synthetic auto-seeding is now excluded from ordinary builds. A default-off
+`development-fixture` feature requires an explicit new
+`CAMPAIGN_DEVELOPMENT_FIXTURE_PATH`; an existing path is rejected. It is not
+part of distributed builds.
+
+Observed verification in this increment:
+
+- `cargo build --manifest-path apps/campaign-native/Cargo.toml --locked
+  --features development-fixture`, default and all-feature `cargo test`
+  (7 passing tests each), and `cargo clippy --all-targets --all-features
+  -- -D warnings` exited 0. The full headless verifier exited 0.
+- Default GUI screenshot/tree shows no campaign, and a default build has no
+  synthetic marker or fixture creation even when the fixture environment
+  variable is set.
+- The reproducible
+  [headless verifier](../apps/campaign-native/scripts/verify-headless.sh)
+  creates temporary packages and drives real pointer/keyboard interactions.
+  Its ordinary lifecycle script creates a named campaign and NPC, edits and
+  first-saves it, encounters a dirty Open confirmation, cancels to retain the
+  draft, saves it, creates another campaign, explicitly discards the latter
+  and reopens the first. Assertions inspect the reopened name, NPC, saved
+  description and absence of dirty state.
+- Presenter script stages saved Ivo, Plays, Pauses, edits and Saves. Its
+  default Next preview shows the new description; toggling the GM preview
+  to Live separately shows the held description. Both GM trees contain
+  exactly one preview card, and the independent player tree still holds
+  the old description. Discard Next restores the held description; re-stage
+  and Resume publish the saved new description. A scripted player close
+  request returns the GM to Stopped, New resets the checkpoint to blank,
+  and explicit Play/Stop controls operate on that blank checkpoint.
+  A separate ordinary Open/Play of the saved paused package restores its
+  held Live. Every asserted player tree excludes private fixture markers.
+- Actual native X11 isolated-window input additionally selected and staged
+  Ivo, opened the player, paused, typed “A ferryman carrying a blue lantern.”
+  and saved. Native screenshots confirmed the held player and changed Next;
+  the explicit View Live toggle presented only the held Live to the GM.
+  Resume updated the separate native player; a standard
+  `WM_DELETE_WINDOW` message (not forced window destruction) caused the
+  GM's stopped checkpoint. Closing the GM and reopening the package via
+  a separate real CLI verified `status == stopped`, the saved Live
+  description, and a null `presentation.live`. The same safe Stop path
+  is exercised by the GM button and OS close.
+- The test-only unsupported-frame protocol fixture verifies that opaque
+  future content cannot be decoded as a player frame, while control metadata
+  permits revision- and campaign-guarded Stop / exit / explicit reset.
+
+Captured examples:
+[empty startup](../apps/campaign-native/evidence/lifecycle-default.png),
+[dirty switch](../apps/campaign-native/evidence/lifecycle-pending.png),
+[reopened campaign](../apps/campaign-native/evidence/lifecycle-reopened.png),
+[paused GM inspecting Next](../apps/campaign-native/evidence/presenter-paused-gm.png),
+[paused GM inspecting Live](../apps/campaign-native/evidence/presenter-paused-live-gm.png),
+[held player](../apps/campaign-native/evidence/presenter-paused-player.png),
+[resumed player](../apps/campaign-native/evidence/presenter-resumed-player.png),
+and [actual X11 stopped GM](../apps/campaign-native/evidence/presenter-x11-closed-gm.png).
+
+This proves package lifecycle and NPC/blank Presenter integration, including
+actual native independent windows, not full GUI parity. Other known
+location/faction/inventory checkpoint types have text-only renderers; native
+asset rendering, staging those content types, maps/presence, rich notes,
+persistent docked workspace, asynchronous IPC/recovery and physical
+monitor targeting remain distinct milestones. Rune's measured debug
+main-thread blocking warnings on synchronous save/presentation requests
+are retained as a production limitation.

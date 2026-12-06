@@ -1,0 +1,850 @@
+//! UI-local authoring drafts and window wiring. Campaign data, revisions,
+//! validation, persistence and Presenter semantics remain in the CLI host.
+
+use crate::{
+    client::{
+        CampaignOverview, CampaignState, Client, NpcRecord, Playback, PresenterAction,
+        PresenterStatus, PublicFrame, StageSelection,
+    },
+    player_view,
+};
+use rune::{App, AppHandle, AppSpec, TextEdit, Tx, Waker, WindowHandle, WindowSpec};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+#[derive(Clone, Debug)]
+pub enum PendingAction {
+    New(String),
+    Open(PathBuf),
+    Exit { quit: bool },
+}
+
+#[derive(Clone, Copy)]
+pub enum Decision {
+    Save,
+    Discard,
+    Cancel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewMode {
+    Live,
+    Next,
+}
+
+struct PlayerConnection {
+    // The typed handle accepts only public-frame updates, never GM records.
+    app: AppHandle<PlayerWindow>,
+    window: WindowHandle,
+    closed: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+pub struct PlayerWindow {
+    pub frame: Option<PublicFrame>,
+    closed: Option<Arc<AtomicBool>>,
+    wake_gm: Option<Waker>,
+}
+
+impl PlayerWindow {
+    fn signal_close(&self) {
+        if let Some(closed) = &self.closed {
+            closed.store(true, Ordering::Release);
+        }
+        if let Some(wake) = &self.wake_gm {
+            wake();
+        }
+    }
+}
+
+pub struct State {
+    host: Option<Client>,
+    pub campaign: Option<CampaignOverview>,
+    pub revision: u64,
+    pub campaign_dirty: bool,
+    pub active_path: Option<PathBuf>,
+    pub selected: Option<NpcRecord>,
+    pub description: TextEdit,
+    pub campaign_name: TextEdit,
+    pub open_path: TextEdit,
+    pub save_path: TextEdit,
+    pub npc_name: TextEdit,
+    pub presenter: Option<PresenterStatus>,
+    pub preview_mode: PreviewMode,
+    pub status: String,
+    pub pending: Option<PendingAction>,
+    player: Option<PlayerConnection>,
+    pub waker: Option<Waker>,
+}
+
+impl State {
+    pub fn new() -> Self {
+        #[allow(unused_mut)]
+        let mut state = Self::connect();
+        // Synthetic content is excluded from the default build. Even when the
+        // feature is on, a caller must explicitly provide a NEW fixture path.
+        #[cfg(feature = "development-fixture")]
+        if let Some(path) = std::env::var_os("CAMPAIGN_DEVELOPMENT_FIXTURE_PATH") {
+            state.report(|state| state.seed_fixture(std::path::Path::new(&path)));
+        }
+        state
+    }
+
+    fn empty() -> Self {
+        Self {
+            host: None,
+            campaign: None,
+            revision: 0,
+            campaign_dirty: false,
+            active_path: None,
+            selected: None,
+            description: TextEdit::new(""),
+            campaign_name: TextEdit::new("Untitled campaign"),
+            open_path: TextEdit::new(""),
+            save_path: TextEdit::new(""),
+            npc_name: TextEdit::new(""),
+            presenter: None,
+            preview_mode: PreviewMode::Live,
+            status: "Connecting to campaign host…".into(),
+            pending: None,
+            player: None,
+            waker: None,
+        }
+    }
+
+    fn connect() -> Self {
+        let mut state = Self::empty();
+        state.report(|state| {
+            let mut host = Client::start()?;
+            let snapshot = host.inspect()?;
+            state.host = Some(host);
+            state.accept_snapshot(snapshot, true);
+            state.status = "Ready. Create or open a campaign.".into();
+            Ok(())
+        });
+        state
+    }
+
+    fn host(&mut self) -> Result<&mut Client, String> {
+        self.host.as_mut().ok_or("Host unavailable.".into())
+    }
+
+    pub fn draft_dirty(&self) -> bool {
+        self.selected
+            .as_ref()
+            .is_some_and(|record| record.public_description() != self.description.text.as_str())
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.campaign_dirty || self.draft_dirty()
+    }
+
+    pub fn active(&self) -> bool {
+        self.presenter
+            .as_ref()
+            .is_some_and(|status| status.status != Playback::Stopped)
+    }
+
+    pub fn report(&mut self, action: impl FnOnce(&mut Self) -> Result<(), String>) {
+        if let Err(error) = action(self) {
+            self.status = error;
+        }
+    }
+
+    fn accept_snapshot(&mut self, snapshot: CampaignState, reset_selection: bool) {
+        self.revision = snapshot.revision;
+        self.campaign_dirty = snapshot.dirty;
+        self.active_path = snapshot.path;
+        self.campaign = snapshot.campaign;
+        if let Some(path) = &self.active_path {
+            self.save_path = TextEdit::new(path.to_string_lossy().into_owned());
+        } else if reset_selection {
+            self.save_path = TextEdit::new("");
+        }
+        if reset_selection {
+            self.selected = None;
+            self.description = TextEdit::new("");
+            self.npc_name = TextEdit::new("");
+            self.presenter = None;
+            self.preview_mode = PreviewMode::Live;
+        }
+    }
+
+    pub fn request_new(&mut self) -> Result<(), String> {
+        self.request_switch(PendingAction::New(self.campaign_name.text.clone()))
+    }
+
+    pub fn request_open(&mut self) -> Result<(), String> {
+        let path = self.open_path.text.trim();
+        if path.is_empty() {
+            return Err("Enter the campaign package folder to open.".into());
+        }
+        self.request_switch(PendingAction::Open(PathBuf::from(path)))
+    }
+
+    fn request_switch(&mut self, action: PendingAction) -> Result<(), String> {
+        if self.active() {
+            return Err("Stop the presentation before switching campaigns.".into());
+        }
+        if self.dirty() {
+            self.pending = Some(action);
+            self.status = "Unsaved changes: save, discard explicitly, or cancel.".into();
+            return Ok(());
+        }
+        self.perform_switch(&action, false)
+    }
+
+    fn perform_switch(&mut self, action: &PendingAction, discard: bool) -> Result<(), String> {
+        let revision = self.revision;
+        // Do not clear local drafts or replace the UI on a rejected switch.
+        let snapshot = match action {
+            PendingAction::New(name) => self.host()?.new_campaign(name, revision, discard)?,
+            PendingAction::Open(path) => self.host()?.open_campaign(path, revision, discard)?,
+            PendingAction::Exit { .. } => return Err("Invalid campaign switch.".into()),
+        };
+        self.close_player();
+        self.accept_snapshot(snapshot, true);
+        self.pending = None;
+        self.status = match action {
+            PendingAction::New(_) => "New campaign created. Save it to a new package folder.",
+            PendingAction::Open(_) => "Campaign opened. The Presenter checkpoint is stopped.",
+            PendingAction::Exit { .. } => unreachable!(),
+        }
+        .into();
+        self.refresh_presenter()
+    }
+
+    pub fn save(&mut self) -> Result<(), String> {
+        if self.campaign.is_none() {
+            return Err("Create or open a campaign first.".into());
+        }
+        if self.active_path.is_none() && self.save_path.text.trim().is_empty() {
+            return Err("Enter a new package folder for the first save.".into());
+        }
+        // Saving an existing campaign always uses its currently open package,
+        // never the unrelated Open path or a newly typed destination.
+        let path = self
+            .active_path
+            .is_none()
+            .then(|| PathBuf::from(self.save_path.text.trim()));
+        if self.draft_dirty() {
+            self.apply()?;
+        }
+        let revision = self.revision;
+        let snapshot = self.host()?.save_campaign(path.as_deref(), revision)?;
+        self.accept_snapshot(snapshot, false);
+        self.status = "Campaign saved. Presenter Live/Next refreshed from saved records.".into();
+        self.refresh_presenter()
+    }
+
+    pub fn confirm_pending(&mut self, decision: Decision, tx: &mut Tx) -> Result<(), String> {
+        let Some(action) = self.pending.clone() else {
+            return Ok(());
+        };
+        if matches!(decision, Decision::Cancel) {
+            self.pending = None;
+            self.status = "Canceled. Working changes retained.".into();
+            return Ok(());
+        }
+        if matches!(decision, Decision::Save) {
+            self.save()?;
+        }
+        match action {
+            PendingAction::Exit { quit } => {
+                self.stop_if_active()?;
+                self.pending = None;
+                if quit {
+                    tx.quit();
+                } else {
+                    tx.close_window();
+                }
+                Ok(())
+            }
+            _ => self.perform_switch(&action, matches!(decision, Decision::Discard)),
+        }
+    }
+
+    /// A native OS close/quit request must not silently discard working data.
+    pub fn request_exit(&mut self, quit: bool) -> bool {
+        if self.dirty() {
+            self.pending = Some(PendingAction::Exit { quit });
+            self.status = "Unsaved changes: save, discard explicitly, or cancel closing.".into();
+            return false;
+        }
+        match self.stop_if_active() {
+            Ok(()) => true,
+            Err(error) => {
+                self.status = error;
+                false
+            }
+        }
+    }
+
+    pub fn select(&mut self, index: usize) -> Result<(), String> {
+        if self.draft_dirty() {
+            return Err("Apply or discard the current description draft first.".into());
+        }
+        let id = self
+            .campaign
+            .as_ref()
+            .and_then(|campaign| campaign.npcs.get(index))
+            .ok_or("NPC not found.")?
+            .id
+            .clone();
+        let result = self.host()?.npc(&id)?;
+        self.revision = result.revision;
+        self.description = TextEdit::new(result.npc.public_description().to_owned());
+        self.selected = Some(result.npc);
+        self.status = "GM selection changed; current Presenter output is unaffected.".into();
+        Ok(())
+    }
+
+    pub fn create_npc(&mut self) -> Result<(), String> {
+        if self.draft_dirty() {
+            return Err("Apply or discard the current description draft first.".into());
+        }
+        let name = self.npc_name.text.clone();
+        let revision = self.revision;
+        let created = self.host()?.create_npc(&name, revision)?;
+        self.revision = created.revision;
+        self.campaign_dirty = true;
+        self.description = TextEdit::new(created.npc.public_description().to_owned());
+        self.selected = Some(created.npc);
+        let snapshot = self.host()?.inspect()?;
+        self.accept_snapshot(snapshot, false);
+        self.npc_name = TextEdit::new("");
+        self.status = "NPC created. Save before staging it in Presenter.".into();
+        Ok(())
+    }
+
+    pub fn apply(&mut self) -> Result<(), String> {
+        let record = self.selected.clone().ok_or("Select an NPC first.")?;
+        let revision = self.revision;
+        let description = self.description.text.clone();
+        let updated = self
+            .host()?
+            .update_description(&record, revision, &description, None)?;
+        self.revision = updated.revision;
+        // If the following inspect fails, remain conservatively dirty.
+        self.campaign_dirty |= updated.npc.public_description() != record.public_description();
+        self.description = TextEdit::new(updated.npc.public_description().to_owned());
+        self.selected = Some(updated.npc);
+        let snapshot = self.host()?.inspect()?;
+        self.accept_snapshot(snapshot, false);
+        self.status = "Description applied to working campaign; save to publish changes.".into();
+        Ok(())
+    }
+
+    pub fn discard_draft(&mut self) {
+        if let Some(selected) = &self.selected {
+            self.description = TextEdit::new(selected.public_description().to_owned());
+            self.status = "Uncommitted description discarded.".into();
+        }
+    }
+
+    pub fn private_note(&self) -> String {
+        self.selected
+            .as_ref()
+            .and_then(|record| record.notes.pointer("/0/children/0/text"))
+            .and_then(|note| note.as_str())
+            .unwrap_or("")
+            .to_owned()
+    }
+
+    fn refresh_presenter(&mut self) -> Result<(), String> {
+        if self.campaign.is_none() {
+            self.presenter = None;
+            self.close_player();
+            return Ok(());
+        }
+        let status = match self.host()?.presenter_status() {
+            Ok(status) => status,
+            Err(error) => {
+                self.presenter = None;
+                self.blank_player();
+                return Err(error);
+            }
+        };
+        self.adopt_presenter(status, false)
+    }
+
+    fn adopt_presenter(
+        &mut self,
+        status: PresenterStatus,
+        open_window: bool,
+    ) -> Result<(), String> {
+        if self.campaign.as_ref().map(|campaign| &campaign.id) != Some(&status.campaign_id) {
+            self.presenter = None;
+            self.blank_player();
+            return Err("Presenter status belongs to a different campaign.".into());
+        }
+        // Always fetch the independent player-safe endpoint. GM status frames
+        // are used only for GM previews; never send that status to the player.
+        let frame = match self.host()?.presenter_live() {
+            Ok(frame) => frame,
+            Err(error) => {
+                self.presenter = Some(status);
+                self.blank_player();
+                return Err(error);
+            }
+        };
+        let consistent = match status.status {
+            Playback::Stopped => frame.is_none(),
+            _ => frame.as_ref() == Some(&status.live),
+        };
+        if self.presenter.as_ref().map(|current| current.status) != Some(status.status) {
+            // Enter Pause inspecting Next; enter Live/Stopped inspecting Live.
+            // A save or stage within the same state preserves an explicit GM
+            // preview choice and never changes player output itself.
+            self.preview_mode = if status.status == Playback::Paused {
+                PreviewMode::Next
+            } else {
+                PreviewMode::Live
+            };
+        }
+        self.presenter = Some(status);
+        if !consistent {
+            self.blank_player();
+            return Err("Inconsistent live frame; player output cleared.".into());
+        }
+        if let Some(frame) = frame {
+            self.publish_player(frame, open_window);
+        } else {
+            self.close_player();
+        }
+        Ok(())
+    }
+
+    pub fn stage_selected(&mut self) -> Result<(), String> {
+        let id = self
+            .selected
+            .as_ref()
+            .ok_or("Select an NPC first.")?
+            .id
+            .clone();
+        self.stage(StageSelection::Npc { npc_id: id })
+    }
+
+    pub fn stage(&mut self, selection: StageSelection) -> Result<(), String> {
+        let status = self.presenter_operation(|host, status| host.stage(status, selection))?;
+        self.adopt_presenter(status, false)?;
+        self.status = "Staged saved content. Paused presentations only update Next.".into();
+        Ok(())
+    }
+
+    pub fn present(&mut self, action: PresenterAction) -> Result<(), String> {
+        if matches!(action, PresenterAction::Stop) {
+            return self.stop_presenter();
+        }
+        if matches!(action, PresenterAction::New) {
+            return self.new_presenter();
+        }
+        let status =
+            self.presenter_operation(|host, status| host.presenter_action(status, action))?;
+        self.adopt_presenter(status, matches!(action, PresenterAction::Play))?;
+        self.status = match action {
+            PresenterAction::Play => "Player window showing the restored Live frame.",
+            PresenterAction::Pause => "Paused. Live stays frozen; saved edits update Next.",
+            PresenterAction::Resume => "Resumed. Next published as Live.",
+            PresenterAction::Discard => "Discarded Next. The held Live frame is unchanged.",
+            PresenterAction::Stop => "Presentation stopped. Checkpoint retained.",
+            PresenterAction::New => "Presenter reset to a blank checkpoint.",
+        }
+        .into();
+        Ok(())
+    }
+
+    fn presenter_operation(
+        &mut self,
+        operation: impl FnOnce(&mut Client, &PresenterStatus) -> Result<PresenterStatus, String>,
+    ) -> Result<PresenterStatus, String> {
+        let id = self
+            .campaign
+            .as_ref()
+            .ok_or("No campaign open.")?
+            .id
+            .clone();
+        let result = (|| {
+            let host = self.host()?;
+            let status = host.presenter_status()?;
+            if status.campaign_id != id {
+                return Err("Presenter status belongs to a different campaign.".into());
+            }
+            operation(host, &status)
+        })();
+        if result.is_err() {
+            // A rejected mutation retains the healthy frame. A decoding or
+            // transport failure must instead clear potentially stale output.
+            let _ = self.refresh_presenter();
+        }
+        result
+    }
+
+    fn stop_presenter(&mut self) -> Result<(), String> {
+        let id = self
+            .campaign
+            .as_ref()
+            .ok_or("No campaign open.")?
+            .id
+            .clone();
+        let result = (|| {
+            let host = self.host()?;
+            let control = host.presenter_control()?;
+            if control.campaign_id != id {
+                return Err("Presenter status belongs to a different campaign.".into());
+            }
+            // All Stop affordances use this endpoint and campaign/revision guard.
+            let stopped = host.stop_presenter(&control)?;
+            if stopped.campaign_id != id
+                || stopped.status != Playback::Stopped
+                || host.presenter_live()?.is_some()
+            {
+                return Err("Presenter Stop did not clear the live output.".into());
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            let _ = self.refresh_presenter();
+            return Err(error);
+        }
+        self.close_player();
+        self.preview_mode = PreviewMode::Live;
+        // Unknown future checkpoint shapes must not prevent a safe Stop or
+        // ordinary campaign close. Never deserialize them into PlayerWindow.
+        match self.host()?.presenter_status() {
+            Ok(status) if status.campaign_id == id => {
+                self.presenter = Some(status);
+                self.status = "Presentation stopped. Checkpoint retained.".into();
+            }
+            Ok(_) => {
+                self.presenter = None;
+                self.status = "Presentation stopped; status identifies another campaign.".into();
+            }
+            Err(error) => {
+                self.presenter = None;
+                self.status = format!("Presentation stopped; unsupported checkpoint: {error}");
+            }
+        }
+        Ok(())
+    }
+
+    fn new_presenter(&mut self) -> Result<(), String> {
+        let id = self
+            .campaign
+            .as_ref()
+            .ok_or("No campaign open.")?
+            .id
+            .clone();
+        let result = (|| {
+            let host = self.host()?;
+            let control = host.presenter_control()?;
+            if control.campaign_id != id {
+                return Err("Presenter status belongs to a different campaign.".into());
+            }
+            let reset = host.new_presenter(&control)?;
+            if reset.campaign_id != id {
+                return Err("Presenter reset belongs to a different campaign.".into());
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            let _ = self.refresh_presenter();
+            return Err(error);
+        }
+        // New presentation explicitly resets the checkpoint. A previously
+        // unsupported frame now becomes a known blank frame, or fails closed.
+        self.refresh_presenter()?;
+        self.status = "Presenter reset to a blank checkpoint.".into();
+        Ok(())
+    }
+
+    fn stop_if_active(&mut self) -> Result<(), String> {
+        if let Some(id) = self.campaign.as_ref().map(|campaign| campaign.id.clone()) {
+            let control = self.host()?.presenter_control()?;
+            if control.campaign_id != id {
+                return Err("Presenter status belongs to a different campaign.".into());
+            }
+            if control.status != Playback::Stopped {
+                return self.present(PresenterAction::Stop);
+            }
+        }
+        self.close_player();
+        Ok(())
+    }
+
+    pub fn on_close(&mut self) {
+        // Native close affordance normally calls request_exit first. This is
+        // also useful as last-chance cleanup for explicit platform shutdown.
+        let _ = self.stop_if_active();
+        self.close_player();
+    }
+
+    fn publish_player(&mut self, frame: PublicFrame, open_window: bool) {
+        if let Some(connection) = &self.player {
+            if !connection.closed.load(Ordering::Acquire) {
+                connection
+                    .app
+                    .update(move |player, _| player.frame = Some(frame));
+                if open_window {
+                    connection.window.focus();
+                }
+            }
+            return;
+        }
+        if !open_window {
+            return;
+        }
+        let closed = Arc::new(AtomicBool::new(false));
+        let player_closed = Arc::clone(&closed);
+        let wake_gm = self.waker.clone();
+        let app = App::new(AppSpec::new(
+            "Player preview",
+            (720.0, 520.0),
+            PlayerWindow::default,
+            player_view,
+        ))
+        .init(move || PlayerWindow {
+            frame: Some(frame),
+            closed: Some(player_closed),
+            wake_gm,
+        })
+        .on_close(|player, _| player.signal_close());
+        let app_handle = app.handle();
+        let window = rune::open_window(WindowSpec::from_app("player", app));
+        self.player = Some(PlayerConnection {
+            app: app_handle,
+            window,
+            closed,
+        });
+    }
+
+    fn blank_player(&mut self) {
+        if let Some(connection) = &self.player {
+            connection.app.update(|player, _| player.frame = None);
+        }
+    }
+
+    fn close_player(&mut self) {
+        // Removing the connection before close avoids treating the
+        // programmatic callback as a second OS-close request.
+        if let Some(connection) = self.player.take() {
+            connection.app.update(|player, _| player.frame = None);
+            connection.window.close();
+        }
+    }
+
+    pub fn poll(&mut self) -> bool {
+        if self
+            .player
+            .as_ref()
+            .is_some_and(|connection| connection.closed.load(Ordering::Acquire))
+        {
+            self.player = None;
+            // The OS close affordance follows exactly the same persisted
+            // Stop action as the GM's Stop button, with no player access to RPC.
+            match self.present(PresenterAction::Stop) {
+                Ok(()) => {
+                    self.status =
+                        "Player window closed. Presentation stopped; checkpoint retained.".into()
+                }
+                Err(error) => {
+                    self.status =
+                        format!("Player window closed, but Stop failed: {error}. Retry Stop.")
+                }
+            }
+            return true;
+        }
+        false
+    }
+
+    #[cfg(any(test, feature = "development-fixture"))]
+    fn seed_fixture(&mut self, path: &std::path::Path) -> Result<(), String> {
+        use serde_json::json;
+        if std::fs::symlink_metadata(path).is_ok() {
+            return Err("Development fixture path already exists; choose a new folder.".into());
+        }
+        let result = self
+            .host()?
+            .new_campaign("Lantern Crossing (synthetic)", 0, false)?;
+        self.accept_snapshot(result, true);
+        for (name, description, private_note) in [
+            (
+                "Mira of the Lantern",
+                "A patient cartographer with ink-stained hands and a brass compass.",
+                "PRIVATE_FIXTURE_MIRA: The map contains a counterfeit route.",
+            ),
+            (
+                "Ivo Reed",
+                "A cheerful ferryman who knows every bend of the river.",
+                "PRIVATE_FIXTURE_IVO: The ferryman has a hidden passenger.",
+            ),
+        ] {
+            let revision = self.revision;
+            let created = self.host()?.create_npc(name, revision)?;
+            self.revision = created.revision;
+            let updated = self.host()?.update_description(
+                &created.npc,
+                created.revision,
+                description,
+                Some(json!([{"type":"p","children":[{"text":private_note}]}])),
+            )?;
+            self.revision = updated.revision;
+        }
+        let revision = self.revision;
+        let saved = self.host()?.save_campaign(Some(path), revision)?;
+        self.accept_snapshot(saved, true);
+        self.select(0)?;
+        self.refresh_presenter()?;
+        self.status = "Development fixture saved in a new synthetic package.".into();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn unsupported_future_checkpoint_still_allows_stop_exit_and_reset() {
+        // A protocol fixture is needed because the current real core cannot
+        // emit a not-yet-supported future frame. Other tests exercise the
+        // actual host and native OS-close journey.
+        let script = r#"
+set -eu
+request() {
+    IFS= read -r line
+    case "$line" in *"\"method\":\"$1\""*) ;; *) exit 91;; esac
+}
+reply() {
+    printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"
+}
+active='{"campaignId":"future-campaign","presentationRevision":7,"status":"live","checkpointPaused":false,"elapsedMs":0,"liveSelection":{"kind":"future"},"nextSelection":{"kind":"future"},"live":{"kind":"future","opaque":"GM_PRIVATE"},"next":{"kind":"future","opaque":"GM_PRIVATE"}}'
+stopped='{"campaignId":"future-campaign","presentationRevision":8,"status":"stopped","checkpointPaused":false,"elapsedMs":0,"liveSelection":{"kind":"future"},"nextSelection":{"kind":"future"},"live":{"kind":"future","opaque":"GM_PRIVATE"},"next":{"kind":"future","opaque":"GM_PRIVATE"}}'
+reset='{"campaignId":"future-campaign","presentationRevision":9,"status":"stopped","checkpointPaused":false,"elapsedMs":0,"liveSelection":{"kind":"blank"},"nextSelection":{"kind":"blank"},"live":{"kind":"blank"},"next":{"kind":"blank"}}'
+request presentation.status
+reply 1 "$active"
+request presentation.stop
+case "$line" in *'"campaignId":"future-campaign"'*'"expectedPresentationRevision":7'*) ;; *) exit 92;; esac
+reply 2 "$stopped"
+request presentation.live
+reply 3 null
+request presentation.status
+reply 4 "$stopped"
+request presentation.status
+reply 5 "$stopped"
+request presentation.status
+reply 6 "$stopped"
+request presentation.new
+case "$line" in *'"campaignId":"future-campaign"'*'"expectedPresentationRevision":8'*) ;; *) exit 93;; esac
+reply 7 "$reset"
+request presentation.status
+reply 8 "$reset"
+request presentation.live
+reply 9 null
+"#;
+        let mut state = State::empty();
+        state.campaign = Some(CampaignOverview {
+            id: "future-campaign".into(),
+            name: "Synthetic future checkpoint".into(),
+            npcs: Vec::new(),
+        });
+        state.host = Some(Client::scripted_test_host(script));
+        state.present(PresenterAction::Stop).unwrap();
+        assert!(state.player.is_none());
+        assert!(state.presenter.is_none());
+        assert!(
+            state
+                .status
+                .contains("Presentation stopped; unsupported checkpoint")
+        );
+        assert!(!state.status.contains("GM_PRIVATE"));
+        assert!(state.request_exit(false));
+        state.present(PresenterAction::New).unwrap();
+        assert_eq!(
+            state.presenter.as_ref().unwrap().live,
+            PublicFrame::Blank {}
+        );
+        assert_eq!(
+            state.presenter.as_ref().unwrap().next,
+            PublicFrame::Blank {}
+        );
+        assert!(state.player.is_none());
+    }
+
+    #[test]
+    fn dirty_switch_rejection_and_pending_discard_preserve_work_on_failed_open() {
+        let mut state = State::connect();
+        state.campaign_name = TextEdit::new("Synthetic");
+        state.request_new().unwrap();
+        state.npc_name = TextEdit::new("Mira");
+        state.create_npc().unwrap();
+        state.description = TextEdit::new("Unsaved draft");
+        let folder = tempfile::tempdir().unwrap();
+        let missing = folder.path().join("missing.campaign");
+        state.open_path = TextEdit::new(missing.to_string_lossy().into_owned());
+        state.request_open().unwrap();
+        assert!(matches!(state.pending, Some(PendingAction::Open(_))));
+        assert!(
+            state
+                .perform_switch(&PendingAction::Open(missing), true)
+                .is_err()
+        );
+        assert_eq!(state.description.text.as_str(), "Unsaved draft");
+        assert!(state.dirty());
+        assert_eq!(state.campaign.as_ref().unwrap().name, "Synthetic");
+        assert!(!state.request_exit(false));
+        assert!(matches!(
+            state.pending,
+            Some(PendingAction::Exit { quit: false })
+        ));
+        assert_eq!(state.description.text.as_str(), "Unsaved draft");
+    }
+
+    #[test]
+    fn default_state_has_no_synthetic_campaign_and_fixture_never_overwrites() {
+        let mut state = State::connect();
+        assert!(state.campaign.is_none());
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("already-exists.campaign");
+        std::fs::create_dir(&path).unwrap();
+        assert!(state.seed_fixture(&path).is_err());
+        assert!(state.campaign.is_none());
+    }
+
+    #[test]
+    fn gm_preview_defaults_follow_playback_but_explicit_toggle_survives_save() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut state = State::connect();
+        state
+            .seed_fixture(&folder.path().join("preview.campaign"))
+            .unwrap();
+        assert_eq!(state.preview_mode, PreviewMode::Live);
+        state.stage_selected().unwrap();
+        let playing = state
+            .presenter_operation(|host, status| {
+                host.presenter_action(status, PresenterAction::Play)
+            })
+            .unwrap();
+        // No real OS window in this unit test; the native/scripted proof
+        // covers actual independent windows and input.
+        state.adopt_presenter(playing, false).unwrap();
+        state.present(PresenterAction::Pause).unwrap();
+        assert_eq!(state.preview_mode, PreviewMode::Next);
+        state.preview_mode = PreviewMode::Live;
+        state.description = TextEdit::new("Edited saved description");
+        state.save().unwrap();
+        assert_eq!(state.preview_mode, PreviewMode::Live);
+        let status = state.presenter.as_ref().unwrap();
+        assert_ne!(status.live, status.next);
+        state.preview_mode = PreviewMode::Next;
+        state.present(PresenterAction::Resume).unwrap();
+        assert_eq!(state.preview_mode, PreviewMode::Live);
+        state.present(PresenterAction::Stop).unwrap();
+    }
+}

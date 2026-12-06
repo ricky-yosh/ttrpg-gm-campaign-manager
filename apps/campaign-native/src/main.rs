@@ -1,220 +1,17 @@
-//! First native Rune feasibility proof, not the production campaign editor.
-//! Creates an unsaved synthetic campaign and uses the real campaign CLI host.
+//! Incremental native Rune campaign manager: real package lifecycle, NPC
+//! authoring, and the backend's persisted Presenter contract.
 #![forbid(unsafe_code)]
 
 mod client;
+mod state;
 
-use client::{Client, NpcRecord, PublicNpcCard};
+use client::{Playback, PresenterAction, PublicFrame, StageSelection};
 use rune::{
-    AppSpec, Cx, El, TextEdit, WindowHandle, WindowSpec, col, color::hex, el, row, text,
-    text_input, tok::type_,
+    AppSpec, CloseResponse, Cx, El, QuitResponse, ScrollSpec, TextEdit, WindowSpec, col,
+    color::hex, row, text, text_input, tok::type_,
 };
 use rune_kit::{Button, ButtonVariant, Kit};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
-
-const FIXTURES: [(&str, &str, &str); 2] = [
-    (
-        "Mira of the Lantern",
-        "A patient cartographer with ink-stained hands and a brass compass.",
-        "PRIVATE_FIXTURE_MIRA: The map contains a counterfeit route.",
-    ),
-    (
-        "Ivo Reed",
-        "A cheerful ferryman who knows every bend of the river.",
-        "PRIVATE_FIXTURE_IVO: The ferryman has a hidden passenger.",
-    ),
-];
-
-#[derive(Clone)]
-struct NpcSummary {
-    id: String,
-    name: String,
-}
-
-struct Selection {
-    record: NpcRecord,
-    card: Option<PublicNpcCard>,
-}
-
-struct State {
-    host: Option<Client>,
-    npcs: Vec<NpcSummary>,
-    selected: Option<Selection>,
-    revision: u64,
-    description: TextEdit,
-    status: String,
-    player: Option<WindowHandle>,
-    player_open: Arc<AtomicBool>,
-}
-
-impl State {
-    fn new() -> Self {
-        let mut state = Self {
-            host: None,
-            npcs: Vec::new(),
-            selected: None,
-            revision: 0,
-            description: TextEdit::new(""),
-            status: "Connecting to campaign host…".into(),
-            player: None,
-            player_open: Arc::new(AtomicBool::new(false)),
-        };
-        match state.seed() {
-            Ok(()) => {}
-            Err(error) => state.status = error,
-        }
-        state
-    }
-
-    fn seed(&mut self) -> Result<(), String> {
-        let mut host = Client::start()?;
-        self.revision = host.new_fixture()?.revision;
-        for (name, description, note) in FIXTURES {
-            let created = host.create_npc(name, self.revision, description, note)?;
-            self.revision = created.revision;
-            self.npcs.push(NpcSummary {
-                id: created.npc.id,
-                name: created.npc.name,
-            });
-        }
-        self.host = Some(host);
-        self.select(0)
-    }
-
-    fn dirty(&self) -> bool {
-        self.selected.as_ref().is_some_and(|selection| {
-            selection.record.presentation["playerDescription"]
-                .as_str()
-                .unwrap_or("")
-                != self.description.text.as_str()
-        })
-    }
-
-    fn select(&mut self, index: usize) -> Result<(), String> {
-        if self.dirty() {
-            return Err("Apply or discard the current description draft first.".into());
-        }
-        let id = self.npcs.get(index).ok_or("NPC not found.")?.id.clone();
-        let host = self.host.as_mut().ok_or("Host unavailable.")?;
-        let selected = host.npc(&id)?;
-        let card = host.public_card(&id)?;
-        self.revision = selected.revision;
-        self.description = TextEdit::new(card.description.clone());
-        self.selected = Some(Selection {
-            record: selected.npc,
-            card: Some(card),
-        });
-        self.status = "Selected via npc.get and presentation.npc.".into();
-        Ok(())
-    }
-
-    fn apply(&mut self) -> Result<(), String> {
-        let selected = self.selected.as_mut().ok_or("Select an NPC first.")?;
-        let host = self.host.as_mut().ok_or("Host unavailable.")?;
-        let updated = host.update_description(
-            &selected.record,
-            self.revision,
-            self.description.text.as_str(),
-            None,
-        )?;
-        self.revision = updated.revision;
-        selected.record = updated.npc;
-        selected.card = None;
-        self.description = TextEdit::new(
-            selected.record.presentation["playerDescription"]
-                .as_str()
-                .unwrap_or("")
-                .to_owned(),
-        );
-        // A committed edit is not rolled back if projection refresh fails.
-        selected.card = Some(host.public_card(&selected.record.id)?);
-        self.status = "Description committed through npc.update.".into();
-        Ok(())
-    }
-
-    fn discard_draft(&mut self) {
-        if let Some(selected) = &self.selected {
-            self.description = TextEdit::new(
-                selected.record.presentation["playerDescription"]
-                    .as_str()
-                    .unwrap_or("")
-                    .to_owned(),
-            );
-            self.status = "Uncommitted description discarded.".into();
-        }
-    }
-
-    fn show_player(&mut self) {
-        let Some(card) = self
-            .selected
-            .as_ref()
-            .and_then(|selected| selected.card.clone())
-        else {
-            self.status = "No public projection available.".into();
-            return;
-        };
-        if self.player_open.load(Ordering::Acquire) {
-            if let Some(window) = &self.player {
-                window.focus();
-            }
-            self.status =
-                "Player window is already showing its snapshot; close it to publish another."
-                    .into();
-            return;
-        }
-        self.player_open.store(true, Ordering::Release);
-        let spec = WindowSpec::new(
-            "player",
-            AppSpec::new(
-                "Player preview",
-                (720.0, 520.0),
-                PlayerWindow::default,
-                player_view,
-            ),
-        )
-        .state(PlayerWindow {
-            card: Some(card),
-            open: Arc::clone(&self.player_open),
-        })
-        .on_close(|player, _| {
-            player.open.store(false, Ordering::Release);
-        });
-        self.player = Some(rune::open_window(spec));
-        self.status = "Opened an independent public-only player snapshot.".into();
-    }
-
-    fn close_player(&mut self) {
-        if let Some(player) = self.player.take() {
-            player.close();
-        }
-        self.status = "Player snapshot close requested.".into();
-    }
-
-    fn report(&mut self, action: impl FnOnce(&mut Self) -> Result<(), String>) {
-        if let Err(error) = action(self) {
-            self.status = error;
-        }
-    }
-
-    fn private_note(&self) -> String {
-        self.selected
-            .as_ref()
-            .and_then(|selection| selection.record.notes.pointer("/0/children/0/text"))
-            .and_then(|note| note.as_str())
-            .unwrap_or("")
-            .to_owned()
-    }
-}
-
-#[derive(Default)]
-struct PlayerWindow {
-    card: Option<PublicNpcCard>,
-    // Lifecycle signal, never GM record state.
-    open: Arc<AtomicBool>,
-}
+use state::{Decision, PendingAction, PlayerWindow, PreviewMode, State};
 
 fn tint(code: &str) -> rune::Color {
     hex(code).expect("static hex color")
@@ -224,6 +21,7 @@ fn heading(label: &str) -> El {
     text(label)
         .font(rune::TextStyle::new(20.0, 600.0))
         .color(tint("#e8e3d8"))
+        .wrap()
 }
 
 fn muted(label: impl Into<String>) -> El {
@@ -248,44 +46,88 @@ fn action_button(
         .key(key)
 }
 
-fn card_view(card: Option<&PublicNpcCard>) -> El {
-    let name = card.map_or("No character selected", |card| card.name.as_str());
-    let description = card.map_or("", |card| card.description.as_str());
-    col()
-        .key("public-card")
+fn input(edit: &TextEdit, key: &str, label: &str, on_edit: fn(&mut State) -> &mut TextEdit) -> El {
+    text_input(edit, type_::BODY)
+        .key(key)
+        .label(label)
+        .placeholder(label, tint("#81949d"))
+        .single_line()
         .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .gap(20.0)
-        .padding(28.0)
-        .center()
-        .radius(14.0)
-        .fill(tint("#202d34"))
-        .border(1.0, tint("#566c69"))
-        .child(
-            el().size(72.0, 72.0)
-                .radius(36.0)
-                .fill(tint("#344e52"))
-                .center()
-                .child(text("NPC").font(type_::TITLE).color(tint("#edcf94"))),
-        )
-        .child(
-            text(name)
-                .key("public-name")
-                .font(type_::TITLE)
-                .color(tint("#f2e5cd"))
-                .wrap(),
-        )
-        .child(
-            text(description)
-                .key("public-description")
-                .font(type_::BODY)
-                .color(tint("#e5ebe9"))
-                .wrap(),
-        )
+        .min_w(0.0)
+        .min_h(32.0)
+        .padding(8.0)
+        .radius(6.0)
+        .fill(tint("#263239"))
+        .border(1.0, tint("#677b80"))
+        .color(tint("#e8e3d8"))
+        .on_edit(on_edit)
 }
 
-fn player_view(state: &PlayerWindow, _: &mut Cx<PlayerWindow>) -> El {
+/// All display values come from the strict public frame. This function has no
+/// access to any GM state or record lookup. Portrait/image rendering is a
+/// separate future renderer task; unimplemented images are not fetched.
+fn frame_view(frame: Option<&PublicFrame>, key: &str, full: bool) -> El {
+    let (kind, name, description) = match frame {
+        Some(PublicFrame::Npc {
+            name, description, ..
+        }) => ("NPC", name.as_str(), description.as_str()),
+        Some(PublicFrame::Location {
+            name, description, ..
+        }) => ("LOCATION", name.as_str(), description.as_str()),
+        Some(PublicFrame::Faction {
+            name, description, ..
+        }) => ("FACTION", name.as_str(), description.as_str()),
+        Some(PublicFrame::Inventory { .. }) => ("INVENTORY", "Party inventory", ""),
+        Some(PublicFrame::Blank {}) | None => ("", "Blank screen", ""),
+    };
+
+    let mut card = col()
+        .key(format!("{key}-card"))
+        .w_full()
+        .min_h(0.0)
+        .gap(if full { 20.0 } else { 7.0 })
+        .padding(if full { 28.0 } else { 12.0 })
+        .radius(12.0)
+        .fill(tint("#202d34"))
+        .border(1.0, tint("#566c69"));
+    if full {
+        card = card.grow(1.0).center();
+    }
+    if !kind.is_empty() {
+        card = card.child(text(kind).font(type_::LABEL).color(tint("#edcf94")));
+    }
+    card = card.child(
+        text(name)
+            .key(format!("{key}-name"))
+            .font(rune::TextStyle::new(if full { 28.0 } else { 17.0 }, 600.0))
+            .color(tint("#f2e5cd"))
+            .wrap(),
+    );
+    if !description.is_empty() {
+        card = card.child(
+            text(description)
+                .key(format!("{key}-description"))
+                .font(rune::TextStyle::new(if full { 18.0 } else { 13.0 }, 400.0))
+                .color(tint("#e5ebe9"))
+                .wrap(),
+        );
+    }
+    if let Some(PublicFrame::Inventory { inventory }) = frame {
+        card = card.child(muted(format!("Gold: {}", inventory.gold)));
+        for entry in &inventory.entries {
+            card = card.child(
+                text(format!("{} × {}", entry.quantity, entry.name))
+                    .font(type_::BODY)
+                    .color(tint("#e5ebe9"))
+                    .wrap(),
+            );
+        }
+    }
+    card
+}
+
+pub(crate) fn player_view(state: &PlayerWindow, _: &mut Cx<PlayerWindow>) -> El {
+    // No campaign name, GM selectors or status structure is available here.
     col()
         .key("player-window")
         .w_full()
@@ -293,48 +135,231 @@ fn player_view(state: &PlayerWindow, _: &mut Cx<PlayerWindow>) -> El {
         .padding(40.0)
         .gap(22.0)
         .fill(tint("#131b20"))
-        .child(muted("LANTERN CROSSING"))
-        .child(card_view(state.card.as_ref()))
+        .child(muted("PLAYER VIEW"))
+        .child(frame_view(state.frame.as_ref(), "public", true))
 }
 
-fn view(state: &State, _: &mut Cx<State>) -> El {
-    let kit = Kit::neutral(true);
-    let selected = state.selected.as_ref();
-    let mut roster = col().gap(8.0).w_full();
-    for (index, npc) in state.npcs.iter().enumerate() {
-        roster = roster.child(action_button(
-            &kit,
-            &format!("npc-{index}"),
-            &npc.name,
-            selected.is_some_and(|selected| selected.record.id == npc.id),
-            move |s| s.report(|s| s.select(index)),
-        ));
-    }
+fn lifecycle(state: &State, kit: &Kit) -> El {
+    let current = state
+        .campaign
+        .as_ref()
+        .map_or("No campaign open", |c| &c.name);
+    let path = state
+        .active_path
+        .as_ref()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| "Not saved to a package".into());
 
-    let roster = col()
-        .w(228.0)
+    let name = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(5.0)
+        .child(muted("New campaign name"))
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    input(
+                        &state.campaign_name,
+                        "campaign-name",
+                        "New campaign name",
+                        |s| &mut s.campaign_name,
+                    )
+                    .grow(1.0)
+                    .min_w(0.0),
+                )
+                .child(action_button(kit, "new-campaign", "New", true, |s| {
+                    s.report(State::request_new)
+                })),
+        );
+    let open = col()
+        .grow(2.0)
+        .min_w(0.0)
+        .gap(5.0)
+        .child(muted("Open existing .campaign folder"))
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    input(&state.open_path, "open-path", "Package folder path", |s| {
+                        &mut s.open_path
+                    })
+                    .grow(1.0)
+                    .min_w(0.0),
+                )
+                .child(action_button(kit, "open-campaign", "Open", false, |s| {
+                    s.report(State::request_open)
+                })),
+        );
+    let save_field = if state.active_path.is_some() {
+        muted("Saving always uses the active package.")
+            .grow(1.0)
+            .min_w(0.0)
+    } else {
+        input(
+            &state.save_path,
+            "save-path",
+            "New package folder path",
+            |s| &mut s.save_path,
+        )
+        .grow(1.0)
+        .min_w(0.0)
+    };
+    let save = col()
+        .grow(2.0)
+        .min_w(0.0)
+        .gap(5.0)
+        .child(muted(if state.active_path.is_some() {
+            "Save active campaign"
+        } else {
+            "First save: unused .campaign folder"
+        }))
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(save_field)
+                .child(action_button(kit, "save-campaign", "Save", true, |s| {
+                    s.report(State::save)
+                })),
+        );
+
+    col()
+        .key("campaign-toolbar")
+        .w_full()
+        .gap(12.0)
+        .padding(16.0)
+        .fill(tint("#101b22"))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(16.0)
+                .child(heading(current).key("campaign-title"))
+                .child(
+                    muted(if state.dirty() {
+                        "UNSAVED CHANGES"
+                    } else {
+                        "NATIVE RUNE"
+                    })
+                    .key("dirty-indicator"),
+                )
+                .child(muted(path).grow(1.0).min_w(0.0).key("active-path")),
+        )
+        .child(row().w_full().gap(18.0).child(name).child(open).child(save))
+}
+
+fn pending_banner(state: &State, kit: &Kit) -> Option<El> {
+    let action = state.pending.as_ref()?;
+    let target = match action {
+        PendingAction::New(name) => format!("Create campaign “{name}”?"),
+        PendingAction::Open(path) => format!("Open {}?", path.display()),
+        PendingAction::Exit { .. } => "Close campaign manager?".into(),
+    };
+    let decision_btn = |key: &str, label: &str, decision: Decision, primary: bool| {
+        Button::new(label)
+            .variant(if primary {
+                ButtonVariant::Contrast
+            } else {
+                ButtonVariant::Ghost
+            })
+            .on_press_tx(move |s: &mut State, tx| s.report(|s| s.confirm_pending(decision, tx)))
+            .build(kit)
+            .key(key)
+    };
+    Some(
+        row()
+            .key("unsaved-confirmation")
+            .w_full()
+            .gap(10.0)
+            .padding(12.0)
+            .center_y()
+            .fill(tint("#433329"))
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(4.0)
+                    .child(text(target).font(type_::TITLE).color(tint("#f0dfc5")).wrap())
+                    .child(muted("Unsaved changes will not be discarded unless you explicitly choose to do so.")),
+            )
+            .child(decision_btn("pending-save", "Save and continue", Decision::Save, true))
+            .child(decision_btn("pending-discard", "Discard changes", Decision::Discard, false))
+            .child(decision_btn("pending-cancel", "Cancel", Decision::Cancel, false)),
+    )
+}
+
+fn roster(state: &State, kit: &Kit) -> El {
+    let mut list = col().gap(6.0).w_full();
+    if let Some(campaign) = &state.campaign {
+        for (index, npc) in campaign.npcs.iter().enumerate() {
+            list = list.child(action_button(
+                kit,
+                &format!("npc-{index}"),
+                &npc.name,
+                state
+                    .selected
+                    .as_ref()
+                    .is_some_and(|selected| selected.id == npc.id),
+                move |s| s.report(|s| s.select(index)),
+            ));
+        }
+    }
+    col()
+        .key("roster")
+        .w(220.0)
         .h_full()
-        .padding(18.0)
-        .gap(14.0)
+        .min_h(0.0)
+        .padding(16.0)
+        .gap(12.0)
         .fill(tint("#172128"))
         .child(heading("Characters"))
-        .child(muted("SYNTHETIC CAMPAIGN"))
-        .child(roster)
-        .child(muted(
-            "No campaign files are opened or saved by this proof.",
-        ));
+        .child(
+            col()
+                .gap(6.0)
+                .w_full()
+                .child(input(&state.npc_name, "npc-name", "New NPC name", |s| {
+                    &mut s.npc_name
+                }))
+                .child(action_button(kit, "create-npc", "Create NPC", true, |s| {
+                    s.report(State::create_npc)
+                })),
+        )
+        .child(
+            col()
+                .key("character-list")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(list),
+        )
+}
 
-    let mut editor = col().grow(1.0).min_w(0.0).h_full().padding(22.0).gap(14.0);
-    if let Some(selection) = selected {
+fn editor(state: &State, kit: &Kit) -> El {
+    let mut editor = col()
+        .key("npc-editor")
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .min_h(0.0)
+        .padding(20.0)
+        .gap(14.0);
+    if let Some(selection) = &state.selected {
         editor = editor
-            .child(heading(&selection.record.name))
-            .child(muted("Description shown to players"))
+            .child(heading(&selection.name).key("selected-npc"))
+            .child(muted("Public description").key("description-label"))
             .child(
                 text_input(&state.description, type_::BODY)
                     .key("description-field")
                     .label("Public description")
                     .w_full()
-                    .min_h(92.0)
+                    .min_h(110.0)
                     .padding(12.0)
                     .radius(8.0)
                     .fill(tint("#263239"))
@@ -344,36 +369,47 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
             )
             .child(
                 row()
+                    .key("description-actions")
                     .gap(10.0)
                     .center_y()
                     .child(action_button(
-                        &kit,
+                        kit,
                         "apply",
-                        "Apply description",
+                        "Apply to campaign",
                         true,
                         |s| s.report(State::apply),
                     ))
                     .child(action_button(
-                        &kit,
+                        kit,
                         "discard",
                         "Discard draft",
                         false,
                         State::discard_draft,
                     )),
             )
-            .child(muted(if state.dirty() {
-                "Uncommitted draft • public preview remains unchanged"
-            } else {
-                "Public description is committed to the host"
-            }))
+            .child(
+                muted(if state.draft_dirty() {
+                    "Uncommitted draft — does not change the player window"
+                } else if state.campaign_dirty {
+                    "Working campaign changed — save before publishing changes"
+                } else {
+                    "Saved description"
+                })
+                .key("draft-status"),
+            )
             .child(
                 col()
+                    .key("gm-notes-excerpt")
                     .w_full()
                     .gap(8.0)
                     .padding(16.0)
                     .radius(8.0)
                     .fill(tint("#332d2c"))
-                    .child(text("GM ONLY").font(type_::LABEL).color(tint("#f0b59f")))
+                    .child(
+                        text("GM NOTES EXCERPT • READ ONLY")
+                            .font(type_::LABEL)
+                            .color(tint("#f0b59f")),
+                    )
                     .child(
                         text(state.private_note())
                             .key("private-note")
@@ -383,115 +419,202 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                     ),
             );
     } else {
-        editor = editor.child(heading("No NPC available"));
+        editor = editor
+            .child(heading("Campaign workspace").key("empty-editor-title"))
+            .child(muted("Create or open a campaign, then add or select a character. Player output is controlled separately through Presenter.").key("empty-editor-description"));
     }
+    editor
+}
 
-    let preview = col()
-        .w(350.0)
-        .h_full()
-        .padding(18.0)
-        .gap(14.0)
-        .fill(tint("#172128"))
-        .child(heading("Player preview"))
-        .child(muted("Committed public-only projection"))
-        .child(card_view(
-            selected.and_then(|selection| selection.card.as_ref()),
-        ))
-        .child(action_button(
-            &kit,
-            "open-player",
-            "Open player window",
-            true,
-            State::show_player,
-        ))
-        .child(action_button(
-            &kit,
-            "close-player",
-            "Close player window",
-            false,
-            State::close_player,
-        ));
+fn presenter_panel(state: &State, kit: &Kit) -> El {
+    let status = state.presenter.as_ref();
+    let (preview_label, preview_frame) = match state.preview_mode {
+        PreviewMode::Live => ("LIVE • checkpoint", status.map(|s| &s.live)),
+        PreviewMode::Next => ("NEXT • staged", status.map(|s| &s.next)),
+    };
+    let label = match status {
+        None => "No Presenter state",
+        Some(s) => match s.status {
+            Playback::Stopped if s.checkpoint_paused => "Stopped • paused checkpoint",
+            Playback::Stopped => "Stopped • saved checkpoint",
+            Playback::Live => "Live",
+            Playback::Paused => "Paused • Live held",
+        },
+    };
+    let action = |key: &str, label: &str, primary: bool, action| {
+        action_button(kit, key, label, primary, move |s| {
+            s.report(|s| s.present(action))
+        })
+    };
+    let mut body = col()
+        .w_full()
+        .gap(10.0)
+        .child(heading("Presenter"))
+        .child(muted(label).key("presenter-status"))
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .child(action_button(
+                    kit,
+                    "stage-npc",
+                    "Stage saved NPC",
+                    true,
+                    |s| s.report(State::stage_selected),
+                ))
+                .child(action_button(
+                    kit,
+                    "stage-blank",
+                    "Stage blank",
+                    false,
+                    |s| s.report(|s| s.stage(StageSelection::Blank {})),
+                )),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .child(action("play", "Play", true, PresenterAction::Play))
+                .child(action("pause", "Pause", false, PresenterAction::Pause))
+                .child(action("resume", "Resume", false, PresenterAction::Resume))
+                .child(action("stop", "Stop", false, PresenterAction::Stop)),
+        )
+        .child(
+            row()
+                .gap(8.0)
+                .child(action(
+                    "discard-next",
+                    "Discard Next",
+                    false,
+                    PresenterAction::Discard,
+                ))
+                .child(action(
+                    "new-presentation",
+                    "New presentation",
+                    false,
+                    PresenterAction::New,
+                )),
+        )
+        .child(muted("GM PREVIEW • Only one view is shown at a time"))
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .child(action_button(
+                    kit,
+                    "preview-live",
+                    "View Live",
+                    state.preview_mode == PreviewMode::Live,
+                    |s| s.preview_mode = PreviewMode::Live,
+                ))
+                .child(action_button(
+                    kit,
+                    "preview-next",
+                    "View Next",
+                    state.preview_mode == PreviewMode::Next,
+                    |s| s.preview_mode = PreviewMode::Next,
+                )),
+        )
+        .child(muted(preview_label).key("preview-mode"))
+        .child(frame_view(preview_frame, "gm-preview", false));
 
+    if let Some(status) = status {
+        body = body.child(muted(format!(
+            "Presentation revision {} · {}s elapsed",
+            status.presentation_revision,
+            status.elapsed_ms / 1000
+        )));
+        // Selectors are part of GM checkpoint state only. Showing whether the
+        // selections agree helps distinguish a staged record from a held one.
+        body = body.child(muted(if status.live_selection == status.next_selection {
+            "Live and Next use the same selected record."
+        } else {
+            "Next uses a different selected record."
+        }));
+    }
     col()
+        .key("presenter-panel")
+        .w(370.0)
+        .h_full()
+        .min_h(0.0)
+        .padding(16.0)
+        .fill(tint("#172128"))
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .key("presenter-scroll")
+                .scroll(ScrollSpec::default())
+                .child(body),
+        )
+}
+
+fn view(state: &State, _: &mut Cx<State>) -> El {
+    let kit = Kit::neutral(true);
+    let mut layout = col()
         .key("gm-window")
         .w_full()
         .h_full()
         .fill(tint("#1c262d"))
+        .child(lifecycle(state, &kit));
+    if let Some(banner) = pending_banner(state, &kit) {
+        layout = layout.child(banner);
+    }
+    layout
         .child(
             row()
-                .w_full()
-                .gap(16.0)
-                .padding(22.0)
-                .center_y()
-                .fill(tint("#101b22"))
-                .child(heading("Lantern Crossing"))
-                .child(muted("NATIVE RUNE • FEASIBILITY PROOF")),
-        )
-        .child(
-            row()
+                .key("workspace")
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .child(roster)
-                .child(editor)
-                .child(preview),
+                .child(roster(state, &kit))
+                .child(editor(state, &kit))
+                .child(presenter_panel(state, &kit)),
         )
         .child(
             row()
+                .key("status-footer")
                 .w_full()
-                .padding(14.0)
+                .padding(12.0)
                 .fill(tint("#101b22"))
                 .gap(15.0)
-                .child(muted(format!("Revision {}", state.revision)))
-                .child(muted(state.status.clone()).key("status")),
+                .child(muted(format!("Campaign revision {}", state.revision)))
+                .child(
+                    muted(state.status.clone())
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .key("status"),
+                ),
         )
 }
 
 fn main() {
     rune::run_windows(|_| {
+        let spec = AppSpec::<State> {
+            min_size: Some((980.0, 620.0)),
+            setup: Some(|state, waker| state.waker = Some(waker)),
+            poll: Some(|state, _, _| state.poll()),
+            ..AppSpec::new("Campaign Manager", (1200.0, 760.0), State::new, view)
+        };
         vec![
-            WindowSpec::new(
-                "gm",
-                AppSpec::new(
-                    "Campaign Manager — Native proof",
-                    (1100.0, 680.0),
-                    State::new,
-                    view,
-                ),
-            )
-            .on_close(|state, _| state.close_player()),
+            WindowSpec::new("gm", spec)
+                .on_close_request(|state, _| {
+                    if state.request_exit(false) {
+                        CloseResponse::Close
+                    } else {
+                        CloseResponse::Defer
+                    }
+                })
+                .on_quit_request(|state, _| {
+                    if state.request_exit(true) {
+                        QuitResponse::Quit
+                    } else {
+                        QuitResponse::Defer
+                    }
+                })
+                .on_close(|state, _| state.on_close())
+                .on_quit(|state, _| state.on_close()),
         ]
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use rune::{Env, Runtime};
-
-    #[test]
-    fn runtime_click_selects_real_host_npc_and_keeps_gm_note_private() {
-        let mut runtime = Runtime::new(
-            State::new(),
-            view,
-            (1100.0, 680.0),
-            Env {
-                system_dark: true,
-                scale: 1.0,
-            },
-        );
-        runtime.frame(0.0);
-        assert_eq!(
-            runtime.state.selected.as_ref().unwrap().record.name,
-            FIXTURES[0].0
-        );
-        let (x, y) = runtime.find("npc-1").unwrap();
-        runtime.pointer_down(x, y);
-        runtime.pointer_up(x, y);
-        runtime.frame(1.0 / 60.0);
-        let selected = runtime.state.selected.as_ref().unwrap();
-        assert_eq!(selected.card.as_ref().unwrap().name, FIXTURES[1].0);
-        assert_eq!(selected.card.as_ref().unwrap().description, FIXTURES[1].1);
-        assert!(runtime.state.private_note().contains("PRIVATE_FIXTURE_IVO"));
-    }
 }

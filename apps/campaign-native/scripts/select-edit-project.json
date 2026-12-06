@@ -11,35 +11,117 @@
       "t": 0.3,
       "window": "gm",
       "type": "tap",
+      "key": "stage-npc",
+      "hold": 0.03
+    },
+    {
+      "t": 0.55,
+      "window": "gm",
+      "type": "tap",
+      "key": "play",
+      "hold": 0.03
+    },
+    {
+      "t": 0.85,
+      "window": "gm",
+      "type": "tap",
+      "key": "pause",
+      "hold": 0.03
+    },
+    {
+      "t": 1.1,
+      "window": "gm",
+      "type": "tap",
       "key": "description-field",
       "hold": 0.03
     },
     {
-      "t": 0.42,
+      "t": 1.3,
       "window": "gm",
       "type": "key",
       "name": "a",
       "cmd": true
     },
     {
-      "t": 0.55,
+      "t": 1.5,
       "window": "gm",
       "type": "type",
       "text": "A ferryman carrying a green lantern.",
       "every": 0.02
     },
     {
-      "t": 1.4,
+      "t": 2.4,
       "window": "gm",
       "type": "tap",
       "key": "apply",
       "hold": 0.03
     },
     {
-      "t": 1.6,
+      "t": 2.65,
       "window": "gm",
       "type": "tap",
-      "key": "open-player",
+      "key": "save-campaign",
+      "hold": 0.03
+    },
+    {
+      "t": 3.3,
+      "window": "gm",
+      "type": "tap",
+      "key": "preview-live",
+      "hold": 0.03
+    },
+    {
+      "t": 3.7,
+      "window": "gm",
+      "type": "tap",
+      "key": "preview-next",
+      "hold": 0.03
+    },
+    {
+      "t": 4.0,
+      "window": "gm",
+      "type": "tap",
+      "key": "discard-next",
+      "hold": 0.03
+    },
+    {
+      "t": 4.45,
+      "window": "gm",
+      "type": "tap",
+      "key": "stage-npc",
+      "hold": 0.03
+    },
+    {
+      "t": 4.75,
+      "window": "gm",
+      "type": "tap",
+      "key": "resume",
+      "hold": 0.03
+    },
+    {
+      "t": 5.4,
+      "window": "player",
+      "close_request": true
+    },
+    {
+      "t": 6.1,
+      "window": "gm",
+      "type": "tap",
+      "key": "new-presentation",
+      "hold": 0.03
+    },
+    {
+      "t": 6.8,
+      "window": "gm",
+      "type": "tap",
+      "key": "play",
+      "hold": 0.03
+    },
+    {
+      "t": 7.1,
+      "window": "gm",
+      "type": "tap",
+      "key": "stop",
       "hold": 0.03
     }
   ]
