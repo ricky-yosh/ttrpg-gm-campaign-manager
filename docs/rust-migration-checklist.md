@@ -216,6 +216,8 @@ after verification; do not infer a pass from a test name or another checkout.
 
 | Native map authoring (27ad28d) | Default/development native tests 109/109 each, strict Clippy/locked build, full real Rune map-authoring and redacted map regression exit 0. Native image chooser/Prepare/Create separate, attached locations and metadata, pin/party local ghost cancel/confirm, Save blocked until confirmation, exact raw typed update/ack, Undo/Redo, linked location/map navigation and archived read-only. Independent CLI reopen verified immutable hashed WebP, preserved other map fields, hidden-default markers/fog and no unintended player output. See [native map authoring proof](native-map-authoring-proof.md). Grid/calibration/ruler, full brush, token creation, other art slots and advanced visual tools remain. |
 
+| Private session quick capture | All-feature workspace exit 0: 262 tests (190 core, 49 CLI journeys, 18 media, 3 CLI, 2 diagnostics); default journeys 49/49, strict both Clippy configurations, format, legacy pnpm lint and diff checks exit 0. Independent review passed. Strict guarded session.capture literal text max 64 KiB UTF-8, trim and blank/size/type/stale/archive rejection; one private Plate paragraph appended per accepted undoable edit. Real CLI preserves exact existing marks, opaque nodes, image caption, prep/summary, visits/beat place/links and map/knowledge/GM workspace/paused player output; old draft revision cannot erase capture, undo/redo, committed Save Copy excludes dirty note, explicit save and fresh reopen persist. Native read-mode capture/draft synchronization remains. |
+
 Standard checks from repo root:
 
 ```sh

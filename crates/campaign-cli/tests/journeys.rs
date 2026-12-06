@@ -9956,3 +9956,218 @@ fn recovery_restore_guard_binds_exact_verified_snapshot_previously_inspected() {
     assert_eq!(client.ok("presentation.live", json!({})), Value::Null);
     client.close();
 }
+
+#[test]
+fn session_quick_capture_appends_private_literal_note_without_saving_or_publishing() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("quick-capture.campaign");
+    let copy = folder.path().join("quick-capture-committed.campaign");
+    let mut client = Client::new();
+    let (mut rev, map_id, _, _, _) = map_fog_fixture(&mut client);
+    let location = client.ok("location.list", json!({}))["locations"][0]["id"].clone();
+    let original_notes = json!([
+        {"type":"p","children":[{"text":"Original marked note","bold":true}],"opaque":{"version":1}},
+        {"type":"unknownPluginNode","children":[{"text":"Opaque private node"}],"metadata":{"retain":[false,0,""]}},
+        {"type":"img","url":"data:image/png;base64,aW1hZ2U=","children":[{"text":""}],"caption":[{"text":"Original caption"}]}
+    ]);
+    let created=client.ok("session.create",json!({
+        "title":"Run the session","whereLeftOff":[{"type":"p","children":[{"text":"Previous"}]}],
+        "prep":[{"type":"p","children":[{"text":"Private prep"}]}],"happened":original_notes,
+        "summary":[{"type":"p","children":[{"text":"Public summary stays separate"}]}],
+        "beats":[{"id":"beat","title":"Visit harbor","status":"planned","notes":[{"type":"p","children":[{"text":"Beat notes"}]}]}],
+        "links":[{"kind":"location","targetId":location,"label":"Relevant place"}],
+        "expectedRevision":rev
+    }));
+    rev = revision(&created);
+    let session = created["session"]["id"].clone();
+    let place = json!({"kind":"location","locationId":location});
+    rev = revision(&client.ok(
+        "session.beat.setPlace",
+        json!({"sessionId":session,"beatId":"beat","place":place,"expectedRevision":rev}),
+    ));
+    rev = revision(&client.ok(
+        "session.visit.record",
+        json!({"sessionId":session,"place":place,"note":"Historical visit","expectedRevision":rev}),
+    ));
+    rev = revision(&client.ok("campaign.save", json!({"path":path,"expectedRevision":rev})));
+    let workspace = workspace_action(
+        &mut client,
+        json!({"kind":"open","destination":{"kind":"record","recordKind":"session","recordId":session}}),
+    );
+    presenter_stage(&mut client, json!({"kind":"map","mapId":map_id}));
+    presenter_action(&mut client, "presentation.play");
+    presenter_action(&mut client, "presentation.pause");
+    presenter_stage(&mut client, json!({"kind":"inventory"}));
+    let live = client.ok("presentation.live", json!({}));
+    let mut presenter = client.ok("presentation.status", json!({}));
+    presenter.as_object_mut().unwrap().remove("elapsedMs");
+    let before = client.ok("campaign.inspect", json!({}));
+    let session_before = client.ok("session.get", json!({"sessionId":session}))["session"].clone();
+    assert_eq!(session_before["happened"], original_notes);
+    let history_before = client.ok("history.status", json!({}));
+    let discovery = client.ok("system.describe", json!({}));
+    let schema = &discovery["methods"]["session.capture"];
+    assert_eq!(schema["additionalProperties"], false);
+    assert_eq!(schema["properties"]["text"]["type"], "string");
+    for name in ["sessionId", "text", "expectedRevision"] {
+        assert!(schema["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(name)));
+    }
+    assert!(discovery["mutations"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("session.capture")));
+    let unchanged = |client: &mut Client| {
+        assert_eq!(client.ok("workspace.status", json!({})), workspace);
+        assert_eq!(client.ok("presentation.live", json!({})), live);
+        let mut after = client.ok("presentation.status", json!({}));
+        after.as_object_mut().unwrap().remove("elapsedMs");
+        assert_eq!(after, presenter);
+    };
+    for (params, code) in [
+        (
+            json!({"sessionId":session,"text":"  \n ","expectedRevision":rev}),
+            "validation",
+        ),
+        (
+            json!({"sessionId":session,"text":"é".repeat(32769),"expectedRevision":rev}),
+            "validation",
+        ),
+        (
+            json!({"sessionId":session,"text":12,"expectedRevision":rev}),
+            "invalid_params",
+        ),
+        (
+            json!({"sessionId":session,"text":"x","expectedRevision":rev,"public":true}),
+            "invalid_params",
+        ),
+        (
+            json!({"sessionId":"missing","text":"x","expectedRevision":rev}),
+            "not_found",
+        ),
+        (
+            json!({"sessionId":session,"text":"x","expectedRevision":rev-1}),
+            "conflict",
+        ),
+    ] {
+        assert_eq!(error_code(&client.request("session.capture", params)), code);
+        assert_eq!(client.ok("campaign.inspect", json!({})), before);
+        assert_eq!(client.ok("history.status", json!({})), history_before);
+        unchanged(&mut client);
+    }
+    let cap1 =
+        "PRIVATE_CAPTURE_CANARY <img src=\"file:///private\">\n**Literal markup**, not rendered.";
+    let captured = client.ok(
+        "session.capture",
+        json!({"sessionId":session,"text":format!(" \n{cap1}\t "),"expectedRevision":rev}),
+    );
+    rev = revision(&captured);
+    let mut expected = session_before.clone();
+    expected["happened"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"type":"p","children":[{"text":cap1}]}));
+    assert_eq!(captured["session"], expected);
+    let history = client.ok("history.status", json!({}));
+    assert_eq!(
+        history["history"]["length"].as_u64().unwrap(),
+        history_before["history"]["length"].as_u64().unwrap() + 1
+    );
+    assert_eq!(
+        history["history"]["undoLabel"],
+        "Capture private session note"
+    );
+    // An old full-record editor draft cannot erase the accepted append.
+    assert_eq!(
+        error_code(&client.request(
+            "session.update",
+            json!({"session":session_before,"expectedRevision":rev-1})
+        )),
+        "conflict"
+    );
+    let cap2 = "Second private capture";
+    let captured2 = client.ok(
+        "session.capture",
+        json!({"sessionId":session,"text":cap2,"expectedRevision":rev}),
+    );
+    rev = revision(&captured2);
+    let mut expected2 = expected.clone();
+    expected2["happened"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"type":"p","children":[{"text":cap2}]}));
+    assert_eq!(captured2["session"], expected2);
+    assert_eq!(
+        client.ok("history.status", json!({}))["history"]["length"]
+            .as_u64()
+            .unwrap(),
+        history["history"]["length"].as_u64().unwrap() + 1
+    );
+    unchanged(&mut client);
+    assert!(!client
+        .ok("presentation.live", json!({}))
+        .to_string()
+        .contains("PRIVATE_CAPTURE_CANARY"));
+    let mut after = client.ok("campaign.inspect", json!({}));
+    assert_eq!(after["dirty"], true);
+    // Only the designated session's happened document and authoring timestamp
+    // differ; map movements, knowledge, other records remain exactly accepted.
+    after["campaign"]["sessions"] = before["campaign"]["sessions"].clone();
+    after["campaign"]["updatedAt"] = before["campaign"]["updatedAt"].clone();
+    assert_eq!(after["campaign"], before["campaign"]);
+
+    rev = revision(&client.ok("history.undo", json!({"expectedRevision":rev})));
+    assert_eq!(
+        client.ok("session.get", json!({"sessionId":session}))["session"],
+        expected
+    );
+    rev = revision(&client.ok("history.undo", json!({"expectedRevision":rev})));
+    assert_eq!(
+        client.ok("session.get", json!({"sessionId":session}))["session"],
+        session_before
+    );
+    rev = revision(&client.ok("history.redo", json!({"expectedRevision":rev})));
+    rev = revision(&client.ok("history.redo", json!({"expectedRevision":rev})));
+    assert_eq!(
+        client.ok("session.get", json!({"sessionId":session}))["session"],
+        expected2
+    );
+    unchanged(&mut client);
+    client.ok(
+        "campaign.saveCopy",
+        json!({"path":copy,"expectedRevision":rev}),
+    );
+    let mut committed = Client::new();
+    committed.ok("campaign.open", json!({"path":copy,"expectedRevision":0}));
+    assert_eq!(
+        committed.ok("session.get", json!({"sessionId":session}))["session"],
+        session_before
+    );
+    committed.close();
+    let saved = client.ok("campaign.save", json!({"expectedRevision":rev}));
+    assert_eq!(saved["dirty"], false);
+    unchanged(&mut client);
+    presenter_action(&mut client, "presentation.stop");
+    client.close();
+
+    let mut reopened = Client::new();
+    let opened = reopened.ok("campaign.open", json!({"path":path,"expectedRevision":0}));
+    assert_eq!(
+        reopened.ok("session.get", json!({"sessionId":session}))["session"],
+        expected2
+    );
+    let archived = reopened.ok(
+        "record.archive",
+        json!({"target":{"kind":"session","id":session},"expectedRevision":revision(&opened)}),
+    );
+    let rev = revision(&archived);
+    assert_rejected(
+        &mut reopened,
+        "session.capture",
+        json!({"sessionId":session,"text":"Archived capture","expectedRevision":rev}),
+        "archived_record",
+    );
+    reopened.close();
+}

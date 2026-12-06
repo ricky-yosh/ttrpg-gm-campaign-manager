@@ -24,7 +24,7 @@ Missing targets remain stored and display as unavailable, matching the existing
 record-link behavior. Session note images use the campaign asset pipeline.
 
 The JSON-RPC actions are `session.list`, `session.get`, `session.references`,
-`session.backlinks`, `session.create`, and `session.update`; mutations require
+`session.backlinks`, `session.create`, `session.update`, and `session.capture`; mutations require
 `expectedRevision`, and creation/update enter the shared edit history. Creation
 and update both trim surrounding whitespace from the session title/date, beat
 titles, and reference target IDs/labels before validation. Rich-note content is
@@ -34,6 +34,27 @@ not advance revision or history. SQLite version 8 adds `session_record`. Version
 memory-only prototype and has not yet been migrated to read or write these saved
 records; the CLI/core contract is the persistent path in this slice. Player presentation and rich-text mentions remain future work; explicit visits
 and planned beat places are described below.
+
+### Private quick capture
+
+`session.capture {sessionId,text,expectedRevision}` atomically appends one
+private literal paragraph to the existing **What happened** document of the
+exact active session. Text is limited to 64 KiB UTF-8 before trimming
+surrounding whitespace; empty/whitespace-only text is rejected. The complete
+trimmed string (including internal newlines and markup-like characters)
+becomes one Plate text leaf. No HTML, links, images, mentions, or public fields
+are interpreted from it.
+
+The accepted response returns the updated session and campaign revision.
+Each capture is a single undoable authoring change; it does **not** save the
+campaign or publish to players. Previous raw Plate blocks, marks, captions,
+unknown nodes, prep, player summary, beats, links, visits, and planned places
+remain unchanged. Archived/missing sessions and stale revisions reject
+without modifying state. Repeated identical captures are intentional separate
+append operations; do not blindly retry an ambiguous mutation. An editor
+with a previous revision cannot overwrite a newer capture without explicit
+reconciliation. Native quick-capture draft synchronization and read-mode
+controls are subsequent UI work.
 
 ### Planned places and recorded visits
 

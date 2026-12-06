@@ -417,6 +417,15 @@ struct UpdateSession {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CaptureSessionNote {
+    session_id: String,
+    /// Private literal text; at most 64 KiB of UTF-8 before trimming.
+    text: String,
+    expected_revision: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct GetSession {
     session_id: String,
 }
@@ -1046,6 +1055,7 @@ impl Session {
         method!("session.backlinks" => GetSessionBacklinks);
         method!("session.create" => CreateSession);
         method!("session.update" => UpdateSession);
+        method!("session.capture" => CaptureSessionNote);
         method!("session.places" => GetSession);
         method!("session.placeBacklinks" => GetSessionPlaceBacklinks);
         method!("session.visit.record" => RecordSessionVisit);
@@ -1120,7 +1130,7 @@ impl Session {
                 "faction.create", "faction.update", "inventory.update",
                 "item.create", "item.update", "item.delete",
                 "thread.create", "thread.update",
-                "session.create", "session.update", "session.visit.record", "session.visit.update",
+                "session.create", "session.update", "session.capture", "session.visit.record", "session.visit.update",
                 "session.visit.remove", "session.visit.reorder", "session.beat.setPlace",
                 "map.create", "map.update", "map.calibrate", "map.configure", "map.delete",
                 "template.create", "template.update", "template.remove",
@@ -1635,6 +1645,7 @@ impl Session {
             "session.backlinks" => self.session_backlinks(parse::<GetSessionBacklinks>(params)?),
             "session.create" => self.session_create(parse::<CreateSession>(params)?),
             "session.update" => self.session_update(params),
+            "session.capture" => self.session_capture(parse::<CaptureSessionNote>(params)?),
             "session.places" => self.session_places(parse::<GetSession>(params)?),
             "session.placeBacklinks" => {
                 self.session_place_backlinks(parse::<GetSessionPlaceBacklinks>(params)?)
@@ -2989,6 +3000,50 @@ impl Session {
         };
         self.commit(current, next, &label, vec![change])?;
         Ok(json!({"revision": self.revision, "session": session}))
+    }
+
+    /// Explicit during-play private note append. Preserve all previously
+    /// accepted raw Plate blocks and other session fields byte-for-value.
+    fn session_capture(&mut self, input: CaptureSessionNote) -> Result<Value, CoreError> {
+        self.check_revision(input.expected_revision)?;
+        if input.text.len() > 64 * 1024 {
+            return Err(CoreError::new(
+                "validation",
+                "Quick capture text must be at most 64 KiB of UTF-8.",
+            ));
+        }
+        let text = input.text.trim();
+        if text.is_empty() {
+            return Err(CoreError::new(
+                "validation",
+                "Quick capture needs nonempty private text.",
+            ));
+        }
+        let current = self.campaign()?;
+        require_active(current, LifecycleKind::Session, &input.session_id)?;
+        let index = current
+            .sessions
+            .iter()
+            .position(|session| session.id == input.session_id)
+            .ok_or_else(|| CoreError::new("not_found", "Game session not found."))?;
+        let current = current.clone();
+        let before = &current.sessions[index];
+        let mut session = before.clone();
+        // This is literal text, never interpreted as user-authored markup,
+        // links, image URLs, rich fields, or a player-visible note.
+        session
+            .happened
+            .push(json!({"type":"p","children":[{"text":text}]}));
+        let mut next = current.clone();
+        next.sessions[index] = session.clone();
+        let change = update_change(
+            RecordTarget::new(RecordKind::Session, session.id.clone()),
+            before,
+            &session,
+        )?
+        .ok_or_else(|| CoreError::new("internal", "Quick capture failed to append its note."))?;
+        self.commit(current, next, "Capture private session note", vec![change])?;
+        Ok(json!({"revision":self.revision,"session":session}))
     }
 
     fn session_places(&self, input: GetSession) -> Result<Value, CoreError> {
