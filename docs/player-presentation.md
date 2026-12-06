@@ -87,7 +87,7 @@ Identity and speaking status are separate: an unknown person can be the current 
 
 When players ask what they know about an NPC, the GM can open a larger **NPC card** with selected public details and an image. This is a deliberate reference view, distinct from the compact presence overlay. Closing the card returns to the prior map, inventory, or scene view with the NPC presence strip intact.
 
-The headless core provides a [player-facing NPC card](headless-development.md#player-facing-npc-card) for one NPC explicitly selected by the GM. Its payload contains the NPC name, player description, and optional portrait. The same core also projects explicitly selected location and faction cards and the player-facing party inventory. These are read-only projections, not publication or changes to party knowledge. Private catalog and story-thread data are not included. The Presenter remains responsible for choosing when to send a projection to the player surface. Version 15 adds explicit persistent NPC/location/faction knowledge and saved known-only directory selections, independent of presence and selected cards. Directory frames contain allowlisted names, public descriptions, and optional images, without record IDs or relationship details. Pause holds exact Live; new exposure on Play/Resume revalidates saved membership. See the [headless contract](headless-development.md#persistent-party-knowledge-and-known-directories). Version 17 adds independent saved-only spotlight, presence and available-views hint layers; native directory and composition controls/rendering remain future work.
+The headless core provides a [player-facing NPC card](headless-development.md#player-facing-npc-card) for one NPC explicitly selected by the GM. Its payload contains the NPC name, player description, and optional portrait. The same core also projects explicitly selected location and faction cards and the player-facing party inventory. These are read-only projections, not publication or changes to party knowledge. Private catalog and story-thread data are not included. The Presenter remains responsible for choosing when to send a projection to the player surface. Version 15 adds explicit persistent NPC/location/faction knowledge and saved known-only directory selections, independent of presence and selected cards. Directory frames contain allowlisted names, public descriptions, and optional images, without record IDs or relationship details. Pause holds exact Live; new exposure on Play/Resume revalidates saved membership. See the [headless contract](headless-development.md#persistent-party-knowledge-and-known-directories). Version 17 adds independent saved-only spotlight, presence and available-views hint layers. The native Rune app now renders these projections, exposes explicit composition controls and runs a guarded expiry tick; see [native proof](rune-native-feasibility.md#native-player-directory-and-composition).
 
 **Headless playback milestone:** The core also has a persistent typed
 [Live/Next presenter contract](headless-development.md#persistent-livenext-presenter)
@@ -100,9 +100,10 @@ presence and hint layers (including checkpoint-only assets), hides unknown
 identities with a fixed neutral public payload, preserves exact active paused
 composition, and revalidates archived/deleted sources before new exposure.
 Available-view categories are explicitly enabled; a guarded GM timer tick
-commits hint expiry. Native directory/layer interaction and timer wiring,
-tabs/framing, portrait pixels and full monitor/window controls still require
-their own implementation and acceptance evidence.
+commits hint expiry. Native directory/layer interaction, bounded public portrait pixels and timer
+wiring are integrated and verified with separate GM/player windows. Animated
+fade, tabs/framing and full monitor/window controls still require their own
+implementation and acceptance evidence.
 
 The map projection publishes a fresh redacted raster rather than the GM artwork
 with a renderer overlay, and public marker coordinates/labels only when both

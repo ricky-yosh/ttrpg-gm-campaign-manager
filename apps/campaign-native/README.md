@@ -102,6 +102,7 @@ apps/campaign-native/scripts/verify-headless.sh
 apps/campaign-native/scripts/verify-workspace.sh
 python3 apps/campaign-native/scripts/verify-map.py
 python3 apps/campaign-native/scripts/verify-worker.py
+python3 apps/campaign-native/scripts/verify-presenter-layers.py
 ```
 
 The feature does not seed unless `CAMPAIGN_DEVELOPMENT_FIXTURE_PATH` explicitly
@@ -149,6 +150,18 @@ and [accepted Save with uncertain follow-up refresh](evidence/worker-uncertain-r
 The worker verifier uses a synthetic-only proxy forwarding real CLI requests,
 delaying or dropping responses to verify that no mutation is retried.
 
+Composition captures (actual native X11 pointer input and two distinct windows):
+[saved-source controls](evidence/presenter-layers-x11-controls.png),
+[held composed player frame](evidence/presenter-layers-x11-held.png),
+[GM Next after independently staging inventory](evidence/presenter-layers-x11-next.png),
+[resumed inventory with fresh available-views cue](evidence/presenter-layers-x11-resumed.png),
+[expired cue with presence retained](evidence/presenter-layers-x11-expired.png),
+and [acknowledged Stop](evidence/presenter-layers-x11-stopped.png).
+The real-host composition verifier exercises the saved directory, explicit
+spotlight, anonymous/public presence, hint categories and counted expiry,
+Pause, independently staged Next, Resume and Stop; a separate CLI process
+checks the persisted checkpoint. It does not use the development fixture feature.
+
 The map verifier uses a new synthetic package for each capture; Pillow verifies
 both decoded public WebP and actual player screenshot pixels. No fixture feature
 is required for the map journey. The earlier feasibility captures remain
@@ -165,13 +178,21 @@ terminates only its owned child, not an arbitrary descendant process tree.
 Serialization/deserialization CPU cost, duplicate decoded raster allocations,
 and cloning large accepted UI snapshots remain performance work. Path inputs
 are the initial lifecycle UI, not native file pickers.
-There is no full rich-note editor, asset/portrait renderer, complete linked
+Bounded public card/portrait pixels are now decoded on the host worker from
+only embedded PNG/JPEG/WebP player frames; unsupported, over-budget or invalid
+images are placeholders, never filesystem or external URL lookups. The
+composition layer catalog is built only from acknowledged clean saved/open
+state and remains separate from unsaved working records. Hints expire through
+a guarded host tick; busy or recovery/Stop guards can defer expiry, and an
+uncertain or inconsistent tick is not automatically retried.
+
+There is no full rich-note editor, GM asset import workflow, complete linked
 record authoring, drag-to-edge/center cross-pane docking, native compact searchable
 layout switcher and shortcuts, persisted non-map view scroll rendering, sidebar resize and independent
 Presenter-mode workspace, full map creation/import authoring UI, arbitrary fog
 painting/overlay, grid/calibration controls, pins/party editing, token source
-placement, physical monitor targeting or complete Presenter map/presence
-workflow yet. Map RPC and decode now run on the worker; the 1.0–1.5 second measured
+placement, physical monitor targeting, complete Presenter tabs/framing or
+animated cue fade yet. Map RPC and decode now run on the worker; the 1.0–1.5 second measured
 blocking from the earlier synchronous map increment is historical evidence,
 not current UI behavior. Full large campaign/map performance parity remains
 unverified. Do not retire the existing

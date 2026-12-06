@@ -2,7 +2,7 @@
 //! distinct PublicFrame map shape and never reads a campaign asset path.
 
 use crate::{
-    client::{PublicFrame, PublicMarker},
+    client::{PublicBaseFrame, PublicFrame, PublicMarker},
     map_canvas::{Anchor, AnchorKey, AnchorKind, BackendPreview, Camera, MapCanvas, Point, Scene},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -525,13 +525,13 @@ pub fn update_public_raster(
     cache: &mut Option<PublicMapRaster>,
     frame: &PublicFrame,
 ) -> Result<(), String> {
-    let PublicFrame::Map {
+    let PublicBaseFrame::Map {
         title,
         width,
         height,
         image_url,
         markers,
-    } = frame
+    } = frame.base()
     else {
         *cache = None;
         return Ok(());
@@ -600,7 +600,7 @@ mod tests {
             .is_err()
         );
         let mut cache = None;
-        let mut frame = PublicFrame::Map {
+        let mut frame = PublicFrame::Base(PublicBaseFrame::Map {
             width: 1,
             height: 1,
             title: "Test".into(),
@@ -610,10 +610,10 @@ mod tests {
                 y: 0.5,
                 label: Some("Scout".into()),
             }],
-        };
+        });
         update_public_raster(&mut cache, &frame).unwrap();
         assert!(cache.is_some());
-        let PublicFrame::Map { markers, .. } = &mut frame else {
+        let PublicFrame::Base(PublicBaseFrame::Map { markers, .. }) = &mut frame else {
             unreachable!()
         };
         markers.push(PublicMarker::Party { x: 1.1, y: 0.5 });

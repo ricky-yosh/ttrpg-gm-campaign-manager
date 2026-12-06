@@ -562,3 +562,60 @@ Existing-leaf editing is intentionally lossless, not full Plate-equivalent
 document authoring. Formatting commands, new blocks/images, structural
 editing, beat/visit/place authoring, public story cards and richer link
 navigation are not established by this increment.
+
+
+## Native player directory and composition
+
+The existing Presenter panel can stage saved Characters, Locations, Factions
+or Inventory explicitly, and switch between one Live/Next preview and a
+Composition controls view. The controls prepare only the accepted Next state:
+choose a saved active NPC/location/faction spotlight, prepare an ordered
+presence strip, explicitly reveal or anonymize an identity, mark speakers,
+hide/show the strip, choose its edge placement, and enable/show/dismiss fixed
+available-view categories. Saved source choices are identity-only and captured
+from an acknowledged clean saved/open campaign; unsaved edits and unsaved
+archive/restore do not change them. An unknown catalog after a failed or
+unsupported acknowledgement is not treated as an empty/missing catalog;
+source-dependent actions are blocked until reconciled, while explicit
+dismiss/clear remains available. Every layer action uses the captured campaign
+ID and presentation revision, not a silently refreshed guard.
+
+The public player DTO is a closed nonrecursive base plus strict composition
+envelope. The independent window receives only the separately fetched
+`presentation.live` frame after equality verification against checkpoint
+status. Unknown presence has only the fixed Unknown silhouette and speaking
+flag. Public card/portrait pixels are prepared on the serial host worker from
+embedded PNG/JPEG/WebP only; no filesystem/path/GM lookup or network fetch.
+Card image decoding bounds individual bytes/dimensions, aggregate encoded
+input (24 MiB), mounted image slots and aggregate decoded pixels (16 million);
+WebP physical RIFF framing is checked before metadata/decoder reads. Missing,
+unsupported and over-budget card images show a neutral placeholder. Redacted
+map validation remains independent and stricter. A malformed public frame
+clears output; a missing card image never falls back to private artwork.
+
+The real-host [composition verifier](../apps/campaign-native/scripts/verify-presenter-layers.py)
+opens fresh disposable packages and exercises actual Rune interactions,
+Pause/Next, Resume, host-clock expiry and Stop. Native X11 proof with actual
+pointer input across distinct GM/player windows confirms the held player pixels
+are identical before and after staging a different base and dismissing the
+spotlight in Next. Resume publishes inventory, its fresh cue expires, Stop
+closes the player window, and an independent fresh CLI open confirms persisted
+equal Live/Next, no remaining hint/spotlight and no active output. Private
+identity IDs/notes are absent from player trees. The scripted verifier additionally changes the anonymous speaker to quiet in
+Next and verifies the held Live remains speaking, then verifies a delayed
+composition acknowledgement is followed by exactly one authoritative Stop.
+Default and all-feature native tests passed 74/74, strict Clippy/build/fmt,
+legacy lint and diff checks passed, and independent review/readback approved.
+The worker's sticky Stop suppresses late composition acknowledgements; the expiry tick is deferred
+while busy or blocked by recovery, and failed or inconsistent due ticks are
+not automatically retried. The cue currently disappears on committed tick
+rather than an animated fade. This does not establish physical projector
+placement, separate Presenter tabs/framing, full directory virtualization or
+large-campaign performance parity.
+
+- [Actual X11 saved-source controls](../apps/campaign-native/evidence/presenter-layers-x11-controls.png)
+- [Actual X11 exact held composition](../apps/campaign-native/evidence/presenter-layers-x11-held.png)
+- [Actual X11 GM Next preview](../apps/campaign-native/evidence/presenter-layers-x11-next.png)
+- [Actual X11 resumed composition](../apps/campaign-native/evidence/presenter-layers-x11-resumed.png)
+- [Actual X11 expired cue](../apps/campaign-native/evidence/presenter-layers-x11-expired.png)
+- [Actual X11 Stop](../apps/campaign-native/evidence/presenter-layers-x11-stopped.png)

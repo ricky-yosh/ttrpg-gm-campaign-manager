@@ -36,7 +36,9 @@ try:
                 # The envelope remains valid and must not be retried.
                 result["result"]={"unsupportedSyntheticAck":True}
                 response=json.dumps(result)+"\n"
-            delayed=(mode=="delay-play" and method=="presentation.play") or (mode=="delay-save" and method=="campaign.save")
+            delayed=((mode=="delay-play" and method=="presentation.play")
+                     or (mode=="delay-save" and method=="campaign.save")
+                     or (mode=="delay-layer" and method=="presentation.layers.apply"))
             if delayed and method not in logged:
                 logged.add(method)
                 log.write(json.dumps(dict(method=method,phase="delayed"))+"\n")

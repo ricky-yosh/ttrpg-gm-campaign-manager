@@ -10,6 +10,9 @@ mod location_faction;
 mod map_canvas;
 mod map_view;
 mod maps;
+mod player_layers_view;
+mod presenter_controls;
+mod public_card_images;
 mod rich_notes;
 mod rich_notes_view;
 mod session_editor;
@@ -18,7 +21,10 @@ mod thread_editor;
 mod workspace;
 mod workspace_view;
 
-use client::{Playback, PresenterAction, PublicFrame, StageSelection};
+use client::{Playback, PresenterAction, PublicBaseFrame, PublicFrame, StageSelection};
+use player_layers_view::DirectoryKind;
+use presenter_controls::ViewProps;
+use public_card_images::{ImageSlot, PublicCardImages};
 use rune::{
     AppSpec, CloseResponse, Cx, El, QuitResponse, ScrollSpec, TextEdit, WindowSpec, col,
     color::hex, row, text, text_input, tok::type_,
@@ -77,16 +83,16 @@ fn input(edit: &TextEdit, key: &str, label: &str, on_edit: fn(&mut State) -> &mu
 }
 
 /// All display values come from the strict public frame. This function has no
-/// access to any GM state or record lookup. Portrait/image rendering is a
-/// separate future renderer task; unimplemented NPC/location/faction images are not fetched.
-/// Map textures come only from independently validated public raster caches.
-fn frame_view(
-    frame: Option<&PublicFrame>,
+/// access to any GM state or record lookup. Map textures and card images
+/// come only from independently validated, worker-prepared public caches.
+fn base_frame_view(
+    frame: Option<&PublicBaseFrame>,
     pixels: Option<&rune::Pixels>,
+    images: &PublicCardImages,
     key: &str,
     full: bool,
 ) -> El {
-    if let Some(PublicFrame::Map {
+    if let Some(PublicBaseFrame::Map {
         title,
         width,
         height,
@@ -96,19 +102,26 @@ fn frame_view(
     {
         return map_view::public_map(title, [*width, *height], markers, pixels, key, full);
     }
+    if let Some(PublicBaseFrame::Directory {
+        directory_kind,
+        entries,
+    }) = frame
+    {
+        return player_layers_view::directory_view(*directory_kind, entries, images, key, full);
+    }
     let (kind, name, description) = match frame {
-        Some(PublicFrame::Npc {
+        Some(PublicBaseFrame::Npc {
             name, description, ..
         }) => ("NPC", name.as_str(), description.as_str()),
-        Some(PublicFrame::Location {
+        Some(PublicBaseFrame::Location {
             name, description, ..
         }) => ("LOCATION", name.as_str(), description.as_str()),
-        Some(PublicFrame::Faction {
+        Some(PublicBaseFrame::Faction {
             name, description, ..
         }) => ("FACTION", name.as_str(), description.as_str()),
-        Some(PublicFrame::Inventory { .. }) => ("INVENTORY", "Party inventory", ""),
-        Some(PublicFrame::Map { .. }) => unreachable!(),
-        Some(PublicFrame::Blank {}) | None => ("", "Blank screen", ""),
+        Some(PublicBaseFrame::Inventory { .. }) => ("INVENTORY", "Party inventory", ""),
+        Some(PublicBaseFrame::Map { .. } | PublicBaseFrame::Directory { .. }) => unreachable!(),
+        Some(PublicBaseFrame::Blank {}) | None => ("", "Blank screen", ""),
     };
 
     let mut card = col()
@@ -133,6 +146,22 @@ fn frame_view(
             .color(tint("#f2e5cd"))
             .wrap(),
     );
+    let has_image = match frame {
+        Some(PublicBaseFrame::Npc { portrait_url, .. }) => portrait_url.is_some(),
+        Some(
+            PublicBaseFrame::Location { image_url, .. }
+            | PublicBaseFrame::Faction { image_url, .. },
+        ) => image_url.is_some(),
+        _ => false,
+    };
+    if has_image {
+        card = card.child(player_layers_view::card_image(
+            images,
+            ImageSlot::BaseCard,
+            &format!("{key}-base-image"),
+            full,
+        ));
+    }
     if !description.is_empty() {
         card = card.child(
             text(description)
@@ -142,7 +171,7 @@ fn frame_view(
                 .wrap(),
         );
     }
-    if let Some(PublicFrame::Inventory { inventory }) = frame {
+    if let Some(PublicBaseFrame::Inventory { inventory }) = frame {
         card = card.child(muted(format!("Gold: {}", inventory.gold)));
         for entry in &inventory.entries {
             let mut entry_view = col()
@@ -171,6 +200,25 @@ fn frame_view(
     card
 }
 
+fn frame_view(
+    frame: Option<&PublicFrame>,
+    pixels: Option<&rune::Pixels>,
+    images: &PublicCardImages,
+    key: &str,
+    full: bool,
+) -> El {
+    match frame {
+        Some(PublicFrame::Composition(composition)) => player_layers_view::composition_view(
+            base_frame_view(Some(&composition.base), pixels, images, key, full),
+            composition,
+            images,
+            key,
+            full,
+        ),
+        _ => base_frame_view(frame.map(PublicFrame::base), pixels, images, key, full),
+    }
+}
+
 pub(crate) fn player_view(state: &PlayerWindow, _: &mut Cx<PlayerWindow>) -> El {
     // No campaign name, GM selectors or status structure is available here.
     col()
@@ -184,6 +232,7 @@ pub(crate) fn player_view(state: &PlayerWindow, _: &mut Cx<PlayerWindow>) -> El 
         .child(frame_view(
             state.frame.as_ref(),
             state.map_image.as_ref(),
+            &state.card_images,
             "public",
             true,
         ))
@@ -573,6 +622,54 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
         .child(
             row()
                 .w_full()
+                .flex_wrap()
+                .gap(4.0)
+                .child(
+                    action_button(
+                        kit,
+                        "stage-directory-characters",
+                        "Characters",
+                        false,
+                        |s| {
+                            s.report(|m| {
+                                m.stage(StageSelection::Directory {
+                                    directory_kind: DirectoryKind::Characters,
+                                })
+                            })
+                        },
+                    )
+                    .disabled(state.blocked()),
+                )
+                .child(
+                    action_button(kit, "stage-directory-locations", "Locations", false, |s| {
+                        s.report(|m| {
+                            m.stage(StageSelection::Directory {
+                                directory_kind: DirectoryKind::Locations,
+                            })
+                        })
+                    })
+                    .disabled(state.blocked()),
+                )
+                .child(
+                    action_button(kit, "stage-directory-factions", "Factions", false, |s| {
+                        s.report(|m| {
+                            m.stage(StageSelection::Directory {
+                                directory_kind: DirectoryKind::Factions,
+                            })
+                        })
+                    })
+                    .disabled(state.blocked()),
+                )
+                .child(
+                    action_button(kit, "stage-saved-inventory", "Inventory", false, |s| {
+                        s.report(|m| m.stage(StageSelection::Inventory {}))
+                    })
+                    .disabled(state.blocked()),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
                 .gap(6.0)
                 .child(action("play", "Play", true, PresenterAction::Play))
                 .child(action("pause", "Pause", false, PresenterAction::Pause))
@@ -595,51 +692,110 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
                     PresenterAction::New,
                 )),
         )
-        .child(muted("GM PREVIEW • Only one view is shown at a time"))
         .child(
             row()
                 .w_full()
-                .gap(6.0)
+                .gap(4.0)
                 .child(action_button(
                     kit,
-                    "preview-live",
-                    "View Live",
-                    state.preview_mode == PreviewMode::Live,
-                    |s| s.preview_mode = PreviewMode::Live,
+                    "presenter-preview-mode",
+                    "Preview",
+                    !state.show_layer_controls,
+                    |s| s.show_layer_controls = false,
                 ))
                 .child(action_button(
                     kit,
-                    "preview-next",
-                    "View Next",
-                    state.preview_mode == PreviewMode::Next,
-                    |s| s.preview_mode = PreviewMode::Next,
+                    "presenter-compose-mode",
+                    "Composition",
+                    state.show_layer_controls,
+                    |s| s.show_layer_controls = true,
                 )),
-        )
-        .child(muted(preview_label).key("preview-mode"))
-        .child(frame_view(
-            preview_frame,
-            match state.preview_mode {
-                PreviewMode::Live => state.presenter_live_map.as_ref(),
-                PreviewMode::Next => state.presenter_next_map.as_ref(),
-            }
-            .map(|r| &r.pixels),
-            "gm-preview",
-            false,
-        ));
+        );
+    if state.show_layer_controls {
+        if let (Some(status), Some(guard)) = (status, state.layer_guard()) {
+            body = body.child(presenter_controls::presenter_controls_view(
+                ViewProps {
+                    guard: &guard,
+                    next: &status.next_layers,
+                    saved_sources: state.saved_presenter_sources(),
+                    filter: &state.presenter_source_filter,
+                    hint_remaining_ms: status.next_hint_remaining_ms,
+                    blocked: state.blocked(),
+                    prefix: "presenter-layer",
+                    kit,
+                },
+                |s: &mut State| &mut s.presenter_source_filter,
+                State::submit_layer_request,
+            ));
+        } else {
+            body = body.child(muted(
+                "Save/open a campaign and refresh Presenter before preparing composition.",
+            ));
+        }
+    } else {
+        body = body.child(
+            col()
+                .key("presenter-preview-content")
+                .w_full()
+                .gap(10.0)
+                .child(muted("GM PREVIEW • Only one view is shown at a time"))
+                .child(
+                    row()
+                        .w_full()
+                        .gap(6.0)
+                        .child(action_button(
+                            kit,
+                            "preview-live",
+                            "View Live",
+                            state.preview_mode == PreviewMode::Live,
+                            |s| s.preview_mode = PreviewMode::Live,
+                        ))
+                        .child(action_button(
+                            kit,
+                            "preview-next",
+                            "View Next",
+                            state.preview_mode == PreviewMode::Next,
+                            |s| s.preview_mode = PreviewMode::Next,
+                        )),
+                )
+                .child(muted(preview_label).key("preview-mode"))
+                .child(frame_view(
+                    preview_frame,
+                    match state.preview_mode {
+                        PreviewMode::Live => state.presenter_live_map.as_ref(),
+                        PreviewMode::Next => state.presenter_next_map.as_ref(),
+                    }
+                    .map(|r| &r.pixels),
+                    match state.preview_mode {
+                        PreviewMode::Live => &state.presenter_live_images,
+                        PreviewMode::Next => &state.presenter_next_images,
+                    },
+                    "gm-preview",
+                    false,
+                )),
+        );
+    }
 
     if let Some(status) = status {
-        body = body.child(muted(format!(
-            "Presentation revision {} · {}s elapsed",
-            status.presentation_revision,
-            status.elapsed_ms / 1000
-        )));
+        body = body.child(
+            muted(format!(
+                "Presentation revision {} · {}s elapsed",
+                status.presentation_revision,
+                status.elapsed_ms / 1000
+            ))
+            .key("presenter-revision-detail"),
+        );
         // Selectors are part of GM checkpoint state only. Showing whether the
         // selections agree helps distinguish a staged record from a held one.
-        body = body.child(muted(if status.live_selection == status.next_selection {
-            "Live and Next use the same selected record."
-        } else {
-            "Next uses a different selected record."
-        }));
+        body = body.child(muted(
+            if status.live_selection == status.next_selection
+                && status.live_layers == status.next_layers
+            {
+                "Live and Next use the same base and composition settings."
+            } else {
+                "Next differs from the held Live selection or composition."
+            },
+        ));
     }
     col()
         .key("presenter-panel")

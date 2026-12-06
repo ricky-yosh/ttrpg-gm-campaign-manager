@@ -15,6 +15,10 @@ use crate::{
         VisibilityTarget,
     },
     player_view,
+    presenter_controls::{
+        LayerAction, LayerGuard, LayerRequest, SavedSource, SavedSourceCatalog, SpotlightSelection,
+    },
+    public_card_images::PublicCardImages,
     rich_notes::RichNoteDocument,
     rich_notes_view::RichNotesEditor,
     session_editor::{SessionEditor, SessionSubmission},
@@ -34,7 +38,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Debug)]
@@ -82,6 +86,7 @@ struct PendingCamera {
 pub struct PlayerWindow {
     pub frame: Option<PublicFrame>,
     pub map_image: Option<Pixels>,
+    pub card_images: PublicCardImages,
     closed: Option<Arc<AtomicBool>>,
     wake_gm: Option<Waker>,
 }
@@ -101,6 +106,7 @@ impl PlayerWindow {
 struct PlayerProjection {
     frame: Option<PublicFrame>,
     raster: Option<PublicMapRaster>,
+    images: PublicCardImages,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -339,6 +345,10 @@ pub struct Model {
     pub preview_mode: PreviewMode,
     pub presenter_live_map: Option<PublicMapRaster>,
     pub presenter_next_map: Option<PublicMapRaster>,
+    pub presenter_live_images: PublicCardImages,
+    pub presenter_next_images: PublicCardImages,
+    saved_sources: Option<SavedSourceCatalog>,
+    hint_deadline: Option<Instant>,
     pub workspace: Option<WorkspaceStatus>,
     pub layout_name: TextEdit,
     pub pending_workspace: Option<WorkspaceAction>,
@@ -376,6 +386,10 @@ impl Model {
             preview_mode: PreviewMode::Live,
             presenter_live_map: None,
             presenter_next_map: None,
+            presenter_live_images: PublicCardImages::default(),
+            presenter_next_images: PublicCardImages::default(),
+            saved_sources: None,
+            hint_deadline: None,
             workspace: None,
             layout_name: TextEdit::new(""),
             pending_workspace: None,
@@ -413,6 +427,10 @@ impl Model {
             preview_mode: self.preview_mode,
             presenter_live_map: self.presenter_live_map.clone(),
             presenter_next_map: self.presenter_next_map.clone(),
+            presenter_live_images: self.presenter_live_images.clone(),
+            presenter_next_images: self.presenter_next_images.clone(),
+            saved_sources: self.saved_sources.clone(),
+            hint_deadline: self.hint_deadline,
             workspace: self.workspace.clone(),
             layout_name: self.layout_name.clone(),
             pending_workspace: self.pending_workspace.clone(),
@@ -474,6 +492,55 @@ impl Model {
     }
 
     fn accept_snapshot(&mut self, snapshot: CampaignState, reset_selection: bool) {
+        let same_campaign =
+            self.campaign.as_ref().map(|c| &c.id) == snapshot.campaign.as_ref().map(|c| &c.id);
+        if !same_campaign || reset_selection {
+            self.saved_sources = None;
+        }
+        if !snapshot.dirty
+            && snapshot.path.is_some()
+            && let Some(campaign) = snapshot.campaign.as_ref()
+        {
+            let mut entries = Vec::new();
+            for npc in &campaign.npcs {
+                if !campaign.is_archived("npc", &npc.id)
+                    && let Ok(source) = SavedSource::new(
+                        SpotlightSelection::Npc {
+                            npc_id: npc.id.clone(),
+                        },
+                        &npc.name,
+                    )
+                {
+                    entries.push(source);
+                }
+            }
+            for location in &campaign.locations {
+                if !campaign.is_archived("location", &location.id)
+                    && let Ok(source) = SavedSource::new(
+                        SpotlightSelection::Location {
+                            location_id: location.id.clone(),
+                        },
+                        &location.name,
+                    )
+                {
+                    entries.push(source);
+                }
+            }
+            for faction in &campaign.factions {
+                if !campaign.is_archived("faction", &faction.id)
+                    && let Ok(source) = SavedSource::new(
+                        SpotlightSelection::Faction {
+                            faction_id: faction.id.clone(),
+                        },
+                        &faction.name,
+                    )
+                {
+                    entries.push(source);
+                }
+            }
+            self.saved_sources =
+                SavedSourceCatalog::from_acknowledged_snapshot(&campaign.id, true, false, entries);
+        }
         self.revision = snapshot.revision;
         self.campaign_dirty = snapshot.dirty;
         self.active_path = snapshot.path;
@@ -493,6 +560,9 @@ impl Model {
             self.preview_mode = PreviewMode::Live;
             self.presenter_live_map = None;
             self.presenter_next_map = None;
+            self.presenter_live_images = PublicCardImages::default();
+            self.presenter_next_images = PublicCardImages::default();
+            self.hint_deadline = None;
             self.workspace = None;
             self.pending_workspace = None;
             self.pending_resize = None;
@@ -1421,11 +1491,82 @@ impl Model {
         })
     }
 
+    pub fn layer_guard(&self) -> Option<LayerGuard> {
+        let status = self.presenter.as_ref()?;
+        (self.campaign.as_ref()?.id == status.campaign_id).then(|| LayerGuard {
+            campaign_id: status.campaign_id.clone(),
+            presentation_revision: status.presentation_revision,
+        })
+    }
+
+    pub fn saved_presenter_sources(&self) -> Option<&[SavedSource]> {
+        self.saved_sources
+            .as_ref()?
+            .for_campaign(&self.campaign.as_ref()?.id)
+    }
+
+    fn validate_layer_sources(&self, action: &LayerAction) -> Result<(), String> {
+        let contains = |source: &SpotlightSelection| {
+            self.saved_presenter_sources()
+                .is_some_and(|sources| sources.iter().any(|entry| &entry.selection == source))
+        };
+        let valid = match action {
+            LayerAction::SetSpotlight { selection } => contains(selection),
+            LayerAction::SetPresence { settings } => settings.entries.iter().all(|entry| {
+                contains(&SpotlightSelection::Npc {
+                    npc_id: entry.npc_id.clone(),
+                })
+            }),
+            _ => true,
+        };
+        if valid {
+            Ok(())
+        } else {
+            Err("Composition source is not in the accepted saved active catalog; refresh or save first.".into())
+        }
+    }
+
+    fn apply_layers(&mut self, request: LayerRequest) -> Result<(), String> {
+        let guard = self.layer_guard().ok_or("Presenter state unavailable.")?;
+        if !request.matches(&guard) {
+            return Err("Presenter selection changed; retry from the accepted controls.".into());
+        }
+        self.validate_layer_sources(&request.action)?;
+        let status = match self.host()?.apply_layers(&request) {
+            Ok(status) => status,
+            Err(error) => {
+                let _ = self.refresh_presenter();
+                return Err(error);
+            }
+        };
+        if status.campaign_id != request.campaign_id
+            || !(request.expected_presentation_revision
+                ..=request.expected_presentation_revision.saturating_add(1))
+                .contains(&status.presentation_revision)
+        {
+            self.host()?.require_reconcile(LayerRequest::METHOD);
+            self.blank_player();
+            return Err("Unexpected Presenter layer acknowledgement; refresh explicitly.".into());
+        }
+        self.adopt_presenter(status, false).map_err(|error| {
+            format!("Presenter layer accepted; output refresh incomplete: {error}")
+        })?;
+        self.status = if matches!(request.action, LayerAction::TickHint {}) {
+            "Available views cue updated.".into()
+        } else {
+            "Presenter composition updated from saved records.".into()
+        };
+        Ok(())
+    }
+
     fn refresh_presenter(&mut self) -> Result<(), String> {
         if self.campaign.is_none() {
             self.presenter = None;
             self.presenter_live_map = None;
             self.presenter_next_map = None;
+            self.presenter_live_images = PublicCardImages::default();
+            self.presenter_next_images = PublicCardImages::default();
+            self.hint_deadline = None;
             self.close_player();
             return Ok(());
         }
@@ -1435,6 +1576,9 @@ impl Model {
                 self.presenter = None;
                 self.presenter_live_map = None;
                 self.presenter_next_map = None;
+                self.presenter_live_images = PublicCardImages::default();
+                self.presenter_next_images = PublicCardImages::default();
+                self.hint_deadline = None;
                 self.blank_player();
                 return Err(error);
             }
@@ -1451,9 +1595,31 @@ impl Model {
             self.presenter = None;
             self.presenter_live_map = None;
             self.presenter_next_map = None;
+            self.presenter_live_images = PublicCardImages::default();
+            self.presenter_next_images = PublicCardImages::default();
+            self.hint_deadline = None;
             self.blank_player();
             return Err("Presenter status belongs to a different campaign.".into());
         }
+        if status.live.has_hint() != status.live_hint_remaining_ms.is_some()
+            || status.next.has_hint() != status.next_hint_remaining_ms.is_some()
+        {
+            self.presenter = Some(status);
+            self.presenter_live_map = None;
+            self.presenter_next_map = None;
+            self.presenter_live_images = PublicCardImages::default();
+            self.presenter_next_images = PublicCardImages::default();
+            self.hint_deadline = None;
+            self.blank_player();
+            return Err("Inconsistent Presenter hint metadata; output cleared.".into());
+        }
+        self.hint_deadline = if status.status == Playback::Live {
+            status
+                .live_hint_remaining_ms
+                .and_then(|ms| Instant::now().checked_add(Duration::from_millis(ms)))
+        } else {
+            None
+        };
         // Always fetch the independent player-safe endpoint. GM status frames
         // are used only for GM previews; never send that status to the player.
         let frame = match self.host()?.presenter_live() {
@@ -1462,6 +1628,9 @@ impl Model {
                 self.presenter = Some(status);
                 self.presenter_live_map = None;
                 self.presenter_next_map = None;
+                self.presenter_live_images = PublicCardImages::default();
+                self.presenter_next_images = PublicCardImages::default();
+                self.hint_deadline = None;
                 self.blank_player();
                 return Err(error);
             }
@@ -1482,14 +1651,20 @@ impl Model {
         }
         let raster_result = maps::update_public_raster(&mut self.presenter_live_map, &status.live)
             .and_then(|_| maps::update_public_raster(&mut self.presenter_next_map, &status.next));
+        self.presenter_live_images.update(&status.live);
+        self.presenter_next_images.update(&status.next);
         self.presenter = Some(status);
         if let Err(error) = raster_result {
             self.presenter_live_map = None;
             self.presenter_next_map = None;
+            self.presenter_live_images = PublicCardImages::default();
+            self.presenter_next_images = PublicCardImages::default();
+            self.hint_deadline = None;
             self.blank_player();
             return Err(error);
         }
         if !consistent {
+            self.hint_deadline = None;
             self.blank_player();
             return Err("Inconsistent live frame; player output cleared.".into());
         }
@@ -1503,13 +1678,6 @@ impl Model {
 
     pub fn stage_selected(&mut self) -> Result<(), String> {
         if let Some(target) = self.focused_editor_target() {
-            if self
-                .campaign
-                .as_ref()
-                .is_some_and(|campaign| target.is_archived(campaign))
-            {
-                return Err("Archived record cannot be staged; restore it explicitly.".into());
-            }
             return self.stage(match target {
                 EditorTarget::Npc { id } => StageSelection::Npc { npc_id: id },
                 EditorTarget::Session { .. } | EditorTarget::Thread { .. } => {
@@ -1541,6 +1709,25 @@ impl Model {
     }
 
     pub fn stage(&mut self, selection: StageSelection) -> Result<(), String> {
+        let saved_card = match &selection {
+            StageSelection::Npc { npc_id } => Some(SpotlightSelection::Npc {
+                npc_id: npc_id.clone(),
+            }),
+            StageSelection::Location { location_id } => Some(SpotlightSelection::Location {
+                location_id: location_id.clone(),
+            }),
+            StageSelection::Faction { faction_id } => Some(SpotlightSelection::Faction {
+                faction_id: faction_id.clone(),
+            }),
+            _ => None,
+        };
+        if let Some(card) = saved_card
+            && !self
+                .saved_presenter_sources()
+                .is_some_and(|sources| sources.iter().any(|s| s.selection == card))
+        {
+            return Err("Select an active saved record; save changes or refresh the saved source catalog first.".into());
+        }
         let status = self.presenter_operation(|host, status| host.stage(status, selection))?;
         self.adopt_presenter(status, false)
             .map_err(|error| format!("Stage accepted; output refresh incomplete: {error}"))?;
@@ -1647,12 +1834,17 @@ impl Model {
         self.preview_mode = PreviewMode::Live;
         self.presenter_live_map = None;
         self.presenter_next_map = None;
+        self.presenter_live_images = PublicCardImages::default();
+        self.presenter_next_images = PublicCardImages::default();
+        self.hint_deadline = None;
         // Unknown future checkpoint shapes must not prevent a safe Stop or
         // ordinary campaign close. Never deserialize them into PlayerWindow.
         match self.host()?.presenter_status() {
             Ok(status) if status.campaign_id == id => {
                 let _ = maps::update_public_raster(&mut self.presenter_live_map, &status.live);
                 let _ = maps::update_public_raster(&mut self.presenter_next_map, &status.next);
+                self.presenter_live_images.update(&status.live);
+                self.presenter_next_images.update(&status.next);
                 self.presenter = Some(status);
                 self.status = "Presentation stopped. Checkpoint retained.".into();
             }
@@ -1719,8 +1911,10 @@ impl Model {
         let projection = self.player.get_or_insert_with(PlayerProjection::default);
         if let Err(error) = maps::update_public_raster(&mut projection.raster, &frame) {
             projection.frame = None;
+            projection.images = PublicCardImages::default();
             return Err(error);
         }
+        projection.images.update(&frame);
         projection.frame = Some(frame);
         self.raise_player |= open_window;
         Ok(())
@@ -1729,6 +1923,7 @@ impl Model {
         if let Some(projection) = &mut self.player {
             projection.frame = None;
             projection.raster = None;
+            projection.images = PublicCardImages::default();
         }
     }
     fn close_player(&mut self) {
@@ -1810,6 +2005,10 @@ pub struct State {
     pub session_editor: SessionEditor,
     pub thread_editor: ThreadEditor,
     pub new_story_title: TextEdit,
+    pub presenter_source_filter: TextEdit,
+    pub show_layer_controls: bool,
+    hint_tick_pending: Option<LayerGuard>,
+    hint_tick_failed: Option<LayerGuard>,
     pub inventory_editor: InventoryEditor,
     pub new_dossier_name: TextEdit,
     loaded_editor: Option<AcceptedEditor>,
@@ -1855,6 +2054,10 @@ impl State {
             session_editor: SessionEditor::default(),
             thread_editor: ThreadEditor::default(),
             new_story_title: TextEdit::new(""),
+            presenter_source_filter: TextEdit::new(""),
+            show_layer_controls: false,
+            hint_tick_pending: None,
+            hint_tick_failed: None,
             inventory_editor: InventoryEditor::default(),
             new_dossier_name: TextEdit::new(""),
             loaded_editor: None,
@@ -2537,6 +2740,40 @@ impl State {
             self.model.status = error;
         }
     }
+    pub fn submit_layer_request(&mut self, request: LayerRequest) {
+        if self.blocked() {
+            return;
+        }
+        let Some(guard) = self.model.layer_guard() else {
+            self.model.status = "Presenter state unavailable.".into();
+            return;
+        };
+        if !request.matches(&guard) {
+            self.model.status = "Presenter control is stale; use the current accepted view.".into();
+            return;
+        }
+        if let Err(error) = self.model.validate_layer_sources(&request.action) {
+            self.model.status = error;
+            return;
+        }
+        let tick = matches!(request.action, LayerAction::TickHint {});
+        match self.submit(Box::new(move |m| m.apply_layers(request)), false) {
+            Ok(()) => {
+                if tick {
+                    self.hint_tick_pending = Some(guard);
+                } else {
+                    self.hint_tick_failed = None;
+                }
+            }
+            Err(error) => {
+                if tick {
+                    self.hint_tick_failed = Some(guard);
+                }
+                self.model.status = error;
+            }
+        }
+    }
+
     pub fn present(&mut self, action: PresenterAction) {
         if matches!(action, PresenterAction::Stop) {
             self.request_stop();
@@ -2731,6 +2968,7 @@ impl State {
             connection.app.update(|p, _| {
                 p.frame = None;
                 p.map_image = None;
+                p.card_images = PublicCardImages::default();
             });
             connection.window.close();
         }
@@ -2746,11 +2984,13 @@ impl State {
         };
         let frame = projection.frame.clone();
         let image = projection.raster.as_ref().map(|r| r.pixels.clone());
+        let card_images = projection.images.clone();
         if let Some(connection) = &self.player_window {
             if !connection.closed.load(Ordering::Acquire) {
                 connection.app.update(move |p, _| {
                     p.frame = frame;
                     p.map_image = image;
+                    p.card_images = card_images;
                 });
                 if self.model.raise_player {
                     connection.window.focus();
@@ -2773,6 +3013,7 @@ impl State {
         .init(move || PlayerWindow {
             frame,
             map_image: image,
+            card_images,
             closed: Some(player_closed),
             wake_gm,
         })
@@ -2790,6 +3031,8 @@ impl State {
         self.starting = false;
         self.close_player_ui();
         self.model.blank_player();
+        self.model.saved_sources = None;
+        self.model.hint_deadline = None;
         if self.model.npc_draft_dirty() {
             self.recovery_draft = Some(self.model.description.text.clone());
         }
@@ -2803,6 +3046,26 @@ impl State {
         }
     }
     fn adopt(&mut self, ticket: crate::host_worker::Ticket, mut outcome: Outcome) {
+        if let Some(guard) = self.hint_tick_pending.take() {
+            // An early successful tick may report a positive remaining
+            // duration and schedule a fresh guarded attempt. A due no-op
+            // with the same revision is inconsistent; don't loop requests.
+            let due_noop = outcome.model.presenter.as_ref().is_some_and(|status| {
+                status.campaign_id == guard.campaign_id
+                    && status.presentation_revision == guard.presentation_revision
+                    && status.live_hint_remaining_ms == Some(0)
+            });
+            self.hint_tick_failed = if outcome.error.is_some()
+                || outcome.uncertain.is_some()
+                || outcome.unavailable.is_some()
+                || outcome.unrecognized_ack.is_some()
+                || due_noop
+            {
+                Some(guard)
+            } else {
+                None
+            };
+        }
         let current = self.guard();
         let mut submitted = ticket.guard.clone();
         submitted.draft_generation = current.draft_generation;
@@ -2905,12 +3168,17 @@ impl State {
         }
         if invalid_ack {
             self.reconcile_required = Some("Unexpected record mutation acknowledgement".into());
+            self.model.saved_sources = None;
+            self.model.hint_deadline = None;
             self.model.blank_player();
             self.close_player_ui();
         }
         if !same_campaign {
             self.new_dossier_name = TextEdit::new("");
             self.new_story_title = TextEdit::new("");
+            self.presenter_source_filter = TextEdit::new("");
+            self.show_layer_controls = false;
+            self.hint_tick_failed = None;
             self.tab_drag.clear();
             self.host_rejection = None;
         }
@@ -2941,6 +3209,8 @@ impl State {
         }
         if let Some(method) = outcome.unrecognized_ack {
             self.reconcile_required = Some(method.clone());
+            self.model.saved_sources = None;
+            self.model.hint_deadline = None;
             self.model.close_player();
             self.close_player_ui();
             self.model.status = format!(
@@ -3076,6 +3346,17 @@ impl State {
             return changed;
         }
         if !self.blocked() {
+            if let (Some(deadline), Some(guard)) =
+                (self.model.hint_deadline, self.model.layer_guard())
+                && self.hint_tick_failed.as_ref() != Some(&guard)
+            {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    self.submit_layer_request(LayerRequest::tick(&guard));
+                    return true;
+                }
+                tx.wake_after(remaining);
+            }
             if let Some(p) = &self.model.pending_resize {
                 if now >= p.due {
                     self.report(Model::flush_workspace_resize);
@@ -3098,6 +3379,56 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_presenter_catalog_retains_saved_identity_until_acknowledged_save_and_revokes_archive()
+    {
+        use serde_json::json;
+        let snapshot = |dirty: bool, archived: bool, path: Option<&str>, name: &str| {
+            serde_json::from_value::<CampaignState>(json!({
+                "revision":3,"dirty":dirty,"path":path,
+                "campaign":{"id":"fixture","name":"Fixture",
+                    "npcs":[{"id":"npc","name":name,"notes":[],"presentation":{}}],
+                    "locations":[],"factions":[],
+                    "recordLifecycle":{"archived":if archived {json!([{"kind":"npc","id":"npc"}])}else{json!([])}}
+                }
+            })).unwrap()
+        };
+        let mut model = Model::empty();
+        model.accept_snapshot(snapshot(true, false, None, "Unsaved"), true);
+        assert!(model.saved_presenter_sources().is_none());
+        model.accept_snapshot(
+            snapshot(false, false, Some("/tmp/fixture.campaign"), "Saved"),
+            false,
+        );
+        assert_eq!(model.saved_presenter_sources().unwrap()[0].name, "Saved");
+        model.accept_snapshot(
+            snapshot(true, true, Some("/tmp/fixture.campaign"), "Unsaved rename"),
+            false,
+        );
+        assert_eq!(
+            model.saved_presenter_sources().unwrap()[0].name,
+            "Saved",
+            "unsaved archive/rename must not change saved choices"
+        );
+        let action = LayerAction::SetSpotlight {
+            selection: SpotlightSelection::Npc {
+                npc_id: "npc".into(),
+            },
+        };
+        assert!(model.validate_layer_sources(&action).is_ok());
+        model.accept_snapshot(
+            snapshot(false, true, Some("/tmp/fixture.campaign"), "Saved archive"),
+            false,
+        );
+        assert!(model.saved_presenter_sources().unwrap().is_empty());
+        assert!(model.validate_layer_sources(&action).is_err());
+        assert!(
+            model
+                .validate_layer_sources(&LayerAction::DismissSpotlight {})
+                .is_ok()
+        );
+    }
 
     fn inventory_editor_fixture() -> State {
         use serde_json::json;
@@ -3648,11 +3979,11 @@ reply 9 null
         state.present(PresenterAction::New).unwrap();
         assert_eq!(
             state.presenter.as_ref().unwrap().live,
-            PublicFrame::Blank {}
+            PublicFrame::Base(crate::client::PublicBaseFrame::Blank {})
         );
         assert_eq!(
             state.presenter.as_ref().unwrap().next,
-            PublicFrame::Blank {}
+            PublicFrame::Base(crate::client::PublicBaseFrame::Blank {})
         );
         assert!(state.player.is_none());
     }

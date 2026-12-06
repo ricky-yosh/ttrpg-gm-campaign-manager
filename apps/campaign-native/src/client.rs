@@ -4,6 +4,10 @@
 use crate::host_transport::{Limits, RpcError, Transport, TransportError};
 use crate::inventory_editor::InventorySubmission;
 use crate::location_faction::{DossierKind, DossierSubmission, LocationSummary, NamedSummary};
+use crate::player_layers_view::{
+    Composition, DirectoryEntry, DirectoryKind, Presence, Spotlight, ViewHint,
+};
+use crate::presenter_controls::{LayerControls, LayerRequest};
 use crate::workspace::{Action as WorkspaceAction, WorkspaceStatus};
 use crate::{
     map_canvas::TokenProposal,
@@ -182,11 +186,10 @@ impl NpcRecord {
     }
 }
 
-/// Owned, strict player frame. This enum is the only domain data accepted by
-/// the independent player window, and future/unknown field shapes fail closed.
+/// Closed nonrecursive base frame. No composition can be nested here.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
-pub enum PublicFrame {
+pub enum PublicBaseFrame {
     Blank {},
     Npc {
         name: String,
@@ -209,6 +212,11 @@ pub enum PublicFrame {
     Inventory {
         inventory: PublicInventory,
     },
+    Directory {
+        #[serde(rename = "directoryKind")]
+        directory_kind: DirectoryKind,
+        entries: Vec<DirectoryEntry>,
+    },
     Map {
         title: String,
         width: u32,
@@ -217,6 +225,74 @@ pub enum PublicFrame {
         image_url: String,
         markers: Vec<PublicMarker>,
     },
+}
+
+/// Only a strictly tagged composition or nonrecursive base is accepted.
+/// GM status, selectors, unknown fields and nested compositions fail closed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PublicFrame {
+    Base(PublicBaseFrame),
+    Composition(Composition<PublicBaseFrame>),
+}
+
+impl<'de> Deserialize<'de> for PublicFrame {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        enum Tag {
+            Composition,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Composed {
+            kind: Tag,
+            base: PublicBaseFrame,
+            spotlight: Option<Spotlight>,
+            presence: Option<Presence>,
+            hint: Option<ViewHint>,
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Wire {
+            Base(PublicBaseFrame),
+            Composition(Composed),
+        }
+        Ok(match Wire::deserialize(d)? {
+            Wire::Base(base) => Self::Base(base),
+            Wire::Composition(Composed {
+                kind: Tag::Composition,
+                base,
+                spotlight,
+                presence,
+                hint,
+            }) => {
+                if spotlight.is_none() && presence.is_none() && hint.is_none() {
+                    return Err(serde::de::Error::custom(
+                        "Empty composition must use the base frame shape.",
+                    ));
+                }
+                Self::Composition(Composition {
+                    base,
+                    spotlight,
+                    presence,
+                    hint,
+                })
+            }
+        })
+    }
+}
+
+impl PublicFrame {
+    pub fn has_hint(&self) -> bool {
+        matches!(self, Self::Composition(composition) if composition.hint.is_some())
+    }
+
+    pub fn base(&self) -> &PublicBaseFrame {
+        match self {
+            Self::Base(base) => base,
+            Self::Composition(composition) => &composition.base,
+        }
+    }
 }
 
 /// Strict allowlist from the saved, redacted player map projection. There
@@ -275,6 +351,10 @@ pub enum StageSelection {
         faction_id: String,
     },
     Inventory {},
+    Directory {
+        #[serde(rename = "directoryKind")]
+        directory_kind: DirectoryKind,
+    },
     Map {
         #[serde(rename = "mapId")]
         map_id: String,
@@ -299,6 +379,16 @@ pub struct PresenterControl {
     pub status: Playback,
 }
 
+fn hint_remaining<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    let remaining = Option::<u64>::deserialize(d)?;
+    if remaining.is_some_and(|ms| ms > 4000) {
+        return Err(serde::de::Error::custom(
+            "Invalid available-views countdown.",
+        ));
+    }
+    Ok(remaining)
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PresenterStatus {
@@ -311,6 +401,14 @@ pub struct PresenterStatus {
     pub next_selection: StageSelection,
     pub live: PublicFrame,
     pub next: PublicFrame,
+    #[serde(default)]
+    pub live_layers: LayerControls,
+    #[serde(default)]
+    pub next_layers: LayerControls,
+    #[serde(default, deserialize_with = "hint_remaining")]
+    pub live_hint_remaining_ms: Option<u64>,
+    #[serde(default, deserialize_with = "hint_remaining")]
+    pub next_hint_remaining_ms: Option<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -474,6 +572,7 @@ impl Client {
                 | "presentation.stop"
                 | "presentation.new"
                 | "presentation.stage"
+                | "presentation.layers.apply"
         )
     }
 
@@ -897,6 +996,10 @@ impl Client {
         )
     }
 
+    pub fn apply_layers(&mut self, request: &LayerRequest) -> Result<PresenterStatus, String> {
+        self.call(LayerRequest::METHOD, request)
+    }
+
     pub fn stage(
         &mut self,
         status: &PresenterStatus,
@@ -999,6 +1102,30 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Package
         let control: PresenterControl = serde_json::from_value(future_status.clone()).unwrap();
         assert_eq!(control.status, Playback::Live);
         assert!(serde_json::from_value::<PresenterStatus>(future_status).is_err());
+    }
+
+    #[test]
+    fn public_composition_and_directory_wire_reject_private_or_nested_shapes() {
+        let valid = json!({
+            "kind":"composition",
+            "base":{"kind":"directory","directoryKind":"characters","entries":[{"name":"Guide","description":"Known","imageUrl":null}]},
+            "spotlight":null,
+            "presence":{"placement":"left","entries":[{"identity":"unknown","label":"Unknown","speaking":true}]},
+            "hint":{"views":["characters"],"current":"characters"}
+        });
+        let accepted: PublicFrame = serde_json::from_value(valid.clone()).unwrap();
+        assert!(accepted.has_hint());
+        assert!(matches!(accepted.base(), PublicBaseFrame::Directory { .. }));
+        for variant in [
+            json!({"kind":"composition","base":{"kind":"blank"},"spotlight":null,"presence":null,"hint":null}),
+            json!({"kind":"future","base":{"kind":"blank"},"presence":{"placement":"left","entries":[{"identity":"unknown","label":"Unknown","speaking":false}]}}),
+            json!({"kind":"composition","base":valid,"spotlight":null}),
+            json!({"kind":"composition","base":{"kind":"blank"},"presence":{"placement":"left","entries":[{"identity":"unknown","label":"PRIVATE_NAME","speaking":false}]}}),
+            json!({"kind":"composition","base":{"kind":"blank"},"presence":{"placement":"left","entries":[{"identity":"unknown","label":"Unknown","speaking":false,"npcId":"PRIVATE_ID"}]}}),
+            json!({"kind":"directory","directoryKind":"characters","entries":[{"id":"PRIVATE_ID","name":"Guide","description":"Known","imageUrl":null}]}),
+        ] {
+            assert!(serde_json::from_value::<PublicFrame>(variant).is_err());
+        }
     }
 
     #[test]
