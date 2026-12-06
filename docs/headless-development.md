@@ -200,6 +200,8 @@ inspection queries, not player-safe projections.
 | `map.fog.paint` / `map.visibility.set` / `map.visibility.setTitle` / `map.visibility.reset` | Revision-checked, undoable terrain reveal/conceal and independent public placement/title settings; never publish unsaved edits |
 | `map.calibrate` / `map.configure` | Revision-checked GM authoring for two-point scale calibration, scale units, grid mode/visibility/size/offset/orientation, and snapping; changes are undoable and never move pins or the party marker |
 | `map.snap` / `map.measure` | GM-only read-only geometry: preview nearest square/hex cell centre snapping, or measure a straight/waypoint path with explicit physical or cell policies |
+| `template.preview` / `template.list` / `template.get` | Private read-only geometric drawing previews and retained overlay inspection |
+| `template.create` / `template.update` / `template.remove` | Revision-checked retained circle/sector drawing aids, one undo step per change |
 | `creature.definition.list` / `get` / `create` | Campaign-local, immutable reusable creature definitions with unique source ID/version, name, tagged statblock, and optional token artwork |
 | `creature.instance.list` / `get` / `create` / `update` | Independent creature individuals copied from a definition for offline use; update display name/notes without editing the source or siblings |
 | `token.list` / `get` / `previewMove` | GM-only placement inspection and read-only movement proposal: resolved identity/availability/artwork presence plus ghost endpoint and measured waypoint path |
@@ -678,6 +680,42 @@ and NPC-from-creature conversion remain outside this slice. All token/creature
 endpoints are GM-only; player markers are separately projected by the saved-map
 visibility contract below.
 
+### Private geometric map overlays
+
+The GM-only `template.preview` takes `mapId`, an `origin` of
+`{"kind":"point","point":{"x":0.4,"y":0.5},"snap":false}` (normalized
+coordinates; omitted snap inherits map preference), or
+`{"kind":"tokenSnapshot","tokenId":"..."}` (accepted position copied
+once, never a continuing association), and a shape:
+
+- `{"kind":"circle","radius":2,"units":"imagePixels"}`
+- `{"kind":"cone","range":2,"units":"feet","directionDegrees":45,"apertureDegrees":60}`
+
+The latter is an analytic circular sector: positive angles turn clockwise
+from image-right, direction in [0,360), aperture in [0.000001,360).
+Lengths are finite positive values in imagePixels, feet, metres, or miles;
+physical lengths require calibration. Geometry is computed in image pixels
+(to preserve actual circles on rectangular images), with normalized radii,
+bounds and outline instructions. Radial lengths may not exceed 16 map diagonals.
+Bounds may extend outside the image; renderers clip rather than rescale.
+Preview returns the requested/effective origin and geometry without editing.
+
+`template.create` accepts the same fields plus `expectedRevision`. It
+returns a retained template (ID, accepted point, shape) and its geometry.
+`template.list` takes mapId, returns templates and geometry in authored order;
+`template.get` additionally takes templateId. `template.update` accepts
+mapId, templateId, optional origin and/or entire shape, and expectedRevision.
+Omitting origin retains the exact accepted point without resnapping.
+`template.remove` takes the same IDs and revision. Each changed mutation is
+one undo step; unchanged updates are no-ops. Up to 128 overlays per map.
+Recalibration recomputes physical geometry; invalid retained geometry rejects
+the entire edit. Generic map.update preserves overlays (unchanged echo only);
+artwork/dimension replacement requires explicit removal first. Legacy snapshots
+preserve retained overlays on existing maps. Use native Save Copy to copy them.
+
+These are private fictional-map drawing aids only: no coverage/actor query,
+combat rules, or player projection. Native drawing handles remain unimplemented.
+
 ### Map fog, per-placement visibility and player-safe map publication
 
 Database v12 adds a `visibility` field inside each `map_record` JSON without a
@@ -795,9 +833,9 @@ whole stream.
 - Campaign packages are folders containing `campaign.sqlite` and `assets/`.
   Turso may leave a `campaign.sqlite-wal` sidecar; keep the entire package
   together. Use the verified Save Copy operation for an open campaign.
-- The Turso adapter reads database versions 1–13 and writes version 13. Missing
+- The Turso adapter reads database versions 1–14 and writes version 14. Missing
   collections default to empty; older packages upgrade on Save or explicit
-  workspace/presentation checkpoint mutation. Version 13 adds ordered session visits
+  workspace/presentation checkpoint mutation. Version 14 adds default-empty retained geometric overlays in existing map_record JSON. Version 13 adds ordered session visits
   and optional planned beat places in existing `session_record` JSON; earlier rows
   default to empty visits/absent plans. Legacy snapshots preserve complete persisted
   native sessions, including omitted records. Version 12 adds map visibility as
@@ -937,7 +975,7 @@ attach to the desktop app.
   errors, no overwrite even when an empty destination appears during staging,
   isolated reopen verification, deterministic post-publication busy/changed
   package rejection with explicit published path, and a real retry/reopen journey;
-- verified committed Save Copy across database versions 1–13 without migration,
+- verified committed Save Copy across database versions 1–14 without migration,
   no overwrite on a destination race, quoted paths, deduplicated references,
   retained images in raw tolerated legacy JSON fields,
   rejected missing/corrupt checkpoint-only images without a destination,
@@ -986,7 +1024,7 @@ attach to the desktop app.
   composite pin provenance, historical location preservation after relink/removal,
   GM-only plan/visit backlinks, old update compatibility and legacy snapshot
   retention, movement/knowledge/Presenter isolation, saved reopen and verified copy;
-- v1–v13 database reads, v13 writes, v5/v6/v7/v8/v9/v10/v11/v12 upgrades, a complex legacy package
+- v1–v14 database reads, v14 writes, v5/v6/v7/v8/v9/v10/v11/v12/v13 upgrades, a complex legacy package
   round trip through both adapters after moving the package, FK enforcement,
   transaction rollback, asset hashing/verification, and future-version rejection;
 - JSON-RPC parse/request/method/parameter errors, notifications, CLI exit status,
@@ -1019,7 +1057,7 @@ attach to the desktop app.
    `asset.import` or accepted record edits. Native file pickers and asynchronous
    GUI wiring remain platform work.
 6. A bounded headless fog/visibility and player-safe map projection is
-   implemented. Initiative, attack templates, dynamic lighting/LOS, the native
+   implemented. Private geometric overlays are available headlessly; initiative, player overlay publication, dynamic lighting/LOS, the native
    tactical canvas, and native session-place UI remain open. Core/CLI tokens support
    only one-cell center anchors; multi-cell footprints, token resize/rotate,
    renderer controls, movement budgets, terrain cost, elevation, pathfinding,

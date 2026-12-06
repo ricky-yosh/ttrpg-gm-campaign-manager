@@ -5268,7 +5268,7 @@ fn verified_save_copy_preserves_committed_campaign_and_checkpoint_without_touchi
             "revision":revision,
             "copyPath":destination.canonicalize().unwrap(),
             "assetCount":2,
-            "databaseVersion":13
+            "databaseVersion":14
         })
     );
     assert_eq!(client.ok("campaign.inspect", json!({})), state);
@@ -6009,7 +6009,7 @@ fn player_map_fog_visibility_and_frozen_checkpoint_are_private_and_persistent() 
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev}),
         );
-        assert_eq!(result["databaseVersion"], 13);
+        assert_eq!(result["databaseVersion"], 14);
         // Shared original PNG plus frozen partial and fully concealed WebPs.
         assert_eq!(result["assetCount"], 3);
         copy
@@ -6675,7 +6675,7 @@ fn session_places_are_explicit_ordered_historical_and_persistent() {
                 "campaign.saveCopy",
                 json!({"path":copy,"expectedRevision":rev})
             )["databaseVersion"],
-            13
+            14
         );
         copy
     };
@@ -6689,6 +6689,205 @@ fn session_places_are_explicit_ordered_historical_and_persistent() {
         let loaded = fresh.ok("session.places", query.clone());
         assert_eq!(loaded["planned"], expected["planned"]);
         assert_eq!(loaded["visits"], expected["visits"]);
+        assert_eq!(fresh.ok("presentation.live", json!({})), Value::Null);
+        fresh.close();
+    }
+}
+
+#[test]
+fn private_geometric_overlays_are_previewable_retained_and_not_projected() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("overlays.campaign");
+    let mut client = Client::new();
+    let description = client.ok("system.describe", json!({}));
+    for method in ["template.preview", "template.list", "template.get"] {
+        assert!(description["queries"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(method)));
+    }
+    for method in ["template.create", "template.update", "template.remove"] {
+        assert!(description["mutations"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(method)));
+    }
+    let mut rev = revision(&client.ok(
+        "campaign.new",
+        json!({"name":"Overlay proof","expectedRevision":0}),
+    ));
+    let map = client.ok("map.create", json!({
+        "name":"Drawing map","kind":"City",
+        "image":{"type":"img","url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAEUlEQVR4nGP4z1D/H4YZkDkAwLMO74j5T2kAAAAASUVORK5CYII="},
+        "width":3,"height":2,"expectedRevision":rev
+    }));
+    rev = revision(&map);
+    let map_id = map["map"]["id"].clone();
+    let point = json!({"kind":"point","point":{"x":0.8,"y":0.5},"snap":false});
+    let shape = json!({"kind":"circle","radius":0.5,"units":"feet"});
+    let query = json!({"mapId":map_id,"origin":point,"shape":shape});
+    assert_rejected(&mut client, "template.preview", query.clone(), "validation");
+    rev = revision(&client.ok("map.calibrate", json!({"mapId":map_id,"pointA":{"x":0.0,"y":0.0},"pointB":{"x":1.0,"y":0.0},"knownDistance":3,"units":"feet","expectedRevision":rev})));
+    let before = client.ok("campaign.inspect", json!({}));
+    let history = client.ok("history.status", json!({}));
+    let preview = client.ok("template.preview", query.clone());
+    assert_eq!(preview["geometry"]["radialImagePixels"], 0.5);
+    assert_eq!(preview["geometry"]["normalizedRadii"]["x"], 0.5 / 3.0);
+    assert_eq!(preview["geometry"]["normalizedRadii"]["y"], 0.25);
+    assert_eq!(client.ok("campaign.inspect", json!({})), before);
+    assert_eq!(client.ok("history.status", json!({})), history);
+    assert_rejected(
+        &mut client,
+        "template.create",
+        json!({"mapId":map_id,"origin":point,"shape":shape,"expectedRevision":rev-1}),
+        "conflict",
+    );
+    assert_rejected(
+        &mut client,
+        "template.preview",
+        json!({"mapId":map_id,"origin":point,"shape":{"kind":"circle","radius":0,"units":"feet"}}),
+        "validation",
+    );
+    assert_rejected(
+        &mut client,
+        "template.preview",
+        json!({"mapId":map_id,"origin":point,"shape":{"kind":"circle","radius":1,"units":"feet","extra":true}}),
+        "invalid_params",
+    );
+    let created = client.ok(
+        "template.create",
+        json!({"mapId":map_id,"origin":point,"shape":shape,"expectedRevision":rev}),
+    );
+    rev = revision(&created);
+    let id = created["template"]["id"].clone();
+    assert_eq!(created["geometry"], preview["geometry"]);
+    assert_eq!(
+        created["template"]["origin"],
+        preview["origin"]["effective"]
+    );
+    let get = json!({"mapId":map_id,"templateId":id});
+    let noop = client.ok(
+        "template.update",
+        json!({"mapId":map_id,"templateId":id,"expectedRevision":rev}),
+    );
+    assert_eq!(revision(&noop), rev);
+    let npc = client.ok(
+        "npc.create",
+        json!({"name":"Sample marker","expectedRevision":rev}),
+    );
+    rev = revision(&npc);
+    let token = client.ok("token.create", json!({"mapId":map_id,"sourceKind":"npc","sourceId":npc["npc"]["id"],"x":0.8,"y":0.3,"expectedRevision":rev}));
+    rev = revision(&token);
+    let token_id = token["token"]["id"].clone();
+    let sector = client.ok("template.create", json!({"mapId":map_id,"origin":{"kind":"tokenSnapshot","tokenId":token_id},"shape":{"kind":"cone","range":1,"units":"imagePixels","directionDegrees":0,"apertureDegrees":90},"expectedRevision":rev}));
+    rev = revision(&sector);
+    let sector_id = sector["template"]["id"].clone();
+    let sector_get = json!({"mapId":map_id,"templateId":sector_id});
+    assert_eq!(sector["template"]["origin"], json!({"x":0.8,"y":0.3}));
+    assert_eq!(sector["geometry"]["extendsOutsideMap"], true);
+    assert!(!sector["template"]
+        .to_string()
+        .contains(token_id.as_str().unwrap()));
+    rev = revision(&client.ok(
+        "token.remove",
+        json!({"mapId":map_id,"tokenId":token_id,"expectedRevision":rev}),
+    ));
+    assert_eq!(
+        client.ok("template.get", sector_get.clone())["template"],
+        sector["template"]
+    );
+    rev = revision(&client.ok("map.calibrate", json!({"mapId":map_id,"pointA":{"x":0.0,"y":0.0},"pointB":{"x":1.0,"y":0.0},"knownDistance":1.5,"units":"feet","expectedRevision":rev})));
+    assert_eq!(
+        client.ok("template.get", get.clone())["geometry"]["radialImagePixels"],
+        1.0
+    );
+    assert_rejected(
+        &mut client,
+        "map.calibrate",
+        json!({"mapId":map_id,"pointA":{"x":0.0,"y":0.0},"pointB":{"x":1.0,"y":0.0},"knownDistance":0.0001,"units":"feet","expectedRevision":rev}),
+        "validation",
+    );
+    let mut edited = client.ok("map.get", json!({"mapId":map_id}))["map"].clone();
+    edited["name"] = json!("Edited drawing map");
+    edited.as_object_mut().unwrap().remove("templates");
+    rev = revision(&client.ok("map.update", json!({"map":edited,"expectedRevision":rev})));
+    let echoed = client.ok("map.get", json!({"mapId":map_id}))["map"].clone();
+    assert_eq!(
+        revision(&client.ok("map.update", json!({"map":echoed,"expectedRevision":rev}))),
+        rev
+    );
+    let mut changed = echoed.clone();
+    changed["templates"] = json!([]);
+    assert_rejected(
+        &mut client,
+        "map.update",
+        json!({"map":changed,"expectedRevision":rev}),
+        "validation",
+    );
+    changed = echoed;
+    changed["width"] = json!(4);
+    assert_rejected(
+        &mut client,
+        "map.update",
+        json!({"map":changed,"expectedRevision":rev}),
+        "validation",
+    );
+    let expected = client.ok("template.list", json!({"mapId":map_id}))["templates"].clone();
+    assert_eq!(expected.as_array().unwrap().len(), 2);
+    rev = revision(&client.ok(
+        "template.remove",
+        json!({"mapId":map_id,"templateId":id,"expectedRevision":rev}),
+    ));
+    assert_eq!(
+        client.ok("template.list", json!({"mapId":map_id}))["templates"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    rev = revision(&client.ok("history.undo", json!({"expectedRevision":rev})));
+    assert_eq!(
+        client.ok("template.list", json!({"mapId":map_id}))["templates"],
+        expected
+    );
+    rev = revision(&client.ok("campaign.save", json!({"path":path,"expectedRevision":rev})));
+    presenter_stage(&mut client, json!({"kind":"map","mapId":map_id}));
+    presenter_action(&mut client, "presentation.play");
+    let live = client.ok("presentation.live", json!({}));
+    assert!(!live.to_string().contains(id.as_str().unwrap()));
+    assert!(live.get("templates").is_none());
+    let presenter_before = client.ok("presentation.status", json!({}));
+    rev = revision(&client.ok("template.update", json!({"mapId":map_id,"templateId":id,"shape":{"kind":"circle","radius":0.75,"units":"feet"},"expectedRevision":rev})));
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    assert_eq!(client.ok("presentation.live", json!({})), live);
+    assert_eq!(
+        client.ok("presentation.status", json!({}))["presentationRevision"],
+        presenter_before["presentationRevision"]
+    );
+    let expected = client.ok("template.list", json!({"mapId":map_id}))["templates"].clone();
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    let copy = {
+        let dest = folder.path().join("overlays-copy.campaign");
+        assert_eq!(
+            client.ok(
+                "campaign.saveCopy",
+                json!({"path":dest,"expectedRevision":rev})
+            )["databaseVersion"],
+            14
+        );
+        dest
+    };
+    client.close();
+    let mut paths = vec![path];
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    paths.push(copy);
+    for path in paths {
+        let mut fresh = Client::new();
+        fresh.ok("campaign.open", json!({"path":path,"expectedRevision":0}));
+        assert_eq!(
+            fresh.ok("template.list", json!({"mapId":map_id}))["templates"],
+            expected
+        );
         assert_eq!(fresh.ok("presentation.live", json!({})), Value::Null);
         fresh.close();
     }

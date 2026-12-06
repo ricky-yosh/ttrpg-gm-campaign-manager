@@ -2,6 +2,7 @@
 use super::history::{CampaignHistory, HistoryStatus, RecordChange, RecordKind, RecordTarget};
 use super::items;
 use super::map_geometry::{self, image_point, GridCell, Measurement, MeasurementMetric};
+use super::map_templates::{MapTemplate, TemplateOrigin, TemplateShape, MAX_TEMPLATES_PER_MAP};
 use super::session_places::{PlaceError, SessionPlaceRef, SessionVisit, MAX_VISITS};
 use super::*;
 use schemars::{schema_for, JsonSchema};
@@ -481,6 +482,8 @@ struct MapUpdate {
     tokens: Option<Vec<MapToken>>,
     #[serde(default)]
     visibility: Option<map_visibility::MapVisibility>,
+    #[serde(default)]
+    templates: Option<Vec<MapTemplate>>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -511,6 +514,49 @@ impl MapGridInput {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct GetMap {
     map_id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PreviewTemplate {
+    map_id: String,
+    origin: TemplateOrigin,
+    shape: TemplateShape,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GetTemplate {
+    map_id: String,
+    template_id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateTemplate {
+    map_id: String,
+    origin: TemplateOrigin,
+    shape: TemplateShape,
+    expected_revision: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UpdateTemplate {
+    map_id: String,
+    template_id: String,
+    // Omitted origin retains the accepted point without resnapping.
+    origin: Option<TemplateOrigin>,
+    shape: Option<TemplateShape>,
+    expected_revision: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RemoveTemplate {
+    map_id: String,
+    template_id: String,
+    expected_revision: u64,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -859,6 +905,12 @@ impl Session {
         method!("session.beat.setPlace" => SetSessionBeatPlace);
         method!("map.list" => Empty);
         method!("map.get" => GetMap);
+        method!("template.preview" => PreviewTemplate);
+        method!("template.list" => GetMap);
+        method!("template.get" => GetTemplate);
+        method!("template.create" => CreateTemplate);
+        method!("template.update" => UpdateTemplate);
+        method!("template.remove" => RemoveTemplate);
         method!("map.snap" => SnapMap);
         method!("map.measure" => MeasureMap);
         method!("map.create" => CreateMap);
@@ -898,6 +950,7 @@ impl Session {
                 "session.list", "session.get", "session.references", "session.backlinks",
                 "session.places", "session.placeBacklinks",
                 "map.list", "map.get", "map.snap", "map.measure",
+                "template.preview", "template.list", "template.get",
                 "creature.definition.list", "creature.definition.get",
                 "creature.instance.list", "creature.instance.get",
                 "token.list", "token.get", "token.previewMove",
@@ -915,6 +968,7 @@ impl Session {
                 "session.create", "session.update", "session.visit.record", "session.visit.update",
                 "session.visit.remove", "session.visit.reorder", "session.beat.setPlace",
                 "map.create", "map.update", "map.calibrate", "map.configure", "map.delete",
+                "template.create", "template.update", "template.remove",
                 "map.fog.paint", "map.visibility.set", "map.visibility.setTitle", "map.visibility.reset",
                 "creature.definition.create", "creature.instance.create",
                 "creature.instance.update", "token.create", "token.move", "token.remove",
@@ -926,7 +980,7 @@ impl Session {
                 "Authoring changes require explicit save; GM workspace and Presenter checkpoints are independent. EOF discards unsaved authoring work.",
                 "Edit history is one in-memory stream per campaign session, bounded to 100 entries and 16 MiB; it is not persisted.",
                 "campaign.inspect returns complete GM data and is not a player-safe endpoint.",
-                "Map calibration, grids, movement previews and raw map records are GM-only. Fog uses a normalized 256×256 mask; visibility and public labels are explicit, private by default. The Presenter publishes saved maps using fresh redacted raster images and visible generic markers only. No attack templates, combat engine or map renderer is implemented.",
+                "Map calibration, grids, movement previews and raw map records are GM-only. Fog uses a normalized 256×256 mask; visibility and public labels are explicit, private by default. The Presenter publishes saved maps using fresh redacted raster images and visible generic markers only. Private geometric circle/sector overlay previews and retained edits do not target actors, publish player data, or apply any game rules. No combat engine or map renderer is implemented.",
                 "Stateless presentation cards project explicitly selected NPC, location, and faction cards and party inventory from the working copy; they do not publish or alter party knowledge. Stateful playback publishes saved records only and checkpoints Live/Next, pause, and elapsed time. The host must stay under GM control; forward only presentation.live to the player.",
                 "First campaign.save verifies a privately staged package, publishes without replacement, and adopts it under a writer lock. published_not_adopted reports a publishedPath when adoption fails; the draft remains unsaved.",
                 "campaign.saveCopy creates a verified copy of the last committed database and referenced assets, including committed workspace and presentation checkpoints. Unsaved authoring changes are excluded; the source session is unchanged.",
@@ -1299,6 +1353,12 @@ impl Session {
                 Ok(json!({"revision": self.revision, "maps": self.campaign()?.maps}))
             }
             "map.get" => self.map_get(parse::<GetMap>(params)?),
+            "template.preview" => self.template_preview(parse::<PreviewTemplate>(params)?),
+            "template.list" => self.template_list(parse::<GetMap>(params)?),
+            "template.get" => self.template_get(parse::<GetTemplate>(params)?),
+            "template.create" => self.template_create(parse::<CreateTemplate>(params)?),
+            "template.update" => self.template_update(parse::<UpdateTemplate>(params)?),
+            "template.remove" => self.template_remove(parse::<RemoveTemplate>(params)?),
             "map.snap" => self.map_snap(parse::<SnapMap>(params)?),
             "map.measure" => self.map_measure(parse::<MeasureMap>(params)?),
             "map.create" => self.map_create(parse::<CreateMap>(params)?),
@@ -2507,6 +2567,7 @@ impl Session {
             snap: false,
             tokens: Vec::new(),
             visibility: map_visibility::MapVisibility::default(),
+            templates: Vec::new(),
         };
         let position = current.maps.len();
         let mut next = current.clone();
@@ -2550,6 +2611,16 @@ impl Session {
                 "Use the map fog and visibility actions to change player visibility.",
             ));
         }
+        if input
+            .templates
+            .as_ref()
+            .is_some_and(|templates| templates != &before.templates)
+        {
+            return Err(CoreError::new(
+                "validation",
+                "Use template.create, template.update, or template.remove to author retained map overlays.",
+            ));
+        }
         let mut map = CampaignMap {
             id: input.id,
             name: input.name.trim().into(),
@@ -2571,6 +2642,7 @@ impl Session {
             snap: input.snap.unwrap_or(before.snap),
             tokens: before.tokens.clone(),
             visibility: before.visibility.clone(),
+            templates: before.templates.clone(),
         };
         if !before.visibility.is_default_hidden()
             && !map_visibility::same_artwork(
@@ -2585,6 +2657,21 @@ impl Session {
             return Err(CoreError::new(
                 "validation",
                 "Reset map visibility before replacing artwork or dimensions.",
+            ));
+        }
+        if !before.templates.is_empty()
+            && !map_visibility::same_artwork(
+                &before,
+                &map,
+                self.storage
+                    .as_ref()
+                    .map(|storage| storage.folder.as_path()),
+            )
+            .map_err(|error| CoreError::new("validation", error))?
+        {
+            return Err(CoreError::new(
+                "validation",
+                "Remove retained map overlays before replacing artwork or dimensions.",
             ));
         }
         for pin in &mut map.pins {
@@ -2614,6 +2701,185 @@ impl Session {
         };
         self.commit(current, next, &label, vec![change])?;
         Ok(json!({"revision": self.revision, "map": map}))
+    }
+
+    fn template_preview(&self, input: PreviewTemplate) -> Result<Value, CoreError> {
+        let map = self
+            .campaign()?
+            .maps
+            .iter()
+            .find(|map| map.id == input.map_id)
+            .ok_or_else(|| CoreError::new("not_found", "Map not found."))?;
+        let preview =
+            map_templates::preview(map, &input.origin, &input.shape).map_err(template_error)?;
+        Ok(json!({
+            "revision": self.revision,
+            "mapId": map.id,
+            "origin": preview.origin,
+            "geometry": preview.geometry,
+        }))
+    }
+
+    fn template_list(&self, input: GetMap) -> Result<Value, CoreError> {
+        let map = self
+            .campaign()?
+            .maps
+            .iter()
+            .find(|map| map.id == input.map_id)
+            .ok_or_else(|| CoreError::new("not_found", "Map not found."))?;
+        let templates = map
+            .templates
+            .iter()
+            .map(|template| {
+                let geometry = template.geometry(map).map_err(template_error)?;
+                Ok(json!({"template":template,"geometry":geometry}))
+            })
+            .collect::<Result<Vec<_>, CoreError>>()?;
+        Ok(json!({
+            "revision": self.revision,
+            "mapId": map.id,
+            "templates": templates,
+        }))
+    }
+
+    fn template_get(&self, input: GetTemplate) -> Result<Value, CoreError> {
+        let map = self
+            .campaign()?
+            .maps
+            .iter()
+            .find(|map| map.id == input.map_id)
+            .ok_or_else(|| CoreError::new("not_found", "Map not found."))?;
+        let template = map
+            .templates
+            .iter()
+            .find(|template| template.id == input.template_id)
+            .ok_or_else(|| CoreError::new("not_found", "Map overlay not found."))?;
+        let geometry = template.geometry(map).map_err(template_error)?;
+        Ok(json!({
+            "revision": self.revision,
+            "mapId": map.id,
+            "template": template,
+            "geometry": geometry,
+        }))
+    }
+
+    fn template_create(&mut self, input: CreateTemplate) -> Result<Value, CoreError> {
+        self.check_revision(input.expected_revision)?;
+        let current = self.campaign()?.clone();
+        let map_index = current
+            .maps
+            .iter()
+            .position(|map| map.id == input.map_id)
+            .ok_or_else(|| CoreError::new("not_found", "Map not found."))?;
+        let before = &current.maps[map_index];
+        if before.templates.len() >= MAX_TEMPLATES_PER_MAP {
+            return Err(CoreError::new(
+                "validation",
+                format!("A map supports at most {MAX_TEMPLATES_PER_MAP} retained overlays."),
+            ));
+        }
+        let preview =
+            map_templates::preview(before, &input.origin, &input.shape).map_err(template_error)?;
+        let template = MapTemplate {
+            id: self.ids.next_id(),
+            origin: preview.origin.effective.clone(),
+            shape: input.shape,
+        };
+        let mut next = current.clone();
+        next.maps[map_index].templates.push(template.clone());
+        let change = update_change(
+            RecordTarget::new(RecordKind::Map, &input.map_id),
+            before,
+            &next.maps[map_index],
+        )?
+        .ok_or_else(|| {
+            CoreError::new("internal", "Map overlay creation did not change the map.")
+        })?;
+        self.commit(current, next, "Create map overlay", vec![change])?;
+        Ok(json!({
+            "revision": self.revision,
+            "mapId": input.map_id,
+            "template": template,
+            "origin": preview.origin,
+            "geometry": preview.geometry,
+        }))
+    }
+
+    fn template_update(&mut self, input: UpdateTemplate) -> Result<Value, CoreError> {
+        self.check_revision(input.expected_revision)?;
+        let current = self.campaign()?.clone();
+        let map_index = current
+            .maps
+            .iter()
+            .position(|map| map.id == input.map_id)
+            .ok_or_else(|| CoreError::new("not_found", "Map not found."))?;
+        let before = &current.maps[map_index];
+        let template_index = before
+            .templates
+            .iter()
+            .position(|template| template.id == input.template_id)
+            .ok_or_else(|| CoreError::new("not_found", "Map overlay not found."))?;
+        let mut template = before.templates[template_index].clone();
+        let origin = input
+            .origin
+            .as_ref()
+            .map(|origin| map_templates::resolve_origin(before, origin))
+            .transpose()
+            .map_err(template_error)?;
+        if let Some(origin) = &origin {
+            template.origin = origin.effective.clone();
+        }
+        if let Some(shape) = input.shape {
+            template.shape = shape;
+        }
+        let geometry = template.geometry(before).map_err(template_error)?;
+        let mut next = current.clone();
+        next.maps[map_index].templates[template_index] = template.clone();
+        if let Some(change) = update_change(
+            RecordTarget::new(RecordKind::Map, &input.map_id),
+            before,
+            &next.maps[map_index],
+        )? {
+            self.commit(current, next, "Edit map overlay", vec![change])?;
+        }
+        Ok(json!({
+            "revision": self.revision,
+            "mapId": input.map_id,
+            "template": template,
+            "origin": origin,
+            "geometry": geometry,
+        }))
+    }
+
+    fn template_remove(&mut self, input: RemoveTemplate) -> Result<Value, CoreError> {
+        self.check_revision(input.expected_revision)?;
+        let current = self.campaign()?.clone();
+        let map_index = current
+            .maps
+            .iter()
+            .position(|map| map.id == input.map_id)
+            .ok_or_else(|| CoreError::new("not_found", "Map not found."))?;
+        let before = &current.maps[map_index];
+        let template_index = before
+            .templates
+            .iter()
+            .position(|template| template.id == input.template_id)
+            .ok_or_else(|| CoreError::new("not_found", "Map overlay not found."))?;
+        let mut next = current.clone();
+        let removed = next.maps[map_index].templates.remove(template_index);
+        let change = update_change(
+            RecordTarget::new(RecordKind::Map, &input.map_id),
+            before,
+            &next.maps[map_index],
+        )?
+        .ok_or_else(|| CoreError::new("internal", "Map overlay removal did not change the map."))?;
+        self.commit(current, next, "Remove map overlay", vec![change])?;
+        Ok(json!({
+            "revision": self.revision,
+            "mapId": input.map_id,
+            "removed": true,
+            "template": removed,
+        }))
     }
 
     /// Fog and public placement edits are ordinary map authoring commands and
@@ -3588,6 +3854,15 @@ fn session_link_name(campaign: &Campaign, kind: &str, target_id: &str) -> Option
             .map(|record| record.name.clone()),
         _ => None,
     }
+}
+
+fn template_error(error: String) -> CoreError {
+    let code = if error == "Template origin token not found on this map." {
+        "not_found"
+    } else {
+        "validation"
+    };
+    CoreError::new(code, error)
 }
 
 fn session_place_error(error: PlaceError) -> CoreError {

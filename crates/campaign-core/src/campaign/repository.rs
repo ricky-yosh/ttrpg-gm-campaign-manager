@@ -12,6 +12,14 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
         .iter_mut()
         .map(|map| std::mem::take(&mut map.visibility))
         .collect();
+    // An older snapshot may omit calibration or echo stale overlays. Strip
+    // native-only retained geometry before validating the reference shape;
+    // the locked persisted record is authoritative for retained maps.
+    let supplied_templates: Vec<_> = campaign
+        .maps
+        .iter_mut()
+        .map(|map| std::mem::take(&mut map.templates))
+        .collect();
     campaign.validate()?;
     if folder.extension().and_then(|ext| ext.to_str()) != Some("campaign") {
         return Err("Choose a folder ending in .campaign.".into());
@@ -29,6 +37,13 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
         );
     }
     if !folder.join("campaign.sqlite").is_file()
+        && supplied_templates
+            .iter()
+            .any(|templates| !templates.is_empty())
+    {
+        return Err("Use native campaign.saveCopy to copy a map with retained overlays.".into());
+    }
+    if !folder.join("campaign.sqlite").is_file()
         && campaign.sessions.iter().any(|session| {
             !session.visits.is_empty() || session.beats.iter().any(|beat| beat.place.is_some())
         })
@@ -39,7 +54,12 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
     }
     fs::create_dir_all(folder).map_err(|e| e.to_string())?;
     let _lock = super::storage::lock_package(folder)?;
-    reconcile_legacy_map_visibility(folder, &mut campaign, supplied_visibility)?;
+    reconcile_legacy_map_native_state(
+        folder,
+        &mut campaign,
+        supplied_visibility,
+        supplied_templates,
+    )?;
     reconcile_legacy_session_places(folder, &mut campaign)?;
     campaign.validate()?;
     assets::prepare_asset_directory(folder)?;
@@ -118,10 +138,11 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
 /// even when the reference UI echoes stale native values on later autosaves.
 /// Prune only objects the legacy UI actually removes/relinks; reject unsafe
 /// artwork changes and new-package nondefault visibility (use Save Copy).
-fn reconcile_legacy_map_visibility(
+fn reconcile_legacy_map_native_state(
     folder: &Path,
     campaign: &mut Campaign,
     supplied_visibility: Vec<map_visibility::MapVisibility>,
+    supplied_templates: Vec<Vec<map_templates::MapTemplate>>,
 ) -> Result<(), String> {
     let mut saved = HashMap::<String, CampaignMap>::new();
     let path = folder.join("campaign.sqlite");
@@ -132,7 +153,7 @@ fn reconcile_legacy_map_visibility(
         let version: i32 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(|error| error.to_string())?;
-        if version > 13 {
+        if version > 14 {
             return Err(format!(
                 "Campaign database version {version} is newer than this app supports."
             ));
@@ -155,12 +176,23 @@ fn reconcile_legacy_map_visibility(
                 }
                 map.visibility
                     .validate(&map.pins, &map.tokens, map.party.as_ref())?;
+                map_templates::validate_templates(&map, &map.templates)?;
                 saved.insert(id, map);
             }
         }
     }
-    for (map, supplied) in campaign.maps.iter_mut().zip(supplied_visibility) {
+    for ((map, supplied), templates) in campaign
+        .maps
+        .iter_mut()
+        .zip(supplied_visibility)
+        .zip(supplied_templates)
+    {
         let Some(previous) = saved.remove(&map.id) else {
+            if !templates.is_empty() {
+                return Err(
+                    "Use native campaign.saveCopy to copy a map with retained overlays.".into(),
+                );
+            }
             if !supplied.is_default_hidden() {
                 return Err(
                     "Use native campaign.saveCopy to copy a map with player visibility.".into(),
@@ -176,6 +208,13 @@ fn reconcile_legacy_map_visibility(
                     .into(),
             );
         }
+        if !previous.templates.is_empty()
+            && !map_visibility::same_artwork(&previous, map, Some(folder))?
+        {
+            return Err(
+                "Remove retained map overlays in the native app before replacing artwork or dimensions.".into(),
+            );
+        }
         // The legacy UI has no native token or grid/calibration authoring
         // surface. Do not let omissions or stale echoes overwrite them.
         map.tokens = previous.tokens.clone();
@@ -183,6 +222,7 @@ fn reconcile_legacy_map_visibility(
         map.calibration = previous.calibration;
         map.snap = previous.snap;
         map.visibility = previous.visibility;
+        map.templates = previous.templates;
         map.visibility.retain_unchanged_placements(
             &previous.pins,
             &map.pins,
@@ -417,7 +457,7 @@ pub(super) fn read_campaign(folder: &Path) -> Result<Campaign, String> {
     let version: i32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(|e| e.to_string())?;
-    if !(1..=13).contains(&version) {
+    if !(1..=14).contains(&version) {
         return Err(format!("Unsupported campaign database version {version}."));
     }
     let mut statement = connection.prepare("SELECT id,name,schema_version,created_at,updated_at,section,sidebar_width,sidebar_open FROM campaign").map_err(|e| e.to_string())?;

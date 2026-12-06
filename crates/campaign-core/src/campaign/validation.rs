@@ -288,6 +288,7 @@ impl Campaign {
             }
             map.visibility
                 .validate(&map.pins, &map.tokens, map.party.as_ref())?;
+            map_templates::validate_templates(map, &map.templates)?;
         }
         let mut thread_ids = HashSet::new();
         for thread in &self.threads {

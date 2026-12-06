@@ -394,9 +394,12 @@ additional **recommendation**, not an assumed user requirement.
 - GM-only previews are private. Showing a template to players requires explicit
   publication through presentation state and must respect Pause.
 
-**Open:** cone shape, default angle, anchoring rules, coverage policy, and which
-templates persist across save/reopen. Do not assume a particular game's spell
-shapes or automatically apply damage, range legality, or saving throws.
+**Implemented headlessly (v14):** private analytic circle and circular-sector
+drawing aids, normalized free point or fixed token-position snapshot, explicit
+units and angles, read-only preview, revision-checked retained lifecycle with
+undo and persistence. See [the RPC contract](headless-development.md#private-geometric-map-overlays).
+Native drawing tools, coverage rules, and player publication remain deferred;
+the core never adjudicates hits, damage, range legality or saving throws.
 
 ## 7. Pins, locations, sessions, and linked maps
 
@@ -498,8 +501,8 @@ needs success, rejection, history, and real-storage evidence.
 
 This is a recommendation, not authorization to start all phases. The non-rendering
 geometry and token-preview/commit parts of steps 1–3 are implemented; multi-cell
-tokens, full bestiary import, templates, advanced visibility and renderer integration
-remain future work. A bounded headless implementation of step 5 is also complete.
+tokens, full bestiary import, native overlay controls, advanced visibility and renderer integration
+remain future work. Bounded headless implementations of steps 4 and 5 are also complete.
 
 1. Settle coordinate/calibration and measurement policies; implement scale,
    units, ruler/path queries, and migration tests.
@@ -554,7 +557,7 @@ Still unresolved or explicitly deferred:
 
 - **Map:** multi-cell footprints and anchors, token resize/rotate/hide/show,
   cross-map transfer, movement budgets/terrain/elevation, pathfinding/walls,
-  cones/circles/templates, advanced fog/visibility policy, native map
+  native overlay tools and player overlay publication, advanced fog/visibility policy, native map
   projection rendering, artwork remapping, and renderer/input/performance
   gates.
 - **Bestiary:** shared/global library scope, provider/PDF import, preview and

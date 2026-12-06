@@ -7,6 +7,7 @@ mod backup;
 pub mod history;
 mod items;
 mod map_geometry;
+mod map_templates;
 mod map_visibility;
 mod native_workspace;
 use items::{CampaignItem, ItemFieldDefinition};
@@ -226,6 +227,8 @@ struct CampaignMap {
     tokens: Vec<MapToken>,
     #[serde(default)]
     visibility: map_visibility::MapVisibility,
+    #[serde(default)]
+    templates: Vec<map_templates::MapTemplate>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -686,7 +689,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            13
+            14
         );
         assert!(table_exists(&db, "item_catalog").unwrap());
     }
@@ -785,7 +788,7 @@ mod tests {
             database
                 .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            13
+            14
         );
     }
 
@@ -882,7 +885,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            13
+            14
         );
     }
 
@@ -1117,7 +1120,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            13
+            14
         );
         assert!(table_exists(&db, "location").unwrap());
     }
@@ -1294,7 +1297,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            13
+            14
         );
         assert!(table_exists(&db, "faction").unwrap());
     }
@@ -1449,7 +1452,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            13
+            14
         );
     }
 }
