@@ -28,6 +28,30 @@ The default build has no Tauri, Rune, or `rusqlite` dependency. `--all-features`
 enables the temporary `legacy-sqlite` adapter and its persistence regression
 tests, plus SQLite ↔ Turso compatibility fixtures.
 
+### Development-only diagnostics
+
+The general CLI remains `campaign`. The separate `campaign-debug` binary is
+available only with the default-off `development-diagnostics` feature:
+
+```sh
+cargo run --locked -p campaign-cli --features development-diagnostics --bin campaign-debug -- self-test
+cargo test --locked -p campaign-cli --features development-diagnostics --test diagnostics
+```
+
+The self-test uses a fixed clock, deterministic IDs and a temporary synthetic
+campaign. It deliberately triggers a stale revision and an occupied save
+destination, verifies the campaign/history and occupied files are unchanged,
+then saves and reopens the synthetic package. It accepts no campaign path and
+removes temporary fixtures. It does not add debug methods to the public RPC
+catalog.
+
+For distribution, build only `campaign` without development features (never
+ship artifacts from an all-features development build):
+
+```sh
+cargo build --release --locked -p campaign-cli --bin campaign --no-default-features
+```
+
 The existing desktop host is still a separate Cargo project:
 
 ```sh

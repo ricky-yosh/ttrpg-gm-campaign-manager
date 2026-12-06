@@ -32,7 +32,7 @@ use repository::table_exists;
 pub use repository::CampaignRepository;
 #[cfg(all(test, feature = "legacy-sqlite"))]
 use repository::{read_campaign, write_campaign};
-pub use session::{CoreError, Session};
+pub use session::{Clock, CoreError, IdSource, Session};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
