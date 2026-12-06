@@ -17,10 +17,57 @@ pub struct NpcCard<'campaign> {
     pub portrait_url: Option<Cow<'campaign, str>>,
 }
 
-pub(super) fn portrait_url<'portrait>(
-    url: &'portrait str,
+/// Public description and scene image for a GM-selected location.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename = "location", rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct LocationCard<'campaign> {
+    pub name: &'campaign str,
+    pub description: &'campaign str,
+    pub image_url: Option<Cow<'campaign, str>>,
+}
+
+/// Public description and image for a GM-selected faction.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename = "faction", rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct FactionCard<'campaign> {
+    pub name: &'campaign str,
+    pub description: &'campaign str,
+    pub image_url: Option<Cow<'campaign, str>>,
+}
+
+/// Player-facing party inventory, independent of the private item catalog.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename = "inventory", rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct InventoryView<'campaign> {
+    pub inventory: PublicInventory<'campaign>,
+}
+
+/// Explicit allowlist of the party inventory's public fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct PublicInventory<'campaign> {
+    pub gold: u64,
+    pub entries: Vec<PublicInventoryEntry<'campaign>>,
+}
+
+/// One public item or material entry, without any private catalog data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct PublicInventoryEntry<'campaign> {
+    pub id: &'campaign str,
+    pub name: &'campaign str,
+    pub kind: &'campaign str,
+    pub quantity: u64,
+    pub note: &'campaign str,
+}
+
+pub(super) fn image_url<'image>(
+    url: &'image str,
     package: Option<&Path>,
-) -> Option<Cow<'portrait, str>> {
+) -> Option<Cow<'image, str>> {
     if url.starts_with("data:") {
         assets::decode_image_data_url(url).ok()?;
         return Some(Cow::Borrowed(url));

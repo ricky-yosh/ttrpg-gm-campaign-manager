@@ -87,7 +87,7 @@ Identity and speaking status are separate: an unknown person can be the current 
 
 When players ask what they know about an NPC, the GM can open a larger **NPC card** with selected public details and an image. This is a deliberate reference view, distinct from the compact presence overlay. Closing the card returns to the prior map, inventory, or scene view with the NPC presence strip intact.
 
-The headless core provides a [player-facing NPC card](headless-development.md#player-facing-npc-card) for one NPC explicitly selected by the GM. Its payload contains the NPC name, player description, and optional portrait. The Presenter remains responsible for choosing when to send that card to the player surface.
+The headless core provides a [player-facing NPC card](headless-development.md#player-facing-npc-card) for one NPC explicitly selected by the GM. Its payload contains the NPC name, player description, and optional portrait. The same core also projects explicitly selected location and faction cards and the player-facing party inventory. These are read-only projections, not publication or changes to party knowledge. Private catalog and story-thread data are not included. The Presenter remains responsible for choosing when to send a projection to the player surface.
 
 ## Presentation safety
 

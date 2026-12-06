@@ -171,7 +171,7 @@ inspection queries, not player-safe projections.
 | `campaign.inspect` | Revision, dirty flag, selected package path, complete GM campaign |
 | `asset.import` | Content-hashes an already-encoded PNG/JPEG/WebP data URL into an open package; preparation only, no revision/history |
 | `npc.list` / `npc.get` / `npc.create` / `npc.update` | Inspect and author the full saved NPC dossier: Plate notes, banner/portrait/token, player description, GM reference, statblock, relationships, location/faction links |
-| `presentation.npc` | Build a typed player card for one NPC chosen by the GM |
+| `presentation.npc` / `presentation.location` / `presentation.faction` / `presentation.inventory` | Build typed player-safe selected cards and party inventory; preview only, no publication or change to party knowledge |
 | `npc.undo` / `npc.redo` | Compatibility views over the campaign history; require the latest edit to target that NPC |
 | `location.list` / `location.get` / `location.create` / `location.update` | Saved locations, hierarchy, dossier fields, images, association lists |
 | `faction.list` / `faction.get` / `faction.create` / `faction.update` | Saved factions with images and private notes; NPC affiliations live on the NPC |
@@ -224,6 +224,12 @@ The GM chooses which card to preview or present and sends only this result to
 the player surface. Keep the JSON-RPC host under GM control because its other
 operations expose private campaign data. Party knowledge tracking, the player
 directory, and Live/Next playback are deferred.
+
+The same read-only contract provides `presentation.location` (locationId: name,
+public description and scene image), `presentation.faction` (factionId: name,
+public description and image), and `presentation.inventory` (no parameters: gold
+and public entry ID/name/kind/quantity/note). Location hierarchy, links, banners,
+GM notes, item-catalog data and story-thread details are not returned.
 
 ### Map calibration, grids, snapping, and measurement
 
@@ -579,8 +585,9 @@ attach to the desktop app.
 
 **Known limitations / deferred work:**
 
-1. Player-safe projection covers a GM-selected NPC card. Presentation playback
-   and projections for other record types are deferred. `campaign.inspect`,
+1. Player-safe projection covers GM-selected NPC, location, and faction cards
+   and party inventory. Presentation playback, known-record directories, and
+   player-safe maps are still deferred. `campaign.inspect`,
    `map.snap`, and `map.measure` are GM-only.
 2. Session visits, puzzles, full bestiary import/provider synchronization,
    crafting, loot, and other brainstorm-only features are not implemented.

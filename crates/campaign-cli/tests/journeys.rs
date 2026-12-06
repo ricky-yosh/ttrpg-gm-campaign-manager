@@ -541,6 +541,291 @@ fn selected_npc_projects_only_public_fields_without_editing_campaign() {
 }
 
 #[test]
+fn selected_locations_factions_and_inventory_project_only_public_fields() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("public-views.campaign");
+    let mut client = Client::new();
+    let location_method = "presentation.location";
+    let faction_method = "presentation.faction";
+    let inventory_method = "presentation.inventory";
+
+    let discovery = client.ok("system.describe", json!({}));
+    for (method, params) in [
+        (location_method, json!({"locationId":"missing"})),
+        (faction_method, json!({"factionId":"missing"})),
+        (inventory_method, json!({})),
+    ] {
+        assert!(discovery["queries"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(method)));
+        assert!(!discovery["mutations"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(method)));
+        assert_eq!(error_code(&client.request(method, params)), "no_campaign");
+    }
+    assert_eq!(
+        discovery["methods"][location_method]["properties"]["locationId"]["type"],
+        "string"
+    );
+    assert_eq!(
+        discovery["methods"][faction_method]["properties"]["factionId"]["type"],
+        "string"
+    );
+
+    let created = client.ok(
+        "campaign.new",
+        json!({"name":"Public views","expectedRevision":0}),
+    );
+    assert_eq!(
+        client.ok(inventory_method, json!({})),
+        json!({"kind":"inventory","inventory":{"gold":0,"entries":[]}})
+    );
+    let saved = client.ok(
+        "campaign.save",
+        json!({"path":path,"expectedRevision":revision(&created)}),
+    );
+    let private_parent = client.ok(
+        "location.create",
+        json!({"name":"GM-only parent","expectedRevision":revision(&saved)}),
+    );
+    let location = client.ok(
+        "location.create",
+        json!({
+            "name":"Harbor",
+            "parentId":private_parent["location"]["id"],
+            "expectedRevision":revision(&private_parent)
+        }),
+    );
+    let location_id = location["location"]["id"].as_str().unwrap();
+    let location_selection = json!({"locationId":location_id});
+    let location_namesake = client.ok(
+        "location.create",
+        json!({"name":"Harbor","expectedRevision":revision(&location)}),
+    );
+    let faction = client.ok(
+        "faction.create",
+        json!({"name":"Wardens","expectedRevision":revision(&location_namesake)}),
+    );
+    let faction_id = faction["faction"]["id"].as_str().unwrap();
+    let faction_selection = json!({"factionId":faction_id});
+    let faction_namesake = client.ok(
+        "faction.create",
+        json!({"name":"Wardens","expectedRevision":revision(&faction)}),
+    );
+
+    let image = concat!(
+        "data:image/png;base64,",
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+    );
+    let imported = client.ok("asset.import", json!({"data":image}));
+    let image_path = imported["url"].as_str().unwrap();
+    assert!(image_path.starts_with("assets/"));
+
+    let mut location_record = location["location"].clone();
+    location_record["publicDescription"] = json!("A bustling port.");
+    location_record["image"] = json!({"type":"img","url":image_path});
+    location_record["banner"] =
+        json!({"type":"img","url":"data:image/png;base64,R00tb25seS1iYW5uZXI="});
+    location_record["gmNotes"] = json!("GM-only dungeon entrance.");
+    location_record["gmReference"] = json!({
+        "atmosphere":"GM-only atmosphere",
+        "background":"GM-only background",
+        "currentSituation":"GM-only situation",
+        "secrets":"GM-only secrets"
+    });
+    location_record["tags"] = json!(["GM-only tag"]);
+    location_record["locationType"] = json!("GM-only type");
+    location_record["associatedNpcs"] = json!([
+        {"targetId":"secret-npc","label":"GM-only contact"}
+    ]);
+    location_record["associatedFactions"] = json!([
+        {"targetId":faction_id,"label":"GM-only affiliation"}
+    ]);
+    assert_eq!(location_record["partyKnowledge"], "unknown");
+    let location_update = client.ok(
+        "location.update",
+        json!({"location":location_record,"expectedRevision":revision(&faction_namesake)}),
+    );
+    let mut faction_record = faction["faction"].clone();
+    faction_record["description"] = json!("Protect the waterfront.");
+    faction_record["image"] = json!({"type":"img","url":image_path});
+    faction_record["gmNotes"] = json!("GM-only allegiance.");
+    let faction_update = client.ok(
+        "faction.update",
+        json!({"faction":faction_record,"expectedRevision":revision(&location_update)}),
+    );
+
+    let item = client.ok(
+        "item.create",
+        json!({"name":"Compass","expectedRevision":revision(&faction_update)}),
+    );
+    let mut catalog_record = item["item"].clone();
+    catalog_record["description"] = json!("GM-only catalog identity.");
+    catalog_record["gmNotes"] = json!("GM-only curse.");
+    catalog_record["image"] = json!({"type":"img","url":"data:image/png;base64,R00tb25seS1pdGVt"});
+    catalog_record["values"] = json!({"curse":"GM-only property"});
+    let catalog_update = client.ok(
+        "item.update",
+        json!({
+            "item":catalog_record,
+            "newFields":[{"id":"curse","label":"GM-only custom label","kind":"text","options":[]}],
+            "expectedRevision":revision(&item)
+        }),
+    );
+    let public_inventory = json!({
+        "gold":25,
+        "entries":[
+            {"id":"compass","name":"Compass","kind":"item","quantity":1,"note":"Brass case"},
+            {"id":"ore","name":"Iron ore","kind":"material","quantity":8,"note":""}
+        ]
+    });
+    let inventory_update = client.ok(
+        "inventory.update",
+        json!({"inventory":public_inventory,"expectedRevision":revision(&catalog_update)}),
+    );
+    let public_location = json!({
+        "kind":"location","name":"Harbor","description":"A bustling port.","imageUrl":image
+    });
+    let public_faction = json!({
+        "kind":"faction","name":"Wardens","description":"Protect the waterfront.","imageUrl":image
+    });
+    let public_inventory_view = json!({"kind":"inventory","inventory":public_inventory});
+
+    let state = client.ok("campaign.inspect", json!({}));
+    let history = client.ok("history.status", json!({}));
+    assert_eq!(
+        client.ok(location_method, location_selection.clone()),
+        public_location
+    );
+    assert_eq!(
+        client.ok(faction_method, faction_selection.clone()),
+        public_faction
+    );
+    assert_eq!(
+        client.ok(inventory_method, json!({})),
+        public_inventory_view
+    );
+    assert_eq!(
+        client.ok(
+            location_method,
+            json!({"locationId":location_namesake["location"]["id"]})
+        ),
+        json!({"kind":"location","name":"Harbor","description":"","imageUrl":null})
+    );
+    assert_eq!(
+        client.ok(
+            faction_method,
+            json!({"factionId":faction_namesake["faction"]["id"]})
+        ),
+        json!({"kind":"faction","name":"Wardens","description":"","imageUrl":null})
+    );
+    for (method, params) in [
+        (location_method, json!({"locationId":"missing"})),
+        (faction_method, json!({"factionId":"missing"})),
+    ] {
+        assert_eq!(error_code(&client.request(method, params)), "not_found");
+    }
+    for (method, params) in [
+        (
+            location_method,
+            json!({"locationId":location_id,"includeNotes":true}),
+        ),
+        (
+            faction_method,
+            json!({"factionId":faction_id,"includeNotes":true}),
+        ),
+        (inventory_method, json!({"includeCatalog":true})),
+    ] {
+        assert_eq!(
+            error_code(&client.request(method, params)),
+            "invalid_params"
+        );
+    }
+    assert_eq!(client.ok("campaign.inspect", json!({})), state);
+    assert_eq!(client.ok("history.status", json!({})), history);
+
+    client.ok(
+        "campaign.save",
+        json!({"expectedRevision":revision(&inventory_update)}),
+    );
+    client.close();
+    let moved_path = folder.path().join("moved-views.campaign");
+    std::fs::rename(path, &moved_path).unwrap();
+
+    let mut reopened = Client::new();
+    reopened.ok(
+        "campaign.open",
+        json!({"path":moved_path,"expectedRevision":0}),
+    );
+    let state = reopened.ok("campaign.inspect", json!({}));
+    let history = reopened.ok("history.status", json!({}));
+    assert_eq!(
+        reopened.ok(location_method, location_selection.clone()),
+        public_location
+    );
+    assert_eq!(
+        reopened.ok(faction_method, faction_selection.clone()),
+        public_faction
+    );
+    assert_eq!(
+        reopened.ok(inventory_method, json!({})),
+        public_inventory_view
+    );
+    assert_eq!(
+        reopened.ok("location.get", location_selection.clone())["location"]["partyKnowledge"],
+        "unknown"
+    );
+    assert_eq!(
+        reopened.ok("location.get", location_selection.clone())["location"]["gmNotes"],
+        "GM-only dungeon entrance."
+    );
+    assert_eq!(
+        reopened.ok("faction.get", faction_selection.clone())["faction"]["gmNotes"],
+        "GM-only allegiance."
+    );
+    assert_eq!(reopened.ok("campaign.inspect", json!({})), state);
+    assert_eq!(reopened.ok("history.status", json!({})), history);
+
+    // Missing or external image references are omitted, never returned raw.
+    let mut location_record =
+        reopened.ok("location.get", location_selection.clone())["location"].clone();
+    location_record["image"] = json!({"type":"img","url":"https://example.invalid/secret.png"});
+    let location_update = reopened.ok(
+        "location.update",
+        json!({"location":location_record,"expectedRevision":revision(&state)}),
+    );
+    let mut faction_record =
+        reopened.ok("faction.get", faction_selection.clone())["faction"].clone();
+    faction_record["image"] = json!({
+        "type":"img",
+        "url":format!("assets/{}.png", "0".repeat(64))
+    });
+    reopened.ok(
+        "faction.update",
+        json!({"faction":faction_record,"expectedRevision":revision(&location_update)}),
+    );
+    let state = reopened.ok("campaign.inspect", json!({}));
+    let history = reopened.ok("history.status", json!({}));
+    let mut without_image = public_location;
+    without_image["imageUrl"] = Value::Null;
+    assert_eq!(
+        reopened.ok(location_method, location_selection),
+        without_image
+    );
+    let mut without_image = public_faction;
+    without_image["imageUrl"] = Value::Null;
+    assert_eq!(
+        reopened.ok(faction_method, faction_selection),
+        without_image
+    );
+    assert_eq!(reopened.ok("campaign.inspect", json!({})), state);
+    assert_eq!(reopened.ok("history.status", json!({})), history);
+    reopened.close();
+}
+
+#[test]
 fn full_cross_record_authoring_journey_reopens_in_fresh_process() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("cross-record.campaign");

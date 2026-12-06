@@ -611,13 +611,16 @@ impl Session {
         method!("npc.redo" => HistoryStep);
         method!("location.list" => Empty);
         method!("location.get" => GetLocation);
+        method!("presentation.location" => GetLocation);
         method!("location.create" => CreateLocation);
         method!("location.update" => UpdateLocation);
         method!("faction.list" => Empty);
         method!("faction.get" => GetFaction);
+        method!("presentation.faction" => GetFaction);
         method!("faction.create" => CreateFaction);
         method!("faction.update" => UpdateFaction);
         method!("inventory.get" => Empty);
+        method!("presentation.inventory" => Empty);
         method!("inventory.update" => UpdateInventory);
         method!("item.list" => Empty);
         method!("item.get" => GetItem);
@@ -664,8 +667,9 @@ impl Session {
             "transport": "json-rpc-2.0-ndjson",
             "queries": [
                 "system.describe", "campaign.inspect", "npc.list", "npc.get", "presentation.npc",
-                "location.list", "location.get", "faction.list", "faction.get",
-                "inventory.get", "item.list", "item.get", "thread.list", "thread.get",
+                "location.list", "location.get", "presentation.location",
+                "faction.list", "faction.get", "presentation.faction",
+                "inventory.get", "presentation.inventory", "item.list", "item.get", "thread.list", "thread.get",
                 "session.list", "session.get", "session.references", "session.backlinks",
                 "map.list", "map.get", "map.snap", "map.measure",
                 "creature.definition.list", "creature.definition.get",
@@ -693,7 +697,7 @@ impl Session {
                 "Edit history is one in-memory stream per campaign session, bounded to 100 entries and 16 MiB; it is not persisted.",
                 "campaign.inspect returns complete GM data and is not a player-safe endpoint.",
                 "Map calibration, grids, snapping previews, measurement, creature identities, tokens, and movement previews are GM inspection/authoring only; no fog, templates, combat engine, player projection, or renderer is implemented.",
-                "presentation.npc produces a player card for one NPC chosen by the GM. The host also exposes private authoring actions and must stay under GM control.",
+                "Presentation queries project explicitly selected NPC, location, and faction cards and party inventory. They neither publish nor alter party knowledge. The host also exposes private authoring actions and must stay under GM control.",
                 "Game-session preparation and review are persistent. Presentation playback, backup/save-copy, Rune, and frontend workspace actions are deferred.",
                 "asset.import is preparation-only, requires an open saved package, and accepts only already-encoded PNG/JPEG/WebP data URLs; it does not require expectedRevision and does not perform WebP conversion.",
                 "Output schemas are not generated; inspect the result of a successful action for its shape."
@@ -728,7 +732,88 @@ impl Session {
                 .presentation
                 .portrait
                 .as_ref()
-                .and_then(|image| presentation::portrait_url(&image.url, package)),
+                .and_then(|image| presentation::image_url(&image.url, package)),
+        })
+    }
+
+    /// Builds a display card for a GM-selected location. This does not reveal
+    /// the location to the party or include its hierarchy, banner or GM notes.
+    ///
+    /// # Errors
+    /// Returns an error if no campaign is active or the location ID is unknown.
+    pub fn location_card(
+        &self,
+        location_id: &str,
+    ) -> Result<presentation::LocationCard<'_>, CoreError> {
+        let location = self
+            .campaign()?
+            .locations
+            .iter()
+            .find(|location| location.id == location_id)
+            .ok_or_else(|| CoreError::new("not_found", "Location not found."))?;
+        let package = self
+            .storage
+            .as_ref()
+            .map(|storage| storage.folder.as_path());
+        Ok(presentation::LocationCard {
+            name: &location.name,
+            description: &location.public_description,
+            image_url: location
+                .image
+                .as_ref()
+                .and_then(|image| presentation::image_url(&image.url, package)),
+        })
+    }
+
+    /// Builds a display card for a GM-selected faction from its public fields.
+    ///
+    /// # Errors
+    /// Returns an error if no campaign is active or the faction ID is unknown.
+    pub fn faction_card(
+        &self,
+        faction_id: &str,
+    ) -> Result<presentation::FactionCard<'_>, CoreError> {
+        let faction = self
+            .campaign()?
+            .factions
+            .iter()
+            .find(|faction| faction.id == faction_id)
+            .ok_or_else(|| CoreError::new("not_found", "Faction not found."))?;
+        let package = self
+            .storage
+            .as_ref()
+            .map(|storage| storage.folder.as_path());
+        Ok(presentation::FactionCard {
+            name: &faction.name,
+            description: &faction.description,
+            image_url: faction
+                .image
+                .as_ref()
+                .and_then(|image| presentation::image_url(&image.url, package)),
+        })
+    }
+
+    /// Builds the public party inventory without consulting the item catalog.
+    ///
+    /// # Errors
+    /// Returns an error if no campaign is active.
+    pub fn inventory_view(&self) -> Result<presentation::InventoryView<'_>, CoreError> {
+        let inventory = &self.campaign()?.inventory;
+        Ok(presentation::InventoryView {
+            inventory: presentation::PublicInventory {
+                gold: inventory.gold,
+                entries: inventory
+                    .entries
+                    .iter()
+                    .map(|entry| presentation::PublicInventoryEntry {
+                        id: &entry.id,
+                        name: &entry.name,
+                        kind: &entry.kind,
+                        quantity: entry.quantity,
+                        note: &entry.note,
+                    })
+                    .collect(),
+            },
         })
     }
 
@@ -843,6 +928,10 @@ impl Session {
                 Ok(json!({"revision": self.revision, "locations": self.campaign()?.locations}))
             }
             "location.get" => self.location_get(parse::<GetLocation>(params)?),
+            "presentation.location" => {
+                let input = parse::<GetLocation>(params)?;
+                serde_json::to_value(self.location_card(&input.location_id)?).map_err(json_error)
+            }
             "location.create" => self.location_create(parse::<CreateLocation>(params)?),
             "location.update" => self.location_update(parse::<UpdateLocation>(params)?),
             "faction.list" => {
@@ -850,11 +939,19 @@ impl Session {
                 Ok(json!({"revision": self.revision, "factions": self.campaign()?.factions}))
             }
             "faction.get" => self.faction_get(parse::<GetFaction>(params)?),
+            "presentation.faction" => {
+                let input = parse::<GetFaction>(params)?;
+                serde_json::to_value(self.faction_card(&input.faction_id)?).map_err(json_error)
+            }
             "faction.create" => self.faction_create(parse::<CreateFaction>(params)?),
             "faction.update" => self.faction_update(parse::<UpdateFaction>(params)?),
             "inventory.get" => {
                 parse::<Empty>(params)?;
                 Ok(json!({"revision": self.revision, "inventory": self.campaign()?.inventory}))
+            }
+            "presentation.inventory" => {
+                parse::<Empty>(params)?;
+                serde_json::to_value(self.inventory_view()?).map_err(json_error)
             }
             "inventory.update" => self.inventory_update(parse::<UpdateInventory>(params)?),
             "item.list" => {
