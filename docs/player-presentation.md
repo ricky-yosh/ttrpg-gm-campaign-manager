@@ -87,6 +87,8 @@ Identity and speaking status are separate: an unknown person can be the current 
 
 When players ask what they know about an NPC, the GM can open a larger **NPC card** with selected public details and an image. This is a deliberate reference view, distinct from the compact presence overlay. Closing the card returns to the prior map, inventory, or scene view with the NPC presence strip intact.
 
+The headless core provides a [player-facing NPC card](headless-development.md#player-facing-npc-card) for one NPC explicitly selected by the GM. Its payload contains the NPC name, player description, and optional portrait. The Presenter remains responsible for choosing when to send that card to the player surface.
+
 ## Presentation safety
 
 The player window should receive an explicit player-safe **Live** state assembled by the GM app. Private fields must be excluded from that state rather than merely hidden by styling. The GM's single preview should render either Live or a separately assembled, player-safe Next state, with a clear label. Ordinary GM navigation and private edits are never mirrored to the player window; deliberate Presenter tab selection while running is a live cue.

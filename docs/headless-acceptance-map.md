@@ -902,3 +902,12 @@ They remain GM-only and add no renderer, templates, fog, player-safe map
 projection, encounter, initiative, or HP rules. The desktop Sessions UI remains the separate
 memory-only frontend prototype; this note does not retroactively change the
 approved scope or evidence of the original run.
+
+### NPC presentation milestone
+
+The pre-change `cargo test --workspace --locked --test journeys` baseline passed
+all 20 tests with exit status 0. The
+[headless NPC card contract](headless-development.md#player-facing-npc-card)
+implements the NPC portion of the recommended projection goal. A synthetic
+journey checks the public payload, private-field exclusion, and unchanged revision
+and history before and after reopening a temporary campaign.

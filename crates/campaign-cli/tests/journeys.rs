@@ -408,6 +408,139 @@ fn gm_reference() -> Value {
 }
 
 #[test]
+fn selected_npc_projects_only_public_fields_without_editing_campaign() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("presentation.campaign");
+    let mut client = Client::new();
+    let method = "presentation.npc";
+    let description = client.ok("system.describe", json!({}));
+    assert!(description["queries"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(method)));
+    assert_eq!(
+        description["methods"][method]["properties"]["npcId"]["type"],
+        "string"
+    );
+    assert_eq!(
+        error_code(&client.request(method, json!({"npcId":"missing-npc"}))),
+        "no_campaign"
+    );
+
+    let created = client.ok(
+        "campaign.new",
+        json!({"name":"Presentation","expectedRevision":0}),
+    );
+    let saved = client.ok(
+        "campaign.save",
+        json!({"path":path,"expectedRevision":revision(&created)}),
+    );
+    let npc = client.ok(
+        "npc.create",
+        json!({"name":"Niya","expectedRevision":revision(&saved)}),
+    );
+    let npc_id = npc["npc"]["id"].as_str().unwrap();
+    let selection = json!({"npcId":npc_id});
+    assert_eq!(
+        client.ok(method, selection.clone()),
+        json!({"kind":"npc","name":"Niya","description":"","portraitUrl":null})
+    );
+
+    let namesake = client.ok(
+        "npc.create",
+        json!({"name":"Niya","expectedRevision":revision(&npc)}),
+    );
+    let portrait = concat!(
+        "data:image/png;base64,",
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+    );
+    let imported = client.ok("asset.import", json!({"data":portrait}));
+    let portrait_path = imported["url"].as_str().unwrap();
+    assert!(portrait_path.starts_with("assets/"));
+    let mut presentation = npc["npc"]["presentation"].clone();
+    presentation["playerDescription"] = json!("A courier with a silver scarf.");
+    presentation["portrait"] = json!({"type":"img","url":portrait_path});
+    presentation["banner"] = json!({"type":"img","url":"data:image/png;base64,YmFubmVy"});
+    presentation["relationships"] =
+        json!([{"targetId":namesake["npc"]["id"],"label":"Secret twin"}]);
+    presentation["gmReference"] = gm_reference();
+    presentation["statblock"]["data"] = json!({"armorClass":19});
+    let updated = client.ok(
+        "npc.update",
+        json!({
+            "npcId":npc_id,
+            "notes":[{"type":"p","children":[{"text":"Private GM note: courier is a spy."}]}],
+            "presentation":presentation,
+            "expectedRevision":revision(&namesake)
+        }),
+    );
+
+    let public_card = json!({
+        "kind":"npc",
+        "name":"Niya",
+        "description":"A courier with a silver scarf.",
+        "portraitUrl":portrait
+    });
+    let state = client.ok("campaign.inspect", json!({}));
+    let history = client.ok("history.status", json!({}));
+    let gm_record = client.ok("npc.get", selection.clone());
+    assert_eq!(
+        gm_record["npc"]["notes"][0]["children"][0]["text"],
+        "Private GM note: courier is a spy."
+    );
+    assert_eq!(
+        gm_record["npc"]["presentation"]["gmReference"]["secrets"],
+        "Saw a pale lantern."
+    );
+    assert_eq!(client.ok(method, selection.clone()), public_card);
+    assert_eq!(
+        client.ok(method, json!({"npcId":namesake["npc"]["id"]})),
+        json!({"kind":"npc","name":"Niya","description":"","portraitUrl":null})
+    );
+    assert_eq!(
+        error_code(&client.request(method, json!({"npcId":"missing-npc"}))),
+        "not_found"
+    );
+    assert_eq!(
+        error_code(&client.request(method, json!({"npcId":npc_id,"includeNotes":true}))),
+        "invalid_params"
+    );
+    assert_eq!(client.ok("campaign.inspect", json!({})), state);
+    assert_eq!(client.ok("history.status", json!({})), history);
+
+    client.ok(
+        "campaign.save",
+        json!({"expectedRevision":revision(&updated)}),
+    );
+    client.close();
+
+    let mut reopened = Client::new();
+    reopened.ok("campaign.open", json!({"path":path,"expectedRevision":0}));
+    let state = reopened.ok("campaign.inspect", json!({}));
+    let history = reopened.ok("history.status", json!({}));
+    assert_eq!(reopened.ok(method, selection.clone()), public_card);
+    let reloaded_npc = reopened.ok("npc.get", selection.clone());
+    assert_eq!(reloaded_npc["npc"]["notes"], gm_record["npc"]["notes"]);
+    assert_eq!(reopened.ok("campaign.inspect", json!({})), state);
+    assert_eq!(reopened.ok("history.status", json!({})), history);
+
+    let mut presentation = reloaded_npc["npc"]["presentation"].clone();
+    presentation["portrait"]["url"] = json!("https://example.invalid/private-portrait.png");
+    reopened.ok(
+        "npc.update",
+        json!({
+            "npcId":npc_id,
+            "presentation":presentation,
+            "expectedRevision":revision(&state)
+        }),
+    );
+    let mut without_portrait = public_card;
+    without_portrait["portraitUrl"] = Value::Null;
+    assert_eq!(reopened.ok(method, selection), without_portrait);
+    reopened.close();
+}
+
+#[test]
 fn full_cross_record_authoring_journey_reopens_in_fresh_process() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("cross-record.campaign");

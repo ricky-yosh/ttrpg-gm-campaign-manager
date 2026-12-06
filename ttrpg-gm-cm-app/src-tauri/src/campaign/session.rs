@@ -604,6 +604,7 @@ impl Session {
         method!("asset.import" => AssetImport);
         method!("npc.list" => Empty);
         method!("npc.get" => GetNpc);
+        method!("presentation.npc" => GetNpc);
         method!("npc.create" => CreateNpc);
         method!("npc.update" => EditNpc);
         method!("npc.undo" => HistoryStep);
@@ -662,7 +663,7 @@ impl Session {
             "protocolVersion": 1,
             "transport": "json-rpc-2.0-ndjson",
             "queries": [
-                "system.describe", "campaign.inspect", "npc.list", "npc.get",
+                "system.describe", "campaign.inspect", "npc.list", "npc.get", "presentation.npc",
                 "location.list", "location.get", "faction.list", "faction.get",
                 "inventory.get", "item.list", "item.get", "thread.list", "thread.get",
                 "session.list", "session.get", "session.references", "session.backlinks",
@@ -692,7 +693,8 @@ impl Session {
                 "Edit history is one in-memory stream per campaign session, bounded to 100 entries and 16 MiB; it is not persisted.",
                 "campaign.inspect returns complete GM data and is not a player-safe endpoint.",
                 "Map calibration, grids, snapping previews, measurement, creature identities, tokens, and movement previews are GM inspection/authoring only; no fog, templates, combat engine, player projection, or renderer is implemented.",
-                "Game-session preparation and review are persistent; no player presentation, backup/save-copy, Rune, or frontend workspace actions are implemented.",
+                "presentation.npc produces a player card for one NPC chosen by the GM. The host also exposes private authoring actions and must stay under GM control.",
+                "Game-session preparation and review are persistent. Presentation playback, backup/save-copy, Rune, and frontend workspace actions are deferred.",
                 "asset.import is preparation-only, requires an open saved package, and accepts only already-encoded PNG/JPEG/WebP data URLs; it does not require expectedRevision and does not perform WebP conversion.",
                 "Output schemas are not generated; inspect the result of a successful action for its shape."
             ]
@@ -705,6 +707,28 @@ impl Session {
             "dirty": self.dirty,
             "path": self.storage.as_ref().map(|s| &s.folder),
             "campaign": self.campaign,
+        })
+    }
+
+    /// Builds a display card for a GM-selected NPC from the current working campaign.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if no campaign is active or the NPC ID is unknown.
+    pub fn npc_card(&self, npc_id: &str) -> Result<presentation::NpcCard<'_>, CoreError> {
+        let npc = self.find_npc(npc_id)?;
+        let package = self
+            .storage
+            .as_ref()
+            .map(|storage| storage.folder.as_path());
+        Ok(presentation::NpcCard {
+            name: &npc.name,
+            description: &npc.presentation.player_description,
+            portrait_url: npc
+                .presentation
+                .portrait
+                .as_ref()
+                .and_then(|image| presentation::portrait_url(&image.url, package)),
         })
     }
 
@@ -806,6 +830,10 @@ impl Session {
                 Ok(json!({"revision": self.revision, "npcs": self.campaign()?.npcs}))
             }
             "npc.get" => self.npc_get(parse::<GetNpc>(params)?),
+            "presentation.npc" => {
+                let input = parse::<GetNpc>(params)?;
+                serde_json::to_value(self.npc_card(&input.npc_id)?).map_err(json_error)
+            }
             "npc.create" => self.npc_create(parse::<CreateNpc>(params)?),
             "npc.update" => self.npc_update(parse::<EditNpc>(params)?),
             "npc.undo" => self.npc_history(parse::<HistoryStep>(params)?, false),
@@ -1023,14 +1051,16 @@ impl Session {
         Ok(json!({"revision": self.revision, "url": url}))
     }
 
-    fn npc_get(&self, input: GetNpc) -> Result<Value, CoreError> {
-        let npc = self
-            .campaign()?
+    fn find_npc(&self, npc_id: &str) -> Result<&Npc, CoreError> {
+        self.campaign()?
             .npcs
             .iter()
-            .find(|npc| npc.id == input.npc_id)
-            .cloned()
-            .ok_or_else(|| CoreError::new("not_found", "NPC not found."))?;
+            .find(|npc| npc.id == npc_id)
+            .ok_or_else(|| CoreError::new("not_found", "NPC not found."))
+    }
+
+    fn npc_get(&self, input: GetNpc) -> Result<Value, CoreError> {
+        let npc = self.find_npc(&input.npc_id)?;
         Ok(json!({"revision": self.revision, "npc": npc}))
     }
 

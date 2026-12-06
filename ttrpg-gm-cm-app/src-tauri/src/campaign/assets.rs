@@ -79,7 +79,18 @@ fn image_type(mime: &str) -> Result<&'static str, String> {
     }
 }
 
-fn asset_file<'a>(url: &'a str, folder: &Path) -> Result<(std::path::PathBuf, &'a str), String> {
+pub(super) fn decode_image_data_url(url: &str) -> Result<(Vec<u8>, &'static str), String> {
+    let (header, encoded) = url.split_once(',').ok_or("Invalid image data.")?;
+    let mime = header
+        .strip_prefix("data:")
+        .and_then(|s| s.strip_suffix(";base64"))
+        .ok_or("Invalid image encoding.")?;
+    let extension = image_type(mime)?;
+    let bytes = STANDARD.decode(encoded).map_err(|e| e.to_string())?;
+    Ok((bytes, extension))
+}
+
+fn asset_file(url: &str, folder: &Path) -> Result<(PathBuf, &'static str), String> {
     let filename = url
         .strip_prefix("assets/")
         .ok_or("Images must be imported files, not external URLs.")?;
@@ -108,6 +119,21 @@ fn asset_file<'a>(url: &'a str, folder: &Path) -> Result<(std::path::PathBuf, &'
     Ok((canonical, mime))
 }
 
+fn read_verified_image(url: &str, folder: &Path) -> Result<(Vec<u8>, &'static str), String> {
+    let (file, mime) = asset_file(url, folder)?;
+    let bytes = fs::read(file).map_err(|e| e.to_string())?;
+    let expected = format!("assets/{:x}.{}", Sha256::digest(&bytes), image_type(mime)?);
+    if expected != url {
+        return Err(format!("Image hash mismatch: {url}"));
+    }
+    Ok((bytes, mime))
+}
+
+pub(super) fn read_image_data_url(url: &str, folder: &Path) -> Result<String, String> {
+    let (bytes, mime) = read_verified_image(url, folder)?;
+    Ok(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
+}
+
 pub(super) fn transform_images(
     node: &mut Value,
     folder: &Path,
@@ -121,13 +147,7 @@ pub(super) fn transform_images(
                 .ok_or("Image has no URL.")?
                 .to_owned();
             if saving && url.starts_with("data:") {
-                let (header, encoded) = url.split_once(',').ok_or("Invalid image data.")?;
-                let mime = header
-                    .strip_prefix("data:")
-                    .and_then(|s| s.strip_suffix(";base64"))
-                    .ok_or("Invalid image encoding.")?;
-                let extension = image_type(mime)?;
-                let bytes = STANDARD.decode(encoded).map_err(|e| e.to_string())?;
+                let (bytes, extension) = decode_image_data_url(&url)?;
                 if bytes.is_empty() || bytes.len() > 10 * 1024 * 1024 {
                     return Err("Images must be between 1 byte and 10 MB.".into());
                 }
@@ -142,19 +162,13 @@ pub(super) fn transform_images(
                     return Err("Campaign image hash mismatch.".into());
                 }
                 object.insert("url".into(), Value::String(format!("assets/{filename}")));
+            } else if saving {
+                read_verified_image(&url, folder)?;
             } else {
-                let (file, mime) = asset_file(&url, folder)?;
-                let bytes = fs::read(file).map_err(|e| e.to_string())?;
-                let expected = format!("assets/{:x}.{}", Sha256::digest(&bytes), image_type(mime)?);
-                if expected != url {
-                    return Err(format!("Image hash mismatch: {url}"));
-                }
-                if !saving {
-                    object.insert(
-                        "url".into(),
-                        Value::String(format!("data:{mime};base64,{}", STANDARD.encode(bytes))),
-                    );
-                }
+                object.insert(
+                    "url".into(),
+                    Value::String(read_image_data_url(&url, folder)?),
+                );
             }
         }
         for value in object.values_mut() {

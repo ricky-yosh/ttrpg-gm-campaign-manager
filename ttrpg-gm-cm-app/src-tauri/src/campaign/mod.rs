@@ -9,6 +9,7 @@ mod map_geometry;
 use items::{CampaignItem, ItemFieldDefinition};
 #[cfg(feature = "legacy-sqlite")]
 mod migrations;
+pub mod presentation;
 #[cfg(feature = "legacy-sqlite")]
 mod repository;
 pub mod service;
