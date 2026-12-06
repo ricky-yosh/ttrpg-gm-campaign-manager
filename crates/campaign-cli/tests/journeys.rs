@@ -9838,3 +9838,121 @@ fn explicitly_authored_scene_cues_are_saved_only_portable_and_archive_safe() {
     );
     reopened.close();
 }
+
+#[test]
+fn recovery_restore_guard_binds_exact_verified_snapshot_previously_inspected() {
+    let folder = tempfile::tempdir().unwrap();
+    let selected = folder.path().join("selected.campaign-recovery.json");
+    let replacement = folder.path().join("replacement.campaign-recovery.json");
+    let mut client = Client::new();
+    let discovery = client.ok("system.describe", json!({}));
+    let schema = &discovery["methods"]["recovery.restore"];
+    assert_eq!(schema["additionalProperties"], false);
+    let digest_schema = &schema["properties"]["expectedIntegritySha256"];
+    assert_eq!(digest_schema["type"], "string");
+    assert_eq!(digest_schema["pattern"], "^[0-9a-f]{64}$");
+    assert!(digest_schema.get("default").is_none());
+    assert!(!schema["required"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("expectedIntegritySha256")));
+    let new = client.ok(
+        "campaign.new",
+        json!({"name":"Recovery guard","expectedRevision":0}),
+    );
+    let first = client.ok(
+        "npc.create",
+        json!({"name":"Inspected original","expectedRevision":revision(&new)}),
+    );
+    let npc = first["npc"]["id"].clone();
+    let first_summary = client.ok(
+        "recovery.checkpoint",
+        json!({"path":selected,"expectedRevision":revision(&first)}),
+    );
+    let inspected = client.ok("recovery.inspect", json!({"path":selected}));
+    assert_eq!(inspected, first_summary);
+    let first_digest = inspected["integritySha256"].clone();
+    let second = client.ok(
+        "npc.update",
+        json!({"npcId":npc,"name":"Replacement snapshot","expectedRevision":revision(&first)}),
+    );
+    let rev = revision(&second);
+    let workspace = workspace_action(
+        &mut client,
+        json!({"kind":"open","destination":{"kind":"record","recordKind":"npc","recordId":npc}}),
+    );
+    let second_summary = client.ok(
+        "recovery.checkpoint",
+        json!({"path":replacement,"expectedRevision":rev}),
+    );
+    let second_digest = second_summary["integritySha256"].clone();
+    assert_ne!(first_digest, second_digest);
+    let before = client.ok("campaign.inspect", json!({}));
+    let history = client.ok("history.status", json!({}));
+    let presenter = client.ok("presentation.status", json!({}));
+    let unchanged = |client: &mut Client| {
+        assert_eq!(client.ok("campaign.inspect", json!({})), before);
+        assert_eq!(client.ok("history.status", json!({})), history);
+        assert_eq!(client.ok("workspace.status", json!({})), workspace);
+        assert_eq!(client.ok("presentation.status", json!({})), presenter);
+    };
+    // An explicit malformed or null guard is rejected rather than silently
+    // turning the guarded workflow into the legacy unguarded operation.
+    for invalid in [
+        Value::Null,
+        json!(""),
+        json!("0".repeat(63)),
+        json!("A".repeat(64)),
+        json!("g".repeat(64)),
+        json!(17),
+    ] {
+        assert_eq!(error_code(&client.request("recovery.restore",json!({"path":selected,"expectedRevision":rev,"discardChanges":true,"expectedIntegritySha256":invalid}))),"invalid_params");
+        unchanged(&mut client);
+    }
+    let raw = std::fs::read(&replacement).unwrap();
+    // Simulate independent modification/replacement after the user's
+    // inspection. This is a valid, independently captured recovery file.
+    std::fs::write(&selected, &raw).unwrap();
+    assert_eq!(
+        client.ok("recovery.inspect", json!({"path":selected}))["integritySha256"],
+        second_digest
+    );
+    assert_eq!(error_code(&client.request("recovery.restore",json!({"path":selected,"expectedRevision":rev,"discardChanges":true,"expectedIntegritySha256":first_digest}))),"recovery_changed");
+    unchanged(&mut client);
+
+    // A matching unverified envelope digest is not enough: actual content
+    // must also pass corruption verification on the same parsed snapshot.
+    let mut tampered: Value = serde_json::from_slice(&raw).unwrap();
+    tampered["data"]["campaign"]["name"] = json!("Corrupted content");
+    std::fs::write(&selected, serde_json::to_vec(&tampered).unwrap()).unwrap();
+    assert_eq!(error_code(&client.request("recovery.restore",json!({"path":selected,"expectedRevision":rev,"discardChanges":true,"expectedIntegritySha256":second_digest}))),"storage");
+    unchanged(&mut client);
+    std::fs::write(&selected, &raw).unwrap();
+
+    // The correct digest still honors dirty/revision guards.
+    assert_eq!(
+        error_code(&client.request(
+            "recovery.restore",
+            json!({"path":selected,"expectedRevision":rev,"expectedIntegritySha256":second_digest})
+        )),
+        "unsaved_changes"
+    );
+    assert_eq!(error_code(&client.request("recovery.restore",json!({"path":selected,"expectedRevision":rev-1,"discardChanges":true,"expectedIntegritySha256":second_digest}))),"conflict");
+    unchanged(&mut client);
+    let restored=client.ok("recovery.restore",json!({"path":selected,"expectedRevision":rev,"discardChanges":true,"expectedIntegritySha256":second_digest}));
+    assert_eq!(restored["revision"], rev + 1);
+    assert_eq!(restored["dirty"], true);
+    assert_eq!(restored["path"], Value::Null);
+    assert_ne!(restored["campaign"]["id"], before["campaign"]["id"]);
+    assert_eq!(restored["campaign"]["npcs"], before["campaign"]["npcs"]);
+    assert_eq!(
+        client.ok("workspace.status", json!({}))["state"],
+        workspace["state"]
+    );
+    assert_eq!(
+        client.ok("history.status", json!({}))["history"]["canUndo"],
+        false
+    );
+    assert_eq!(client.ok("presentation.live", json!({})), Value::Null);
+    client.close();
+}

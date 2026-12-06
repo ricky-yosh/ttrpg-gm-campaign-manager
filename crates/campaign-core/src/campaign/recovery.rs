@@ -53,6 +53,12 @@ pub(super) struct RecoverySummary {
     bytes: u64,
 }
 
+impl RecoverySummary {
+    pub(super) fn integrity_sha256(&self) -> &str {
+        &self.integrity_sha256
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RecoveryData {
@@ -163,7 +169,7 @@ fn canonical_sha256(value: &Value) -> Result<String> {
     Ok(format!("{:x}", writer.0.finalize()))
 }
 
-fn valid_sha256(value: &str) -> bool {
+pub(super) fn valid_sha256(value: &str) -> bool {
     value.len() == 64
         && value
             .bytes()

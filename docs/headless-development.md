@@ -1432,8 +1432,18 @@ unsubmitted editor buffers or a package lock. It never fires automatically.
   (`campaignId`, name/truncation marker, capture timestamp/revision, optional
   source package path and normalized saved-authoring SHA-256, integrity SHA-256,
   canonical recovery path, byte count). It does not open a campaign.
-- `recovery.restore {path, expectedRevision, discardChanges?}` verifies a
-  candidate before replacing active state. It rejects stale revisions, active
+- `recovery.restore {path, expectedRevision, discardChanges?, expectedIntegritySha256?}`
+  verifies a candidate before replacing active state. A guarded inspection
+  workflow passes the exact `integritySha256` from `recovery.inspect`; the
+  supplied value must be 64 lowercase hexadecimal characters (explicit null
+  is invalid). The digest identifies canonical typed content, not formatting
+  or a file path. The host compares against the same fully verified parsed
+  snapshot it will restore, not a second read or unverified envelope. A
+  valid replacement with a different digest returns `recovery_changed`,
+  leaving the active campaign/history/workspace/Presenter untouched; inspect
+  again before restoring. Malformed content remains a storage error.
+  Old callers may omit the guard for compatibility; native inspect/confirm
+  workflows must supply it. It rejects stale revisions, active
   playback, and dirty switching without explicit discard. Successful recovery
   creates a fresh campaign ID and timestamps; record IDs, historical links and GM
   workspace are retained. The recovered draft is dirty with no package path,

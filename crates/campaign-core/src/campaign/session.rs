@@ -177,6 +177,36 @@ struct RecoveryInspectInput {
     path: PathBuf,
 }
 
+fn deserialize_recovery_digest<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    // Omission is the compatibility path. An explicitly supplied value
+    // must be a canonical digest; null is not equivalent to omission.
+    let digest = String::deserialize(deserializer)?;
+    if !recovery::valid_sha256(&digest) {
+        return Err(serde::de::Error::custom(
+            "Expected recovery integrity SHA-256 must be 64 lowercase hexadecimal characters.",
+        ));
+    }
+    Ok(Some(digest))
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RecoveryRestoreInput {
+    path: PathBuf,
+    expected_revision: u64,
+    #[serde(default)]
+    discard_changes: bool,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_recovery_digest",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "String", regex(pattern = "^[0-9a-f]{64}$"))]
+    expected_integrity_sha256: Option<String>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CampaignCopyResult {
@@ -951,7 +981,7 @@ impl Session {
         method!("campaign.saveCopy" => SaveCampaignCopy);
         method!("recovery.checkpoint" => RecoveryCheckpointInput);
         method!("recovery.inspect" => RecoveryInspectInput);
-        method!("recovery.restore" => OpenCampaign);
+        method!("recovery.restore" => RecoveryRestoreInput);
         method!("workspace.status" => Empty);
         method!("workspace.apply" => WorkspaceInput);
         method!("asset.import" => AssetImport);
@@ -1112,7 +1142,7 @@ impl Session {
                 "campaign.saveCopy creates a verified copy of the last committed database and referenced assets, including committed workspace and presentation checkpoints. Unsaved authoring changes are excluded; the source session is unchanged.",
                 "workspace.apply manages typed single-window GM layouts, tabs, view positions, and navigation. Saved-package changes checkpoint immediately without saving authoring edits or publishing to the projector; legacy Dockview state is preserved separately.",
                 "Game-session preparation, explicit visits and planned beat places are persistent GM data. Movement, navigation and playback never record visits. Automatic crash recovery and remaining native UI integration are deferred.",
-                "recovery.checkpoint explicitly captures accepted dirty GM authoring and workspace state to a verified immutable portable file outside campaign packages. recovery.inspect verifies and summarizes it. recovery.restore creates a new unsaved campaign identity with no history, saved package or Presenter state; it never opens or merges the source. No automatic recovery, retention or deletion.",
+                "recovery.checkpoint explicitly captures accepted dirty GM authoring and workspace state to a verified immutable portable file outside campaign packages. recovery.inspect verifies and summarizes it. recovery.restore optionally guards the inspected integrity digest and creates a new unsaved campaign identity with no history, saved package or Presenter state; it never opens or merges the source. No automatic recovery, retention or deletion.",
                 "asset.prepareImage validates and converts compact base64 PNG/JPEG/still WebP input, returns a WebP data URL and actual output dimensions, requires no campaign and does not write anything. asset.import installs already-encoded PNG/JPEG/WebP data URLs into an open saved package; no expectedRevision or conversion.",
                 "Output schemas are not generated; inspect the result of a successful action for its shape."
             ]
@@ -1415,7 +1445,7 @@ impl Session {
                     .map_err(|error| CoreError::new("storage", error))?;
                 serde_json::to_value(summary).map_err(json_error)
             }
-            "recovery.restore" => self.recovery_restore(parse::<OpenCampaign>(params)?),
+            "recovery.restore" => self.recovery_restore(parse::<RecoveryRestoreInput>(params)?),
             "asset.import" => self.asset_import(parse::<AssetImport>(params)?),
             "asset.prepareImage" => {
                 let input = parse::<PrepareImage>(params)?;
@@ -1872,11 +1902,22 @@ impl Session {
         serde_json::to_value(summary).map_err(json_error)
     }
 
-    fn recovery_restore(&mut self, input: OpenCampaign) -> Result<Value, CoreError> {
+    fn recovery_restore(&mut self, input: RecoveryRestoreInput) -> Result<Value, CoreError> {
         self.check_revision(input.expected_revision)?;
         self.check_switch(input.discard_changes)?;
         let recovered =
             recovery::restore(&input.path).map_err(|error| CoreError::new("storage", error))?;
+        // Compare the digest of the very same verified parsed snapshot that
+        // will be adopted; never perform a second path read or trust an
+        // unverified envelope digest. Rejection happens before ID generation
+        // or any active campaign/workspace/Presenter change.
+        if input
+            .expected_integrity_sha256
+            .as_deref()
+            .is_some_and(|expected| expected != recovered.summary.integrity_sha256())
+        {
+            return Err(CoreError::new("recovery_changed", "Recovery snapshot differs from the inspected integrity digest. Inspect the file again before restoring."));
+        }
         let mut campaign = recovered.campaign;
         // A recovery is a detached fork, not the original campaign identity.
         // Record IDs and historical links are preserved together.
