@@ -56,6 +56,7 @@ CASES = {
     "accessibility": Case("verify-accessibility-x11.py", "system-python", group="shell"),
     "records": Case("verify-record-lifecycle.py"),
     "search": Case("verify-search.py"),
+    "search-pagination": Case("verify-search-pagination-x11.py", "system-python", timeout=900),
     "dossiers-inventory": Case("verify-dossiers-inventory.py"),
     "inventory-page": Case("verify-inventory-page-x11.py", "system-python", timeout=900),
     "item-catalog": Case("verify-item-catalog.py"),

@@ -1228,7 +1228,7 @@ pub struct Model {
     scene_ack: Option<scene_editor::VerifiedAck>,
     saved_scene_sources: Option<(String, Vec<crate::client::SceneRegistryEntry>)>,
     saved_map_sources: Option<(String, Vec<(String, String)>)>,
-    search_ack: Option<(SearchCommand, SearchPage)>,
+    search_ack: Option<(SearchOwner, SearchCommand, SearchPage)>,
     palette_ack: Option<(palette::Query, SearchPage)>,
     recovery_ack: Option<(RecoveryRequest, PathBuf, RecoverySummary)>,
     artwork_ack: Option<artwork::Ack>,
@@ -2556,16 +2556,65 @@ impl Model {
         Ok(())
     }
 
-    fn query_records(&mut self, command: SearchCommand) -> Result<(), String> {
-        if !self.search_focused()
-            || self.campaign.as_ref().map(|c| &c.id) != Some(&command.context.campaign_id)
-            || self.revision != command.context.revision
+    fn query_records(&mut self, owner: SearchOwner, command: SearchCommand) -> Result<(), String> {
+        if !owner.matches_model(self)
+            || command.context != owner.context
+            || self.draft_dirty()
+            || self.map_label_dirty()
         {
             return Err("Search context no longer current.".into());
         }
         let page: SearchPage = self.host()?.call(command.method(), command.params())?;
-        self.search_ack = Some((command, page));
+        page.validate(&command.query, owner.context.revision)?;
+        self.search_ack = Some((owner, command, page));
         self.status = "GM search completed. Presenter unchanged.".into();
+        Ok(())
+    }
+
+    fn open_search_target(
+        &mut self,
+        owner: SearchOwner,
+        context: SearchContext,
+        target: RecordTarget,
+        status: RecordStatus,
+    ) -> Result<(), String> {
+        if !owner.matches_model(self)
+            || owner.context != context
+            || self.draft_dirty()
+            || self.map_label_dirty()
+        {
+            return Err("Search origin changed; choose the exact current result again.".into());
+        }
+        let campaign = self.campaign.as_ref().ok_or("No campaign.")?;
+        if !campaign.contains_record(&target)
+            || campaign.is_archived(target.kind.wire(), &target.id)
+                != (status == RecordStatus::Archived)
+        {
+            return Err("Record changed; refresh search.".into());
+        }
+        let destination = Destination::from_target(target);
+        let prior = self
+            .workspace
+            .as_ref()
+            .ok_or("Search workspace unavailable.")?;
+        let existing = prior.state.working.tree.destination_tab(&destination);
+        let expected_pane = existing.map_or(owner.pane, |(pane, _)| pane);
+        let expected_tab = existing.map(|(_, tab)| tab.id);
+        self.workspace_action(WorkspaceAction::Open {
+            destination: destination.clone(),
+            pane_id: Some(owner.pane),
+        })?;
+        if !self.workspace.as_ref().is_some_and(|w| {
+            w.state.active_layout == owner.layout
+                && w.state.working.focused_pane == expected_pane
+                && w.focused_tab().is_some_and(|t| {
+                    t.destination == destination && expected_tab.is_none_or(|id| t.id == id)
+                })
+        }) {
+            self.host()?
+                .require_reconcile("workspace.apply search destination");
+            return Err("Opened search destination differs from exact target.".into());
+        }
         Ok(())
     }
 
@@ -7479,6 +7528,35 @@ struct HeartbeatPending {
     mode_generation: u64,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SearchOwner {
+    generation: u64,
+    mode_generation: u64,
+    context: SearchContext,
+    path: Option<PathBuf>,
+    workspace_revision: u64,
+    layout: Id,
+    pane: Id,
+    tab: Id,
+}
+impl SearchOwner {
+    fn matches_model(&self, model: &Model) -> bool {
+        model.search_focused()
+            && model.active_path == self.path
+            && model.revision == self.context.revision
+            && model
+                .campaign
+                .as_ref()
+                .is_some_and(|c| c.id == self.context.campaign_id)
+            && model.workspace.as_ref().is_some_and(|w| {
+                w.campaign_id == self.context.campaign_id
+                    && w.workspace_revision == self.workspace_revision
+                    && w.state.active_layout == self.layout
+                    && w.state.working.focused_pane == self.pane
+                    && w.focused_tab().is_some_and(|t| t.id == self.tab)
+            })
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GmNavigationScope {
     campaign: palette::Scope,
     layout: crate::workspace::Id,
@@ -9474,34 +9552,82 @@ impl State {
         }
         true
     }
-    pub(crate) fn search_lens(&mut self) -> &mut SearchPanel {
-        &mut self.record_search
-    }
-    pub(crate) fn search_event(&mut self, event: SearchEvent) {
-        if !self.model.search_focused() {
-            return;
+    pub(crate) fn search_owner(&self) -> Option<SearchOwner> {
+        if self.shell_mode != shell::Mode::Gm || !self.model.search_focused() {
+            return None;
         }
-        let Some(context) = self.search_context() else {
-            return;
-        };
-        let dirty = self.blocked() || self.draft_dirty() || self.model.map_label_dirty();
+        let w = self.workspace.as_ref()?;
+        Some(SearchOwner {
+            generation: self.generation,
+            mode_generation: self.mode_generation,
+            context: self.search_context()?,
+            path: self.model.active_path.clone(),
+            workspace_revision: w.workspace_revision,
+            layout: w.state.active_layout,
+            pane: w.state.working.focused_pane,
+            tab: w.focused_tab()?.id,
+        })
+    }
+    pub(crate) fn search_actions_blocked(&self) -> bool {
+        self.blocked()
+            || self.draft_dirty()
+            || self.model.map_label_dirty()
+            || self.pending.is_some()
+            || self.pending_workspace.is_some()
+            || self.palette.is_some()
+            || self.settings.is_some()
+            || self.show_keyboard_help
+            || self.show_recovery
+    }
+    pub(crate) fn search_lens(&mut self, owner: &SearchOwner, generation: u64) -> &mut TextEdit {
+        if self.search_owner().as_ref() == Some(owner)
+            && !self.workspace_input_blocked()
+            && self.pending.is_none()
+            && self.pending_workspace.is_none()
+            && self.palette.is_none()
+            && self.settings.is_none()
+            && !self.show_keyboard_help
+            && !self.show_recovery
+        {
+            self.record_search.input_for(generation)
+        } else {
+            self.record_search.stale_input()
+        }
+    }
+    pub(crate) fn search_event(&mut self, owner: &SearchOwner, event: SearchEvent) -> bool {
+        if self.search_owner().as_ref() != Some(owner) {
+            return false;
+        }
+        let context = owner.context.clone();
+        let dirty = self.search_actions_blocked();
+        let owner = owner.clone();
         match self.record_search.begin(event, &context, dirty) {
             Ok(Some(SearchIntent::Query(command))) => {
                 let submitted = command.clone();
-                if let Err(error) =
-                    self.submit_inner(Box::new(move |m| m.query_records(submitted)), false, false)
-                {
+                if let Err(error) = self.submit_inner(
+                    Box::new(move |m| m.query_records(owner, submitted)),
+                    false,
+                    false,
+                ) {
                     let _ = self.record_search.rejected(&command, &error);
                     self.model.status = error;
+                    return false;
                 }
+                true
             }
             Ok(Some(SearchIntent::Open {
                 context,
                 target,
                 status,
-            })) => self.report(move |m| m.open_record_target(context, target, status)),
-            Ok(None) => {}
-            Err(error) => self.model.status = error,
+            })) => {
+                self.report(move |m| m.open_search_target(owner, context, target, status));
+                true
+            }
+            Ok(None) => true,
+            Err(error) => {
+                self.model.status = error;
+                false
+            }
         }
     }
     pub(crate) fn lifecycle_event(&mut self, event: LifecycleEvent) {
@@ -20027,8 +20153,13 @@ impl State {
                 self.record_search = SearchPanel::new(context.clone());
             }
             self.record_search.sync_context(context.clone());
-            if let Some((command, page)) = self.model.search_ack.take() {
-                if let Err(error) = self.record_search.accept(&command, &context, page) {
+            if let Some((owner, command, page)) = self.model.search_ack.take() {
+                let result = if self.search_owner().as_ref() == Some(&owner) {
+                    self.record_search.accept(&command, &context, page)
+                } else {
+                    Err("Search reply belongs to an old directory mount.".into())
+                };
+                if let Err(error) = result {
                     let _ = self.record_search.rejected(&command, &error);
                     self.model.status = error;
                 }
@@ -25441,6 +25572,38 @@ mod tests {
         );
     }
 
+    #[test]
+    fn search_owner_stale_mode_layout_workspace_path_and_input_are_isolated() {
+        use serde_json::json;
+        let (mut model, _) = camera_model_fixture();
+        model.active_map = None;
+        model.workspace=Some(serde_json::from_value(json!({
+            "campaignId":"test-campaign","workspaceRevision":9,"persisted":true,"layoutDirty":true,
+            "canGoBack":false,"canGoForward":false,"state":{"activeLayout":1,"layouts":[{"id":1,"name":"Default"}],
+            "working":{"focusedPane":2,"sidebar":{"open":true,"width":240},"tree":{"kind":"pane","id":2,
+            "activeTab":3,"tabs":[{"id":3,"destination":{"kind":"directory","directory":"search"},"position":{}}]}}}
+        })).unwrap());
+        let mut state = State::new();
+        state.starting = false;
+        state.model = model;
+        let owner = state.search_owner().unwrap();
+        assert!(owner.matches_model(&state.model));
+        state.mode_generation += 1;
+        assert_ne!(state.search_owner().as_ref(), Some(&owner));
+        state.search_lens(&owner, 0).replace_text("stale");
+        assert_eq!(state.record_search.stale_input().text, "stale");
+        let owner = state.search_owner().unwrap();
+        state.model.workspace.as_mut().unwrap().workspace_revision += 1;
+        assert!(!owner.matches_model(&state.model));
+        let owner = state.search_owner().unwrap();
+        state.model.active_path = Some(PathBuf::from("/tmp/another-synthetic.campaign"));
+        assert!(!owner.matches_model(&state.model));
+        let owner = state.search_owner().unwrap();
+        state.shell_mode = shell::Mode::Presenter;
+        assert!(state.search_owner().is_none());
+        state.search_lens(&owner, 0).replace_text("detached");
+        assert_eq!(state.record_search.stale_input().text, "detached");
+    }
     fn camera_model_fixture() -> (Model, Camera) {
         use crate::maps::{MapRecord, MapVisibility, RasterImage, TokenList};
         use serde_json::json;

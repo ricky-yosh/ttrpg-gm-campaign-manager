@@ -1592,8 +1592,10 @@ fn pane_record_content(
             }
         }
         Destination::Directory{directory:DirectoryKind::Search}=>{
-            if focused && let Some(context)=state.search_context() {
-                crate::record_search_view::record_search_view(&state.record_search,kit,"record-search",&context,state.blocked()||state.draft_dirty(),State::search_lens,State::search_event)
+            if focused && let Some(context)=state.search_context() && let Some(owner)=state.search_owner() {
+                let input_owner=owner.clone();
+                crate::record_search_view::record_search_view(&state.record_search,kit,"record-search",&context,state.search_actions_blocked(),
+                    move |s:&mut State,g|s.search_lens(&input_owner,g),move |s:&mut State,event|s.search_event(&owner,event))
             }else{
                 col().w_full().padding(12.).child(button(kit,&format!("focus-pane-{pane_id}"),"Focus search",true,true,Action::Focus{tab_id:tab.id}))
             }
@@ -2005,7 +2007,7 @@ fn pane(
                 matches!(
                     tab.destination,
                     Destination::Directory {
-                        directory: DirectoryKind::Items
+                        directory: DirectoryKind::Items | DirectoryKind::Search
                     }
                 )
             }) {
