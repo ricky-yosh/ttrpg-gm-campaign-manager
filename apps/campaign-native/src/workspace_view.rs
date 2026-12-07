@@ -1305,6 +1305,201 @@ fn public_card_record_panel(state: &State, kit: &Kit, regular: impl FnOnce() -> 
             .child(regular())
     }
 }
+fn hierarchy_directory(
+    state: &State,
+    kit: &Kit,
+    pane: Id,
+    tab: &Tab,
+    kind: crate::hierarchy_directory::Kind,
+) -> El {
+    use crate::hierarchy_directory::{self as hierarchy, Status};
+    let mut body = col()
+        .key(format!("directory-{pane}-hierarchy"))
+        .w_full()
+        .min_w(0.)
+        .gap(8.);
+    let scope = state.hierarchy_scope(pane, tab, kind);
+    let browser = state.hierarchy_browser(kind);
+    if let Some(scope) = scope.as_ref().filter(|s| s.focused) {
+        let captured = scope.clone();
+        body = body.child(
+            rune::text_input(&browser.search, type_::BODY)
+                .key(format!("directory-{pane}-hierarchy-search"))
+                .label("Search names or parent paths")
+                .single_line()
+                .w_full()
+                .min_h(34.)
+                .padding(7.)
+                .radius(5.)
+                .fill(tint("#263239"))
+                .border(1., tint("#52686e"))
+                .on_edit(move |s: &mut State| s.hierarchy_search_lens(&captured)),
+        );
+    } else if !browser.search.text.is_empty() {
+        body = body.child(muted(format!("Filter: {}", browser.search.text)));
+    }
+    let searching = !browser.search.text.trim().is_empty();
+    if searching {
+        body = body.child(muted(
+            "Matching accepted paths; ancestors shown for context.",
+        ));
+    }
+    let Some(campaign) = state.campaign.as_ref() else {
+        return body;
+    };
+    let tree = match hierarchy::tree(campaign, kind, browser) {
+        Ok(t) => t,
+        Err(e) => return body.child(muted(e)),
+    };
+    if tree.rows.is_empty() {
+        body = body.child(muted("No matching active records."));
+    }
+    for (ordinal, entry) in tree.rows.into_iter().enumerate() {
+        let mut line = row().w_full().min_w(0.).gap(6.).center_y();
+        if entry.depth > 0 {
+            line = line.child(
+                rune::el()
+                    .w((entry.depth.min(12) * 14) as f32)
+                    .min_w((entry.depth.min(12) * 14) as f32),
+            );
+        }
+        if entry.has_children && !searching {
+            let owner = scope.clone();
+            let id = entry.id.clone();
+            let expanded = entry.expanded;
+            line = line.child(
+                Button::new(if expanded { "− Collapse" } else { "+ Expand" })
+                    .variant(ButtonVariant::Ghost)
+                    .disabled(owner.is_none() || state.blocked() || browser.search.is_composing())
+                    .on_press(move |s: &mut State| {
+                        if let Some(scope) = owner.as_ref() {
+                            s.hierarchy_toggle(scope, &id, expanded)
+                        }
+                    })
+                    .build(kit)
+                    .key(entry.active_index.map_or_else(
+                        || format!("directory-{pane}-hierarchy-toggle-context-{ordinal}"),
+                        |i| format!("directory-{pane}-hierarchy-toggle-{i}"),
+                    )),
+            );
+        }
+        let owner = scope.clone();
+        let id = entry.id.clone();
+        let key = entry.active_index.map_or_else(
+            || format!("directory-{pane}-dossier-disabled-{ordinal}"),
+            |i| format!("directory-{pane}-dossier-{i}"),
+        );
+        let disabled = entry.status != Status::Active
+            || owner.is_none()
+            || state.blocked()
+            || state.draft_dirty()
+            || state.map_label_dirty()
+            || browser.search.is_composing();
+        let caption = if entry.status == Status::Active {
+            entry.caption
+        } else {
+            format!("{} — {}", entry.caption, entry.status.label())
+        };
+        line = line.child(
+            Button::new(caption)
+                .variant(ButtonVariant::Ghost)
+                .disabled(disabled)
+                .on_press(move |s: &mut State| {
+                    if let Some(scope) = owner.as_ref() {
+                        s.hierarchy_open(scope, &id)
+                    }
+                })
+                .build(kit)
+                .key(key)
+                .grow(1.),
+        );
+        // A path label distinguishes matches even when equal names are in separate branches.
+        let mut block = col().w_full().min_w(0.).gap(2.).child(line);
+        if searching || entry.status != Status::Active {
+            block = block.child(muted(entry.path));
+        }
+        body = body.child(block.key(format!("directory-{pane}-hierarchy-row-{ordinal}")));
+    }
+    if tree.truncated {
+        body = body.child(muted(format!(
+            "Showing first {} hierarchy rows. Refine the path search.",
+            hierarchy::MAX_VISIBLE
+        )));
+    }
+    body
+}
+
+fn location_link_cards(state: &State, kit: &Kit, owner: &crate::location_faction::PageScope) -> El {
+    use crate::hierarchy_directory::{self as hierarchy, Status};
+    let epoch = state.location_link_epoch(owner);
+    let mut body = col()
+        .key("location-linked-navigation")
+        .w_full()
+        .min_w(0.)
+        .gap(8.)
+        .child(muted(
+            "Accepted private links · opening a row never saves or publishes a record.",
+        ));
+    for section in hierarchy::Section::ALL {
+        let mut card = col()
+            .key(format!("location-links-{}", section.key()))
+            .w_full()
+            .min_w(0.)
+            .gap(4.)
+            .child(heading(section.title()));
+        match state.location_link_card(section) {
+            Err(e) => card = card.child(muted(e)),
+            Ok(result) => {
+                if result.rows.is_empty() {
+                    card = card.child(muted(if section == hierarchy::Section::Breadcrumbs {
+                        "Top level"
+                    } else {
+                        "None"
+                    }));
+                }
+                let shown = result.rows.len();
+                for (i, entry) in result.rows.into_iter().enumerate() {
+                    let request = hierarchy::OpenLink {
+                        owner: owner.clone(),
+                        pane_epoch: epoch,
+                        section,
+                        target: entry.target,
+                    };
+                    let disabled = entry.status != Status::Active
+                        || state.blocked()
+                        || state.draft_dirty()
+                        || state.dossier_editing();
+                    card = card
+                        .child(
+                            Button::new(entry.caption)
+                                .variant(ButtonVariant::Ghost)
+                                .disabled(disabled)
+                                .on_press(move |s: &mut State| {
+                                    s.open_location_link(request.clone())
+                                })
+                                .build(kit)
+                                .key(format!("location-link-{}-{i}", section.key())),
+                        )
+                        .child(muted(format!(
+                            "{}{}",
+                            entry.status.label(),
+                            if entry.label.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" — {}", entry.label)
+                            }
+                        )));
+                }
+                if result.total > shown {
+                    card=card.child(muted(format!("Showing {shown} of {} accepted rows. Use record Search for additional active records.",result.total)));
+                }
+            }
+        }
+        body = body.child(card);
+    }
+    body
+}
+
 fn pane_record_content(
     state: &State,
     kit: &Kit,
@@ -1403,6 +1598,7 @@ fn pane_record_content(
                         wide: state.npc_wide_dossier(pane_id),
                         banner: if faction {None} else {state.private_artwork_slot_view(crate::artwork_editor::Slot::LocationBanner)},
                         image: state.private_artwork_slot_view(if faction {crate::artwork_editor::Slot::FactionImage} else {crate::artwork_editor::Slot::LocationImage}),
+                        navigation: if !faction&&!editing {scope.as_ref().map(|owner| location_link_cards(state,kit,owner))} else {None},
                         controls, lens: State::dossier_lens,
                         begin: Box::new(move |s: &mut State| if let Some(scope)=begin.as_ref() {s.begin_dossier_edit(scope)}),
                         apply: Box::new(move |s: &mut State| if let Some(scope)=apply.as_ref() {s.apply_dossier_edit(scope)}),
@@ -1447,7 +1643,7 @@ fn pane_record_content(
             }
         }
         Destination::Directory { directory: directory_kind @ (DirectoryKind::Locations|DirectoryKind::Factions) } => {
-            let (kind,record_kind)=match directory_kind{DirectoryKind::Locations=>(DossierKind::Location,RecordKind::Location),_=>(DossierKind::Faction,RecordKind::Faction)};
+            let kind=match directory_kind{DirectoryKind::Locations=>DossierKind::Location,_=>DossierKind::Faction};
             let mut directory=col().w_full().padding(16.).gap(10.).child(heading(directory_kind.label()));
             if focused {
                 directory=directory.child(input(&state.new_dossier_name,"new-dossier-name","New record name",|s|&mut s.new_dossier_name))
@@ -1456,12 +1652,8 @@ fn pane_record_content(
                         s.report(move|model|model.create_dossier(kind,name));
                     }));
             }
-            if let Some(campaign)=&state.campaign {
-                let records:Vec<_>=match kind{DossierKind::Location=>campaign.locations.iter().map(|r|(&r.id,&r.name)).collect(),DossierKind::Faction=>campaign.factions.iter().map(|r|(&r.id,&r.name)).collect()};
-                for (index,(id,name)) in records.into_iter().filter(|(id,_)|!campaign.is_archived(match kind{DossierKind::Location=>"location",DossierKind::Faction=>"faction"},id)).enumerate(){
-                    directory=directory.child(button(kit,&format!("directory-{pane_id}-dossier-{index}"),name,false,true,Action::Open{destination:Destination::Record{record_kind,record_id:id.clone()},pane_id:Some(pane_id)}));
-                }
-            }
+            let hierarchy_kind=if kind==DossierKind::Location{crate::hierarchy_directory::Kind::Location}else{crate::hierarchy_directory::Kind::Faction};
+            directory=directory.child(hierarchy_directory(state,kit,pane_id,tab,hierarchy_kind));
             directory
         }
         Destination::Record {record_kind:RecordKind::Session|RecordKind::Thread,..} => {

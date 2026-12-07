@@ -10,6 +10,7 @@ mod command_palette;
 mod creature_catalog_view;
 mod faction_members_view;
 mod file_picker;
+mod hierarchy_directory;
 mod hint_animation;
 mod host_reconciliation;
 mod host_transport;

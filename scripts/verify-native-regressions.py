@@ -73,6 +73,7 @@ CASES = {
     "artwork-knowledge": Case("verify-artwork-knowledge.py"),
     "dossier-art": Case("verify-dossier-art-x11.py", "system-python", timeout=900),
     "npc-dossier-page": Case("verify-dossier-art-x11.py", "system-python", args=("--npc-page",), timeout=900),
+    "hierarchy-navigation": Case("verify-hierarchy-navigation-x11.py", "system-python", timeout=900),
     "location-faction-dossier-page": Case("verify-location-faction-page-x11.py", "system-python", timeout=900),
     "npc-dossier-art-page": Case("verify-dossier-art-x11.py", "system-python", args=("--npc-art-page",), timeout=900),
     "npc-literal-metadata": Case("verify-dossier-art-x11.py", "system-python", args=("--npc-metadata",), timeout=900),

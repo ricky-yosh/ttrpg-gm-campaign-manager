@@ -874,13 +874,13 @@ fn link_line(name: Option<&str>, link: &Association) -> El {
     muted(label)
 }
 
-fn links(draft: &DossierDraft, index: &DossierIndex) -> El {
+fn links(draft: &DossierDraft, index: &DossierIndex, include_associations: bool) -> El {
     let mut panel = col()
         .w_full()
         .min_w(0.0)
         .gap(5.0)
         .child(title("Record links · read only"));
-    if draft.kind == DossierKind::Location {
+    if draft.kind == DossierKind::Location && include_associations {
         panel = panel.child(muted("Associated NPCs"));
         if draft.associated_npcs.is_empty() {
             panel = panel.child(muted("None"));
@@ -1030,6 +1030,7 @@ pub(crate) struct PageView<S> {
     pub banner: Option<El>,
     pub image: Option<El>,
     pub controls: El,
+    pub navigation: Option<El>,
     pub lens: fn(&mut S) -> &mut DossierEditor,
     pub begin: Box<dyn Fn(&mut S)>,
     pub apply: Box<dyn Fn(&mut S)>,
@@ -1054,6 +1055,7 @@ pub(crate) fn dossier_view<S: 'static>(
         banner,
         image,
         controls,
+        navigation,
         lens,
         begin,
         apply,
@@ -1149,14 +1151,19 @@ pub(crate) fn dossier_view<S: 'static>(
             .get("partyKnowledge")
             .and_then(Value::as_str)
             .unwrap_or("unknown");
-        linked = linked
-            .child(muted(format!(
-                "Party knowledge: {knowledge} (read only; no reveal from editing)"
-            )))
-            .child(hierarchy(draft, index, kit, prefix, lens, editing));
+        linked = linked.child(muted(format!(
+            "Party knowledge: {knowledge} (read only; no reveal from editing)"
+        )));
+        if navigation.is_none() {
+            linked = linked.child(hierarchy(draft, index, kit, prefix, lens, editing));
+        }
+    }
+    let has_navigation = navigation.is_some();
+    if let Some(navigation) = navigation {
+        linked = linked.child(navigation);
     }
     linked = linked.child(muted("Artwork belongs to the page draft; links and knowledge have separate explicit actions."))
-        .child(controls).child(links(draft,index));
+        .child(controls).child(links(draft,index,!has_navigation));
     if wide {
         panel.child(
             row()

@@ -3,6 +3,7 @@
 
 use crate::command_palette as palette;
 use crate::creature_catalog_view as creatures;
+use crate::hierarchy_directory as hierarchy;
 use crate::hint_animation::{Target as HintTarget, Visual as HintVisual};
 use crate::host_reconciliation as reconciliation;
 use crate::map_annotation_view as decorations;
@@ -1891,6 +1892,84 @@ impl Model {
         self.workspace_action(WorkspaceAction::Open {
             destination: Destination::npc(id),
             pane_id: None,
+        })
+    }
+
+    fn open_hierarchy_record(&mut self, scope: hierarchy::Scope, id: String) -> Result<(), String> {
+        let campaign = self
+            .campaign
+            .as_ref()
+            .filter(|c| c.id == scope.campaign_id)
+            .ok_or("Hierarchy campaign changed.")?;
+        let workspace = self
+            .workspace
+            .as_ref()
+            .ok_or("Hierarchy workspace unavailable.")?;
+        if self.active_path != scope.path
+            || self.revision != scope.revision
+            || workspace.state.active_layout != scope.layout_id
+            || (workspace.state.working.focused_pane == scope.pane_id) != scope.focused
+            || !workspace
+                .state
+                .working
+                .tree
+                .active_tab(scope.pane_id)
+                .is_some_and(|t| {
+                    t.id == scope.tab_id
+                        && t.destination
+                            == (Destination::Directory {
+                                directory: scope.kind.directory(),
+                            })
+                })
+            || self.draft_dirty()
+            || !hierarchy::may_open(campaign, scope.kind, &id)
+        {
+            return Err(
+                "Hierarchy row no longer matches the active accepted directory; choose it again."
+                    .into(),
+            );
+        }
+        let target = crate::record_lifecycle_view::RecordTarget::new(scope.kind.lifecycle(), id)?;
+        self.workspace_action(WorkspaceAction::Open {
+            destination: Destination::from_target(target),
+            pane_id: Some(scope.pane_id),
+        })
+    }
+    fn open_location_link(&mut self, request: hierarchy::OpenLink) -> Result<(), String> {
+        let scope = &request.owner;
+        let campaign = self
+            .campaign
+            .as_ref()
+            .filter(|c| c.id == scope.campaign_id)
+            .ok_or("Location link campaign changed.")?;
+        let owner=self.editor_record.as_ref().filter(|r|r.campaign_id==scope.campaign_id&&r.revision==scope.revision
+            && matches!(&r.target,EditorTarget::Dossier{kind:DossierKind::Location,id} if id==&scope.id)
+            && self.focused_editor_target().as_ref()==Some(&r.target)&&!r.target.is_archived(campaign)).ok_or("Location link owner changed.")?;
+        if self.revision != scope.revision
+            || self.active_path != scope.path
+            || self.workspace.as_ref().and_then(|w| {
+                Some((
+                    w.state.active_layout,
+                    w.state.working.focused_pane,
+                    w.focused_tab()?.id,
+                ))
+            }) != Some(scope.mount)
+            || self.draft_dirty()
+            || !hierarchy::may_open_link(
+                campaign,
+                &owner.record,
+                &scope.id,
+                request.section,
+                &request.target,
+            )
+        {
+            return Err(
+                "Location link no longer matches the accepted owner; choose it again.".into(),
+            );
+        }
+        self.workspace_action(WorkspaceAction::Open {
+            destination: Destination::from_target(request.target),
+            pane_id: Some(scope.mount.1),
         })
     }
 
@@ -7362,6 +7441,9 @@ pub struct State {
     stale_inventory: InventoryEditor,
     inventory_edit_scope: Option<InventoryPageScope>,
     pub new_dossier_name: TextEdit,
+    hierarchy_memory: hierarchy::Memory,
+    hierarchy_mounts: RefCell<BTreeMap<Id, hierarchy::Mount>>,
+    hierarchy_next_epoch: Cell<u64>,
     loaded_editor: Option<AcceptedEditor>,
     editor_generation: u64,
     submitted_editor_generation: u64,
@@ -7705,6 +7787,9 @@ impl State {
             stale_inventory: InventoryEditor::default(),
             inventory_edit_scope: None,
             new_dossier_name: TextEdit::new(""),
+            hierarchy_memory: hierarchy::Memory::default(),
+            hierarchy_mounts: RefCell::new(BTreeMap::new()),
+            hierarchy_next_epoch: Cell::new(0),
             loaded_editor: None,
             editor_generation: 0,
             submitted_editor_generation: 0,
@@ -8986,6 +9071,197 @@ impl State {
             .take(Self::MAX_DIRECTORY_MOUNTS)
             .collect()
     }
+    fn refresh_hierarchy_mounts(&self) {
+        let mut mounts = self.hierarchy_mounts.borrow_mut();
+        let Some(w) = self.workspace.as_ref().filter(|_| {
+            self.shell_mode == shell::Mode::Gm
+                && self.palette.is_none()
+                && self.settings.is_none()
+                && !self.show_recovery
+                && !self.show_keyboard_help
+        }) else {
+            mounts.clear();
+            return;
+        };
+        let focus = w.state.working.focused_pane;
+        let mut panes = Vec::new();
+        w.state.working.tree.collect_panes(&mut panes);
+        panes.sort_by_key(|p| (*p != focus, *p));
+        let next: Vec<_> = panes
+            .into_iter()
+            .filter_map(|pane| {
+                let tab = w.state.working.tree.active_tab(pane)?;
+                let kind = match tab.destination {
+                    Destination::Directory {
+                        directory: crate::workspace::DirectoryKind::Locations,
+                    } => hierarchy::Kind::Location,
+                    Destination::Directory {
+                        directory: crate::workspace::DirectoryKind::Factions,
+                    } => hierarchy::Kind::Faction,
+                    _ => return None,
+                };
+                Some((pane, tab.id, pane == focus, kind))
+            })
+            .take(Self::MAX_DIRECTORY_MOUNTS)
+            .collect();
+        mounts.retain(|pane, m| {
+            next.iter().any(|(p, t, f, k)| {
+                p == pane
+                    && *t == m.tab
+                    && *f == m.focused
+                    && *k == m.kind
+                    && m.layout == w.state.active_layout
+            })
+        });
+        for (pane, tab, focused, kind) in next {
+            mounts.entry(pane).or_insert_with(|| {
+                let epoch = self.hierarchy_next_epoch.get().wrapping_add(1);
+                self.hierarchy_next_epoch.set(epoch);
+                hierarchy::Mount {
+                    epoch,
+                    layout: w.state.active_layout,
+                    tab,
+                    focused,
+                    kind,
+                }
+            });
+        }
+    }
+    pub(crate) fn hierarchy_scope(
+        &self,
+        pane: Id,
+        tab: &Tab,
+        kind: hierarchy::Kind,
+    ) -> Option<hierarchy::Scope> {
+        if self.shell_mode != shell::Mode::Gm
+            || self.failed
+            || self.stop_requested
+            || self.reconciling
+            || self.reconcile_required.is_some()
+            || self.editor_conflict.is_some()
+            || self.recovery_draft.is_some()
+            || self.show_recovery
+            || self.show_keyboard_help
+            || self.palette.is_some()
+            || self.settings.is_some()
+            || self.model.pending.is_some()
+            || self.model.pending_workspace.is_some()
+        {
+            return None;
+        }
+        let w = self.workspace.as_ref()?;
+        let c = self.campaign.as_ref()?;
+        if w.campaign_id != c.id
+            || tab.destination
+                != (Destination::Directory {
+                    directory: kind.directory(),
+                })
+            || !w
+                .state
+                .working
+                .tree
+                .active_tab(pane)
+                .is_some_and(|t| t.id == tab.id && t.destination == tab.destination)
+        {
+            return None;
+        }
+        let mount = *self.hierarchy_mounts.borrow().get(&pane)?;
+        if mount.layout != w.state.active_layout
+            || mount.tab != tab.id
+            || mount.kind != kind
+            || mount.focused != (w.state.working.focused_pane == pane)
+        {
+            return None;
+        }
+        let scope = hierarchy::Scope {
+            host_generation: self.generation,
+            mode_generation: self.mode_generation,
+            pane_epoch: mount.epoch,
+            campaign_id: c.id.clone(),
+            path: self.active_path.clone(),
+            revision: self.revision,
+            layout_id: w.state.active_layout,
+            pane_id: pane,
+            tab_id: tab.id,
+            focused: w.state.working.focused_pane == pane,
+            kind,
+            browse_epoch: self.hierarchy_memory.browser(kind).epoch,
+            query: self.hierarchy_memory.browser(kind).search.text.clone(),
+        };
+        self.hierarchy_memory.matches(&scope).then_some(scope)
+    }
+    fn hierarchy_scope_current(&self, scope: &hierarchy::Scope, input: bool) -> bool {
+        self.workspace
+            .as_ref()
+            .and_then(|w| w.state.working.tree.active_tab(scope.pane_id))
+            .and_then(|tab| self.hierarchy_scope(scope.pane_id, tab, scope.kind))
+            .is_some_and(|mut current| {
+                if input {
+                    current.query.clone_from(&scope.query);
+                    current.browse_epoch = scope.browse_epoch;
+                }
+                current == *scope
+            })
+    }
+    pub(crate) fn hierarchy_browser(&self, kind: hierarchy::Kind) -> &hierarchy::Browser {
+        self.hierarchy_memory.browser(kind)
+    }
+    pub(crate) fn hierarchy_search_lens(&mut self, scope: &hierarchy::Scope) -> &mut TextEdit {
+        if !self.workspace_input_blocked()
+            && self.hierarchy_scope_current(scope, true)
+            && scope.focused
+        {
+            &mut self.hierarchy_memory.browser_mut(scope.kind).search
+        } else {
+            &mut self.hierarchy_memory.scratch
+        }
+    }
+    pub(crate) fn hierarchy_toggle(&mut self, scope: &hierarchy::Scope, id: &str, expanded: bool) {
+        if self.blocked() || !self.hierarchy_scope_current(scope, false) {
+            return;
+        }
+        let browser = self.hierarchy_memory.browser(scope.kind);
+        if browser.search.is_composing() || !browser.search.text.trim().is_empty() {
+            return;
+        }
+        let Some(c) = self.campaign.as_ref() else {
+            return;
+        };
+        if hierarchy::tree(c, scope.kind, browser).is_ok_and(|t| {
+            t.rows
+                .iter()
+                .any(|r| r.id == id && r.has_children && r.expanded == expanded)
+        }) {
+            self.hierarchy_memory
+                .browser_mut(scope.kind)
+                .toggle(id, expanded);
+        }
+    }
+    pub(crate) fn hierarchy_open(&mut self, scope: &hierarchy::Scope, id: &str) {
+        if self.blocked()
+            || self.draft_dirty()
+            || self.model.map_label_dirty()
+            || !self.hierarchy_scope_current(scope, false)
+        {
+            return;
+        }
+        let browser = self.hierarchy_memory.browser(scope.kind);
+        if browser.search.is_composing() {
+            return;
+        }
+        let Some(c) = self.campaign.as_ref() else {
+            return;
+        };
+        if hierarchy::tree(c, scope.kind, browser).is_ok_and(|t| {
+            t.rows
+                .iter()
+                .any(|r| r.id == id && r.status == hierarchy::Status::Active)
+        }) {
+            let scope = scope.clone();
+            let id = id.to_owned();
+            self.report(move |m| m.open_hierarchy_record(scope, id));
+        }
+    }
     pub(crate) fn directory_scroll_view(
         &self,
         pane_id: Id,
@@ -9093,6 +9369,7 @@ impl State {
         }
     }
     pub(crate) fn invalidate_directory_scroll_mount(&self) {
+        self.hierarchy_mounts.borrow_mut().clear();
         if !self.directory_observer_scope.borrow().is_empty() {
             self.directory_observer_scope.borrow_mut().clear();
             self.directory_pane_epochs.borrow_mut().clear();
@@ -9110,6 +9387,7 @@ impl State {
         true
     }
     pub(crate) fn begin_directory_scroll_render(&self) {
+        self.refresh_hierarchy_mounts();
         let old = std::mem::take(&mut *self.directory_observer_scope.borrow_mut());
         let mounts = self.directory_mounts();
         let new_focused = mounts.iter().any(|(_, _, _, f)| *f);
@@ -12723,6 +13001,50 @@ impl State {
         }
         self.dossier_scope_for_record(r)
     }
+    pub(crate) fn location_link_card(
+        &self,
+        section: hierarchy::Section,
+    ) -> Result<hierarchy::NavCard, String> {
+        let scope = self
+            .dossier_page_scope()
+            .filter(|s| s.kind == DossierKind::Location)
+            .ok_or("Accepted Location unavailable.")?;
+        let r = self
+            .loaded_editor
+            .as_ref()
+            .ok_or("Accepted Location unavailable.")?;
+        hierarchy::nav_card(
+            self.campaign.as_ref().ok_or("Campaign unavailable.")?,
+            &r.record,
+            &scope.id,
+            section,
+        )
+    }
+    pub(crate) fn location_link_epoch(&self, owner: &DossierPageScope) -> u64 {
+        self.directory_epoch_for(owner.mount.1)
+    }
+    pub(crate) fn open_location_link(&mut self, request: hierarchy::OpenLink) {
+        if self.blocked()
+            || self.draft_dirty()
+            || self.model.map_label_dirty()
+            || self.dossier_editing()
+            || self.artwork_editor.guard().is_some()
+            || self.dossier_page_scope().as_ref() != Some(&request.owner)
+            || self
+                .directory_pane_epochs
+                .borrow()
+                .get(&request.owner.mount.1)
+                != Some(&request.pane_epoch)
+            || !self.location_link_card(request.section).is_ok_and(|card| {
+                card.rows
+                    .iter()
+                    .any(|r| r.status == hierarchy::Status::Active && r.target == request.target)
+            })
+        {
+            return;
+        }
+        self.report(move |m| m.open_location_link(request));
+    }
     pub(crate) fn dossier_editing(&self) -> bool {
         self.dossier_edit_scope
             .as_ref()
@@ -14242,6 +14564,11 @@ impl State {
         );
     }
     fn sync_editors(&mut self, discard_authorized: bool) -> Result<(), String> {
+        self.hierarchy_memory.sync(
+            self.generation,
+            self.model.campaign.as_ref(),
+            self.model.active_path.clone(),
+        );
         let target = self.model.focused_editor_target();
         let accepted = self.model.editor_record.clone().filter(|record| {
             self.model
@@ -21206,6 +21533,7 @@ mod tests {
                 banner: None,
                 image: None,
                 controls: rune::col(),
+                navigation: None,
                 lens: State::dossier_lens,
                 begin: Box::new(|_| {}),
                 apply: Box::new(|_| {}),
@@ -21323,6 +21651,148 @@ mod tests {
         );
         ui.discard_external_draft();
         assert!(!ui.draft_dirty());
+    }
+
+    #[test]
+    fn hierarchy_background_mount_remains_navigable_beside_catalog_without_scroll_checkpoint() {
+        use crate::workspace::{Action, Axis, DirectoryKind, Side};
+        let mut model = Model::connect();
+        model.campaign_name = TextEdit::new("Synthetic hierarchy background");
+        model.request_new().unwrap();
+        model
+            .create_dossier(DossierKind::Location, "Synthetic place".into())
+            .unwrap();
+        let id = model.campaign.as_ref().unwrap().locations[0].id.clone();
+        model
+            .workspace_action(Action::Open {
+                destination: Destination::Directory {
+                    directory: DirectoryKind::Locations,
+                },
+                pane_id: None,
+            })
+            .unwrap();
+        let pane = model.workspace.as_ref().unwrap().state.working.focused_pane;
+        let location_tab = model.workspace.as_ref().unwrap().focused_tab().unwrap().id;
+        model
+            .workspace_action(Action::Open {
+                destination: Destination::Directory {
+                    directory: DirectoryKind::Items,
+                },
+                pane_id: None,
+            })
+            .unwrap();
+        let item_tab = model.workspace.as_ref().unwrap().focused_tab().unwrap().id;
+        model
+            .workspace_action(Action::Split {
+                tab_id: item_tab,
+                target_pane_id: pane,
+                axis: Axis::Horizontal,
+                side: Side::After,
+            })
+            .unwrap();
+        let mut ui = State::new();
+        ui.starting = false;
+        ui.model = model;
+        ui.sync_editors(false).unwrap();
+        ui.begin_directory_scroll_render();
+        let tab = ui
+            .workspace
+            .as_ref()
+            .unwrap()
+            .state
+            .working
+            .tree
+            .active_tab(pane)
+            .unwrap()
+            .clone();
+        assert_eq!(tab.id, location_tab);
+        assert!(ui.directory_scroll_view(pane, &tab).is_none());
+        let scope = ui
+            .hierarchy_scope(pane, &tab, hierarchy::Kind::Location)
+            .unwrap();
+        assert!(!scope.focused);
+        ui.model.open_hierarchy_record(scope, id.clone()).unwrap();
+        assert_eq!(
+            ui.workspace.as_ref().unwrap().state.working.focused_pane,
+            pane
+        );
+        assert_eq!(
+            ui.model.focused_editor_target(),
+            Some(EditorTarget::Dossier {
+                kind: DossierKind::Location,
+                id
+            })
+        );
+    }
+
+    #[test]
+    fn hierarchy_directory_scope_admits_exact_registry_and_local_filter_only() {
+        let mut model = Model::connect();
+        model.campaign_name = TextEdit::new("Synthetic hierarchy directory");
+        model.request_new().unwrap();
+        model
+            .create_dossier(DossierKind::Location, "Synthetic place".into())
+            .unwrap();
+        let id = model.campaign.as_ref().unwrap().locations[0].id.clone();
+        model
+            .workspace_action(WorkspaceAction::Open {
+                destination: Destination::Directory {
+                    directory: crate::workspace::DirectoryKind::Locations,
+                },
+                pane_id: None,
+            })
+            .unwrap();
+        let mut ui = State::new();
+        ui.starting = false;
+        ui.model = model;
+        ui.sync_editors(false).unwrap();
+        ui.begin_directory_scroll_render();
+        let w = ui.workspace.as_ref().unwrap();
+        let pane = w.state.working.focused_pane;
+        let tab = w.focused_tab().unwrap().clone();
+        let scope = ui
+            .hierarchy_scope(pane, &tab, hierarchy::Kind::Location)
+            .unwrap();
+        let revision = ui.revision;
+        let work = ui.workspace.as_ref().unwrap().workspace_revision;
+        ui.hierarchy_search_lens(&scope).replace_text("Synthetic");
+        assert!(!ui.hierarchy_scope_current(&scope, false));
+        assert!(ui.hierarchy_scope_current(&scope, true));
+        assert_eq!(
+            ui.hierarchy_browser(hierarchy::Kind::Location).search.text,
+            "Synthetic"
+        );
+        assert_eq!(ui.revision, revision);
+        assert_eq!(ui.workspace.as_ref().unwrap().workspace_revision, work);
+        assert!(
+            ui.model
+                .open_hierarchy_record(scope.clone(), "missing".into())
+                .is_err()
+        );
+        assert_eq!(ui.workspace.as_ref().unwrap().workspace_revision, work);
+        ui.model
+            .open_hierarchy_record(scope.clone(), id.clone())
+            .unwrap();
+        ui.sync_editors(false).unwrap();
+        ui.begin_directory_scroll_render();
+        assert_eq!(
+            ui.model.focused_editor_target(),
+            Some(EditorTarget::Dossier {
+                kind: DossierKind::Location,
+                id
+            })
+        );
+        ui.hierarchy_search_lens(&scope).replace_text("stale");
+        assert_eq!(
+            ui.hierarchy_browser(hierarchy::Kind::Location).search.text,
+            "Synthetic"
+        );
+        assert_eq!(ui.revision, revision);
+        assert!(
+            ui.model
+                .open_hierarchy_record(scope, "missing".into())
+                .is_err()
+        );
     }
 
     #[test]
