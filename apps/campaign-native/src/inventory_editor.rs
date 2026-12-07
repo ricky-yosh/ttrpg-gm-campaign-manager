@@ -8,6 +8,8 @@ use rune_kit::{Button, ButtonVariant, Kit};
 use serde_json::{Value, json};
 use std::{
     collections::HashSet,
+    io::{self, Write},
+    path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -16,6 +18,8 @@ use std::{
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 const MAX_TEXT_CHARS: usize = 16_384;
 const MAX_INTEGER_CHARS: usize = 20;
+const MAX_ENTRIES: usize = 4096;
+const MAX_RAW_BYTES: usize = 16 * 1024 * 1024;
 // Keep overlong input visibly invalid instead of truncating it into a
 // different, valid amount. The parse limit is deliberately lower.
 const MAX_INTEGER_INPUT_CHARS: usize = 128;
@@ -74,10 +78,13 @@ impl DraftText {
     }
 
     fn dirty(&self) -> bool {
-        self.editable && self.edit.text != self.original
+        self.editable && (self.edit.text != self.original || self.edit.is_composing())
     }
 
     fn validate(&self, field: &str) -> Result<(), String> {
+        if self.edit.is_composing() {
+            return Err(format!("Finish {field} input composition before applying."));
+        }
         if self.editable && self.edit.text.chars().count() > MAX_TEXT_CHARS {
             return Err(format!("{field} exceeds this editor's input limit."));
         }
@@ -124,6 +131,7 @@ impl EntryDraft {
             || self.note.dirty()
             || self.kind != self.original_kind
             || self.quantity.text != self.original_quantity.to_string()
+            || self.quantity.is_composing()
     }
 
     fn candidate(&self) -> Result<Value, String> {
@@ -131,6 +139,9 @@ impl EntryDraft {
         self.note.validate("Public note")?;
         if self.name.text().trim().is_empty() {
             return Err("Every inventory entry needs a name.".into());
+        }
+        if self.quantity.is_composing() {
+            return Err("Finish quantity composition before applying.".into());
         }
         let quantity = parse_integer(&self.quantity.text, false, "Entry quantity")?;
         let mut raw = self.raw.clone();
@@ -209,6 +220,30 @@ fn next_entry_sequence() -> Result<u64, String> {
     }
 }
 
+fn check_budget(raw: &Value) -> Result<(), String> {
+    let entries = raw["entries"]
+        .as_array()
+        .ok_or("Invalid inventory entries.")?;
+    if entries.len() > MAX_ENTRIES {
+        return Err(
+            "Inventory exceeds the local editor entry limit; stored data is retained.".into(),
+        );
+    }
+    struct Budget(usize);
+    impl Write for Budget {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 = self.0.checked_sub(bytes.len()).ok_or_else(|| {
+                io::Error::other("Inventory exceeds the local editor byte limit.")
+            })?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    serde_json::to_writer(&mut Budget(MAX_RAW_BYTES), raw).map_err(|e| e.to_string())
+}
+
 struct InventoryDraft {
     epoch: u64,
     campaign_id: String,
@@ -227,6 +262,7 @@ impl InventoryDraft {
         if campaign_id.trim().is_empty() || !original.is_object() {
             return Err("Expected an accepted campaign and inventory object.".into());
         }
+        check_budget(&original)?;
         let gold = accepted_integer(&original["gold"], true, "Gold")?;
         let raw_entries = original["entries"]
             .as_array()
@@ -254,6 +290,7 @@ impl InventoryDraft {
 
     fn dirty(&self) -> bool {
         self.gold.text != self.original_gold.to_string()
+            || self.gold.is_composing()
             || self.entries.iter().any(EntryDraft::dirty)
             || self.original["entries"].as_array().is_none_or(|original| {
                 original.len() != self.entries.len()
@@ -265,6 +302,9 @@ impl InventoryDraft {
     }
 
     fn candidate(&self) -> Result<InventorySubmission, String> {
+        if self.gold.is_composing() {
+            return Err("Finish gold composition before applying.".into());
+        }
         let gold = parse_integer(&self.gold.text, true, "Gold")?;
         let mut raw = self.original.clone();
         if gold != self.original_gold {
@@ -276,15 +316,23 @@ impl InventoryDraft {
                 .map(EntryDraft::candidate)
                 .collect::<Result<_, _>>()?,
         );
+        check_budget(&raw)?;
         Ok(InventorySubmission {
             epoch: self.epoch,
             campaign_id: self.campaign_id.clone(),
             expected_revision: self.revision,
             inventory: raw,
+            original: self.original.clone(),
+            scope: None,
         })
     }
 
     fn add_entry(&mut self) -> Result<String, String> {
+        if self.entries.len() >= MAX_ENTRIES || self.reserved_ids.len() >= MAX_ENTRIES * 2 {
+            return Err(
+                "Local inventory draft entry/identity limit reached; apply or cancel first.".into(),
+            );
+        }
         // This legacy-shaped RPC accepts caller-assigned IDs. Use a
         // process+time+monotonic identity (not a security token), check it
         // against accepted and removed IDs, then keep it unchanged through
@@ -310,15 +358,48 @@ impl InventoryDraft {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PageScope {
+    pub host_generation: u64,
+    pub mode_generation: u64,
+    pub path: Option<PathBuf>,
+    pub campaign_id: String,
+    pub revision: u64,
+    pub mount: (u32, u32, u32),
+    pub editor_epoch: u64,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct InventorySubmission {
     epoch: u64,
     pub campaign_id: String,
     pub expected_revision: u64,
     pub inventory: Value,
+    pub original: Value,
+    pub scope: Option<PageScope>,
 }
 
 impl InventorySubmission {
+    pub(crate) fn matches_receipt(&self, revision: u64, inventory: &Value) -> bool {
+        let mut expected = self.inventory.clone();
+        let Some(entries) = expected["entries"].as_array_mut() else {
+            return false;
+        };
+        for entry in entries {
+            for field in ["name", "note"] {
+                let Some(value) = entry[field].as_str() else {
+                    return false;
+                };
+                entry[field] = json!(value.trim());
+            }
+        }
+        let rev = if expected == self.original {
+            Some(self.expected_revision)
+        } else {
+            self.expected_revision.checked_add(1)
+        };
+        rev == Some(revision) && inventory == &expected
+    }
     pub(crate) fn params(&self) -> Value {
         json!({"inventory": self.inventory, "expectedRevision": self.expected_revision})
     }
@@ -343,7 +424,7 @@ impl Default for InventoryEditor {
     fn default() -> Self {
         Self {
             draft: None,
-            stale_input: TextEdit::new(""),
+            stale_input: TextEdit::new("").with_input_budget(InputBudget::chars(MAX_TEXT_CHARS)),
             error: None,
         }
     }
@@ -379,7 +460,13 @@ impl InventoryEditor {
     }
 
     pub(crate) fn is_dirty(&self) -> bool {
-        self.draft.as_ref().is_some_and(InventoryDraft::dirty)
+        self.draft.as_ref().is_some_and(InventoryDraft::dirty) || self.detached_dirty()
+    }
+    pub(crate) fn detached_dirty(&self) -> bool {
+        !self.stale_input.text.is_empty() || self.stale_input.is_composing()
+    }
+    pub(crate) fn epoch(&self) -> Option<u64> {
+        self.draft.as_ref().map(|draft| draft.epoch)
     }
 
     pub(crate) fn candidate(
@@ -388,6 +475,9 @@ impl InventoryEditor {
         revision: u64,
     ) -> Result<InventorySubmission, String> {
         let draft = self.draft.as_ref().ok_or("No focused inventory.")?;
+        if self.detached_dirty() {
+            return Err("Review detached inventory input before applying.".into());
+        }
         if draft.campaign_id != campaign_id || draft.revision != revision {
             return Err(
                 "Inventory revision or campaign no longer matches; reconcile before applying."
@@ -407,35 +497,16 @@ impl InventoryEditor {
         inventory: Value,
     ) -> Result<(), String> {
         let draft = self.draft.as_ref().ok_or("No focused inventory.")?;
-        if draft.epoch != submission.epoch
+        if self.detached_dirty()
+            || draft.epoch != submission.epoch
             || draft.campaign_id != submission.campaign_id
             || draft.campaign_id != campaign_id
             || draft.revision != submission.expected_revision
-            || revision < submission.expected_revision
-            || revision > submission.expected_revision.saturating_add(1)
+            || draft.original != submission.original
+            || !submission.matches_receipt(revision, &inventory)
             || draft.candidate()?.inventory != submission.inventory
         {
             return Err("Inventory response does not match the current draft.".into());
-        }
-        // Core trims names and public notes on successful update, otherwise
-        // preserving the submitted values and order. Unexpected responses
-        // cannot silently discard local draft content or swap identities.
-        let mut expected = submission.inventory.clone();
-        for entry in expected["entries"]
-            .as_array_mut()
-            .expect("candidate entries")
-        {
-            for field in ["name", "note"] {
-                let value = entry[field]
-                    .as_str()
-                    .expect("candidate string")
-                    .trim()
-                    .to_owned();
-                entry[field] = json!(value);
-            }
-        }
-        if inventory != expected {
-            return Err("Inventory response differs from the submitted inventory.".into());
         }
         let next = InventoryDraft::new(draft.campaign_id.clone(), revision, inventory)?;
         self.draft = Some(next);
@@ -454,6 +525,7 @@ impl InventoryEditor {
                 .expect("accepted inventory"),
             );
         }
+        self.stale_input = TextEdit::new("").with_input_budget(InputBudget::chars(MAX_TEXT_CHARS));
         self.error = None;
     }
 
@@ -465,7 +537,7 @@ impl InventoryEditor {
         inventory: Value,
     ) -> Result<(), String> {
         let draft = self.draft.as_ref().ok_or("No focused inventory.")?;
-        if draft.campaign_id != campaign_id || revision < draft.revision || draft.dirty() {
+        if draft.campaign_id != campaign_id || revision < draft.revision || self.is_dirty() {
             return Err(
                 "Inventory changed since the draft opened; apply or discard it explicitly.".into(),
             );
@@ -476,12 +548,68 @@ impl InventoryEditor {
         Ok(())
     }
 
-    fn matches_epoch(&self, epoch: u64) -> bool {
-        self.draft
-            .as_ref()
-            .is_some_and(|draft| draft.epoch == epoch)
+    pub(crate) fn retained_fields(&self) -> Vec<(String, String, Option<String>)> {
+        let mut values = Vec::new();
+        if let Some(draft) = self.draft.as_ref().filter(|d| d.dirty()) {
+            values.push((
+                "Gold".into(),
+                draft.gold.text.clone(),
+                draft.gold.preedit().map(|(s, _)| s.to_owned()),
+            ));
+            for entry in &draft.entries {
+                let label = format!("Inventory entry {}", display_text(&entry.id));
+                values.push((
+                    format!("{label} name"),
+                    display_text(entry.name.text()),
+                    entry.name.edit.preedit().map(|(s, _)| s.to_owned()),
+                ));
+                values.push((
+                    format!("{label} category"),
+                    entry.kind.as_str().into(),
+                    None,
+                ));
+                values.push((
+                    format!("{label} quantity"),
+                    entry.quantity.text.clone(),
+                    entry.quantity.preedit().map(|(s, _)| s.to_owned()),
+                ));
+                values.push((
+                    format!("{label} public note"),
+                    display_text(entry.note.text()),
+                    entry.note.edit.preedit().map(|(s, _)| s.to_owned()),
+                ));
+            }
+            if let Some(original) = draft.original["entries"].as_array() {
+                for row in original {
+                    if let Some(id) = row["id"].as_str()
+                        && !draft.entries.iter().any(|e| e.id == id)
+                    {
+                        values.push(("Removed inventory entry".into(), display_text(id), None));
+                    }
+                }
+            }
+        }
+        if self.detached_dirty() {
+            values.push((
+                "Detached inventory input".into(),
+                self.stale_input.text.clone(),
+                self.stale_input.preedit().map(|(s, _)| s.to_owned()),
+            ));
+        }
+        values
     }
 
+    fn has_composition(&self) -> bool {
+        self.stale_input.is_composing()
+            || self.draft.as_ref().is_some_and(|d| {
+                d.gold.is_composing()
+                    || d.entries.iter().any(|e| {
+                        e.name.edit.is_composing()
+                            || e.quantity.is_composing()
+                            || e.note.edit.is_composing()
+                    })
+            })
+    }
     fn gold_for(&mut self, epoch: u64) -> &mut TextEdit {
         if let Some(draft) = &mut self.draft
             && draft.epoch == epoch
@@ -507,6 +635,10 @@ impl InventoryEditor {
     }
 
     fn choose_kind(&mut self, epoch: u64, id: &str, kind: EntryKind) {
+        if self.has_composition() {
+            self.error = Some("Finish inventory text composition first.".into());
+            return;
+        }
         if let Some(draft) = &mut self.draft
             && draft.epoch == epoch
             && let Some(entry) = draft.entries.iter_mut().find(|entry| entry.id == id)
@@ -516,6 +648,10 @@ impl InventoryEditor {
     }
 
     fn add(&mut self, epoch: u64) {
+        if self.has_composition() {
+            self.error = Some("Finish inventory text composition first.".into());
+            return;
+        }
         if let Some(draft) = &mut self.draft
             && draft.epoch == epoch
         {
@@ -524,6 +660,10 @@ impl InventoryEditor {
     }
 
     fn remove(&mut self, epoch: u64, id: &str) {
+        if self.has_composition() {
+            self.error = Some("Finish inventory text composition first.".into());
+            return;
+        }
         if let Some(draft) = &mut self.draft
             && draft.epoch == epoch
         {
@@ -677,34 +817,191 @@ fn entry_view<S: 'static>(
     ))
 }
 
-/// Apply and Discard are explicit host/UI actions. This view has no player
-/// state, does not publish, and does not persist anything by itself.
+fn display_text(value: &str) -> String {
+    if value.chars().count() <= MAX_TEXT_CHARS {
+        value.to_owned()
+    } else {
+        format!(
+            "{}… (stored text retained unchanged)",
+            value.chars().take(MAX_TEXT_CHARS).collect::<String>()
+        )
+    }
+}
+
+pub(crate) struct PageView<S> {
+    pub editing: bool,
+    pub enabled: bool,
+    pub lens: fn(&mut S) -> &mut InventoryEditor,
+    pub begin: Box<dyn Fn(&mut S)>,
+    pub apply: Box<dyn Fn(&mut S)>,
+    pub discard: Box<dyn Fn(&mut S)>,
+    pub undo: Box<dyn Fn(&mut S)>,
+    pub redo: Box<dyn Fn(&mut S)>,
+}
+
+/// Read shows accepted working values, not a mutation surface. Local Edit
+/// never publishes; only an explicit campaign Save can update saved Next.
 pub(crate) fn inventory_view<S: 'static>(
     editor: &InventoryEditor,
     kit: &Kit,
     prefix: &str,
-    lens: fn(&mut S) -> &mut InventoryEditor,
-    apply: fn(&mut S),
-    discard: fn(&mut S),
+    page: PageView<S>,
 ) -> El {
     let Some(draft) = &editor.draft else {
         return muted("Open the party inventory.");
     };
     let epoch = draft.epoch;
-    let mut panel = col().key(format!("{prefix}-editor")).w_full().min_w(0.0).gap(11.0).padding(12.0)
+    let mut panel = col().key(format!("{prefix}-editor")).w_full().min_w(0.).gap(11.).padding(12.)
         .child(title("Party inventory"))
-        .child(muted("All inventory details are public when explicitly presented. Applying a draft does not publish it."))
-        .child(muted(if draft.dirty() { "Unsaved inventory draft" } else { "Accepted working inventory" }))
-        .child(row().gap(6.0)
-            .child(button(kit, format!("{prefix}-apply"), "Apply changes", true, move |state: &mut S| {
-                if lens(state).matches_epoch(epoch) { apply(state); }
-            }))
-            .child(button(kit, format!("{prefix}-discard"), "Discard draft", false, move |state: &mut S| {
-                if lens(state).matches_epoch(epoch) { discard(state); }
-            })))
-        .child(field(&draft.gold, format!("{prefix}-gold"), "Gold (nonnegative whole number)", false, MAX_INTEGER_INPUT_CHARS, move |state: &mut S| lens(state).gold_for(epoch)))
-        .child(row().gap(8.0).center_y().child(title("Items & materials"))
-            .child(button(kit, format!("{prefix}-add"), "Add entry", true, move |state: &mut S| lens(state).add(epoch))));
+        .child(muted("All inventory details are public when explicitly presented. Only campaign Save changes saved publication."));
+    if !page.editing {
+        panel = panel
+            .child(
+                row()
+                    .gap(6.)
+                    .flex_wrap()
+                    .child(
+                        button(
+                            kit,
+                            format!("{prefix}-edit"),
+                            "Edit inventory",
+                            true,
+                            page.begin,
+                        )
+                        .disabled(!page.enabled),
+                    )
+                    .child(
+                        button(
+                            kit,
+                            format!("{prefix}-undo"),
+                            "Undo campaign edit",
+                            false,
+                            page.undo,
+                        )
+                        .disabled(!page.enabled),
+                    )
+                    .child(
+                        button(
+                            kit,
+                            format!("{prefix}-redo"),
+                            "Redo campaign edit",
+                            false,
+                            page.redo,
+                        )
+                        .disabled(!page.enabled),
+                    ),
+            )
+            .child(muted("Read-only accepted inventory"))
+            .child(
+                title(format!("Gold: {}", draft.original_gold)).key(format!("{prefix}-gold-read")),
+            )
+            .child(title("Items & materials"));
+        if draft.original["entries"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+        {
+            panel = panel.child(muted("No entries."));
+        }
+        // The accepted raw object is the read source, never local draft values.
+        if let Some(entries) = draft.original["entries"].as_array() {
+            for row in entries {
+                let id = row["id"].as_str().unwrap_or("");
+                let name = row["name"].as_str().unwrap_or("");
+                let note = row["note"].as_str().unwrap_or("");
+                let quantity = row["quantity"].as_u64().unwrap_or(0);
+                let kind = if row["kind"].as_str() == Some("material") {
+                    "Material"
+                } else {
+                    "Item"
+                };
+                let base = format!("{prefix}-entry-{id}");
+                let mut card = col()
+                    .w_full()
+                    .min_w(0.)
+                    .gap(5.)
+                    .padding(9.)
+                    .radius(6.)
+                    .fill(tint("#202c33"))
+                    .child(
+                        text(display_text(name))
+                            .font(type_::BODY)
+                            .selectable(true)
+                            .wrap()
+                            .key(format!("{base}-name-read")),
+                    )
+                    .child(
+                        muted(format!("{kind} · Quantity: {quantity}"))
+                            .key(format!("{base}-quantity-read")),
+                    );
+                if !note.is_empty() {
+                    card = card.child(
+                        text(display_text(note))
+                            .selectable(true)
+                            .wrap()
+                            .key(format!("{base}-note-read")),
+                    );
+                }
+                panel = panel.child(card);
+            }
+        }
+        return panel;
+    }
+    let lens = page.lens;
+    panel = panel
+        .child(muted(if editor.is_dirty() {
+            "Unsaved inventory draft"
+        } else {
+            "Editing a local inventory draft"
+        }))
+        .child(
+            row()
+                .gap(6.)
+                .flex_wrap()
+                .child(
+                    button(
+                        kit,
+                        format!("{prefix}-apply"),
+                        "Apply changes",
+                        true,
+                        page.apply,
+                    )
+                    .disabled(!page.enabled),
+                )
+                .child(
+                    button(
+                        kit,
+                        format!("{prefix}-discard"),
+                        "Cancel",
+                        false,
+                        page.discard,
+                    )
+                    .disabled(!page.enabled),
+                ),
+        )
+        .child(field(
+            &draft.gold,
+            format!("{prefix}-gold"),
+            "Gold (nonnegative whole number)",
+            false,
+            MAX_INTEGER_INPUT_CHARS,
+            move |s: &mut S| lens(s).gold_for(epoch),
+        ))
+        .child(
+            row()
+                .gap(8.)
+                .center_y()
+                .child(title("Items & materials"))
+                .child(
+                    button(
+                        kit,
+                        format!("{prefix}-add"),
+                        "Add entry",
+                        true,
+                        move |s: &mut S| lens(s).add(epoch),
+                    )
+                    .disabled(!page.enabled),
+                ),
+        );
     if let Some(error) = &editor.error {
         panel = panel.child(muted(error));
     }
@@ -883,7 +1180,10 @@ mod tests {
         assert_eq!(submission.inventory["entries"][2]["id"], added);
         editor.remove(current, &added);
         editor.input_for(current, &added, EntryField::Name).text = "stale".into();
-        assert!(!editor.is_dirty());
+        assert!(editor.detached_dirty());
+        assert!(editor.candidate_current().is_err());
+        editor.discard();
+        let current = epoch(&editor);
         editor.remove(current, "rope");
         editor.add(current);
         let second = editor
@@ -950,6 +1250,8 @@ mod tests {
         huge["entries"][0]["note"] = json!("x".repeat(MAX_TEXT_CHARS + 1));
         editor.open("campaign-1".into(), 8, huge.clone()).unwrap();
         edit(&mut editor, "rope", EntryField::Note, "must not truncate");
+        assert!(editor.detached_dirty() && editor.candidate_current().is_err());
+        editor.discard();
         gold(&mut editor, "13");
         huge["gold"] = json!(13);
         assert_eq!(editor.candidate_current().unwrap().inventory, huge);
@@ -958,12 +1260,14 @@ mod tests {
     struct Fixture {
         editor: InventoryEditor,
         accepted: Value,
+        editing: bool,
     }
     impl Fixture {
         fn new() -> Self {
             Self {
                 editor: opened(),
                 accepted: fixture(),
+                editing: false,
             }
         }
         fn apply(&mut self) {
@@ -977,9 +1281,15 @@ mod tests {
                 )
                 .unwrap();
             self.accepted = submission.inventory;
+            self.editing = false;
         }
         fn discard(&mut self) {
             self.editor.discard();
+            self.editing = false;
+        }
+        fn begin(&mut self) {
+            self.editor.discard();
+            self.editing = true;
         }
     }
 
@@ -988,9 +1298,16 @@ mod tests {
             &state.editor,
             &Kit::neutral(true),
             "inventory",
-            |state: &mut Fixture| &mut state.editor,
-            Fixture::apply,
-            Fixture::discard,
+            PageView {
+                editing: state.editing,
+                enabled: true,
+                lens: |state: &mut Fixture| &mut state.editor,
+                begin: Box::new(Fixture::begin),
+                apply: Box::new(Fixture::apply),
+                discard: Box::new(Fixture::discard),
+                undo: Box::new(|_| {}),
+                redo: Box::new(|_| {}),
+            },
         )
     }
 
@@ -1015,6 +1332,9 @@ mod tests {
     fn real_rune_input_and_add_remove_apply_discard_are_explicit() {
         let mut runtime = Runtime::new(Fixture::new(), view, (800.0, 1600.0), Env::new(true, 1.0));
         settle(&mut runtime);
+        assert!(runtime.find("inventory-gold").is_none());
+        assert!(runtime.find("inventory-gold-read").is_some());
+        click(&mut runtime, "inventory-edit");
         click(&mut runtime, "inventory-gold");
         runtime.paste("3");
         settle(&mut runtime);
@@ -1042,6 +1362,8 @@ mod tests {
         click(&mut runtime, "inventory-apply");
         assert_eq!(runtime.state.accepted, edited);
         assert!(!runtime.state.editor.is_dirty());
+        assert!(runtime.find("inventory-edit").is_some());
+        click(&mut runtime, "inventory-edit");
         click(&mut runtime, &format!("inventory-entry-{id}-remove"));
         assert!(runtime.state.editor.is_dirty());
         click(&mut runtime, "inventory-discard");

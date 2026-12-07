@@ -109,6 +109,7 @@ def capture(name, window, checkpoint, full, failed_switch=False):
         tap(t+10.0, "dossier-apply")
         tap(t+11.0, "save-campaign")
         tap(t+13.0, "workspace-inventory")
+        tap(t+13.6, "inventory-edit")
         tap(t+14.0, "inventory-gold")
         type_at(t+14.2, "5")
         tap(t+15.0, "save-campaign")
@@ -186,8 +187,9 @@ with (out/"restored-inventory.log").open("w") as log:
                     "--at",str(t+1.3),"--snap",str(out/"restored-inventory.png"),"--tree",str(out/"restored-inventory.json")],
                    env=environment,stdout=log,stderr=subprocess.STDOUT,check=True)
 restored = json.loads((out/"restored-inventory.json").read_text())
-assert visible(restored,"inventory-gold") == "75"
-assert "Rope" in visible(restored,"inventory-entry-rope-fixture-name")
+assert visible(restored,"inventory-gold-read") == "Gold: 75"
+assert not visible(restored,"inventory-gold")
+assert "Rope" in visible(restored,"inventory-entry-rope-fixture-name-read")
 assert "Stopped" in visible(restored,"presenter-status")
 
 print(f"Native dossier/inventory dirty-focus guard, compound Save, persisted readback and isolated player view verified: {out}")

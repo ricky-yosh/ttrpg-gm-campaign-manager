@@ -55,6 +55,7 @@ CASES = {
     "records": Case("verify-record-lifecycle.py"),
     "search": Case("verify-search.py"),
     "dossiers-inventory": Case("verify-dossiers-inventory.py"),
+    "inventory-page": Case("verify-inventory-page-x11.py", "system-python", timeout=900),
     "item-catalog": Case("verify-item-catalog.py"),
     "story-editors": Case("verify-story-editors.py"),
     "rich-structure": Case("verify-rich-structure.py"),

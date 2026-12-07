@@ -385,8 +385,9 @@ for name in ("initial-comparisons", "inventory-promoted", "all-comparisons-held"
     editors=[row for row in tree if row["id"]=="inventory-editor"]
     assert bool(editors)==(name=="inventory-promoted")
     if editors:
-        field=pick(tree,"inventory-gold")
-        assert field["text"]=="137" and EDITABLE in field["states"]
+        field=pick(tree,"inventory-gold-read")
+        assert ("Gold: 137" in field.get("name","") or "Gold: 137" in field.get("text","")) and EDITABLE not in field["states"]
+        assert not any(r["id"]=="inventory-gold" for r in tree) and pick(tree,"inventory-edit")
 requests=[("campaign.open",dict(path=str(PACKAGE),expectedRevision=0)),("workspace.status",{}),("presentation.status",{}),("presentation.live",{}),("history.status",{})]
 rr=[json.loads(l)["result"] for l in subprocess.check_output([HOST,"run"],input="".join(json.dumps(dict(method=m,params=p))+"\n" for m,p in requests),text=True).splitlines()]
 assert rr[0]["campaign"]==BASELINE and rr[4]["history"]==HISTORY and rr[2]["status"]=="stopped" and rr[3] is None

@@ -23,7 +23,7 @@ use crate::{
     faction_members_view as affiliations,
     file_picker::{self, FilePicker, Purpose},
     host_worker::{Event, Guard, SubmitError, Worker},
-    inventory_editor::{InventoryEditor, InventorySubmission},
+    inventory_editor::{InventoryEditor, InventorySubmission, PageScope as InventoryPageScope},
     item_editor::{ItemEditor, ItemSubmission},
     location_faction::{
         DossierEditor, DossierIndex, DossierKind, DossierSubmission, NpcSummary,
@@ -716,6 +716,15 @@ impl EditorSubmission {
             return self.campaign_id() == response.campaign_id
                 && self.target().is_ok_and(|t| t == response.target)
                 && response.item_fields.is_none()
+                && s.matches_receipt(response.revision, &response.record);
+        }
+        if let Self::Inventory(s) = self {
+            return self.campaign_id() == response.campaign_id
+                && response.target == EditorTarget::Inventory
+                && response.item_fields.is_none()
+                && response.origin_inspection.is_none()
+                && response.places_inspection.is_none()
+                && response.public_card_inspection.is_none()
                 && s.matches_receipt(response.revision, &response.record);
         }
         let mut expected = match self {
@@ -4699,7 +4708,85 @@ impl Model {
                 }
                 result
             }
-            EditorSubmission::Inventory(s) => self.host()?.update_inventory(s)?,
+            EditorSubmission::Inventory(s) => {
+                let scope = s.scope.as_ref().ok_or("Inventory owner scope missing.")?;
+                let mount = self.workspace.as_ref().and_then(|w| {
+                    Some((
+                        w.state.active_layout,
+                        w.state.working.focused_pane,
+                        w.focused_tab()?.id,
+                    ))
+                });
+                if scope.path != self.active_path
+                    || mount != Some(scope.mount)
+                    || scope.campaign_id != campaign_id
+                    || scope.revision != self.revision
+                    || self.editor_record.as_ref().is_none_or(|r| {
+                        r.target != target
+                            || r.record != s.original
+                            || r.revision != self.revision
+                            || r.campaign_id != campaign_id
+                    })
+                    || self.focused_editor_target().as_ref() != Some(&EditorTarget::Inventory)
+                {
+                    return Err(
+                        "Inventory requires exact accepted owner and workspace mount.".into(),
+                    );
+                }
+                let before: serde_json::Value = self
+                    .host()?
+                    .call("campaign.inspect", serde_json::json!({}))?;
+                let snap: CampaignState =
+                    serde_json::from_value(before.clone()).map_err(|e| e.to_string())?;
+                if snap.revision != self.revision
+                    || snap.path != self.active_path
+                    || snap.dirty != self.campaign_dirty
+                    || snap.campaign.as_ref().is_none_or(|c| c.id != campaign_id)
+                    || before["campaign"]["inventory"] != s.original
+                {
+                    return Err("Inventory source readback differs.".into());
+                }
+                let result = self.host()?.update_inventory(s)?;
+                let proof = (|| -> Result<CampaignState, String> {
+                    if !s.matches_receipt(result.revision, &result.record) {
+                        return Err("Unexpected whole inventory acknowledgement.".into());
+                    }
+                    let check = self.host()?.inventory()?;
+                    if check.revision != result.revision || check.record != result.record {
+                        return Err("Independent inventory readback differs.".into());
+                    }
+                    let after: serde_json::Value = self
+                        .host()?
+                        .call("campaign.inspect", serde_json::json!({}))?;
+                    let post: CampaignState =
+                        serde_json::from_value(after.clone()).map_err(|e| e.to_string())?;
+                    let mut expected = before["campaign"].clone();
+                    expected["inventory"] = result.record.clone();
+                    if result.revision != self.revision && expected.get("updatedAt").is_some() {
+                        expected["updatedAt"] = after["campaign"]["updatedAt"].clone();
+                    }
+                    if post.revision != result.revision
+                        || post.path != self.active_path
+                        || post.dirty != (self.campaign_dirty || result.revision != self.revision)
+                        || expected != after["campaign"]
+                    {
+                        return Err(
+                            "Whole campaign readback differs after inventory update.".into()
+                        );
+                    }
+                    Ok(post)
+                })();
+                match proof {
+                    Ok(post) => verified_owner_snapshot = Some(post),
+                    Err(error) => {
+                        self.host()?.require_reconcile("inventory.update");
+                        return Err(format!(
+                            "Inventory update acknowledged; {error} Reconcile without retry."
+                        ));
+                    }
+                }
+                result
+            }
         };
         let accepted = AcceptedEditor {
             campaign_id,
@@ -7217,6 +7304,8 @@ pub struct State {
     camera_queue: Option<CameraQueue>,
     camera_pending: Option<CameraAttempt>,
     pub inventory_editor: InventoryEditor,
+    stale_inventory: InventoryEditor,
+    inventory_edit_scope: Option<InventoryPageScope>,
     pub new_dossier_name: TextEdit,
     loaded_editor: Option<AcceptedEditor>,
     editor_generation: u64,
@@ -7555,6 +7644,8 @@ impl State {
             camera_queue: None,
             camera_pending: None,
             inventory_editor: InventoryEditor::default(),
+            stale_inventory: InventoryEditor::default(),
+            inventory_edit_scope: None,
             new_dossier_name: TextEdit::new(""),
             loaded_editor: None,
             editor_generation: 0,
@@ -9413,6 +9504,16 @@ impl State {
                     retain(label, field);
                 }
             }
+            for (label, value, preedit) in self.retained_inventory_fields() {
+                self.retired_host_texts.push((label.clone(), value));
+                if let Some(preedit) = preedit {
+                    self.retired_host_texts
+                        .push((format!("{label} (uncommitted composition)"), preedit));
+                }
+            }
+            self.inventory_editor.discard();
+            self.stale_inventory.discard();
+            self.inventory_edit_scope = None;
             self.stale_description = TextEdit::new("");
             self.npc_epoch = self.npc_epoch.wrapping_add(1);
             self.reconcile_required = None;
@@ -9793,6 +9894,7 @@ impl State {
             || self.dossier.is_dirty()
             || self.stale_dossier.is_dirty()
             || self.inventory_editor.is_dirty()
+            || self.stale_inventory.is_dirty()
             || self.npc_notes.is_dirty()
             || !self.npc_artwork_slots.is_empty()
             || self.npc_reference_dirty()
@@ -12495,9 +12597,113 @@ impl State {
             &mut self.stale_dossier
         }
     }
+    fn inventory_scope_for_record(&self, r: &AcceptedEditor) -> Option<InventoryPageScope> {
+        if r.target != EditorTarget::Inventory
+            || self.inventory_editor.campaign_id() != Some(r.campaign_id.as_str())
+        {
+            return None;
+        }
+        let w = self.model.workspace.as_ref()?;
+        Some(InventoryPageScope {
+            host_generation: self.generation,
+            mode_generation: self.mode_generation,
+            path: self.model.active_path.clone(),
+            campaign_id: r.campaign_id.clone(),
+            revision: r.revision,
+            mount: (
+                w.state.active_layout,
+                w.state.working.focused_pane,
+                w.focused_tab()?.id,
+            ),
+            editor_epoch: self.inventory_editor.epoch()?,
+        })
+    }
+    pub(crate) fn inventory_page_scope(&self) -> Option<InventoryPageScope> {
+        self.inventory_owner_scope(false)
+    }
+    /// Only an explicit Save choice on an existing campaign confirmation can
+    /// admit the same exact owner beneath that local prompt. No UI lens or
+    /// ordinary Apply is enabled while the prompt is shown.
+    fn inventory_owner_scope(&self, confirm_save: bool) -> Option<InventoryPageScope> {
+        if self.shell_mode != shell::Mode::Gm
+            || self.failed
+            || self.stop_requested
+            || self.reconciling
+            || self.reconcile_required.is_some()
+            || self.editor_conflict.is_some()
+            || self.recovery_draft.is_some()
+            || self.show_recovery
+            || self.show_keyboard_help
+            || self.palette.is_some()
+            || self.settings.is_some()
+            || (self.model.pending.is_some() && !confirm_save)
+            || (confirm_save && self.model.pending.is_none())
+            || self.model.pending_workspace.is_some()
+        {
+            return None;
+        }
+        let r = self.loaded_editor.as_ref()?;
+        if self.model.editor_record.as_ref() != Some(r)
+            || self.model.focused_editor_target().as_ref() != Some(&r.target)
+            || r.revision != self.revision
+            || self.campaign.as_ref().is_none_or(|c| c.id != r.campaign_id)
+        {
+            return None;
+        }
+        self.inventory_scope_for_record(r)
+    }
+    pub(crate) fn inventory_editing(&self) -> bool {
+        self.inventory_edit_scope
+            .as_ref()
+            .is_some_and(|scope| self.inventory_page_scope().as_ref() == Some(scope))
+    }
+    pub(crate) fn begin_inventory_edit(&mut self, expected: &InventoryPageScope) {
+        if !self.blocked()
+            && !self.draft_dirty()
+            && !self.inventory_editing()
+            && self.inventory_page_scope().as_ref() == Some(expected)
+        {
+            self.inventory_editor.discard();
+            self.inventory_edit_scope = self.inventory_page_scope();
+            self.editor_generation = self.editor_generation.wrapping_add(1);
+        }
+    }
+    pub(crate) fn apply_inventory_edit(&mut self, expected: &InventoryPageScope) {
+        if !self.blocked()
+            && self.inventory_editing()
+            && self.inventory_edit_scope.as_ref() == Some(expected)
+        {
+            if self.draft_dirty() {
+                self.apply_external_draft();
+            } else {
+                self.discard_external_draft();
+            }
+        }
+    }
+    pub(crate) fn cancel_inventory_edit(&mut self, expected: &InventoryPageScope) {
+        if !self.blocked()
+            && self.inventory_editing()
+            && self.inventory_edit_scope.as_ref() == Some(expected)
+        {
+            self.discard_external_draft();
+        }
+    }
+    pub(crate) fn inventory_history(&mut self, expected: &InventoryPageScope, redo: bool) {
+        if !self.blocked()
+            && !self.draft_dirty()
+            && !self.inventory_editing()
+            && self.inventory_page_scope().as_ref() == Some(expected)
+        {
+            self.step_map_history(redo);
+        }
+    }
     pub fn inventory_lens(&mut self) -> &mut InventoryEditor {
         self.editor_generation = self.editor_generation.wrapping_add(1);
-        &mut self.inventory_editor
+        if self.inventory_editing() && !self.workspace_input_blocked() {
+            &mut self.inventory_editor
+        } else {
+            &mut self.stale_inventory
+        }
     }
     pub fn dossier_index(&self) -> DossierIndex {
         let Some(campaign) = &self.campaign else {
@@ -13241,6 +13447,15 @@ impl State {
     }
 
     fn candidate_editor(&self) -> Result<Option<EditorSubmission>, String> {
+        self.candidate_editor_for_confirmation(false)
+    }
+    fn candidate_editor_for_confirmation(
+        &self,
+        confirm_inventory_save: bool,
+    ) -> Result<Option<EditorSubmission>, String> {
+        if self.inventory_editor.detached_dirty() || self.stale_inventory.detached_dirty() {
+            return Err("Review or discard detached inventory input before applying.".into());
+        }
         if self.dossier.detached_dirty() || self.stale_dossier.detached_dirty() {
             return Err("Review or discard detached dossier input before applying.".into());
         }
@@ -13392,10 +13607,15 @@ impl State {
             candidate.scope = Some(scope);
             Ok(Some(EditorSubmission::Dossier(candidate)))
         } else if self.inventory_editor.is_dirty() {
-            Ok(Some(EditorSubmission::Inventory(
-                self.inventory_editor
-                    .candidate(campaign_id, self.revision)?,
-            )))
+            let scope = self
+                .inventory_owner_scope(confirm_inventory_save)
+                .filter(|scope| self.inventory_edit_scope.as_ref() == Some(scope))
+                .ok_or("Inventory edit owner changed; reconcile or discard.")?;
+            let mut candidate = self
+                .inventory_editor
+                .candidate(campaign_id, self.revision)?;
+            candidate.scope = Some(scope);
+            Ok(Some(EditorSubmission::Inventory(candidate)))
         } else if self.session_editor.is_dirty() {
             if self.session_editor.beat_scope().is_some_and(|scope| {
                 scope.host_generation != self.generation
@@ -13513,6 +13733,8 @@ impl State {
         self.dossier_edit_scope = None;
         self.dossier_artwork_subeditor = None;
         self.inventory_editor.discard();
+        self.stale_inventory.discard();
+        self.inventory_edit_scope = None;
         self.session_editor.discard();
         self.stale_session_editor.discard_detached_notes();
         self.stale_thread_editor.discard_detached_notes();
@@ -13581,6 +13803,7 @@ impl State {
         ack: EditorAck,
         prior_description: &str,
         prior_path: Option<&PathBuf>,
+        prior_inventory_mount: Option<(u32, u32, u32)>,
     ) -> Result<(), String> {
         if matches!(ack.submission, EditorSubmission::Session(_))
             && self.detached_beat_titles().next().is_some()
@@ -13750,8 +13973,29 @@ impl State {
                 self.dossier_edit_scope = None;
             }
             EditorSubmission::Inventory(s) => {
+                let scope = s
+                    .scope
+                    .as_ref()
+                    .ok_or("Inventory acknowledgement lost page scope.")?;
+                if self.stale_inventory.detached_dirty()
+                    || self.loaded_editor.as_ref().is_none_or(|r| {
+                        r.target != EditorTarget::Inventory
+                            || r.campaign_id != s.campaign_id
+                            || r.revision != s.expected_revision
+                            || r.record != s.original
+                    })
+                    || self.inventory_edit_scope.as_ref() != Some(scope)
+                    || scope.host_generation != self.generation
+                    || scope.mode_generation != self.mode_generation
+                    || scope.path.as_ref() != prior_path
+                    || self.inventory_editor.epoch() != Some(scope.editor_epoch)
+                    || prior_inventory_mount != Some(scope.mount)
+                {
+                    return Err("Inventory acknowledgement no longer matches the local owner; reconcile retained input.".into());
+                }
                 self.inventory_editor
-                    .accept(s, &campaign_id, revision, record)?
+                    .accept(s, &campaign_id, revision, record)?;
+                self.inventory_edit_scope = None;
             }
         }
         self.loaded_editor = Some(ack.accepted);
@@ -13837,9 +14081,21 @@ impl State {
                 self.dossier_edit_scope = None;
                 self.dossier.discard();
             }
+            if let Some(scope) = self.inventory_edit_scope.as_ref()
+                && self
+                    .loaded_editor
+                    .as_ref()
+                    .and_then(|r| self.inventory_scope_for_record(r))
+                    .as_ref()
+                    != Some(scope)
+            {
+                self.inventory_edit_scope = None;
+                self.inventory_editor.discard();
+            }
             self.mount_session_beats();
             return Ok(());
         }
+        self.inventory_edit_scope = None;
         self.dossier_edit_scope = None;
         self.dossier_artwork_subeditor = None;
         self.artwork_editor = artwork::Editor::default();
@@ -15455,6 +15711,8 @@ impl State {
         self.dock_measurements.clear();
         self.npc_edit_scope = None;
         self.dossier_edit_scope = None;
+        self.inventory_edit_scope = None;
+        self.inventory_editor.discard();
         self.dossier.discard();
         self.npc_epoch = self.npc_epoch.wrapping_add(1);
         if let Some(record) = self
@@ -17163,7 +17421,7 @@ impl State {
                 self.model.status = error;
                 return;
             }
-            match self.candidate_editor() {
+            match self.candidate_editor_for_confirmation(true) {
                 Ok(s) => s,
                 Err(error) => {
                     self.model.status = error;
@@ -17833,6 +18091,13 @@ impl State {
         let matches = ticket.matches(&current);
         let prior_campaign = self.model.campaign.as_ref().map(|c| c.id.clone());
         let prior_path = self.model.active_path.clone();
+        let prior_inventory_mount = self.model.workspace.as_ref().and_then(|w| {
+            Some((
+                w.state.active_layout,
+                w.state.working.focused_pane,
+                w.focused_tab()?.id,
+            ))
+        });
         let prior_description = self.model.description.clone();
         let prior_selected = self.model.selected.as_ref().map(|r| r.id.clone());
         let prior_dirty = self.model.npc_draft_dirty();
@@ -18553,7 +18818,12 @@ impl State {
             .as_ref()
             .is_some_and(|a| matches!(a.submission, EditorSubmission::Places(_)));
         let editor_result = if let Some(ack) = ack {
-            self.accept_editor_ack(ack, &prior_description.text, prior_path.as_ref())
+            self.accept_editor_ack(
+                ack,
+                &prior_description.text,
+                prior_path.as_ref(),
+                prior_inventory_mount,
+            )
         } else {
             Ok(())
         };
@@ -18857,6 +19127,27 @@ impl State {
         }
         true
     }
+    fn detect_late_inventory(&mut self) -> bool {
+        if !(self.inventory_editor.detached_dirty() || self.stale_inventory.detached_dirty())
+            || self.editor_conflict.is_some()
+        {
+            return false;
+        }
+        self.editor_conflict = Some(
+            "Late inventory input belongs to an older page. Copy or discard explicitly.".into(),
+        );
+        if !self.failed && !self.stop_requested && self.reconcile_required.is_none() {
+            self.model.status = "Retained detached inventory input; no automatic write.".into();
+        }
+        true
+    }
+    pub(crate) fn retained_inventory_fields(&self) -> Vec<(String, String, Option<String>)> {
+        self.inventory_editor
+            .retained_fields()
+            .into_iter()
+            .chain(self.stale_inventory.retained_fields())
+            .collect()
+    }
     fn detect_late_dossier(&mut self) -> bool {
         if !(self.dossier.detached_dirty() || self.stale_dossier.detached_dirty())
             || self.editor_conflict.is_some()
@@ -18953,6 +19244,9 @@ impl State {
             changed = true;
         }
         if self.reveal_late_gm_draft() {
+            changed = true;
+        }
+        if self.detect_late_inventory() {
             changed = true;
         }
         if self.detect_late_dossier() {
@@ -20417,13 +20711,36 @@ mod tests {
     }
 
     fn inventory_test_view(state: &State, _: &mut rune::Cx<State>) -> rune::El {
+        let scope = state.inventory_page_scope();
+        let begin = scope.clone();
+        let apply = scope.clone();
+        let cancel = scope;
         crate::inventory_editor::inventory_view(
             &state.inventory_editor,
             &rune_kit::Kit::neutral(true),
             "test-inventory",
-            State::inventory_lens,
-            State::apply_external_draft,
-            State::discard_external_draft,
+            crate::inventory_editor::PageView {
+                editing: state.inventory_editing(),
+                enabled: true,
+                lens: State::inventory_lens,
+                begin: Box::new(move |s: &mut State| {
+                    if let Some(scope) = begin.as_ref() {
+                        s.begin_inventory_edit(scope)
+                    }
+                }),
+                apply: Box::new(move |s: &mut State| {
+                    if let Some(scope) = apply.as_ref() {
+                        s.apply_inventory_edit(scope)
+                    }
+                }),
+                discard: Box::new(move |s: &mut State| {
+                    if let Some(scope) = cancel.as_ref() {
+                        s.cancel_inventory_edit(scope)
+                    }
+                }),
+                undo: Box::new(|_| {}),
+                redo: Box::new(|_| {}),
+            },
         )
     }
     fn settle_inventory(runtime: &mut rune::Runtime<State>) {
@@ -20435,6 +20752,15 @@ mod tests {
         panic!("inventory test UI did not settle");
     }
     fn type_inventory(runtime: &mut rune::Runtime<State>, text: &str) {
+        if !runtime.state.inventory_editing() {
+            let scope = runtime
+                .state
+                .inventory_page_scope()
+                .expect("accepted inventory scope");
+            runtime.state.begin_inventory_edit(&scope);
+            runtime.invalidate();
+            settle_inventory(runtime);
+        }
         let (x, y) = runtime.find("test-inventory-gold").expect("gold field");
         runtime.pointer_move(x, y);
         runtime.pointer_down(x, y);
@@ -20515,7 +20841,7 @@ mod tests {
         assert!(!submission.matches_ack(&fake));
         ui.model.apply_editor(submission).unwrap();
         let ack = ui.model.editor_ack.take().unwrap();
-        ui.accept_editor_ack(ack, "", None).unwrap();
+        ui.accept_editor_ack(ack, "", None, None).unwrap();
         assert!(!ui.item_editor.is_dirty());
         let rev = ui.revision;
         let _: serde_json::Value = ui.model.host().unwrap().history_step_for_test(false, rev);
@@ -21219,6 +21545,119 @@ mod tests {
             ui.model.pending_workspace,
             Some(Action::RevertLayout {})
         ));
+    }
+
+    #[test]
+    fn inventory_page_default_scope_composition_and_stale_input_retention() {
+        let mut rt = rune::Runtime::new(
+            inventory_editor_fixture(),
+            inventory_test_view,
+            (850., 900.),
+            rune::Env::new(true, 1.),
+        );
+        settle_inventory(&mut rt);
+        assert!(!rt.state.inventory_editing());
+        assert!(rt.find("test-inventory-edit").is_some());
+        assert!(rt.find("test-inventory-gold").is_none());
+        let read_scope = rt.state.inventory_page_scope().unwrap();
+        rt.state.begin_inventory_edit(&read_scope);
+        rt.invalidate();
+        settle_inventory(&mut rt);
+        let scope = rt.state.inventory_page_scope().unwrap();
+        assert_ne!(read_scope, scope);
+        let (x, y) = rt.find("test-inventory-gold").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle_inventory(&mut rt);
+        rt.ime(rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+        settle_inventory(&mut rt);
+        assert!(rt.state.draft_dirty() && rt.state.candidate_editor().is_err());
+        assert!(
+            rt.state
+                .retained_inventory_fields()
+                .iter()
+                .any(|(_, _, p)| p.as_deref() == Some("未確定"))
+        );
+        // Cancel explicitly discards the active composition and returns read.
+        rt.state.cancel_inventory_edit(&scope);
+        rt.invalidate();
+        settle_inventory(&mut rt);
+        assert!(!rt.state.inventory_editing() && !rt.state.draft_dirty());
+        assert!(rt.find("test-inventory-gold").is_none());
+        let next = rt.state.inventory_page_scope().unwrap();
+        rt.state.begin_inventory_edit(&next);
+        assert!(rt.state.inventory_editing());
+        // An old exact scope cannot act on the new incarnation.
+        rt.state.cancel_inventory_edit(&scope);
+        assert!(rt.state.inventory_editing());
+        rt.invalidate();
+        settle_inventory(&mut rt);
+        type_inventory(&mut rt, "5");
+        assert!(rt.state.candidate_editor().unwrap().is_some());
+        rt.state.model.pending = Some(PendingAction::Close);
+        assert!(!rt.state.inventory_editing() && rt.state.candidate_editor().is_err());
+        assert!(matches!(
+            rt.state.candidate_editor_for_confirmation(true).unwrap(),
+            Some(EditorSubmission::Inventory(_))
+        ));
+        rt.state.confirm_pending(Decision::Cancel);
+        assert!(rt.state.inventory_editing() && rt.state.draft_dirty());
+        rt.invalidate();
+        settle_inventory(&mut rt);
+        type_inventory(&mut rt, "x");
+        rt.state.model.save_path = TextEdit::new("/tmp/synthetic-not-written.campaign");
+        rt.state.model.pending = Some(PendingAction::Close);
+        rt.state.confirm_pending(Decision::Save);
+        assert!(
+            rt.state.status.contains("Gold must be a whole number"),
+            "{}",
+            rt.state.status
+        );
+        assert!(rt.state.model.pending.is_some() && rt.state.draft_dirty());
+    }
+
+    #[test]
+    fn inventory_confirm_save_ack_can_finish_exact_old_owner_before_switch() {
+        use serde_json::json;
+        let mut rt = rune::Runtime::new(
+            inventory_editor_fixture(),
+            inventory_test_view,
+            (850., 900.),
+            rune::Env::new(true, 1.),
+        );
+        settle_inventory(&mut rt);
+        type_inventory(&mut rt, "5");
+        let ui = &mut rt.state;
+        ui.model.pending = Some(PendingAction::Close);
+        let submission = ui.candidate_editor_for_confirmation(true).unwrap().unwrap();
+        let ack = EditorAck {
+            submission,
+            accepted: AcceptedEditor {
+                campaign_id: "campaign".into(),
+                target: EditorTarget::Inventory,
+                revision: 8,
+                record: json!({"gold":75,"entries":[]}),
+                item_fields: None,
+                origin_inspection: None,
+                places_inspection: None,
+                public_card_inspection: None,
+            },
+        };
+        let guard = ui.guard();
+        let mut model = ui.model.snapshot();
+        model.editor_ack = Some(ack);
+        model.editor_record = None;
+        model.campaign = None;
+        model.workspace = None;
+        model.pending = None;
+        model.revision = 9;
+        ui.adopt(
+            crate::host_worker::Ticket { id: 1, guard },
+            success_outcome(model),
+        );
+        assert!(ui.editor_conflict.is_none() && !ui.draft_dirty());
+        assert!(ui.inventory_editor.campaign_id().is_none());
     }
 
     #[test]
@@ -22056,7 +22495,10 @@ mod tests {
             submission,
             accepted: response,
         };
-        assert!(ui.accept_editor_ack(ack, "New public text", None).is_err());
+        assert!(
+            ui.accept_editor_ack(ack, "New public text", None, None)
+                .is_err()
+        );
         assert!(ui.npc_reference_dirty() && ui.npc_notes.is_dirty());
         assert!(
             ui.npc_reference

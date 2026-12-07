@@ -734,15 +734,8 @@ pub fn recovery_editor(state: &State, kit: &Kit) -> El {
             State::apply_external_draft,
             State::discard_external_draft,
         )
-    } else if state.inventory_editor.is_dirty() {
-        inventory_view(
-            &state.inventory_editor,
-            kit,
-            "retained-inventory",
-            State::inventory_lens,
-            State::apply_external_draft,
-            State::discard_external_draft,
-        )
+    } else if !state.retained_inventory_fields().is_empty() {
+        col().w_full().gap(6.).child(muted("Retained inventory draft; copy or discard explicitly. Never retry an uncertain acknowledgement."))
     } else if let Some(description) = state.retained_npc_description() {
         col()
             .gap(5.)
@@ -757,6 +750,16 @@ pub fn recovery_editor(state: &State, kit: &Kit) -> El {
         muted("The retained draft could not be mounted. Explicit refresh or discard is required.")
     };
     let mut recovered = content;
+    for (label, value, preedit) in state.retained_inventory_fields() {
+        recovered = recovered
+            .child(muted(label))
+            .child(text(value).selectable(true).wrap());
+        if let Some(preedit) = preedit {
+            recovered = recovered
+                .child(muted("Uncommitted inventory composition"))
+                .child(text(preedit).selectable(true).wrap());
+        }
+    }
     for (label, value, preedit) in state.retained_dossier_fields() {
         recovered = recovered
             .child(muted(label))
@@ -1402,7 +1405,18 @@ fn pane_record_content(
         }
         Destination::Inventory {} => {
             if focused && state.editor_ready(&tab.destination) {
-                inventory_view(&state.inventory_editor,kit,"inventory",State::inventory_lens,State::apply_external_draft,State::discard_external_draft)
+                let scope=state.inventory_page_scope();
+                let begin=scope.clone();let apply=scope.clone();let cancel=scope.clone();let undo=scope.clone();let redo=scope.clone();
+                let editing=state.inventory_editing();
+                inventory_view(&state.inventory_editor,kit,"inventory",crate::inventory_editor::PageView {
+                    editing, enabled: scope.is_some() && !state.blocked() && (editing || !state.draft_dirty()),
+                    lens:State::inventory_lens,
+                    begin:Box::new(move |s:&mut State|if let Some(scope)=begin.as_ref(){s.begin_inventory_edit(scope)}),
+                    apply:Box::new(move |s:&mut State|if let Some(scope)=apply.as_ref(){s.apply_inventory_edit(scope)}),
+                    discard:Box::new(move |s:&mut State|if let Some(scope)=cancel.as_ref(){s.cancel_inventory_edit(scope)}),
+                    undo:Box::new(move |s:&mut State|if let Some(scope)=undo.as_ref(){s.inventory_history(scope,false)}),
+                    redo:Box::new(move |s:&mut State|if let Some(scope)=redo.as_ref(){s.inventory_history(scope,true)}),
+                })
             } else {
                 col().w_full().padding(16.).gap(12.).child(heading("Party inventory"))
                     .child(if focused{muted("Accepted inventory unavailable; reopen or refresh explicitly.")}else{button(kit,&format!("focus-pane-{pane_id}"),"Focus to edit",true,true,Action::Focus{tab_id:tab.id})})
