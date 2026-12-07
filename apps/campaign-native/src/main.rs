@@ -1055,12 +1055,12 @@ fn presenter_view_choice(
     label: &str,
     preview: PreviewMode,
 ) -> El {
-    let epoch = state.shell_epoch();
+    let scope = state.presenter_local_preview_scope();
     Button::new(label)
         .variant(ButtonVariant::Ghost)
         .pressed(state.preview_mode == preview)
-        .disabled(!state.presenter_ready())
-        .on_press_tx(move |s: &mut State, tx| s.set_preview_selection(preview, epoch, tx))
+        .disabled(scope.is_none())
+        .on_press_tx(move |s: &mut State, tx| s.set_preview_selection(preview, scope.as_ref(), tx))
         .build(kit)
         .key(key)
 }

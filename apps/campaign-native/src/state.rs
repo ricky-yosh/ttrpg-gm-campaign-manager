@@ -5992,6 +5992,16 @@ struct DisplayPointer {
     kind: DisplayPointerKind,
 }
 
+/// Local GM preview selection only. Bind rendered callbacks to the exact
+/// accepted public cue scope rather than to the serial mutation admission.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PreviewScope {
+    host_generation: u64,
+    mode_generation: u64,
+    package_path: PathBuf,
+    campaign_revision: u64,
+    presenter: LayerGuard,
+}
 #[derive(Clone)]
 pub(crate) struct StageIntent {
     scope: nav::Scope,
@@ -11838,6 +11848,37 @@ impl State {
             && self.model.layer_guard().is_some()
             && !self.blocked()
     }
+    pub(crate) fn presenter_local_preview_scope(&self) -> Option<PreviewScope> {
+        // Only the ordinary serial worker's outstanding ticket is exempt.
+        // No source/stage/layer/transport command consumes this scope.
+        if self.shell_mode != shell::Mode::Presenter
+            || self.show_layer_controls
+            || self.starting
+            || self.projector_start.is_some()
+            || self.dialog_pending()
+            || self.failed
+            || self.stop_requested
+            || self.reconcile_required.is_some()
+            || self.reconciling
+            || self.editor_conflict.is_some()
+            || self.recovery_draft.is_some()
+            || !self.retired_host_texts.is_empty()
+            || self.draft_dirty()
+            || self.model.pending.is_some()
+            || self.model.pending_workspace.is_some()
+            || self.show_recovery
+            || self.show_keyboard_help
+        {
+            return None;
+        }
+        Some(PreviewScope {
+            host_generation: self.generation,
+            mode_generation: self.mode_generation,
+            package_path: self.active_path.clone()?,
+            campaign_revision: self.revision,
+            presenter: self.model.layer_guard()?,
+        })
+    }
     pub(crate) fn presenter_action_enabled(&self, action: PresenterAction) -> bool {
         match action {
             PresenterAction::Stop => {
@@ -11847,6 +11888,11 @@ impl State {
                     || self.player_window.is_some()
                     || self.stop_requested
                     || self.reconcile_required.is_some()
+                    // An accepted Open (including an initial Open) can be
+                    // awaiting an ambiguous result. Preserve explicit Stop
+                    // intent through the existing serial guarded queue.
+                    || (!self.starting && !self.failed
+                        && self.worker.as_ref().is_some_and(|w| w.outstanding().is_some()))
             }
             PresenterAction::New => {
                 self.active_path.is_some() && self.campaign.is_some() && !self.blocked()
@@ -12071,11 +12117,13 @@ impl State {
             );
         }
     }
-    pub(crate) fn set_preview_selection(&mut self, preview: PreviewMode, epoch: u64, tx: &mut Tx) {
-        if epoch != self.mode_generation
-            || self.shell_mode != shell::Mode::Presenter
-            || !self.presenter_ready()
-        {
+    pub(crate) fn set_preview_selection(
+        &mut self,
+        preview: PreviewMode,
+        scope: Option<&PreviewScope>,
+        tx: &mut Tx,
+    ) {
+        if scope.is_none() || self.presenter_local_preview_scope().as_ref() != scope {
             return;
         }
         if self.preview_mode != preview {
@@ -13580,6 +13628,8 @@ impl State {
                 "Host result adopted with a local edit; review before continuing.".into();
         }
         if prior_preview != outcome.submitted_preview
+            && same_campaign
+            && prior_path == outcome.model.active_path
             && prior_playback == outcome.model.presenter.as_ref().map(|p| p.status)
         {
             outcome.model.preview_mode = prior_preview;
@@ -15639,6 +15689,186 @@ mod tests {
                 );
             }
         }
+    }
+
+    // The real serial worker has an outstanding ticket, but the test
+    // operation has no host or persistence side effects.
+    fn hold_test_worker(ui: &mut State) -> std::sync::mpsc::Sender<()> {
+        let (release, wait) = std::sync::mpsc::channel();
+        let (wake, events) = std::sync::mpsc::channel();
+        let mut worker = Worker::start(
+            || Ok(()),
+            move |_, task: Task| {
+                wait.recv().expect("test releases worker");
+                Ok(success_outcome(task.model))
+            },
+            move || {
+                let _ = wake.send(());
+            },
+        )
+        .unwrap();
+        events.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(worker.poll().unwrap(), Some(Event::Ready)));
+        worker
+            .submit(
+                ui.guard(),
+                Task {
+                    model: ui.model.snapshot(),
+                    operation: Box::new(|_| Ok(())),
+                    stopping: false,
+                    submitted_preview: ui.preview_mode,
+                },
+            )
+            .unwrap();
+        ui.worker = Some(worker);
+        release
+    }
+    fn release_test_worker(ui: &mut State, release: std::sync::mpsc::Sender<()>) {
+        release.send(()).unwrap();
+        let worker = ui.worker.as_mut().unwrap();
+        worker.shutdown();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while worker.try_join().is_none() {
+            assert!(Instant::now() < deadline, "test worker did not join");
+            std::thread::yield_now();
+        }
+        ui.worker = None;
+    }
+    #[test]
+    fn busy_preview_is_local_only_with_exact_scope_and_fail_closed_guards() {
+        use serde_json::json;
+        let mut ui = State::new();
+        ui.starting = false;
+        ui.shell_mode = shell::Mode::Presenter;
+        ui.model.campaign = Some(
+            serde_json::from_value(json!({
+                "id":"c","name":"Synthetic","npcs":[]
+            }))
+            .unwrap(),
+        );
+        ui.model.active_path = Some("/synthetic/preview.campaign".into());
+        ui.model.revision = 2;
+        ui.model.presenter = Some(
+            serde_json::from_value(json!({
+                "campaignId":"c","presentationRevision":3,"status":"stopped",
+                "checkpointPaused":false,"elapsedMs":0,
+                "liveSelection":{"kind":"blank"},"nextSelection":{"kind":"blank"},
+                "live":{"kind":"blank"},"next":{"kind":"blank"}
+            }))
+            .unwrap(),
+        );
+        let release = hold_test_worker(&mut ui);
+        let scope = ui.presenter_local_preview_scope().unwrap();
+        assert!(ui.busy() && !ui.presenter_ready());
+        assert!(!ui.presenter_action_enabled(PresenterAction::Play));
+        let outstanding = ui.worker.as_ref().unwrap().outstanding().cloned().unwrap();
+        fn view(s: &State, _: &mut rune::Cx<State>) -> rune::El {
+            crate::presenter_view_choice(
+                s,
+                &rune_kit::Kit::neutral(true),
+                "test-view-next",
+                "View Next",
+                PreviewMode::Next,
+            )
+        }
+        let mut rt = rune::Runtime::new(ui, view, (600., 400.), rune::Env::new(true, 1.));
+        settle_inventory(&mut rt);
+        let (x, y) = rt.find("test-view-next").expect("preview control");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle_inventory(&mut rt);
+        assert_eq!(rt.state.preview_mode, PreviewMode::Next);
+        assert_eq!(
+            rt.state.worker.as_ref().unwrap().outstanding(),
+            Some(&outstanding)
+        );
+        assert!(rt.state.model.player.is_none());
+        assert_eq!(
+            rt.state.presenter_local_preview_scope().as_ref(),
+            Some(&scope)
+        );
+        rt.state
+            .model
+            .presenter
+            .as_mut()
+            .unwrap()
+            .presentation_revision += 1;
+        assert_ne!(
+            rt.state.presenter_local_preview_scope().as_ref(),
+            Some(&scope)
+        );
+        rt.update(|s, tx| s.set_preview_selection(PreviewMode::Live, Some(&scope), tx));
+        assert_eq!(rt.state.preview_mode, PreviewMode::Next);
+        rt.state
+            .model
+            .presenter
+            .as_mut()
+            .unwrap()
+            .presentation_revision -= 1;
+        rt.state.model.active_path = Some("/synthetic/other.campaign".into());
+        assert_ne!(
+            rt.state.presenter_local_preview_scope().as_ref(),
+            Some(&scope)
+        );
+        rt.state.model.active_path = Some("/synthetic/preview.campaign".into());
+        rt.state.generation += 1;
+        assert_ne!(
+            rt.state.presenter_local_preview_scope().as_ref(),
+            Some(&scope)
+        );
+        rt.state.generation -= 1;
+        rt.state.mode_generation += 1;
+        assert_ne!(
+            rt.state.presenter_local_preview_scope().as_ref(),
+            Some(&scope)
+        );
+        rt.state.mode_generation -= 1;
+        rt.state.stop_requested = true;
+        assert!(rt.state.presenter_local_preview_scope().is_none());
+        rt.state.stop_requested = false;
+        rt.state.reconcile_required = Some("uncertain".into());
+        assert!(rt.state.presenter_local_preview_scope().is_none());
+        rt.state.reconcile_required = None;
+        rt.state.failed = true;
+        assert!(rt.state.presenter_local_preview_scope().is_none());
+        rt.state.failed = false;
+        rt.state.starting = true;
+        assert!(rt.state.presenter_local_preview_scope().is_none());
+        rt.state.starting = false;
+        release_test_worker(&mut rt.state, release);
+        // Same accepted package/playback retains the local Next selection;
+        // an unrelated path with the same campaign ID may not inherit it.
+        let mut same = rt.state.model.snapshot();
+        same.preview_mode = PreviewMode::Live;
+        rt.state.adopt(outstanding, success_outcome(same));
+        assert_eq!(rt.state.preview_mode, PreviewMode::Next);
+        let ticket = crate::host_worker::Ticket {
+            id: 2,
+            guard: rt.state.guard(),
+        };
+        let mut other = rt.state.model.snapshot();
+        other.active_path = Some("/synthetic/other.campaign".into());
+        other.preview_mode = PreviewMode::Live;
+        rt.state.adopt(ticket, success_outcome(other));
+        assert_eq!(rt.state.preview_mode, PreviewMode::Live);
+    }
+    #[test]
+    fn stop_is_admitted_for_accepted_initial_open_worker_not_idle_empty_host() {
+        let mut ui = State::new();
+        ui.starting = false;
+        assert!(ui.campaign.is_none() && ui.active_path.is_none());
+        assert!(!ui.presenter_action_enabled(PresenterAction::Stop));
+        let release = hold_test_worker(&mut ui);
+        assert!(ui.presenter_action_enabled(PresenterAction::Stop));
+        let ticket = ui.worker.as_ref().unwrap().outstanding().cloned().unwrap();
+        ui.present(PresenterAction::Stop);
+        assert!(ui.stop_requested && ui.model.player.is_none() && ui.player_window.is_none());
+        assert_eq!(ui.worker.as_ref().unwrap().outstanding(), Some(&ticket));
+        release_test_worker(&mut ui, release);
+        // A known rejected initial Open leaves no campaign. The existing
+        // guarded Stop reducer must succeed without even a host connection.
+        assert!(ui.model.host.is_none() && ui.model.stop_if_active().is_ok());
     }
 
     fn inventory_test_view(state: &State, _: &mut rune::Cx<State>) -> rune::El {
