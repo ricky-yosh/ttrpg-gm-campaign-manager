@@ -92,7 +92,7 @@ use rune::{App, AppHandle, AppSpec, Pixels, TextEdit, Tx, Waker, WindowHandle, W
 use rune_kit::shell::TabDragState;
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     hash::{Hash, Hasher},
     ops::{Deref, DerefMut},
     path::PathBuf,
@@ -711,6 +711,8 @@ pub(crate) struct DirectoryScrollScope {
     host_generation: u64,
     mode_generation: u64,
     mount_epoch: u64,
+    pane_epoch: u64,
+    focused: bool,
     campaign_id: String,
     path: Option<PathBuf>,
     campaign_revision: u64,
@@ -721,14 +723,11 @@ pub(crate) struct DirectoryScrollScope {
     destination: Destination,
 }
 impl DirectoryScrollScope {
-    fn tab<'a>(&self, model: &'a Model) -> Option<&'a Tab> {
-        let w = model.workspace.as_ref()?;
-        if model.active_path != self.path
-            || model.revision != self.campaign_revision
-            || w.campaign_id != self.campaign_id
+    fn status_tab<'a>(&self, w: &'a WorkspaceStatus) -> Option<&'a Tab> {
+        if w.campaign_id != self.campaign_id
             || w.workspace_revision != self.workspace_revision
             || w.state.active_layout != self.layout_id
-            || w.state.working.focused_pane != self.pane_id
+            || (w.state.working.focused_pane == self.pane_id) != self.focused
         {
             return None;
         }
@@ -737,6 +736,12 @@ impl DirectoryScrollScope {
             .tree
             .active_tab(self.pane_id)
             .filter(|t| t.id == self.tab_id && t.destination == self.destination)
+    }
+    fn tab<'a>(&self, model: &'a Model) -> Option<&'a Tab> {
+        if model.active_path != self.path || model.revision != self.campaign_revision {
+            return None;
+        }
+        self.status_tab(model.workspace.as_ref()?)
     }
 }
 #[derive(Clone, Debug)]
@@ -749,9 +754,9 @@ struct DirectoryScroll {
 
 impl DirectoryScroll {
     fn apply(&self, prior: &WorkspaceStatus, host: &mut Client) -> Result<WorkspaceStatus, String> {
-        let tab = prior
-            .focused_tab()
-            .filter(|t| t.id == self.scope.tab_id)
+        let tab = self
+            .scope
+            .status_tab(prior)
             .ok_or("Directory scroll tab changed.")?;
         let mut position = tab.position.clone();
         if (position.scroll_x - self.x).abs() < 0.5 && (position.scroll_y - self.y).abs() < 0.5 {
@@ -6951,10 +6956,13 @@ pub struct State {
     filter_scope: Option<CatalogScope>,
     catalog_scrolls: Rc<RefCell<HashMap<CatalogScope, CatalogScroll>>>,
     pub catalog_mount_epoch: u64,
-    directory_scroll: Rc<RefCell<Option<DirectoryScroll>>>,
+    directory_scroll: Rc<RefCell<BTreeMap<Id, DirectoryScroll>>>,
     directory_mount_epoch: Cell<u64>,
+    directory_pane_epochs: RefCell<BTreeMap<Id, u64>>,
+    directory_next_pane_epoch: Cell<u64>,
+    directory_focused_mounted: Cell<bool>,
     directory_checkpoint_pending: Option<DirectoryScroll>,
-    directory_observer_scope: Rc<RefCell<Option<DirectoryScrollScope>>>,
+    directory_observer_scope: Rc<RefCell<BTreeMap<Id, DirectoryScrollScope>>>,
     pub new_story_title: TextEdit,
     pub(crate) player_link_page: usize,
     pub presenter_source_filter: TextEdit,
@@ -7282,10 +7290,13 @@ impl State {
             filter_scope: None,
             catalog_scrolls: Rc::new(RefCell::new(HashMap::new())),
             catalog_mount_epoch: 0,
-            directory_scroll: Rc::new(RefCell::new(None)),
+            directory_scroll: Rc::new(RefCell::new(BTreeMap::new())),
             directory_mount_epoch: Cell::new(0),
+            directory_pane_epochs: RefCell::new(BTreeMap::new()),
+            directory_next_pane_epoch: Cell::new(0),
+            directory_focused_mounted: Cell::new(false),
             directory_checkpoint_pending: None,
-            directory_observer_scope: Rc::new(RefCell::new(None)),
+            directory_observer_scope: Rc::new(RefCell::new(BTreeMap::new())),
             new_story_title: TextEdit::new(""),
             player_link_page: 0,
             presenter_source_filter: TextEdit::new(""),
@@ -7413,7 +7424,7 @@ impl State {
     pub(crate) fn close_creatures(&mut self) {
         self.directory_mount_epoch
             .set(self.directory_mount_epoch.get().wrapping_add(1));
-        self.directory_observer_scope.borrow_mut().take();
+        self.directory_observer_scope.borrow_mut().clear();
         if self.blocked() || self.creature_dirty() {
             return;
         }
@@ -8491,7 +8502,7 @@ impl State {
             Err(error) => self.model.status = error,
         }
     }
-    fn ordinary_scroll_eligible(&self, destination: &Destination) -> bool {
+    fn ordinary_scroll_eligible(&self, destination: &Destination, focused: bool) -> bool {
         use crate::workspace::DirectoryKind::*;
         if self.shell_mode != shell::Mode::Gm
             || self.settings.is_some()
@@ -8505,7 +8516,7 @@ impl State {
                 matches!(
                     directory,
                     Characters | Sessions | Threads | Locations | Factions | Maps
-                ) && (*directory != Characters || self.creature_view_data().is_none())
+                ) && (!focused || *directory != Characters || self.creature_view_data().is_none())
             }
             Destination::Record {
                 record_kind:
@@ -8520,7 +8531,8 @@ impl State {
                 // Only the ordinary focused owner editor participates, not
                 // its dedicated authoring or lifecycle modes. Session Read /
                 // Quick Capture and Edit share this outer record viewport.
-                !self.show_relationships
+                focused
+                    && !self.show_relationships
                     && !self.show_faction_panel
                     && !self.show_public_card
                     && !self.show_session_places
@@ -8535,19 +8547,66 @@ impl State {
             _ => false,
         }
     }
+    // Each visible pane has its own incarnation and latest direct intent.
+    // Cap retained mounts/queued intents to the same bounded visible-pane policy
+    // as private comparisons; older callbacks are never admitted by key alone.
+    const MAX_DIRECTORY_MOUNTS: usize = 8;
+    fn directory_epoch_for(&self, pane: Id) -> u64 {
+        let mut epochs = self.directory_pane_epochs.borrow_mut();
+        *epochs.entry(pane).or_insert_with(|| {
+            let next = self.directory_next_pane_epoch.get().wrapping_add(1);
+            self.directory_next_pane_epoch.set(next);
+            next
+        })
+    }
+    fn directory_mounts(&self) -> Vec<(Id, Id, Destination, bool)> {
+        let Some(w) = self.workspace.as_ref() else {
+            return vec![];
+        };
+        let focus = w.state.working.focused_pane;
+        // The focused camera and specialized catalog have separate serial
+        // revision queues. This increment deliberately admits only layouts
+        // with an ordinary focused editor/directory, avoiding competing
+        // unacknowledged preference revisions without changing either queue.
+        if !w
+            .focused_tab()
+            .is_some_and(|tab| self.ordinary_scroll_eligible(&tab.destination, true))
+        {
+            return vec![];
+        }
+        let mut panes = Vec::new();
+        w.state.working.tree.collect_panes(&mut panes);
+        // Keep the existing focused editor eligible even in a large layout.
+        panes.sort_by_key(|p| (*p != focus, *p));
+        panes
+            .into_iter()
+            .filter_map(|pane| {
+                let tab = w.state.working.tree.active_tab(pane)?;
+                let focused = pane == focus;
+                self.ordinary_scroll_eligible(&tab.destination, focused)
+                    .then(|| (pane, tab.id, tab.destination.clone(), focused))
+            })
+            .take(Self::MAX_DIRECTORY_MOUNTS)
+            .collect()
+    }
     pub(crate) fn directory_scroll_view(
         &self,
         pane_id: Id,
         tab: &Tab,
     ) -> Option<(DirectoryScrollScope, String, f32, f32)> {
-        if !self.ordinary_scroll_eligible(&tab.destination) {
+        let w = self.workspace.as_ref()?;
+        let focused = pane_id == w.state.working.focused_pane;
+        if !self.directory_mounts().iter().any(|(p, t, d, f)| {
+            *p == pane_id && *t == tab.id && d == &tab.destination && *f == focused
+        }) {
             return None;
         }
-        let w = self.workspace.as_ref()?;
         let scope = DirectoryScrollScope {
             host_generation: self.generation,
             mode_generation: self.mode_generation,
             mount_epoch: self.directory_mount_epoch.get(),
+            pane_epoch: self.directory_epoch_for(pane_id),
+            focused,
             campaign_id: w.campaign_id.clone(),
             path: self.active_path.clone(),
             campaign_revision: self.revision,
@@ -8561,22 +8620,24 @@ impl State {
         let mut path_hash = std::collections::hash_map::DefaultHasher::new();
         scope.path.hash(&mut path_hash);
         let key = format!(
-            "directory-scroll-{}-{}-{}-{}-{}-{}-{}-{}-{}-{:?}",
+            "directory-scroll-{}-{}-{}-{}-{}-{}-{}-{}-{}-{}-{:?}-{}",
             self.generation,
             self.mode_generation,
             self.directory_mount_epoch.get(),
+            scope.pane_epoch,
             scope.campaign_id,
             path_hash.finish(),
             scope.campaign_revision,
             scope.layout_id,
             pane_id,
             tab.id,
-            scope.destination
+            scope.destination,
+            focused
         );
         let (x, y) = self
             .directory_scroll
             .borrow()
-            .as_ref()
+            .get(&pane_id)
             .filter(|s| s.scope == scope)
             .map_or((tab.position.scroll_x, tab.position.scroll_y), |s| {
                 (s.x, s.y)
@@ -8587,7 +8648,9 @@ impl State {
         &self,
         scope: DirectoryScrollScope,
     ) -> impl Fn(rune::ScrollPos) + 'static {
-        *self.directory_observer_scope.borrow_mut() = Some(scope.clone());
+        self.directory_observer_scope
+            .borrow_mut()
+            .insert(scope.pane_id, scope.clone());
         let active = self.directory_observer_scope.clone();
         let events = self.directory_scroll.clone();
         let wake = self.waker.clone();
@@ -8599,7 +8662,7 @@ impl State {
             .flatten();
         move |pos| {
             if blocked
-                || active.borrow().as_ref() != Some(&scope)
+                || active.borrow().get(&scope.pane_id) != Some(&scope)
                 || !matches!(
                     pos.source,
                     rune::ScrollSource::Direct | rune::ScrollSource::Momentum
@@ -8613,27 +8676,36 @@ impl State {
             if !x.is_finite() || !y.is_finite() || x > 1e9 || y > 1e9 {
                 return;
             }
-            *events.borrow_mut() = Some(DirectoryScroll {
-                scope: scope.clone(),
-                x,
-                y,
-                due: Instant::now() + Duration::from_millis(220),
-            });
+            let mut events = events.borrow_mut();
+            if !events.contains_key(&scope.pane_id) && events.len() >= Self::MAX_DIRECTORY_MOUNTS {
+                return;
+            }
+            events.insert(
+                scope.pane_id,
+                DirectoryScroll {
+                    scope: scope.clone(),
+                    x,
+                    y,
+                    due: Instant::now() + Duration::from_millis(220),
+                },
+            );
+            drop(events);
             if let Some(wake) = &wake {
                 wake();
             }
         }
     }
     pub(crate) fn invalidate_directory_scroll_mount(&self) {
-        if self.directory_observer_scope.borrow_mut().take().is_some() {
+        if !self.directory_observer_scope.borrow().is_empty() {
+            self.directory_observer_scope.borrow_mut().clear();
+            self.directory_pane_epochs.borrow_mut().clear();
+            self.directory_focused_mounted.set(false);
             self.directory_mount_epoch
                 .set(self.directory_mount_epoch.get().wrapping_add(1));
         }
     }
-    // Dedicated local editor modes must not replace the viewport while a
-    // genuine direct scroll is queued for its position-only checkpoint.
     fn scroll_mode_change_ready(&mut self) -> bool {
-        if self.directory_scroll.borrow().is_some() {
+        if !self.directory_scroll.borrow().is_empty() {
             self.model.status =
                 "Wait for the view position checkpoint before changing editor mode.".into();
             return false;
@@ -8641,29 +8713,40 @@ impl State {
         true
     }
     pub(crate) fn begin_directory_scroll_render(&self) {
-        let was_mounted = self.directory_observer_scope.borrow_mut().take().is_some();
-        let will_mount = self
-            .workspace
-            .as_ref()
-            .and_then(WorkspaceStatus::focused_tab)
-            .is_some_and(|tab| self.ordinary_scroll_eligible(&tab.destination));
-        // Dedicated local editor modes can unmount and remount without a
-        // host workspace revision. Rotate the incarnation at that boundary.
-        if was_mounted != will_mount {
+        let old = std::mem::take(&mut *self.directory_observer_scope.borrow_mut());
+        let mounts = self.directory_mounts();
+        let new_focused = mounts.iter().any(|(_, _, _, f)| *f);
+        let old_focused = self.directory_focused_mounted.replace(new_focused);
+        if old_focused != new_focused {
+            // Keep existing focused artwork/editor incarnation semantics.
             self.directory_mount_epoch
                 .set(self.directory_mount_epoch.get().wrapping_add(1));
         }
+        self.directory_pane_epochs.borrow_mut().retain(|p, _| {
+            mounts.iter().any(|(pane, tab, dest, focused)| {
+                pane == p
+                    && old.get(p).is_some_and(|s| {
+                        s.tab_id == *tab && s.destination == *dest && s.focused == *focused
+                    })
+            })
+        });
     }
     fn directory_scope_current(&self, scope: &DirectoryScrollScope) -> bool {
         self.shell_mode == shell::Mode::Gm
             && scope.host_generation == self.generation
             && scope.mode_generation == self.mode_generation
             && scope.mount_epoch == self.directory_mount_epoch.get()
+            && self.directory_pane_epochs.borrow().get(&scope.pane_id) == Some(&scope.pane_epoch)
             && scope.tab(&self.model).is_some()
-            && self.ordinary_scroll_eligible(&scope.destination)
+            && self.directory_mounts().iter().any(|(p, t, d, f)| {
+                *p == scope.pane_id
+                    && *t == scope.tab_id
+                    && d == &scope.destination
+                    && *f == scope.focused
+            })
     }
     fn scroll_pending(&self) -> bool {
-        self.directory_scroll.borrow().is_some() || !self.catalog_scrolls.borrow().is_empty()
+        !self.directory_scroll.borrow().is_empty() || !self.catalog_scrolls.borrow().is_empty()
     }
     pub fn catalog_scroll_observer(
         &self,
@@ -9093,11 +9176,11 @@ impl State {
             self.confirmed_exit_after_stop = None;
             self.retire_submission_tickets();
             self.catalog_scrolls.borrow_mut().clear();
-            self.directory_scroll.borrow_mut().take();
+            self.directory_scroll.borrow_mut().clear();
             self.close_player_ui();
             self.shell_mode = shell::Mode::Gm;
             self.mode_generation = self.mode_generation.wrapping_add(1);
-            self.directory_observer_scope.borrow_mut().take();
+            self.directory_observer_scope.borrow_mut().clear();
             self.navigation_attempt = None;
             outcome.model.close_player();
         }
@@ -13997,17 +14080,25 @@ impl State {
             vec![]
         };
         let pending_directory = if checkpoint_scroll && !stopping && !self.reconciling {
-            self.directory_scroll.borrow().clone()
+            self.directory_scroll
+                .borrow()
+                .values()
+                .cloned()
+                .collect::<Vec<_>>()
         } else {
-            None
+            vec![]
         };
-        if pending_directory
-            .as_ref()
-            .is_some_and(|s| !self.directory_scope_current(&s.scope))
-        {
-            self.directory_scroll.borrow_mut().take();
-            self.directory_mount_epoch
-                .set(self.directory_mount_epoch.get().wrapping_add(1));
+        let stale = pending_directory
+            .iter()
+            .filter(|s| !self.directory_scope_current(&s.scope))
+            .map(|s| s.scope.pane_id)
+            .collect::<Vec<_>>();
+        if !stale.is_empty() {
+            for pane in stale {
+                self.directory_scroll.borrow_mut().remove(&pane);
+                self.directory_pane_epochs.borrow_mut().remove(&pane);
+                self.directory_observer_scope.borrow_mut().remove(&pane);
+            }
             return Err(
                 "Directory scroll scope changed; stale checkpoint discarded. Retry explicitly."
                     .into(),
@@ -14020,7 +14111,7 @@ impl State {
         if !checkpoint_scroll
             && !stopping
             && !self.reconciling
-            && (self.model.pending_camera.is_some() || self.directory_scroll.borrow().is_some())
+            && (self.model.pending_camera.is_some() || !self.directory_scroll.borrow().is_empty())
         {
             return Err(
                 "Wait for the local camera or directory checkpoint to settle before this separate operation."
@@ -14028,11 +14119,18 @@ impl State {
             );
         }
         let operation: Operation =
-            if pending.is_empty() && !flush_camera && pending_directory.is_none() {
+            if pending.is_empty() && !flush_camera && pending_directory.is_empty() {
                 operation
             } else {
                 Box::new(move |m| {
-                    if let Some(scroll) = pending_directory {
+                    for mut scroll in pending_directory {
+                        // Every scope was validated at dispatch; only preceding verified
+                        // position-only checkpoints can advance this worker revision.
+                        scroll.scope.workspace_revision = m
+                            .workspace
+                            .as_ref()
+                            .ok_or("Workspace unavailable.")?
+                            .workspace_revision;
                         m.checkpoint_directory_scroll(scroll)?;
                     }
                     if flush_camera {
@@ -14060,7 +14158,7 @@ impl State {
                 self.sidebar_drag = None;
                 if checkpoint_scroll && !stopping && !self.reconciling {
                     self.catalog_scrolls.borrow_mut().clear();
-                    self.directory_scroll.borrow_mut().take();
+                    self.directory_scroll.borrow_mut().clear();
                 }
                 self.submitted_editor_generation = self.editor_generation;
                 self.model.status = if stopping {
@@ -14811,7 +14909,7 @@ impl State {
         self.settings.is_none()
             && self.palette.is_none()
             && self.sidebar_drag.is_none()
-            && self.directory_scroll.borrow().is_none()
+            && self.directory_scroll.borrow().is_empty()
             && self.shell_interaction_gate(
                 !self.blocked() || self.comparison_read_only() && !self.workspace_input_blocked(),
             )
@@ -14853,7 +14951,7 @@ impl State {
             self.mount_npc_reference(&record, false);
         }
         self.mode_generation = self.mode_generation.wrapping_add(1);
-        self.directory_observer_scope.borrow_mut().take();
+        self.directory_observer_scope.borrow_mut().clear();
         self.model.decorations_loaded = None;
         self.navigation_attempt = None;
         self.show_keyboard_help = false;
@@ -15505,7 +15603,7 @@ impl State {
             || self.settings_draft_blocked()
             || self.show_keyboard_help
             || self.palette.is_some()
-            || self.directory_scroll.borrow().is_some()
+            || !self.directory_scroll.borrow().is_empty()
             || !self.palette_environment(self.shell_interaction_gate(
                 !self.blocked()
                     || (self.comparison_read_only() || self.elapsed_heartbeat_only())
@@ -16007,13 +16105,25 @@ impl State {
     }
 
     fn submit_directory_checkpoint(&mut self) -> bool {
-        let Some(scroll) = self.directory_scroll.borrow().clone() else {
+        let Some(scroll) = self
+            .directory_scroll
+            .borrow()
+            .values()
+            .min_by_key(|s| s.due)
+            .cloned()
+        else {
             return false;
         };
         if !self.directory_scope_current(&scroll.scope) {
-            self.directory_scroll.borrow_mut().take();
-            self.directory_mount_epoch
-                .set(self.directory_mount_epoch.get().wrapping_add(1));
+            self.directory_scroll
+                .borrow_mut()
+                .remove(&scroll.scope.pane_id);
+            self.directory_pane_epochs
+                .borrow_mut()
+                .remove(&scroll.scope.pane_id);
+            self.directory_observer_scope
+                .borrow_mut()
+                .remove(&scroll.scope.pane_id);
             self.model.status =
                 "Stale directory scroll discarded; navigate again explicitly.".into();
             return true;
@@ -16034,7 +16144,9 @@ impl State {
         };
         let result = self.worker.as_mut().map(|w| w.submit(guard, task));
         if matches!(result, Some(Ok(_))) {
-            self.directory_scroll.borrow_mut().take();
+            self.directory_scroll
+                .borrow_mut()
+                .remove(&scroll.scope.pane_id);
             self.directory_checkpoint_pending = Some(scroll);
             true
         } else {
@@ -16056,28 +16168,43 @@ impl State {
             || outcome.unavailable.is_some()
             || outcome.unrecognized_ack.is_some()
         {
-            self.directory_scroll.borrow_mut().take();
+            self.directory_scroll.borrow_mut().clear();
             self.fail_closed(
                 "Directory scroll outcome uncertain or stale; no automatic retry.".into(),
             );
             return;
         }
         if let Some(error) = outcome.error {
-            self.directory_scroll.borrow_mut().take();
-            self.directory_mount_epoch
-                .set(self.directory_mount_epoch.get().wrapping_add(1));
+            self.directory_scroll
+                .borrow_mut()
+                .remove(&sent.scope.pane_id);
+            self.directory_pane_epochs
+                .borrow_mut()
+                .remove(&sent.scope.pane_id);
+            self.directory_observer_scope
+                .borrow_mut()
+                .remove(&sent.scope.pane_id);
             self.model.status =
                 format!("Directory scroll rejected; restored accepted position. {error}");
         } else if let Some(ack) = outcome.model.workspace.take() {
             // A direct wheel event during the serial local checkpoint still
             // belongs to this exact mount; rebase only after verified ack.
-            if let Some(next) = self
-                .directory_scroll
-                .borrow_mut()
-                .as_mut()
-                .filter(|s| s.scope == sent.scope)
-            {
-                next.scope.workspace_revision = ack.workspace_revision;
+            for next in self.directory_scroll.borrow_mut().values_mut() {
+                if next.scope.workspace_revision == sent.scope.workspace_revision
+                    && self.directory_scope_current(&next.scope)
+                {
+                    next.scope.workspace_revision = ack.workspace_revision;
+                }
+            }
+            // Retire callbacks capturing the old revision immediately, before
+            // the next render. Keep their mount identity so other panes do not
+            // remount and a current queued offset survives this accepted write.
+            for scope in self.directory_observer_scope.borrow_mut().values_mut() {
+                if scope.workspace_revision == sent.scope.workspace_revision
+                    && self.directory_scope_current(scope)
+                {
+                    scope.workspace_revision = ack.workspace_revision;
+                }
             }
             self.model.workspace = Some(ack);
         } else {
@@ -17015,7 +17142,7 @@ impl State {
             self.rollback_camera(&q.accepted().scope, q.accepted().camera());
         }
         self.camera_pending = None;
-        self.directory_scroll.borrow_mut().take();
+        self.directory_scroll.borrow_mut().clear();
         self.directory_checkpoint_pending = None;
         self.directory_mount_epoch
             .set(self.directory_mount_epoch.get().wrapping_add(1));
@@ -18228,7 +18355,7 @@ impl State {
         }
         self.shell_mode = shell::Mode::Gm;
         self.mode_generation = self.mode_generation.wrapping_add(1);
-        self.directory_observer_scope.borrow_mut().take();
+        self.directory_observer_scope.borrow_mut().clear();
         self.navigation_attempt = None;
         self.model.status = "Returned to GM to retain late private editor input.".into();
         true
@@ -18441,7 +18568,7 @@ impl State {
                 }
                 tx.wake_after(remaining);
             }
-            let directory_due = self.directory_scroll.borrow().as_ref().map(|s| s.due);
+            let directory_due = self.directory_scroll.borrow().values().map(|s| s.due).min();
             if let Some(due) = directory_due {
                 let remaining = due.saturating_duration_since(Instant::now());
                 if remaining.is_zero() && self.submit_directory_checkpoint() {
@@ -19807,8 +19934,8 @@ mod tests {
         observe(event);
         ui.toggle_relationship();
         assert!(!ui.show_relationships);
-        assert!(ui.directory_scroll.borrow().is_some());
-        let sent = ui.directory_scroll.borrow_mut().take().unwrap();
+        assert!(!ui.directory_scroll.borrow().is_empty());
+        let sent = ui.directory_scroll.borrow_mut().remove(&pane).unwrap();
         let prior = ui.workspace.as_ref().unwrap().clone();
         let guard = ui.guard();
         let ack = sent.apply(&prior, ui.model.host().unwrap()).unwrap();
@@ -19847,7 +19974,7 @@ mod tests {
         ] {
             event.source = source;
             stale(event);
-            assert!(ui.directory_scroll.borrow().is_none());
+            assert!(ui.directory_scroll.borrow().is_empty());
         }
         ui.show_relationships = true;
         ui.begin_directory_scroll_render();
@@ -19862,22 +19989,22 @@ mod tests {
         let fresh = ui.directory_scroll_observer(fresh);
         event.source = rune::ScrollSource::Direct;
         stale(event);
-        assert!(ui.directory_scroll.borrow().is_none());
+        assert!(ui.directory_scroll.borrow().is_empty());
         fresh(event);
-        assert_eq!(ui.directory_scroll.borrow().as_ref().unwrap().y, 20.);
-        ui.directory_scroll.borrow_mut().take();
+        assert_eq!(ui.directory_scroll.borrow().get(&pane).unwrap().y, 20.);
+        ui.directory_scroll.borrow_mut().clear();
         // A top-level replacement view invalidates the active registry
         // even when the host and focused tab are unchanged.
         ui.invalidate_directory_scroll_mount();
         fresh(event);
-        assert!(ui.directory_scroll.borrow().is_none());
+        assert!(ui.directory_scroll.borrow().is_empty());
         ui.begin_directory_scroll_render();
         let (scope, _, _, _) = ui.directory_scroll_view(pane, &tab).unwrap();
         let remounted = ui.directory_scroll_observer(scope);
         fresh(event);
-        assert!(ui.directory_scroll.borrow().is_none());
+        assert!(ui.directory_scroll.borrow().is_empty());
         remounted(event);
-        assert!(ui.directory_scroll.borrow().is_some());
+        assert!(!ui.directory_scroll.borrow().is_empty());
     }
 
     #[test]
@@ -19916,6 +20043,197 @@ mod tests {
             assert!(ui.directory_scroll_view(pane + 1000, tab).is_none());
             model = std::mem::replace(&mut ui.model, Model::empty());
         }
+    }
+
+    #[test]
+    fn independent_nonfocused_directory_scrolls_rebase_only_verified_position() {
+        use crate::workspace::{Action, Axis, DirectoryKind, Side};
+        let mut model = Model::connect();
+        model.campaign_name = TextEdit::new("Synthetic independent directory positions");
+        model.request_new().unwrap();
+        let mut tabs = vec![];
+        for directory in [
+            DirectoryKind::Threads,
+            DirectoryKind::Characters,
+            DirectoryKind::Sessions,
+        ] {
+            model
+                .workspace_action(Action::Open {
+                    destination: Destination::Directory { directory },
+                    pane_id: None,
+                })
+                .unwrap();
+            tabs.push(model.workspace.as_ref().unwrap().focused_tab().unwrap().id);
+        }
+        let focus_pane = model.workspace.as_ref().unwrap().state.working.focused_pane;
+        model
+            .workspace_action(Action::Split {
+                tab_id: tabs[2],
+                target_pane_id: focus_pane,
+                axis: Axis::Horizontal,
+                side: Side::After,
+            })
+            .unwrap();
+        let session_pane = model.workspace.as_ref().unwrap().state.working.focused_pane;
+        model
+            .workspace_action(Action::Split {
+                tab_id: tabs[1],
+                target_pane_id: session_pane,
+                axis: Axis::Vertical,
+                side: Side::After,
+            })
+            .unwrap();
+        let character_pane = model.workspace.as_ref().unwrap().state.working.focused_pane;
+        model
+            .workspace_action(Action::Focus { tab_id: tabs[0] })
+            .unwrap();
+        let mut ui = State::new();
+        ui.starting = false;
+        ui.model = model;
+        ui.begin_directory_scroll_render();
+        let w = ui.workspace.as_ref().unwrap();
+        let st = w
+            .state
+            .working
+            .tree
+            .active_tab(session_pane)
+            .unwrap()
+            .clone();
+        let ct = w
+            .state
+            .working
+            .tree
+            .active_tab(character_pane)
+            .unwrap()
+            .clone();
+        let (ss, sk, _, _) = ui.directory_scroll_view(session_pane, &st).unwrap();
+        let (cs, ck, _, _) = ui.directory_scroll_view(character_pane, &ct).unwrap();
+        assert!(!ss.focused && !cs.focused && sk != ck);
+        let sobs = ui.directory_scroll_observer(ss.clone());
+        let cobs = ui.directory_scroll_observer(cs.clone());
+        let mut pos = rune::ScrollPos::default();
+        pos.source = rune::ScrollSource::Direct;
+        pos.max = [900., 900.];
+        pos.offset = [120., 240.];
+        sobs(pos);
+        pos.offset = [360., 480.];
+        cobs(pos);
+        assert_eq!(ui.directory_scroll.borrow().len(), 2);
+        let sent = ui
+            .directory_scroll
+            .borrow_mut()
+            .remove(&session_pane)
+            .unwrap();
+        let prior = ui.workspace.as_ref().unwrap().clone();
+        let guard = ui.guard();
+        let ack = sent.apply(&prior, ui.model.host().unwrap()).unwrap();
+        let mut result = Model::empty();
+        result.workspace = Some(ack);
+        ui.adopt_directory_checkpoint(
+            sent,
+            crate::host_worker::Ticket { id: 1, guard },
+            success_outcome(result),
+        );
+        assert_eq!(
+            ui.workspace.as_ref().unwrap().state.working.focused_pane,
+            focus_pane
+        );
+        let rebased = ui
+            .directory_scroll
+            .borrow()
+            .get(&character_pane)
+            .unwrap()
+            .clone();
+        assert_eq!(
+            rebased.scope.workspace_revision,
+            prior.workspace_revision + 1
+        );
+        assert_eq!((rebased.x, rebased.y), (360., 480.));
+        pos.offset = [999., 999.];
+        cobs(pos);
+        assert_eq!(
+            ui.directory_scroll.borrow().get(&character_pane).unwrap().x,
+            360.
+        );
+        ui.begin_directory_scroll_render();
+        let (fresh, stable, x, y) = ui.directory_scroll_view(character_pane, &ct).unwrap();
+        assert_eq!((stable, x, y), (ck.clone(), 360., 480.));
+        assert_eq!(fresh, rebased.scope);
+        let observe = ui.directory_scroll_observer(fresh);
+        pos.offset = [400., 500.];
+        observe(pos);
+        let sent = ui
+            .directory_scroll
+            .borrow_mut()
+            .remove(&character_pane)
+            .unwrap();
+        let prior = ui.workspace.as_ref().unwrap().clone();
+        let guard = ui.guard();
+        let ack = sent.apply(&prior, ui.model.host().unwrap()).unwrap();
+        let mut result = Model::empty();
+        result.workspace = Some(ack);
+        ui.adopt_directory_checkpoint(
+            sent,
+            crate::host_worker::Ticket { id: 2, guard },
+            success_outcome(result),
+        );
+        let w = ui.workspace.as_ref().unwrap();
+        assert_eq!(w.state.working.focused_pane, focus_pane);
+        let st = w.state.working.tree.active_tab(session_pane).unwrap();
+        let ct = w.state.working.tree.active_tab(character_pane).unwrap();
+        assert_eq!((st.position.scroll_x, st.position.scroll_y), (120., 240.));
+        assert_eq!((ct.position.scroll_x, ct.position.scroll_y), (400., 500.));
+        assert!(ui.directory_scroll.borrow().is_empty());
+        assert_eq!(w.workspace_revision, prior.workspace_revision + 1);
+        let st = st.clone();
+        let ct = ct.clone();
+        ui.begin_directory_scroll_render();
+        let (ss, _, _, _) = ui.directory_scroll_view(session_pane, &st).unwrap();
+        let (cs, _, _, _) = ui.directory_scroll_view(character_pane, &ct).unwrap();
+        let sobs = ui.directory_scroll_observer(ss);
+        let cobs = ui.directory_scroll_observer(cs.clone());
+        pos.offset = [130., 250.];
+        sobs(pos);
+        pos.offset = [420., 520.];
+        cobs(pos);
+        let sent = ui
+            .directory_scroll
+            .borrow_mut()
+            .remove(&session_pane)
+            .unwrap();
+        let guard = ui.guard();
+        let mut rejection = success_outcome(Model::empty());
+        rejection.error = Some("Synthetic unchanged storage rejection".into());
+        ui.adopt_directory_checkpoint(sent, crate::host_worker::Ticket { id: 3, guard }, rejection);
+        assert_eq!(ui.directory_scroll.borrow().len(), 1);
+        assert_eq!(
+            ui.directory_scroll
+                .borrow()
+                .get(&character_pane)
+                .unwrap()
+                .scope,
+            cs
+        );
+        sobs(pos);
+        assert_eq!(ui.directory_scroll.borrow().len(), 1);
+        ui.begin_directory_scroll_render();
+        let (restored, stable, _, _) = ui.directory_scroll_view(character_pane, &ct).unwrap();
+        assert_eq!(restored, cs);
+        assert_eq!(stable, ck);
+        // A direct contradictory model switch (without the UI's preflush)
+        // must never send the stale queued ordinary directory to a catalog.
+        ui.model
+            .workspace_action(Action::Open {
+                destination: Destination::Directory {
+                    directory: DirectoryKind::Items,
+                },
+                pane_id: Some(focus_pane),
+            })
+            .unwrap();
+        assert!(ui.directory_scroll_view(character_pane, &ct).is_none());
+        assert!(ui.submit_directory_checkpoint());
+        assert!(ui.directory_scroll.borrow().is_empty());
+        assert!(ui.model.status.contains("Stale directory scroll"));
     }
 
     #[test]
@@ -19970,21 +20288,25 @@ mod tests {
         event.offset = [100., 300.];
         stale(event);
         assert_eq!(
-            ui.directory_scroll.borrow().as_ref().unwrap().scope,
+            ui.directory_scroll.borrow().get(&pane_id).unwrap().scope,
             fresh_scope
         );
-        assert_eq!(ui.directory_scroll.borrow().as_ref().unwrap().y, 50.);
+        assert_eq!(ui.directory_scroll.borrow().get(&pane_id).unwrap().y, 50.);
         assert!(!ui.directory_scope_current(&scope));
-        ui.directory_scroll.borrow_mut().as_mut().unwrap().scope = scope.clone();
+        ui.directory_scroll
+            .borrow_mut()
+            .get_mut(&pane_id)
+            .unwrap()
+            .scope = scope.clone();
         assert!(ui.submit_directory_checkpoint());
-        assert!(ui.directory_scroll.borrow().is_none());
+        assert!(ui.directory_scroll.borrow().is_empty());
         assert!(ui.model.status.contains("Stale directory scroll"));
-        ui.directory_scroll.borrow_mut().take();
+        ui.directory_scroll.borrow_mut().clear();
         ui.mode_generation += 1;
-        ui.directory_observer_scope.borrow_mut().take();
+        ui.directory_observer_scope.borrow_mut().clear();
         ui.shell_mode = shell::Mode::Presenter;
         fresh(event);
-        assert!(ui.directory_scroll.borrow().is_none());
+        assert!(ui.directory_scroll.borrow().is_empty());
         assert!(!ui.directory_scope_current(&fresh_scope));
         ui.shell_mode = shell::Mode::Gm;
         ui.mode_generation += 1;
