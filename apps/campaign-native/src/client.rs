@@ -122,11 +122,18 @@ pub struct HistoryStep {
     pub history: HistoryStatus,
 }
 
+fn required_nullable<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    Option::<T>::deserialize(deserializer)
+}
 #[derive(Debug, Deserialize)]
 pub struct CampaignState {
     pub revision: u64,
     pub dirty: bool,
+    #[serde(deserialize_with = "required_nullable")]
     pub path: Option<PathBuf>,
+    #[serde(deserialize_with = "required_nullable")]
     pub campaign: Option<CampaignOverview>,
 }
 
@@ -687,7 +694,18 @@ struct StageInput<'a> {
 }
 
 impl Client {
+    #[cfg(test)]
     pub fn start() -> Result<Self, String> {
+        Self::start_with(None)
+    }
+
+    pub(crate) fn start_monitored(
+        permit: crate::host_transport::SpawnPermit,
+    ) -> Result<Self, String> {
+        Self::start_with(Some(permit))
+    }
+
+    fn start_with(permit: Option<crate::host_transport::SpawnPermit>) -> Result<Self, String> {
         let executable = format!("campaign{}", std::env::consts::EXE_SUFFIX);
         let path = std::env::var_os("CAMPAIGN_HOST")
             .map(PathBuf::from)
@@ -703,7 +721,11 @@ impl Client {
             });
         let mut command = Command::new(&path);
         command.arg("serve");
-        let transport = Transport::spawn(&mut command, Limits::default()).map_err(|error| {
+        let transport = match permit {
+            Some(permit) => Transport::spawn_monitored(&mut command, Limits::default(), permit),
+            None => Transport::spawn(&mut command, Limits::default()),
+        }
+        .map_err(|error| {
             format!(
                 "Could not start {}: {error:?}. Build campaign-cli or set CAMPAIGN_HOST.",
                 path.display()
@@ -1399,6 +1421,19 @@ impl Client {
         self.call(crate::presenter_heartbeat::Request::METHOD, request)
     }
 
+    pub(crate) fn state_subscribe(
+        &mut self,
+    ) -> Result<crate::host_reconciliation::Baseline, String> {
+        self.call("state.subscribe", json!({}))
+    }
+
+    pub(crate) fn state_events(
+        &mut self,
+        pull: &crate::host_reconciliation::Pull<'_>,
+    ) -> Result<crate::host_reconciliation::Page, String> {
+        self.call("state.events", pull)
+    }
+
     pub fn presenter_live(&mut self) -> Result<Option<PublicFrame>, String> {
         self.call("presentation.live", json!({}))
     }
@@ -1475,6 +1510,28 @@ impl Drop for Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn campaign_inspection_requires_explicit_nullable_path_and_campaign() {
+        assert!(
+            serde_json::from_value::<CampaignState>(
+                json!({"revision":0,"dirty":false,"path":null,"campaign":null})
+            )
+            .is_ok()
+        );
+        assert!(
+            serde_json::from_value::<CampaignState>(
+                json!({"revision":0,"dirty":false,"campaign":null})
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<CampaignState>(
+                json!({"revision":0,"dirty":false,"path":null})
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn current_host_discovery_matches_conservative_mutation_classifier() {

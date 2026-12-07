@@ -8,6 +8,7 @@ mod client;
 mod creature_catalog_view;
 mod faction_members_view;
 mod file_picker;
+mod host_reconciliation;
 mod host_transport;
 mod host_worker;
 mod inventory_editor;
@@ -1687,6 +1688,84 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                     false,
                     State::use_published_path,
                 )),
+        );
+    }
+    if state.can_check_host() {
+        layout = layout.child(row().key("host-check-row").padding(6.).child(action_button(
+            &kit,
+            "check-host-state",
+            "Check host state",
+            false,
+            State::check_host_state,
+        )));
+    }
+    if let Some(message) = state.restart_waiting_message() {
+        layout = layout.child(muted(message).key("host-restart-wait").wrap());
+    }
+    if state.can_restart() {
+        let controls = if state.restart_armed() {
+            row()
+                .gap(6.)
+                .child(
+                    muted("Start a new empty owned host? Uncertain changes will not be replayed.")
+                        .grow(1.0),
+                )
+                .child(action_button(
+                    &kit,
+                    "cancel-host-restart",
+                    "Cancel",
+                    false,
+                    State::cancel_restart,
+                ))
+                .child(action_button(
+                    &kit,
+                    "confirm-host-restart",
+                    "Confirm restart",
+                    true,
+                    State::confirm_restart,
+                ))
+        } else {
+            row().child(action_button(
+                &kit,
+                "review-host-restart",
+                "Review host restart",
+                true,
+                State::review_restart,
+            ))
+        };
+        layout = layout.child(controls.key("host-restart-controls").padding(6.));
+    }
+    if let Some(notice) = &state.retired_host_notice {
+        layout = layout.child(
+            text(notice.clone())
+                .key("retired-host-notice")
+                .selectable(true)
+                .wrap(),
+        );
+    }
+    if !state.retired_host_texts.is_empty() {
+        let mut drafts = col()
+            .padding(8.)
+            .child(muted("Retained local text (copy before explicit discard)"));
+        for (label, value) in &state.retired_host_texts {
+            drafts = drafts
+                .child(muted(label.clone()))
+                .child(text(value.clone()).selectable(true).wrap());
+        }
+        layout = layout.child(
+            col()
+                .key("retired-host-texts")
+                .child(drafts.max_h(170.).scroll(ScrollSpec::default()))
+                .child(
+                    action_button(
+                        &kit,
+                        "discard-retired-host-text",
+                        "Discard retained text",
+                        false,
+                        State::discard_retired_host_texts,
+                    )
+                    .disabled(state.busy()),
+                ),
         );
     }
     if state.can_reconcile() {

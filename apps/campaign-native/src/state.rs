@@ -2,6 +2,7 @@
 //! validation, persistence and Presenter semantics remain in the CLI host.
 
 use crate::creature_catalog_view as creatures;
+use crate::host_reconciliation as reconciliation;
 use crate::map_pin_location_view as compound;
 use crate::{
     camera_checkpoint::{
@@ -728,6 +729,7 @@ use crate::{presenter_navigation as nav, shell_shortcuts as shell, workspace_doc
 
 pub struct Model {
     host: Option<Client>,
+    host_baseline_ack: Option<reconciliation::Baseline>,
     pub campaign: Option<CampaignOverview>,
     pub revision: u64,
     pub campaign_dirty: bool,
@@ -802,6 +804,7 @@ impl Model {
     fn empty() -> Self {
         Self {
             host: None,
+            host_baseline_ack: None,
             campaign: None,
             revision: 0,
             campaign_dirty: false,
@@ -874,6 +877,7 @@ impl Model {
     fn snapshot(&self) -> Self {
         Self {
             host: None,
+            host_baseline_ack: None,
             campaign: self.campaign.clone(),
             revision: self.revision,
             campaign_dirty: self.campaign_dirty,
@@ -5144,6 +5148,120 @@ impl Model {
         Ok(())
     }
 
+    fn bracketed_refresh(
+        &mut self,
+        generation: u64,
+        prior: Option<reconciliation::Baseline>,
+    ) -> Result<(), String> {
+        let mut observed = prior;
+        for _ in 0..3 {
+            let before = self.host()?.state_subscribe()?;
+            if let Some(accepted) = &observed {
+                accepted.validate_successor(&before)?;
+            }
+            let mut candidate = self.snapshot();
+            std::mem::swap(&mut candidate.host, &mut self.host);
+            let result = (|| {
+                let snapshot = candidate.host()?.inspect()?;
+                let switched = candidate.campaign.as_ref().map(|c| &c.id)
+                    != snapshot.campaign.as_ref().map(|c| &c.id)
+                    || candidate.active_path != snapshot.path;
+                candidate.saved_sources = None;
+                candidate.saved_map_sources = None;
+                candidate.saved_scene_sources = None;
+                candidate.accept_snapshot(snapshot, switched);
+                candidate.editor_record = None;
+                candidate.scene_verified = None;
+                candidate.lifecycle_panel = None;
+                candidate.read_only_record = None;
+                candidate.archive_directory = None;
+                candidate.item_catalog = None;
+                candidate.scene_directory = None;
+                candidate.creature_loaded = None;
+                candidate.marker_loaded = None;
+                candidate.compound_loaded = None;
+                candidate.knowledge_snapshot = None;
+                candidate.player_link_snapshot = None;
+                candidate.active_map = None;
+                candidate.selected = None;
+                candidate.presenter = None;
+                candidate.blank_player();
+                candidate.refresh_workspace()?;
+                candidate.refresh_maps()?;
+                candidate.refresh_presenter()?;
+                candidate.refresh_record_controls()?;
+                let history = if candidate.campaign.is_some() {
+                    Some(candidate.host()?.history_status()?.revision)
+                } else {
+                    None
+                };
+                let endpoint = match candidate.presenter.as_ref().map(|p| p.status) {
+                    Some(Playback::Stopped) => reconciliation::PublicEndpoint::Null,
+                    Some(_) => reconciliation::PublicEndpoint::ExactLive,
+                    None => {
+                        if candidate.host()?.presenter_live()?.is_none() {
+                            reconciliation::PublicEndpoint::Null
+                        } else {
+                            reconciliation::PublicEndpoint::Invalid
+                        }
+                    }
+                };
+                let meta = reconciliation::SnapshotMeta {
+                    campaign: candidate
+                        .campaign
+                        .as_ref()
+                        .map(|c| reconciliation::ScopedRevision {
+                            campaign_id: c.id.clone(),
+                            revision: candidate.revision,
+                        }),
+                    campaign_revision: candidate.revision,
+                    dirty: candidate.campaign_dirty,
+                    saved: candidate.active_path.is_some(),
+                    workspace: candidate.workspace.as_ref().map(|w| {
+                        reconciliation::ScopedRevision {
+                            campaign_id: w.campaign_id.clone(),
+                            revision: w.workspace_revision,
+                        }
+                    }),
+                    history_revision: history,
+                    presenter: candidate.presenter.as_ref().map(|p| {
+                        (
+                            reconciliation::ScopedRevision {
+                                campaign_id: p.campaign_id.clone(),
+                                revision: p.presentation_revision,
+                            },
+                            if p.status == Playback::Stopped {
+                                reconciliation::Playback::Stopped
+                            } else {
+                                reconciliation::Playback::LiveOrPaused
+                            },
+                        )
+                    }),
+                    public_endpoint: endpoint,
+                };
+                let after = candidate.host()?.state_subscribe()?;
+                let result = reconciliation::validate_bracket(
+                    generation, generation, &before, &meta, &after,
+                )?;
+                Ok::<_, String>((result, after))
+            })();
+            std::mem::swap(&mut candidate.host, &mut self.host);
+            let (result, after) = result?;
+            if result == reconciliation::BracketResult::Exact {
+                candidate.host_baseline_ack = Some(after);
+                candidate.blank_player();
+                candidate.status="Host state refreshed from exact authoritative query bracket. No mutation retried.".into();
+                std::mem::swap(&mut candidate.host, &mut self.host);
+                *self = candidate;
+                return Ok(());
+            }
+            observed = Some(after);
+        }
+        Err(
+            "Host changed during three read-only reconciliation brackets; no snapshot adopted."
+                .into(),
+        )
+    }
     fn refresh_presenter(&mut self) -> Result<(), String> {
         if self.campaign.is_none() {
             self.presenter = None;
@@ -5989,6 +6107,15 @@ pub struct State {
     pub editor_conflict: Option<String>,
     worker: Option<Worker<Task, Outcome, String>>,
     starting: bool,
+    termination_monitor: Option<crate::host_transport::TerminationMonitor>,
+    failed_host: Option<reconciliation::FailedHost>,
+    startup_intent: Option<reconciliation::FreshHost>,
+    startup_pending: bool,
+    cursor_check_pending: bool,
+    host_baseline: Option<reconciliation::Baseline>,
+    restart_armed: bool,
+    pub retired_host_notice: Option<String>,
+    pub retired_host_texts: Vec<(String, String)>,
     failed: bool,
     reconcile_required: Option<String>,
     reconciling: bool,
@@ -6136,6 +6263,15 @@ impl State {
             editor_conflict: None,
             worker: None,
             starting: true,
+            termination_monitor: None,
+            failed_host: None,
+            startup_intent: None,
+            startup_pending: false,
+            cursor_check_pending: false,
+            host_baseline: None,
+            restart_armed: false,
+            retired_host_notice: None,
+            retired_host_texts: Vec::new(),
             failed: false,
             reconcile_required: None,
             reconciling: false,
@@ -7025,8 +7161,25 @@ impl State {
     pub fn setup(&mut self, waker: Waker) {
         self.waker = Some(waker.clone());
         self.output_displays = Self::display_choices(&rune::displays());
+        self.start_owned_worker(reconciliation::FreshHost::initial(self.generation));
+    }
+    fn start_owned_worker(&mut self, intent: reconciliation::FreshHost) {
+        let Some(waker) = self.waker.clone() else {
+            return;
+        };
+        let (monitor, permit) =
+            match crate::host_transport::TerminationMonitor::new(intent.generation) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    self.fail_closed(e);
+                    return;
+                }
+            };
+        self.termination_monitor = Some(monitor);
+        self.startup_intent = Some(intent);
+        self.starting = true;
         let worker = Worker::start(
-            || Client::start().map(Some),
+            move || Client::start_monitored(permit).map(Some),
             |host, task: Task| {
                 let Task {
                     mut model,
@@ -7038,7 +7191,7 @@ impl State {
                 // Temporarily move it into the worker-local state-machine.
                 std::mem::swap(host, &mut model.host);
                 let result = operation(&mut model);
-                let result = if result.is_ok() && !stopping {
+                let result = if result.is_ok() && !stopping && model.host_baseline_ack.is_none() {
                     model.refresh_record_controls()
                 } else {
                     result
@@ -7064,9 +7217,351 @@ impl State {
         match worker {
             Ok(worker) => self.worker = Some(worker),
             Err(error) => {
-                self.failed = true;
-                self.starting = false;
-                self.model.status = format!("Host worker failed to start: {error}");
+                self.fail_closed(format!("Host worker failed to start: {error}"));
+                if let Some(failed) = &mut self.failed_host {
+                    let _ = failed.worker_joined(self.generation);
+                }
+            }
+        }
+    }
+    fn start_fresh_snapshot(&mut self) {
+        let Some(intent) = self.startup_intent.take() else {
+            self.fail_closed("Unexpected host startup.".into());
+            return;
+        };
+        let generation = self.generation;
+        let guard = self.guard();
+        let task = Task {
+            model: Model::empty(),
+            operation: Box::new(move |m| {
+                let before = m.host()?.state_subscribe()?;
+                let snapshot = m.host()?.inspect()?;
+                let endpoint = if m.host()?.presenter_live()?.is_none() {
+                    reconciliation::PublicEndpoint::Null
+                } else {
+                    reconciliation::PublicEndpoint::Invalid
+                };
+                let after = m.host()?.state_subscribe()?;
+                let meta = reconciliation::SnapshotMeta {
+                    campaign: snapshot
+                        .campaign
+                        .as_ref()
+                        .map(|c| reconciliation::ScopedRevision {
+                            campaign_id: c.id.clone(),
+                            revision: snapshot.revision,
+                        }),
+                    campaign_revision: snapshot.revision,
+                    dirty: snapshot.dirty,
+                    saved: snapshot.path.is_some(),
+                    workspace: None,
+                    history_revision: None,
+                    presenter: None,
+                    public_endpoint: endpoint,
+                };
+                intent.validate_startup(generation, &before, &meta, &after)?;
+                m.accept_snapshot(snapshot, true);
+                m.host_baseline_ack = Some(after);
+                m.status = "Ready. Create or open a campaign.".into();
+                #[cfg(feature = "development-fixture")]
+                if generation == 1
+                    && let Some(path) = std::env::var_os("CAMPAIGN_DEVELOPMENT_FIXTURE_PATH")
+                {
+                    m.seed_fixture(std::path::Path::new(&path))?;
+                    let baseline = m.host()?.state_subscribe()?;
+                    baseline.validate()?;
+                    m.host_baseline_ack = Some(baseline);
+                }
+                Ok(())
+            }),
+            stopping: false,
+            submitted_preview: self.model.preview_mode,
+        };
+        match self.worker.as_mut().unwrap().submit(guard, task) {
+            Ok(_) => self.startup_pending = true,
+            Err(e) => self.fail_closed(format!("Could not validate fresh host: {e:?}")),
+        }
+    }
+    pub fn can_check_host(&self) -> bool {
+        !self.blocked() && self.host_baseline.is_some()
+    }
+    pub fn check_host_state(&mut self) {
+        if !self.can_check_host() {
+            return;
+        }
+        let mut prior = self.host_baseline.clone().unwrap();
+        let expected = reconciliation::Vector {
+            campaign_revision: self.model.revision,
+            workspace_revision: self
+                .model
+                .workspace
+                .as_ref()
+                .map(|s| s.workspace_revision)
+                .unwrap_or(0),
+            presentation_revision: self
+                .model
+                .presenter
+                .as_ref()
+                .map(|s| s.presentation_revision)
+                .unwrap_or(0),
+            active: self.model.campaign.is_some(),
+            dirty: self.model.campaign_dirty,
+            saved: self.model.active_path.is_some(),
+        };
+        let guard = self.guard();
+        let task = Task {
+            model: Model::empty(),
+            stopping: false,
+            submitted_preview: self.model.preview_mode,
+            operation: Box::new(move |m| {
+                for _ in 0..3 {
+                    let page = m
+                        .host()?
+                        .state_events(&reconciliation::Pull::new(&prior, 128)?)?;
+                    prior.validate_successor(page.baseline())?;
+                    match page.validate(&prior, 128)? {
+                        reconciliation::PageResult::Continue(next) => prior = next,
+                        reconciliation::PageResult::CaughtUp(next) => {
+                            let mut comparison = next.state;
+                            if !expected.active {
+                                comparison.workspace_revision = 0;
+                                comparison.presentation_revision = 0;
+                            }
+                            if comparison != expected {
+                                return Err(
+                                    "Host state differs from last accepted revisions.".into()
+                                );
+                            }
+                            m.host_baseline_ack = Some(next);
+                            return Ok(());
+                        }
+                        reconciliation::PageResult::ResnapshotRequired => {
+                            return Err(
+                                "State cursor gap; explicit authoritative Refresh required.".into(),
+                            );
+                        }
+                    }
+                }
+                Err("State cursor did not catch up within the bounded read-only check.".into())
+            }),
+        };
+        if self
+            .worker
+            .as_mut()
+            .is_some_and(|w| w.submit(guard, task).is_ok())
+        {
+            self.cursor_check_pending = true;
+            self.model.status = "Checking host state (read only)…".into();
+        }
+    }
+    pub fn restart_waiting_message(&self) -> Option<&'static str> {
+        use crate::host_transport::TerminationStatus;
+        if !self.failed || self.can_restart() {
+            return None;
+        }
+        Some(
+            match self.termination_monitor.as_ref().map(|m| m.status()) {
+                Some(TerminationStatus::ReaperFailed { .. } | TerminationStatus::Unconfirmed)
+                | None => {
+                    "Old host termination unconfirmed; restart unavailable. No attach or replay."
+                }
+                _ => {
+                    "Waiting for the old worker to join and its owned child to be confirmed exited."
+                }
+            },
+        )
+    }
+    pub fn can_restart(&self) -> bool {
+        self.failed
+            && !self.busy()
+            && !self.dialog_pending()
+            && self.worker.is_none()
+            && self
+                .failed_host
+                .as_ref()
+                .is_some_and(reconciliation::FailedHost::ready)
+    }
+    pub fn restart_armed(&self) -> bool {
+        self.restart_armed
+    }
+    pub fn review_restart(&mut self) {
+        if self.can_restart() {
+            self.restart_armed = true;
+        }
+    }
+    pub fn cancel_restart(&mut self) {
+        self.restart_armed = false;
+    }
+    pub fn confirm_restart(&mut self) {
+        if !self.can_restart() || !self.restart_armed {
+            return;
+        }
+        self.restart_armed = false;
+        let Some(gate) = self.failed_host.take() else {
+            return;
+        };
+        let intent = match gate.explicit_restart() {
+            Ok(intent) => intent,
+            Err(gate) => {
+                self.failed_host = Some(gate);
+                return;
+            }
+        };
+        self.generation = intent.generation;
+        self.failed = false;
+        self.model.status =
+            "Starting a fresh empty host; no operation will be retried or package opened.".into();
+        self.start_owned_worker(intent);
+    }
+    fn retire_submission_tickets(&mut self) {
+        self.compound_pending = None;
+        self.marker_pending = None;
+        self.creature_pending = None;
+        self.relationship_pending = None;
+        self.faction_pending = None;
+        self.card_pending = None;
+        self.places_pending = None;
+        self.artwork_picker = None;
+        if let Some((ticket, _)) = self.pending_map_prepare.take() {
+            self.map_create.cancel_prepare(&ticket);
+        }
+        if let Some(ticket) = self.pending_artwork_prepare.take() {
+            self.artwork_editor.cancel_prepare(&ticket);
+        }
+        if let Some(ticket) = self.pending_scene_prepare.take() {
+            self.scene_editor.cancel_prepare(&ticket);
+        }
+        self.camera_pending = None;
+        self.heartbeat_pending = None;
+        self.hint_tick_pending = None;
+        self.hint_tick_failed = None;
+        self.host_rejection = None;
+        self.cancel_docking();
+        self.cancel_display_pointer();
+        self.recovery_view.invalidate();
+    }
+    fn adopt_fresh_snapshot(&mut self, mut outcome: Outcome) {
+        self.startup_pending = false;
+        if let Some(error) = outcome
+            .uncertain
+            .or(outcome.error)
+            .or(outcome.unrecognized_ack)
+            .or(outcome.unavailable)
+        {
+            self.fail_closed(format!("Fresh host validation failed: {error}"));
+            return;
+        }
+        let Some(baseline) = outcome.model.host_baseline_ack.take() else {
+            self.fail_closed("Fresh host missing verified baseline.".into());
+            return;
+        };
+        if self.generation > 1
+            && (baseline.validate().is_err()
+                || baseline.cursor.sequence != 0
+                || baseline.state != reconciliation::Vector::default()
+                || self
+                    .host_baseline
+                    .as_ref()
+                    .is_some_and(|old| old.cursor.host_epoch == baseline.cursor.host_epoch)
+                || outcome.model.campaign.is_some()
+                || outcome.model.active_path.is_some()
+                || outcome.model.revision != 0
+                || outcome.model.campaign_dirty
+                || outcome.model.workspace.is_some()
+                || outcome.model.presenter.is_some()
+                || outcome.model.player.is_some())
+        {
+            self.fail_closed("Replacement host acknowledgement was not empty and stopped.".into());
+            return;
+        }
+        if self.generation > 1 {
+            if self.model.campaign.is_some()
+                || self.model.active_path.is_some()
+                || self.retired_host_notice.is_none()
+            {
+                self.retired_host_notice = Some(format!(
+                    "Previous host: {} • revision {} • {}. Reopen a saved package explicitly; uncertain unsaved host changes were not replayed.",
+                    self.model
+                        .active_path
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| "unsaved/inactive".into()),
+                    self.model.revision,
+                    if self.model.campaign_dirty {
+                        "dirty"
+                    } else {
+                        "not dirty at last acknowledgement"
+                    }
+                ));
+            }
+            let mut retain = |label: &str, field: &TextEdit| {
+                self.retired_host_texts
+                    .push((label.into(), field.text.clone()));
+                if let Some((preedit, _)) = field.preedit() {
+                    self.retired_host_texts
+                        .push((format!("{label} (uncommitted composition)"), preedit.into()));
+                }
+            };
+            if self.model.npc_draft_dirty() || self.model.description.is_composing() {
+                retain("NPC description", &self.model.description);
+            }
+            if !self.stale_description.text.is_empty() || self.stale_description.is_composing() {
+                retain("Detached NPC description", &self.stale_description);
+            }
+            if let Some(map) = self.model.active_map.as_ref()
+                && (map.label_dirty() || map.public_label.is_composing())
+            {
+                retain("Map public label", &map.public_label);
+            }
+            for (label, field) in [
+                ("Campaign name", &self.model.campaign_name),
+                ("Open path", &self.model.open_path),
+                ("Save path", &self.model.save_path),
+                ("NPC creation name", &self.model.npc_name),
+                ("Layout name", &self.model.layout_name),
+            ] {
+                if (!field.is_pristine() && !field.text.is_empty()) || field.is_composing() {
+                    retain(label, field);
+                }
+            }
+            self.stale_description = TextEdit::new("");
+            self.npc_epoch = self.npc_epoch.wrapping_add(1);
+            self.reconcile_required = None;
+            self.reconciling = false;
+            self.stop_requested = false;
+            self.stop_from_player_close = false;
+            self.deferred_exit = None;
+            self.deferred_confirm = None;
+            self.confirmed_exit_after_stop = None;
+            self.retire_submission_tickets();
+            self.catalog_scrolls.borrow_mut().clear();
+            self.close_player_ui();
+            self.shell_mode = shell::Mode::Gm;
+            self.mode_generation = self.mode_generation.wrapping_add(1);
+            self.navigation_attempt = None;
+            outcome.model.close_player();
+        }
+        self.model = outcome.model;
+        self.host_baseline = Some(baseline);
+        self.starting = false;
+        if self.external_dirty() || !self.retired_host_texts.is_empty() {
+            self.editor_conflict = Some(
+                "Previous host drafts retained for copy or explicit discard; no automatic write."
+                    .into(),
+            );
+        } else if self.editor_conflict.is_none() {
+            let _ = self.sync_editors(false);
+        }
+    }
+    pub fn discard_retired_host_texts(&mut self) {
+        if !self.busy() && !self.dialog_pending() {
+            self.retired_host_texts.clear();
+            if !self.external_dirty() && self.recovery_draft.is_none() {
+                self.editor_conflict = None;
+                self.editor_generation = self.editor_generation.wrapping_add(1);
+                self.discard_all_editors();
+                if let Err(error) = self.sync_editors(false) {
+                    self.editor_conflict = Some(error);
+                }
             }
         }
     }
@@ -7378,7 +7873,7 @@ impl State {
             || self.map_create.is_dirty()
     }
     pub fn draft_dirty(&self) -> bool {
-        self.model.npc_draft_dirty() || self.external_dirty()
+        self.model.npc_draft_dirty() || self.external_dirty() || !self.retired_host_texts.is_empty()
     }
     pub fn dirty(&self) -> bool {
         self.model.campaign_dirty || self.draft_dirty() || self.recovery_draft.is_some()
@@ -9539,7 +10034,11 @@ impl State {
         }
         self.editor_generation = self.editor_generation.wrapping_add(1);
         self.discard_all_editors();
-        self.editor_conflict = None;
+        self.editor_conflict = if self.retired_host_texts.is_empty() {
+            None
+        } else {
+            Some("Retained previous host text requires explicit discard.".into())
+        };
         self.model.external_draft_dirty = false;
         if let Err(error) = self.sync_editors(false) {
             self.model.status = error;
@@ -9975,6 +10474,7 @@ impl State {
             || self.reconcile_required.is_some()
             || self.editor_conflict.is_some()
             || self.recovery_draft.is_some()
+            || !self.retired_host_texts.is_empty()
     }
     /// Heartbeat is an elapsed-time-only checkpoint on the serial host worker.
     /// Keep local editors mounted and focused during this narrow operation;
@@ -9988,7 +10488,8 @@ impl State {
                 || self.stop_requested
                 || self.reconcile_required.is_some()
                 || self.editor_conflict.is_some()
-                || self.recovery_draft.is_some())
+                || self.recovery_draft.is_some()
+                || !self.retired_host_texts.is_empty())
     }
     pub fn dialog_pending(&self) -> bool {
         self.file_picker.busy() || self.recovery_view.picker_busy()
@@ -10359,7 +10860,9 @@ impl State {
         if self.stop_requested && !stopping {
             return Err("Stop must be acknowledged before another operation.".into());
         }
-        if (self.editor_conflict.is_some() || self.recovery_draft.is_some())
+        if (self.editor_conflict.is_some()
+            || self.recovery_draft.is_some()
+            || !self.retired_host_texts.is_empty())
             && !stopping
             && !self.reconciling
         {
@@ -10484,37 +10987,43 @@ impl State {
         if self.model.npc_draft_dirty() {
             self.recovery_draft = Some(self.model.description.text.clone());
         }
+        if let Some((preedit, _)) = self.model.description.preedit() {
+            let text = (
+                "NPC description uncommitted composition".into(),
+                preedit.to_owned(),
+            );
+            if !self.retired_host_texts.contains(&text) {
+                self.retired_host_texts.push(text);
+            }
+        }
+        if let Some(map) = self.model.active_map.as_ref()
+            && (map.label_dirty() || map.public_label.is_composing())
+        {
+            let text = (
+                "Map public label retained during Refresh".into(),
+                map.public_label.text.clone(),
+            );
+            if !self.retired_host_texts.contains(&text) {
+                self.retired_host_texts.push(text);
+            }
+            if let Some((preedit, _)) = map.public_label.preedit() {
+                let text = (
+                    "Map label uncommitted composition".into(),
+                    preedit.to_owned(),
+                );
+                if !self.retired_host_texts.contains(&text) {
+                    self.retired_host_texts.push(text);
+                }
+            }
+        }
         let sticky = self.stop_requested;
         self.stop_requested = false; // admission only; publication remains suppressed below
+        self.close_player_ui();
+        self.model.blank_player();
+        let generation = self.generation;
+        let prior = self.host_baseline.clone();
         let result = self.submit(
-            Box::new(|m| {
-                let snapshot = m.host()?.inspect()?;
-                let draft = m.draft_dirty();
-                let selected = m.selected.as_ref().map(|npc| npc.id.clone());
-                let switched =
-                    m.campaign.as_ref().map(|c| &c.id) != snapshot.campaign.as_ref().map(|c| &c.id);
-                m.accept_snapshot(snapshot, switched);
-                // An acknowledged mutation with incomplete readback may
-                // leave a predicted cached record at the same revision.
-                // Explicit reconciliation must query the actual owner anew.
-                m.editor_record = None;
-                m.scene_verified = None;
-                if !switched && let Some(id) = selected {
-                    let record = m.host()?.npc(&id)?;
-                    m.selected = Some(record.npc);
-                    if !draft {
-                        m.description =
-                            TextEdit::new(m.selected.as_ref().unwrap().public_description());
-                    }
-                }
-                let presenter = m.refresh_presenter();
-                let maps = m.refresh_maps();
-                let workspace = m.refresh_workspace();
-                presenter.and(maps).and(workspace)?;
-                m.status =
-                    "Host state refreshed from authoritative queries. No mutation retried.".into();
-                Ok(())
-            }),
+            Box::new(move |m| m.bracketed_refresh(generation, prior)),
             false,
         );
         self.stop_requested = sticky;
@@ -11988,6 +12497,7 @@ impl State {
             || self.reconcile_required.is_some()
             || self.editor_conflict.is_some()
             || self.recovery_draft.is_some()
+            || !self.retired_host_texts.is_empty()
         {
             // Retained text or an uncertain mutation must not be silently
             // discarded even if the last accepted snapshot was clean.
@@ -12455,6 +12965,18 @@ impl State {
         self.picker_epoch = self.picker_epoch.wrapping_add(1);
         self.failed = true;
         self.starting = false;
+        self.startup_pending = false;
+        self.cursor_check_pending = false;
+        self.restart_armed = false;
+        if self.failed_host.is_none() && self.termination_monitor.is_some() {
+            self.failed_host = reconciliation::FailedHost::new(
+                self.generation,
+                self.host_baseline
+                    .as_ref()
+                    .map(|b| b.cursor.host_epoch.clone()),
+            )
+            .ok();
+        }
         self.close_player_ui();
         self.model.blank_player();
         self.model.saved_sources = None;
@@ -12474,6 +12996,42 @@ impl State {
         }
     }
     fn adopt(&mut self, ticket: crate::host_worker::Ticket, mut outcome: Outcome) {
+        if self.startup_pending {
+            if ticket.guard.host_generation != self.generation {
+                self.fail_closed("Stale startup acknowledgement.".into());
+            } else {
+                self.adopt_fresh_snapshot(outcome);
+            }
+            return;
+        }
+        if self.cursor_check_pending {
+            self.cursor_check_pending = false;
+            if let Some(error) = outcome.uncertain.or(outcome.unavailable.clone()) {
+                self.fail_closed(error);
+                return;
+            }
+            if ticket.guard.host_generation == self.generation
+                && outcome.error.is_none()
+                && outcome.unavailable.is_none()
+                && outcome.unrecognized_ack.is_none()
+                && let Some(baseline) = outcome.model.host_baseline_ack.take()
+            {
+                self.host_baseline = Some(baseline);
+                self.model.status = "Host cursor caught up; no mutation or publication.".into();
+            } else {
+                self.close_player_ui();
+                self.model.blank_player();
+                self.reconcile_required =
+                    Some("Host cursor cannot be reconciled with accepted state.".into());
+                self.model.status = outcome
+                    .error
+                    .unwrap_or_else(|| "Invalid state cursor acknowledgement.".into());
+            }
+            if self.stop_requested {
+                self.submit_stop();
+            }
+            return;
+        }
         if let Some(attempt) = self.camera_pending.take() {
             self.adopt_camera(attempt, ticket, outcome);
             return;
@@ -13388,6 +13946,12 @@ impl State {
             }
             return;
         }
+        if self.reconciling
+            && outcome.error.is_none()
+            && let Some(baseline) = self.model.host_baseline_ack.take()
+        {
+            self.host_baseline = Some(baseline);
+        }
         if self.reconciling {
             self.reconciling = false;
             if outcome.error.is_some() {
@@ -13499,6 +14063,23 @@ impl State {
         if self.detect_late_relationship() {
             changed = true;
         }
+        if self.generation > 1
+            && (!self.stale_description.text.is_empty() || self.stale_description.is_composing())
+        {
+            self.retired_host_texts.push((
+                "Detached NPC description".into(),
+                self.stale_description.text.clone(),
+            ));
+            if let Some((preedit, _)) = self.stale_description.preedit() {
+                self.retired_host_texts.push((
+                    "Detached NPC description (uncommitted composition)".into(),
+                    preedit.into(),
+                ));
+            }
+            self.stale_description = TextEdit::new("");
+            self.editor_conflict = Some("Late detached text retained; no automatic write.".into());
+            changed = true;
+        }
         if (!self.stale_faction_input.text.is_empty() || self.stale_faction_input.is_composing())
             && self.editor_conflict.is_none()
         {
@@ -13546,17 +14127,7 @@ impl State {
         if let Some(worker) = &mut self.worker {
             match worker.poll() {
                 Ok(Some(Event::Ready)) => {
-                    self.starting = false;
-                    self.report(|m| {
-                        let snapshot = m.host()?.inspect()?;
-                        m.accept_snapshot(snapshot, true);
-                        m.status = "Ready. Create or open a campaign.".into();
-                        #[cfg(feature = "development-fixture")]
-                        if let Some(path) = std::env::var_os("CAMPAIGN_DEVELOPMENT_FIXTURE_PATH") {
-                            m.seed_fixture(std::path::Path::new(&path))?;
-                        }
-                        Ok(())
-                    });
+                    self.start_fresh_snapshot();
                     changed = true;
                 }
                 Ok(Some(Event::StartupFailed(error))) => {
@@ -13580,8 +14151,46 @@ impl State {
                     }
                 }
             }
-            if let Some(worker) = &mut self.worker {
-                let _ = worker.try_join();
+            if let Some(worker) = &mut self.worker
+                && worker.try_join().is_some()
+            {
+                self.worker = None;
+                if !self.failed {
+                    self.fail_closed("Host worker exited; no automatic retry.".into());
+                }
+                if let Some(failed) = &mut self.failed_host {
+                    let _ = failed.worker_joined(self.generation);
+                }
+                changed = true;
+            }
+        }
+        if self.failed {
+            use crate::host_transport::{ExitEvidence, TerminationStatus};
+            if let (Some(failed), Some(monitor)) =
+                (&mut self.failed_host, &self.termination_monitor)
+            {
+                let was = failed.ready();
+                if let Some(receipt) = monitor.receipt() {
+                    let exit = match receipt.exit {
+                        ExitEvidence::NeverSpawned => reconciliation::ChildExit::NeverSpawned,
+                        ExitEvidence::Waited { pid, .. } => {
+                            reconciliation::ChildExit::Reaped { pid }
+                        }
+                    };
+                    let _ = failed.child_exited(reconciliation::ChildReceipt {
+                        generation: receipt.generation,
+                        exit,
+                    });
+                }
+                changed |= was != failed.ready();
+                if !failed.ready()
+                    && !matches!(
+                        monitor.status(),
+                        TerminationStatus::ReaperFailed { .. } | TerminationStatus::Unconfirmed
+                    )
+                {
+                    tx.wake_after(Duration::from_millis(50));
+                }
             }
         }
         if let Some(quit) = self.model.exit_ready.take() {
@@ -13687,6 +14296,64 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fresh_replacement_keeps_local_text_and_rejects_nonempty_or_reused_epoch() {
+        fn baseline(epoch: &str) -> reconciliation::Baseline {
+            reconciliation::Baseline {
+                cursor: reconciliation::Cursor {
+                    host_epoch: epoch.into(),
+                    sequence: 0,
+                },
+                state: reconciliation::Vector::default(),
+            }
+        }
+        fn completion(model: Model) -> Outcome {
+            Outcome {
+                model,
+                error: None,
+                uncertain: None,
+                unavailable: None,
+                unrecognized_ack: None,
+                rejection: None,
+                stopping: false,
+                submitted_preview: PreviewMode::Live,
+            }
+        }
+        let mut ui = State::new();
+        ui.generation = 2;
+        ui.host_baseline = Some(baseline("00000000-0000-0000-0000-000000000001"));
+        ui.model.active_path = Some(PathBuf::from("/synthetic/prior.campaign"));
+        ui.model.revision = 9;
+        ui.model.description = TextEdit::new("retained composition text");
+        ui.stale_description = TextEdit::new("detached exact text");
+        ui.recovery_draft = Some("retained description".into());
+        let mut invalid = Model::empty();
+        invalid.host_baseline_ack = ui.host_baseline.clone();
+        ui.adopt_fresh_snapshot(completion(invalid));
+        assert!(ui.failed);
+        assert_eq!(ui.revision, 9);
+        // Only the verified replacement completion may replace the old model.
+        ui.failed = false;
+        ui.starting = true;
+        let mut fresh = Model::empty();
+        fresh.host_baseline_ack = Some(baseline("00000000-0000-0000-0000-000000000002"));
+        ui.adopt_fresh_snapshot(completion(fresh));
+        assert!(!ui.starting && !ui.failed);
+        assert!(ui.campaign.is_none() && ui.active_path.is_none() && ui.presenter.is_none());
+        assert!(
+            ui.retired_host_notice
+                .as_ref()
+                .unwrap()
+                .contains("/synthetic/prior.campaign")
+        );
+        assert!(
+            ui.retired_host_texts
+                .iter()
+                .any(|(_, s)| s == "detached exact text")
+        );
+        assert!(ui.blocked());
+    }
 
     #[test]
     fn projector_disconnect_revokes_pending_generation_and_requires_explicit_reselection() {
@@ -14344,6 +15011,43 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn fresh_host_retires_missing_old_relationship_ack_but_keeps_its_draft() {
+        let (mut ui, _) = relationship_fixture();
+        let original = ui.loaded_editor.clone().unwrap();
+        let scope = ui.relationship_scope().unwrap();
+        ui.relationship_pending = ui
+            .relationship_draft
+            .as_ref()
+            .unwrap()
+            .submission(
+                &scope,
+                ui.relationship_index.as_ref().unwrap(),
+                &original.record,
+            )
+            .unwrap();
+        assert!(ui.relationship_pending.is_some());
+        ui.fail_closed("old worker exited without completion".into());
+        ui.generation = 2;
+        ui.failed = false;
+        let mut fresh = Model::empty();
+        fresh.host_baseline_ack = Some(reconciliation::Baseline {
+            cursor: reconciliation::Cursor {
+                host_epoch: "00000000-0000-0000-0000-000000000002".into(),
+                sequence: 0,
+            },
+            state: reconciliation::Vector::default(),
+        });
+        ui.adopt_fresh_snapshot(success_outcome(fresh));
+        assert!(ui.relationship_pending.is_none());
+        assert!(ui.relationship_dirty() && ui.editor_conflict.is_some());
+        assert!(
+            ui.retained_relationship_labels()
+                .iter()
+                .any(|(_, text, _)| *text == "  Private link é  ")
+        );
+    }
+
     #[test]
     fn relationship_missing_ack_requires_reconcile_without_clearing_draft() {
         let (mut ui, _) = relationship_fixture();
