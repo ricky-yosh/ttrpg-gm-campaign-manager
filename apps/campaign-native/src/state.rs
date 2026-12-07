@@ -781,6 +781,7 @@ impl EditorSubmission {
     }
 }
 struct EditorAck {
+    first_saved_path: Option<PathBuf>,
     submission: EditorSubmission,
     accepted: AcceptedEditor,
 }
@@ -1888,7 +1889,43 @@ impl Model {
             self.apply()?;
         }
         let revision = self.revision;
+        // Only a combined ordinary NPC update + first Save can carry an
+        // accepted old-mount owner across a newly established package path.
+        let first_save = match (path.as_ref(), self.editor_ack.as_ref()) {
+            (Some(path), Some(ack)) if matches!(ack.submission, EditorSubmission::Npc(_)) => {
+                let canonical = path
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or_else(|| std::path::Path::new("."))
+                    .canonicalize()
+                    .map_err(|e| e.to_string())?
+                    .join(path.file_name().ok_or("Choose a destination filename.")?);
+                let mut saved_owner = ack.accepted.clone();
+                if saved_owner.revision != revision {
+                    return Err("Combined NPC update revision changed before first Save.".into());
+                }
+                saved_owner.revision = revision
+                    .checked_add(1)
+                    .ok_or("Campaign revision exhausted.")?;
+                Some((canonical, saved_owner))
+            }
+            _ => None,
+        };
         let snapshot = self.host()?.save_campaign(path.as_deref(), revision)?;
+        if let Some((expected, owner)) = &first_save
+            && (snapshot.path.as_ref() != Some(expected)
+                || snapshot.revision != owner.revision
+                || snapshot.dirty
+                || !snapshot.campaign.as_ref().is_some_and(|c| {
+                    c.id == owner.campaign_id
+                        && c.npcs.iter().any(|npc| {
+                            serde_json::to_value(npc).is_ok_and(|raw| raw == owner.record)
+                        })
+                }))
+        {
+            self.host()?.require_reconcile("combined NPC first save");
+            return Err("First Save acknowledgement differs from accepted NPC or package; reconcile without retry.".into());
+        }
         self.accept_snapshot(snapshot, false);
         self.status = "Campaign saved. Presenter Live/Next refreshed from saved records.".into();
         let presenter = self.refresh_presenter();
@@ -1903,7 +1940,21 @@ impl Model {
             .and(maps)
             .and(active_map)
             .and(workspace)
-            .map_err(|error| format!("Campaign saved; follow-up refresh incomplete: {error}"))
+            .map_err(|error| format!("Campaign saved; follow-up refresh incomplete: {error}"))?;
+        if let Some((expected, owner)) = first_save {
+            if self.editor_record.as_ref() != Some(&owner) {
+                self.host()?
+                    .require_reconcile("combined NPC first save readback");
+                return Err(
+                    "First Save focused NPC readback differs; reconcile without retry.".into(),
+                );
+            }
+            self.editor_ack
+                .as_mut()
+                .ok_or("Missing combined NPC acknowledgement.")?
+                .first_saved_path = Some(expected);
+        }
+        Ok(())
     }
 
     fn save_copy(&mut self, destination: PathBuf) -> Result<(), String> {
@@ -5363,6 +5414,7 @@ impl Model {
         // Preserve the exact acknowledgement before any later host call,
         // even if that refresh or Save fails.
         self.editor_ack = Some(EditorAck {
+            first_saved_path: None,
             submission,
             accepted: accepted.clone(),
         });
@@ -20308,6 +20360,35 @@ impl State {
             self.model.blank_player();
             self.close_player_ui();
         }
+        // Dedicated clean panels still unmount on package transition. Keep
+        // only the prior ordinary NPC owner long enough for the existing
+        // exact combined-draft acknowledgement guard to validate it.
+        let preserve_first_saved_npc = prior_path.is_none()
+            && same_campaign
+            && outcome.error.is_none()
+            && outcome.uncertain.is_none()
+            && outcome.unavailable.is_none()
+            && outcome.unrecognized_ack.is_none()
+            && ack.as_ref().is_some_and(|a| {
+                matches!(&a.submission, EditorSubmission::Npc(s)
+                if s.owner_scope.package_path.is_none()
+                    && Some(s.owner_scope.mount) == prior_inventory_mount
+                    && self.loaded_editor.as_ref().is_some_and(|old| {
+                        old.campaign_id == s.campaign_id
+                            && old.revision == s.expected_revision
+                            && old.target == a.accepted.target
+                            && serde_json::to_value(&s.original).is_ok_and(|raw| raw == old.record)
+                    }))
+                    && a.first_saved_path.is_some()
+                    && a.first_saved_path == self.model.active_path
+                    && a.accepted.revision.checked_add(1) == Some(self.model.revision)
+                    && self.model.editor_record.as_ref().is_some_and(|saved| {
+                        let mut expected = a.accepted.clone();
+                        expected.revision = self.model.revision;
+                        saved == &expected
+                    })
+                    && !self.model.campaign_dirty
+            });
         // An independent saved copy can retain the same campaign/map IDs.
         // Remount a clean map editor on package identity changes even if a
         // future host returns equal revisions/raw records; old canvas events
@@ -20382,7 +20463,9 @@ impl State {
                 self.relationship_draft = None;
                 self.relationship_index = None;
                 self.show_relationships = false;
-                self.loaded_editor = None;
+                if !preserve_first_saved_npc {
+                    self.loaded_editor = None;
+                }
             }
         }
         if prior_path != self.model.active_path
@@ -20399,7 +20482,9 @@ impl State {
                 self.faction_panel = None;
                 self.faction_panel_catalog = None;
                 self.show_faction_panel = false;
-                self.loaded_editor = None;
+                if !preserve_first_saved_npc {
+                    self.loaded_editor = None;
+                }
             }
         }
         if let Some(panel) = self.model.lifecycle_panel.as_mut()
@@ -24052,6 +24137,7 @@ mod tests {
         ui.model.pending = Some(PendingAction::Close);
         let submission = ui.candidate_editor_for_confirmation(true).unwrap().unwrap();
         let ack = EditorAck {
+            first_saved_path: None,
             submission,
             accepted: AcceptedEditor {
                 campaign_id: "campaign".into(),
@@ -24098,6 +24184,7 @@ mod tests {
         let guard = ui.guard();
         let mut model = ui.model.snapshot();
         model.editor_ack = Some(EditorAck {
+            first_saved_path: None,
             submission: submission.clone(),
             accepted: AcceptedEditor {
                 campaign_id: "campaign".into(),
@@ -24128,6 +24215,7 @@ mod tests {
         let guard = ui.guard();
         let mut model = ui.model.snapshot();
         model.editor_ack = Some(EditorAck {
+            first_saved_path: None,
             submission,
             accepted: AcceptedEditor {
                 campaign_id: "campaign".into(),
@@ -25028,6 +25116,7 @@ mod tests {
         ui.npc_reference_input(&input)
             .replace_text("PRIVATE late voice");
         let ack = EditorAck {
+            first_saved_path: None,
             submission,
             accepted: response,
         };
@@ -25616,6 +25705,92 @@ mod tests {
     }
 
     #[test]
+    fn combined_npc_first_save_only_accepts_exact_new_package_receipt() {
+        for scenario in 0..6 {
+            let mut ui = npc_editor_fixture();
+            let scope = ui.npc_reference_scope().unwrap();
+            ui.npc_description_scoped_lens(&scope)
+                .replace_text("Saved combined draft");
+            let submission = ui.candidate_editor().unwrap().unwrap();
+            let EditorSubmission::Npc(npc) = &submission else {
+                panic!("NPC candidate");
+            };
+            let raw = npc.expected_record().unwrap();
+            let accepted = AcceptedEditor {
+                campaign_id: "campaign".into(),
+                target: EditorTarget::Npc { id: "npc-1".into() },
+                revision: 8,
+                record: raw.clone(),
+                item_fields: None,
+                origin_inspection: None,
+                places_inspection: None,
+                public_card_inspection: None,
+            };
+            assert!(submission.matches_ack(&accepted));
+            let guard = ui.guard();
+            let mut model = ui.model.snapshot();
+            let path = PathBuf::from("/synthetic/first.campaign");
+            model.active_path = Some(path.clone());
+            model.campaign_dirty = false;
+            model.revision = if scenario == 4 { 10 } else { 9 };
+            model.description = TextEdit::new("Saved combined draft");
+            let saved: NpcRecord = serde_json::from_value(raw).unwrap();
+            model.selected = Some(saved.clone());
+            model.campaign.as_mut().unwrap().npcs = vec![saved];
+            let lifecycle_scope = model.focused_record_scope().unwrap();
+            model.lifecycle_panel = Some(
+                LifecyclePanel::new(
+                    lifecycle_scope.clone(),
+                    LifecycleRecordResponse {
+                        revision: lifecycle_scope.revision,
+                        record: crate::record_lifecycle_view::LifecycleSummary {
+                            target: lifecycle_scope.target,
+                            name: "Scout".into(),
+                            name_truncated: false,
+                            status: RecordStatus::Active,
+                        },
+                    },
+                )
+                .unwrap(),
+            );
+            let mut post_save_owner = accepted.clone();
+            post_save_owner.revision = model.revision;
+            if scenario == 5 {
+                post_save_owner.record["name"] = serde_json::json!("Unrelated host readback");
+            }
+            model.editor_record = Some(post_save_owner);
+            model.editor_ack = Some(EditorAck {
+                first_saved_path: match scenario {
+                    1 => None,
+                    2 => Some(PathBuf::from("/synthetic/other.campaign")),
+                    _ => Some(path.clone()),
+                },
+                submission,
+                accepted,
+            });
+            if scenario == 3 {
+                ui.npc_description_scoped_lens(&scope)
+                    .replace_text("Retain late input");
+            }
+            ui.adopt(
+                crate::host_worker::Ticket { id: 1, guard },
+                success_outcome(model),
+            );
+            assert_eq!(ui.active_path.as_ref(), Some(&path));
+            if scenario == 0 {
+                assert!(ui.editor_conflict.is_none(), "{:?}", ui.editor_conflict);
+                assert!(!ui.draft_dirty());
+                assert_eq!(ui.npc_reference_scope().unwrap().package_path, Some(path));
+            } else {
+                assert!(ui.editor_conflict.is_some(), "scenario {scenario}");
+                if scenario == 3 {
+                    assert_eq!(ui.retained_npc_description(), Some("Retain late input"));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn combined_npc_candidate_and_late_note_ack_preserve_raw_draft() {
         use serde_json::json;
         let mut rt = rune::Runtime::new(
@@ -25668,6 +25843,7 @@ mod tests {
         model.selected = Some(serde_json::from_value(accepted).unwrap());
         model.editor_record = Some(response.clone());
         model.editor_ack = Some(EditorAck {
+            first_saved_path: None,
             submission,
             accepted: response,
         });
