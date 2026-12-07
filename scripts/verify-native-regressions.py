@@ -48,6 +48,7 @@ CASES = {
     "item-catalog": Case("verify-item-catalog.py"),
     "story-editors": Case("verify-story-editors.py"),
     "rich-structure": Case("verify-rich-structure.py"),
+    "note-images": Case("verify-note-images.py", timeout=900),
     "capture-origin": Case("verify-quick-capture-origin.py"),
     "session-places": Case("verify-session-places.py"),
     "relationships": Case("verify-relationships.py"),
