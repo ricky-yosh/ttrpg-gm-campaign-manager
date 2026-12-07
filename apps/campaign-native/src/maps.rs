@@ -19,6 +19,7 @@ use std::{
     fs::File,
     io::{Cursor, Read},
     path::Path,
+    sync::Arc,
 };
 
 const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
@@ -534,23 +535,58 @@ pub fn decode_public_map(url: &str, width: u32, height: u32) -> Result<Pixels, S
     let encoded = url
         .strip_prefix("data:image/webp;base64,")
         .ok_or("Unsupported public raster format.")?;
-    // Reuse the exact core checkpoint validator (clean lossless, opaque,
-    // dimensions, bounded container; no ancillary metadata or animation).
-    campaign_media::validate_player_map_raster_base64(encoded, width, height)?;
-    let (bytes, format) = decode_data_url(url)?;
-    // This currently decodes a second time to get native Pixels. Worker and
-    // allocation deduplication remain a follow-up rather than loosening checks.
-    decode_raster(&bytes, format, [width, height])
+    // One strict checkpoint decode returns the exact verified opaque pixels.
+    // Rune takes ownership of this buffer; no second base64/image decode.
+    let rgba = campaign_media::decode_player_map_raster_base64(encoded, width, height)?;
+    Ok(Pixels::from_rgba(width, height, rgba.into_raw()))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PublicRasterKind {
+    Map,
+    Scene,
 }
 
 /// Cache of strictly public raster bytes derived from a projection frame.
 /// No campaign, package path or original GM artwork can enter this type.
+/// Fixed decoded handles are shared only by cloning; never mutate, animate,
+/// or replace their pixel data. Retain the original signature defensively to
+/// avoid reusing a changed handle.
 #[derive(Clone)]
 pub struct PublicMapRaster {
-    url: String,
+    url: Arc<str>,
     size: [u32; 2],
-    scene: bool,
+    kind: PublicRasterKind,
+    signature: (u64, u64),
+    // Existing renderer API. These are static, validated source pixels only.
     pub pixels: Pixels,
+}
+
+#[derive(Clone, Copy)]
+struct PublicRasterRequest<'a> {
+    url: &'a str,
+    size: [u32; 2],
+    kind: PublicRasterKind,
+}
+
+impl PublicMapRaster {
+    fn new(request: PublicRasterRequest<'_>, pixels: Pixels) -> Self {
+        Self {
+            url: Arc::from(request.url),
+            size: request.size,
+            kind: request.kind,
+            signature: pixels.signature(),
+            pixels,
+        }
+    }
+
+    fn matches(&self, request: PublicRasterRequest<'_>) -> bool {
+        self.url.as_ref() == request.url
+            && self.size == request.size
+            && self.kind == request.kind
+            && self.pixels.signature() == self.signature
+            && self.pixels.size() == (request.size[0], request.size[1])
+    }
 }
 
 fn canonical_public_text(text: &str) -> bool {
@@ -562,93 +598,116 @@ fn canonical_public_text(text: &str) -> bool {
             .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
 }
 
+/// Validate every frame's public metadata before consulting an existing
+/// raster. Identical art does not authorize a changed title or marker.
+fn public_raster_request(frame: &PublicFrame) -> Result<Option<PublicRasterRequest<'_>>, String> {
+    match frame.base() {
+        PublicBaseFrame::Scene {
+            title,
+            width,
+            height,
+            image_url,
+        } => {
+            if title
+                .as_ref()
+                .is_some_and(|title| title.trim().is_empty() || title.len() > 512)
+            {
+                return Err("Invalid public scene title.".into());
+            }
+            Ok(Some(PublicRasterRequest {
+                url: image_url,
+                size: [*width, *height],
+                kind: PublicRasterKind::Scene,
+            }))
+        }
+        PublicBaseFrame::Map {
+            title,
+            width,
+            height,
+            image_url,
+            markers,
+        } => {
+            if !canonical_public_text(title) {
+                return Err("Invalid public map title.".into());
+            }
+            for marker in markers {
+                let (point, label) = match marker {
+                    PublicMarker::Pin { x, y, label } | PublicMarker::Token { x, y, label } => {
+                        (Point::new(*x, *y), label.as_deref())
+                    }
+                    PublicMarker::Party { x, y } => (Point::new(*x, *y), None),
+                };
+                if !point.in_map() || label.is_some_and(|label| !canonical_public_text(label)) {
+                    return Err("Invalid public map marker.".into());
+                }
+            }
+            Ok(Some(PublicRasterRequest {
+                url: image_url,
+                size: [*width, *height],
+                kind: PublicRasterKind::Map,
+            }))
+        }
+        _ => Ok(None),
+    }
+}
+
 pub fn update_public_raster(
     cache: &mut Option<PublicMapRaster>,
     frame: &PublicFrame,
 ) -> Result<(), String> {
-    if let PublicBaseFrame::Scene {
-        title,
-        width,
-        height,
-        image_url,
-    } = frame.base()
-    {
-        let size = [*width, *height];
-        if title
-            .as_ref()
-            .is_some_and(|title| title.trim().is_empty() || title.len() > 512)
-        {
+    update_public_raster_with_reuse(cache, frame, &[])
+}
+
+/// Reuse another already validated, immutable *public* raster slot only on
+/// exact URL, declared dimensions, kind, and unchanged pixel signature. This
+/// does not cache any frame metadata, and introduces no global cache. Callers
+/// should supply only their currently accepted slots, never GM/source art.
+/// The player may use a GM Live raster candidate only after the independently
+/// fetched complete player endpoint equals the accepted public Live frame.
+pub fn update_public_raster_with_reuse(
+    cache: &mut Option<PublicMapRaster>,
+    frame: &PublicFrame,
+    reuse: &[&PublicMapRaster],
+) -> Result<(), String> {
+    let request = match public_raster_request(frame) {
+        Ok(Some(request)) => request,
+        Ok(None) => {
             *cache = None;
-            return Err("Invalid public scene title.".into());
-        }
-        if cache
-            .as_ref()
-            .is_some_and(|old| old.scene && old.url == *image_url && old.size == size)
-        {
             return Ok(());
         }
-        *cache = None;
-        let encoded = image_url
-            .strip_prefix("data:image/webp;base64,")
-            .ok_or("Unsupported public scene raster.")?;
-        let prepared = campaign_media::validate_prepared_scene_base64(encoded)?;
-        if prepared.data_url != *image_url || (prepared.width, prepared.height) != (*width, *height)
-        {
-            return Err("Inconsistent public scene dimensions or bytes.".into());
-        }
-        let (bytes, format) = decode_data_url(image_url)?;
-        let pixels = decode_raster(&bytes, format, size)?;
-        *cache = Some(PublicMapRaster {
-            url: image_url.clone(),
-            size,
-            scene: true,
-            pixels,
-        });
-        return Ok(());
-    }
-    let PublicBaseFrame::Map {
-        title,
-        width,
-        height,
-        image_url,
-        markers,
-    } = frame.base()
-    else {
-        *cache = None;
-        return Ok(());
-    };
-    if !canonical_public_text(title) {
-        *cache = None;
-        return Err("Invalid public map title.".into());
-    }
-    for marker in markers {
-        let (point, label) = match marker {
-            PublicMarker::Pin { x, y, label } | PublicMarker::Token { x, y, label } => {
-                (Point::new(*x, *y), label.as_deref())
-            }
-            PublicMarker::Party { x, y } => (Point::new(*x, *y), None),
-        };
-        if !point.in_map() || label.is_some_and(|label| !canonical_public_text(label)) {
+        Err(error) => {
             *cache = None;
-            return Err("Invalid public map marker.".into());
+            return Err(error);
         }
-    }
-    let size = [*width, *height];
-    if cache
-        .as_ref()
-        .is_some_and(|old| !old.scene && old.url == *image_url && old.size == size)
-    {
+    };
+    if cache.as_ref().is_some_and(|old| old.matches(request)) {
         return Ok(());
     }
-    // Clear first: a failed decode must never retain a previous raster.
+    // Clear first: malformed input or failed decoding cannot retain stale art.
     *cache = None;
-    let pixels = decode_public_map(image_url, *width, *height)?;
-    *cache = Some(PublicMapRaster {
-        url: image_url.clone(),
-        size,
-        scene: false,
-        pixels,
-    });
+    if let Some(existing) = reuse.iter().find(|old| old.matches(request)) {
+        *cache = Some((**existing).clone());
+        return Ok(());
+    }
+    let [width, height] = request.size;
+    let pixels = match request.kind {
+        PublicRasterKind::Map => decode_public_map(request.url, width, height)?,
+        PublicRasterKind::Scene => {
+            let encoded = request
+                .url
+                .strip_prefix("data:image/webp;base64,")
+                .ok_or("Unsupported public scene raster.")?;
+            let prepared = campaign_media::validate_prepared_scene_base64(encoded)?;
+            if prepared.data_url != request.url
+                || (prepared.width, prepared.height) != (width, height)
+            {
+                return Err("Inconsistent public scene dimensions or bytes.".into());
+            }
+            let (bytes, format) = decode_data_url(request.url)?;
+            decode_raster(&bytes, format, request.size)?
+        }
+    };
+    *cache = Some(PublicMapRaster::new(request, pixels));
     Ok(())
 }
 
@@ -658,11 +717,165 @@ mod tests {
     use image::ImageEncoder;
 
     fn webp(alpha: u8) -> String {
+        webp_rgba([20, 22, 27, alpha])
+    }
+
+    fn webp_rgba(rgba: [u8; 4]) -> String {
         let mut bytes = Vec::new();
         image::codecs::webp::WebPEncoder::new_lossless(&mut bytes)
-            .write_image(&[20, 22, 27, alpha], 1, 1, image::ExtendedColorType::Rgba8)
+            .write_image(&rgba, 1, 1, image::ExtendedColorType::Rgba8)
             .unwrap();
         format!("data:image/webp;base64,{}", STANDARD.encode(bytes))
+    }
+
+    fn map_frame(image_url: String) -> PublicFrame {
+        PublicFrame::Base(PublicBaseFrame::Map {
+            title: "Public map".into(),
+            width: 1,
+            height: 1,
+            image_url,
+            markers: vec![PublicMarker::Pin {
+                x: 0.2,
+                y: 0.3,
+                label: Some("Landmark".into()),
+            }],
+        })
+    }
+
+    #[test]
+    fn exact_public_raster_reuse_shares_pixels_but_validates_each_frames_metadata() {
+        let mut live = None;
+        let mut next = None;
+        let frame = map_frame(webp(255));
+        update_public_raster(&mut live, &frame).unwrap();
+        let live = live.as_ref().unwrap();
+        let mut changed = frame.clone();
+        let PublicFrame::Base(PublicBaseFrame::Map { title, markers, .. }) = &mut changed else {
+            unreachable!()
+        };
+        *title = "Another public title".into();
+        *markers = vec![PublicMarker::Party { x: 0.8, y: 0.1 }];
+        update_public_raster_with_reuse(&mut next, &changed, &[live]).unwrap();
+        assert_eq!(
+            next.as_ref().unwrap().pixels.signature(),
+            live.pixels.signature()
+        );
+        assert_eq!(next.as_ref().unwrap().pixels.rgba(), vec![20, 22, 27, 255]);
+        assert!(Arc::ptr_eq(&next.as_ref().unwrap().url, &live.url));
+        let PublicFrame::Base(PublicBaseFrame::Map { title, .. }) = &mut changed else {
+            unreachable!()
+        };
+        *title = "Untrusted\u{2028}title".into();
+        assert!(update_public_raster_with_reuse(&mut next, &changed, &[live]).is_err());
+        assert!(next.is_none());
+
+        let mut malformed = frame.clone();
+        let PublicFrame::Base(PublicBaseFrame::Map { markers, .. }) = &mut malformed else {
+            unreachable!()
+        };
+        markers.push(PublicMarker::Token {
+            x: 0.5,
+            y: 0.5,
+            label: Some("Private\u{2029}label".into()),
+        });
+        assert!(update_public_raster_with_reuse(&mut next, &malformed, &[live]).is_err());
+        assert!(next.is_none());
+        // A compatible candidate remains unchanged on either rejection.
+        assert_eq!(live.pixels.rgba(), vec![20, 22, 27, 255]);
+    }
+
+    #[test]
+    fn reuse_never_crosses_kind_size_url_or_changed_pixel_signature() {
+        let url = webp(255);
+        let map = map_frame(url.clone());
+        let mut source = None;
+        let mut destination = None;
+        update_public_raster(&mut source, &map).unwrap();
+        let source = source.as_ref().unwrap();
+        let scene = PublicFrame::Base(PublicBaseFrame::Scene {
+            title: Some("Scene".into()),
+            width: 1,
+            height: 1,
+            image_url: url,
+        });
+        update_public_raster_with_reuse(&mut destination, &scene, &[source]).unwrap();
+        let scene_signature = destination.as_ref().unwrap().pixels.signature();
+        assert_ne!(scene_signature, source.pixels.signature());
+
+        let mut bad_dimensions = map.clone();
+        let PublicFrame::Base(PublicBaseFrame::Map { width, .. }) = &mut bad_dimensions else {
+            unreachable!()
+        };
+        *width = 2;
+        assert!(
+            update_public_raster_with_reuse(&mut destination, &bad_dimensions, &[source]).is_err()
+        );
+        assert!(destination.is_none());
+
+        let different = map_frame(webp_rgba([1, 2, 3, 255]));
+        update_public_raster_with_reuse(&mut destination, &different, &[source]).unwrap();
+        assert_ne!(
+            destination.as_ref().unwrap().pixels.signature(),
+            source.pixels.signature()
+        );
+        assert_eq!(
+            destination.as_ref().unwrap().pixels.rgba(),
+            vec![1, 2, 3, 255]
+        );
+
+        // Rune's handle is replaceable; an accidentally altered public slot
+        // must not be reused merely because its cached URL metadata matches.
+        source.pixels.set(1, 1, vec![90, 91, 92, 255]);
+        update_public_raster_with_reuse(&mut destination, &map, &[source]).unwrap();
+        assert_ne!(
+            destination.as_ref().unwrap().pixels.signature(),
+            source.pixels.signature()
+        );
+        assert_eq!(
+            destination.as_ref().unwrap().pixels.rgba(),
+            vec![20, 22, 27, 255]
+        );
+        update_public_raster_with_reuse(
+            &mut destination,
+            &PublicFrame::Base(PublicBaseFrame::Blank {}),
+            &[source],
+        )
+        .unwrap();
+        assert!(destination.is_none());
+    }
+
+    #[test]
+    fn transparent_scene_candidate_cannot_satisfy_map_and_scene_titles_are_revalidated() {
+        let url = webp(100);
+        let scene = PublicFrame::Base(PublicBaseFrame::Scene {
+            title: Some("Scene".into()),
+            width: 1,
+            height: 1,
+            image_url: url.clone(),
+        });
+        let mut source = None;
+        let mut destination = None;
+        update_public_raster(&mut source, &scene).unwrap();
+        let source = source.as_ref().unwrap();
+        let invalid_map = map_frame(url);
+        assert!(
+            update_public_raster_with_reuse(&mut destination, &invalid_map, &[source]).is_err()
+        );
+        assert!(destination.is_none());
+        update_public_raster_with_reuse(&mut destination, &scene, &[source]).unwrap();
+        assert_eq!(
+            destination.as_ref().unwrap().pixels.signature(),
+            source.pixels.signature()
+        );
+        let mut invalid_scene = scene;
+        let PublicFrame::Base(PublicBaseFrame::Scene { title, .. }) = &mut invalid_scene else {
+            unreachable!()
+        };
+        *title = Some(" ".into());
+        assert!(
+            update_public_raster_with_reuse(&mut destination, &invalid_scene, &[source]).is_err()
+        );
+        assert!(destination.is_none());
     }
 
     #[test]

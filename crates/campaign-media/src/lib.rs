@@ -5,7 +5,9 @@ use image::{
     codecs::{jpeg::JpegDecoder, png::PngDecoder, webp::WebPDecoder},
     DynamicImage, ImageDecoder, ImageFormat, Limits,
 };
-pub use redact::{redact_map_image_base64, validate_player_map_raster_base64};
+pub use redact::{
+    decode_player_map_raster_base64, redact_map_image_base64, validate_player_map_raster_base64,
+};
 use std::{borrow::Cow, io::Cursor, sync::Mutex};
 
 static CONVERSION_LOCK: Mutex<()> = Mutex::new(());

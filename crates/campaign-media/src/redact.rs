@@ -136,15 +136,16 @@ fn decode_still_map(bytes: &[u8]) -> Result<DynamicImage, String> {
     DynamicImage::from_decoder(decoder).map_err(decode_error)
 }
 
-/// Validate a persisted player map raster at the package-load boundary.
-/// Current public map frames are fresh, opaque, lossless WebP images with
-/// matching declared dimensions and no orientation transform. Verify the
-/// actual image, not only a data URL prefix or content hash.
-pub fn validate_player_map_raster_base64(
+/// Decode and validate a public map raster in a single pass. Current public
+/// map frames are fresh, opaque, lossless WebP images with matching declared
+/// dimensions and no orientation transform. Return the exact checked RGBA8
+/// pixels so renderers need not decode the same data a second time. No source
+/// artwork, metadata, path, or lossy fallback can enter this boundary.
+pub fn decode_player_map_raster_base64(
     encoded: &str,
     expected_width: u32,
     expected_height: u32,
-) -> Result<(), String> {
+) -> Result<image::RgbaImage, String> {
     if expected_width == 0
         || expected_height == 0
         || expected_width > MAX_DIMENSION
@@ -170,10 +171,21 @@ pub fn validate_player_map_raster_base64(
     if decoded.width() != expected_width || decoded.height() != expected_height {
         return Err("Player map raster dimensions do not match the checkpoint.".into());
     }
-    if decoded.into_rgba8().pixels().any(|pixel| pixel[3] != 255) {
+    let rgba = decoded.into_rgba8();
+    if rgba.pixels().any(|pixel| pixel[3] != 255) {
         return Err("Player map rasters must be opaque.".into());
     }
-    Ok(())
+    Ok(rgba)
+}
+
+/// Validate a persisted player raster without retaining its pixels.
+/// Package load and native rendering use exactly the same strict decoder.
+pub fn validate_player_map_raster_base64(
+    encoded: &str,
+    expected_width: u32,
+    expected_height: u32,
+) -> Result<(), String> {
+    decode_player_map_raster_base64(encoded, expected_width, expected_height).map(|_| ())
 }
 
 /// Encode a freshly redacted still WebP. `encoded` contains raw source image
@@ -467,6 +479,11 @@ mod tests {
             .strip_prefix("data:image/webp;base64,")
             .unwrap();
         validate_player_map_raster_base64(encoded, 3, 2).unwrap();
+        let rgba = decode_player_map_raster_base64(encoded, 3, 2).unwrap();
+        assert_eq!(rgba, output_pixels(&projection));
+        assert_eq!(rgba.get_pixel(0, 0).0, [60, 36, 23, 255],);
+        assert_eq!(rgba.get_pixel(1, 0).0, [100, 50, 20, 255]);
+        assert!(decode_player_map_raster_base64(encoded, 2, 2).is_err());
         assert!(validate_player_map_raster_base64(encoded, 2, 2).is_err());
         assert!(validate_player_map_raster_base64("not base64", 3, 2).is_err());
 

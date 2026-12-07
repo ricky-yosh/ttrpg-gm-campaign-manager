@@ -151,3 +151,55 @@ and rendering frame-time instrumentation, bounded method-specific transport
 deadlines for legitimate long operations, and physical projector tests remain
 open release acceptance. The proof must not be read as a blanket large-map
 performance or no-timeout guarantee.
+
+## Single-pass public raster follow-up (isolated decode probe)
+
+The native public map decoder previously ran the strict media checkpoint
+validator, then decoded the same base64 WebP a second time to obtain Rune
+RGBA pixels. It now takes ownership of the checked opaque RGBA8 buffer
+returned by `campaign_media::decode_player_map_raster_base64`; the previous
+validation-only API delegates to that same decoder. All existing bounded
+container, clean lossless WebP, actual dimensions, orientation, and opacity
+checks remain. The GM source image decoder and scene validation rules are
+unchanged, and the player map decoder never accepts an asset path,
+original artwork or lossy/metadata fallback.
+
+A separate pure public raster slot helper checks each frame's title and
+marker metadata **before** checking its own or another already validated
+slot. Reuse requires the exact data URL string, declared dimensions, map
+versus scene kind, and unchanged static Rune pixel signature and size.
+The helper retains no global cache; malformed/incompatible input clears
+the destination or requires a new strict decode. Its reference-counted
+URL and Rune pixels are intended only for fixed, nonstreaming decoded
+images, never mutated in place. Rune `Pixels` itself is replaceable, so an
+altered candidate's signature is defensively rejected; this is not a
+license to mutate a shared handle after acceptance. The helper is isolated
+and **not yet wired** into the three GM Live/Next/Player slots. The
+existing renderer gets single-pass decoding per map slot; cross-slot Player
+reuse must additionally wait for the independently fetched full player
+endpoint to equal the accepted public Live frame.
+
+An isolated native compact-dev test probe (immutable source `718dd4b`
+with the media/maps change) used the actual half-revealed **public** synthetic
+4096 × 3072 raster from the same historical optimized host and fixture as
+the X11 proof. The lossless data URL is 1,274,575 bytes, SHA-256
+`0b4fc392c2b7ace2b8ed6798d236ef82a797b0a0220b39b3b9a98d08d9c006e1`.
+It re-created the old native double-decode path for three independent
+slots, compared three independent single-pass decodes, then used one
+strict decode with two exact helper reuses. The complete opaque decoded
+RGBA buffers in all paths had identical SHA-256
+`57564193e651471b9491f1cc2ef3bc529db16dbc6f3ae6800775cde213640015`;
+both reused handles had exactly the first slot's pixel signature and
+shared immutable URL reference. Hash checks were outside the timed regions.
+
+| Three requested slots, same public raster | Decode/setup wall time |
+| --- | ---: |
+| Previous independent validator + second image decode per slot (six decodes) | 15,379.72 ms |
+| Independent single-pass per slot (three decodes) | 6,795.01 ms |
+| One strict decode, two exact slot reuses (one decode) | 1,960.20 ms |
+
+This is one isolated synthetic software decode observation under
+uncontrolled concurrent load, not a frame rendering or user-facing
+latency guarantee. The reused handles share one 48 MiB RGBA8 buffer
+instead of three; aggregate process/GPU memory and the benefit after
+actual application integration are not established by this probe.
