@@ -531,6 +531,18 @@ impl MapCanvas {
         self.selected.as_ref()
     }
 
+    pub(crate) fn select_accepted_pin(&mut self, key: AnchorKey) -> Result<(), String> {
+        if key.kind != AnchorKind::Pin
+            || self.scene.anchor(&key).is_none()
+            || self.gesture.is_some()
+            || self.pending.is_some()
+        {
+            return Err("Accepted pin selection is unavailable.".into());
+        }
+        self.selected = Some(key);
+        Ok(())
+    }
+
     pub fn viewport(&self) -> Viewport {
         self.viewport
     }

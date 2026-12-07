@@ -1496,6 +1496,54 @@ fn location_link_cards(state: &State, kit: &Kit, owner: &crate::location_faction
         }
         body = body.child(card);
     }
+    for (placements, key, title) in [
+        (false, "maps-of", "Maps of this place"),
+        (true, "appears-on", "Appears on"),
+    ] {
+        let mut card = col()
+            .key(format!("location-{key}"))
+            .w_full()
+            .min_w(0.)
+            .gap(4.)
+            .child(heading(title));
+        match state.location_map_card(placements) {
+            Err(e) => card = card.child(muted(e)),
+            Ok(result) => {
+                let shown = result.rows.len();
+                if shown == 0 {
+                    card = card.child(muted("None"));
+                }
+                for (i, entry) in result.rows.into_iter().enumerate() {
+                    let request = hierarchy::OpenMapLink {
+                        owner: owner.clone(),
+                        pane_epoch: epoch,
+                        target: entry.target,
+                    };
+                    card = card
+                        .child(
+                            Button::new(entry.caption)
+                                .variant(ButtonVariant::Ghost)
+                                .disabled(
+                                    entry.status != Status::Active
+                                        || !state.gm_navigation_available()
+                                        || state.dossier_editing(),
+                                )
+                                .on_press(move |s: &mut State| s.open_location_map(request.clone()))
+                                .build(kit)
+                                .key(format!("location-{key}-{i}")),
+                        )
+                        .child(muted(entry.status.label()));
+                }
+                if shown < result.total {
+                    card = card.child(muted(format!(
+                        "Showing {shown} of {} accepted rows.",
+                        result.total
+                    )));
+                }
+            }
+        }
+        body = body.child(card);
+    }
     body
 }
 

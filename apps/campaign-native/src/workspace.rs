@@ -198,6 +198,17 @@ pub enum Node {
 }
 
 impl Node {
+    pub(crate) fn destination_tab(&self, dest: &Destination) -> Option<(Id, &Tab)> {
+        match self {
+            Self::Pane { id, tabs, .. } => tabs
+                .iter()
+                .find(|t| &t.destination == dest)
+                .map(|t| (*id, t)),
+            Self::Split { first, second, .. } => first
+                .destination_tab(dest)
+                .or_else(|| second.destination_tab(dest)),
+        }
+    }
     pub fn item_detail_pane(&self, except: Id) -> Option<Id> {
         match self {
             Self::Pane { id, tabs, .. } => (*id != except

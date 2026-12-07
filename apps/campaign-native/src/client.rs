@@ -209,6 +209,8 @@ pub struct MapRegistryEntry {
     pub id: String,
     pub name: String,
     #[serde(default)]
+    pub location_ids: Vec<String>,
+    #[serde(default)]
     pub pins: Vec<SessionPlacePinRegistryEntry>,
 }
 #[derive(Clone, Debug, Deserialize)]

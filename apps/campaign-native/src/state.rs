@@ -927,121 +927,142 @@ impl DirectoryScroll {
         }
         position.scroll_x = self.x;
         position.scroll_y = self.y;
-        // Verify the complete raw authoritative transition, including
-        // private history and closed visits, and the saved named arrangement.
-        // The core refreshes all visits for this semantic destination but must
-        // not create a visit, alter historyIndex, or modify saved layouts.
-        let before: serde_json::Value = host.call("workspace.status", serde_json::json!({}))?;
-        let current: WorkspaceStatus = serde_json::from_value(before.clone())
-            .map_err(|_| "Unsupported directory scroll baseline.")?;
-        if current.campaign_id != prior.campaign_id
-            || current.workspace_revision != prior.workspace_revision
-            || current.state.active_layout != prior.state.active_layout
-            || current.state.working.focused_pane != prior.state.working.focused_pane
-            || !crate::camera_checkpoint::same_tree(
-                &prior.state.working.tree,
-                &current.state.working.tree,
-                tab.id,
-                &tab.position,
-            )
-        {
-            return Err("Directory scroll baseline changed; no mutation sent.".into());
-        }
-        let mut expected = before;
-        expected["workspaceRevision"] = serde_json::json!(
-            prior
-                .workspace_revision
-                .checked_add(1)
-                .ok_or("Workspace revision overflow.")?
-        );
-        expected["persisted"] = serde_json::json!(self.scope.path.is_some());
-        let encoded = serde_json::to_value(&position).map_err(|_| "Invalid directory position.")?;
-        let state = expected["state"]
-            .as_object_mut()
-            .ok_or("Missing workspace state.")?;
-        let working = state
-            .get_mut("working")
-            .ok_or("Missing working arrangement.")?;
-        fn tab_in_tree(
-            tree: &mut serde_json::Value,
-            pane: Id,
-            tab: Id,
-        ) -> Option<&mut serde_json::Value> {
-            if tree["kind"] == "pane" {
-                if tree["id"].as_u64() != Some(u64::from(pane)) {
-                    return None;
-                }
-                return tree["tabs"]
-                    .as_array_mut()?
-                    .iter_mut()
-                    .find(|t| t["id"].as_u64() == Some(u64::from(tab)));
-            }
-            let side = if tree["first"].is_object() && contains_pane(&tree["first"], pane) {
-                "first"
-            } else {
-                "second"
-            };
-            tab_in_tree(tree.get_mut(side)?, pane, tab)
-        }
-        fn contains_pane(tree: &serde_json::Value, pane: Id) -> bool {
-            if tree["kind"] == "pane" {
-                return tree["id"].as_u64() == Some(u64::from(pane));
-            }
-            tree["first"].is_object() && contains_pane(&tree["first"], pane)
-                || tree["second"].is_object() && contains_pane(&tree["second"], pane)
-        }
-        let raw_tab = tab_in_tree(&mut working["tree"], self.scope.pane_id, tab.id)
-            .ok_or("Directory tab absent from authoritative status.")?;
-        raw_tab["position"] = encoded;
-        let raw_tab = raw_tab.clone();
-        let destination = raw_tab["destination"].clone();
-        for key in ["history", "recentlyClosed"] {
-            for visit in state
-                .get_mut(key)
-                .and_then(serde_json::Value::as_array_mut)
-                .ok_or("Missing workspace visit history.")?
-            {
-                if visit["layoutId"].as_u64() == Some(u64::from(self.scope.layout_id))
-                    && visit["tab"]["destination"] == destination
-                {
-                    visit["paneId"] = serde_json::json!(self.scope.pane_id);
-                    visit["tab"] = raw_tab.clone();
-                }
-            }
-        }
-        let saved = state
-            .get("layouts")
-            .and_then(serde_json::Value::as_array)
-            .and_then(|ls| {
-                ls.iter()
-                    .find(|l| l["id"].as_u64() == Some(u64::from(self.scope.layout_id)))
-            })
-            .and_then(|l| l.get("saved"))
-            .ok_or("Missing saved arrangement.")?;
-        expected["layoutDirty"] = serde_json::json!(state.get("working") != Some(saved));
-        let ack = host.workspace_apply_raw(
+        exact_position_checkpoint(
             prior,
-            WorkspaceAction::SetPosition {
-                tab_id: tab.id,
-                position,
-            },
-        )?;
-        if ack != expected {
-            host.require_reconcile("workspace.apply directory scroll checkpoint");
-            return Err("Unexpected directory scroll acknowledgement; refresh explicitly.".into());
-        }
-        let result = (|| {
-            let fresh: serde_json::Value = host.call("workspace.status", serde_json::json!({}))?;
-            if fresh != ack {
-                return Err("Directory scroll readback mismatch; refresh explicitly.".into());
-            }
-            serde_json::from_value(fresh).map_err(|_| "Unsupported directory scroll result.".into())
-        })();
-        if result.is_err() {
-            host.require_reconcile("workspace.apply directory scroll readback");
-        }
-        result
+            host,
+            self.scope.path.as_deref(),
+            self.scope.pane_id,
+            tab,
+            position,
+        )
     }
+}
+
+fn exact_position_checkpoint(
+    prior: &WorkspaceStatus,
+    host: &mut Client,
+    path: Option<&std::path::Path>,
+    pane_id: Id,
+    tab: &Tab,
+    position: crate::workspace::ViewPosition,
+) -> Result<WorkspaceStatus, String> {
+    if position == tab.position {
+        return Ok(prior.clone());
+    }
+    // Verify the complete raw authoritative transition, including
+    // private history and closed visits, and the saved named arrangement.
+    // The core refreshes all visits for this semantic destination but must
+    // not create a visit, alter historyIndex, or modify saved layouts.
+    let before: serde_json::Value = host.call("workspace.status", serde_json::json!({}))?;
+    let current: WorkspaceStatus = serde_json::from_value(before.clone())
+        .map_err(|_| "Unsupported position checkpoint baseline.")?;
+    if current.campaign_id != prior.campaign_id
+        || current.workspace_revision != prior.workspace_revision
+        || current.state.active_layout != prior.state.active_layout
+        || current.state.working.focused_pane != prior.state.working.focused_pane
+        || !crate::camera_checkpoint::same_tree(
+            &prior.state.working.tree,
+            &current.state.working.tree,
+            tab.id,
+            &tab.position,
+        )
+    {
+        return Err("Position checkpoint baseline changed; no mutation sent.".into());
+    }
+    let mut expected = before;
+    expected["workspaceRevision"] = serde_json::json!(
+        prior
+            .workspace_revision
+            .checked_add(1)
+            .ok_or("Workspace revision overflow.")?
+    );
+    expected["persisted"] = serde_json::json!(path.is_some());
+    let encoded = serde_json::to_value(&position).map_err(|_| "Invalid workspace position.")?;
+    let state = expected["state"]
+        .as_object_mut()
+        .ok_or("Missing workspace state.")?;
+    let working = state
+        .get_mut("working")
+        .ok_or("Missing working arrangement.")?;
+    fn tab_in_tree(
+        tree: &mut serde_json::Value,
+        pane: Id,
+        tab: Id,
+    ) -> Option<&mut serde_json::Value> {
+        if tree["kind"] == "pane" {
+            if tree["id"].as_u64() != Some(u64::from(pane)) {
+                return None;
+            }
+            return tree["tabs"]
+                .as_array_mut()?
+                .iter_mut()
+                .find(|t| t["id"].as_u64() == Some(u64::from(tab)));
+        }
+        let side = if tree["first"].is_object() && contains_pane(&tree["first"], pane) {
+            "first"
+        } else {
+            "second"
+        };
+        tab_in_tree(tree.get_mut(side)?, pane, tab)
+    }
+    fn contains_pane(tree: &serde_json::Value, pane: Id) -> bool {
+        if tree["kind"] == "pane" {
+            return tree["id"].as_u64() == Some(u64::from(pane));
+        }
+        tree["first"].is_object() && contains_pane(&tree["first"], pane)
+            || tree["second"].is_object() && contains_pane(&tree["second"], pane)
+    }
+    let raw_tab = tab_in_tree(&mut working["tree"], pane_id, tab.id)
+        .ok_or("Position tab absent from authoritative status.")?;
+    raw_tab["position"] = encoded;
+    let raw_tab = raw_tab.clone();
+    let destination = raw_tab["destination"].clone();
+    for key in ["history", "recentlyClosed"] {
+        for visit in state
+            .get_mut(key)
+            .and_then(serde_json::Value::as_array_mut)
+            .ok_or("Missing workspace visit history.")?
+        {
+            if visit["layoutId"].as_u64() == Some(u64::from(prior.state.active_layout))
+                && visit["tab"]["destination"] == destination
+            {
+                visit["paneId"] = serde_json::json!(pane_id);
+                visit["tab"] = raw_tab.clone();
+            }
+        }
+    }
+    let saved = state
+        .get("layouts")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|ls| {
+            ls.iter()
+                .find(|l| l["id"].as_u64() == Some(u64::from(prior.state.active_layout)))
+        })
+        .and_then(|l| l.get("saved"))
+        .ok_or("Missing saved arrangement.")?;
+    expected["layoutDirty"] = serde_json::json!(state.get("working") != Some(saved));
+    let ack = host.workspace_apply_raw(
+        prior,
+        WorkspaceAction::SetPosition {
+            tab_id: tab.id,
+            position,
+        },
+    )?;
+    if ack != expected {
+        host.require_reconcile("workspace.apply position checkpoint");
+        return Err("Unexpected position checkpoint acknowledgement; refresh explicitly.".into());
+    }
+    let result = (|| {
+        let fresh: serde_json::Value = host.call("workspace.status", serde_json::json!({}))?;
+        if fresh != ack {
+            return Err("Position checkpoint readback mismatch; refresh explicitly.".into());
+        }
+        serde_json::from_value(fresh).map_err(|_| "Unsupported position checkpoint result.".into())
+    })();
+    if result.is_err() {
+        host.require_reconcile("workspace.apply position checkpoint readback");
+    }
+    result
 }
 
 #[derive(Clone, Debug)]
@@ -1985,6 +2006,136 @@ impl Model {
             destination: Destination::from_target(target),
             pane_id: Some(scope.pane_id),
         })
+    }
+    fn open_location_map(
+        &mut self,
+        request: hierarchy::OpenMapLink,
+        generation: u64,
+    ) -> Result<(), String> {
+        let scope = &request.owner;
+        let campaign = self
+            .campaign
+            .as_ref()
+            .filter(|c| c.id == scope.campaign_id)
+            .ok_or("Atlas campaign changed.")?;
+        let owner=self.editor_record.as_ref().filter(|r|r.campaign_id==scope.campaign_id&&r.revision==scope.revision
+            && matches!(&r.target,EditorTarget::Dossier{kind:DossierKind::Location,id} if id==&scope.id)
+            && self.focused_editor_target().as_ref()==Some(&r.target)&&!r.target.is_archived(campaign)).ok_or("Atlas owner changed.")?;
+        if owner.record["id"].as_str() != Some(scope.id.as_str())
+            || self.revision != scope.revision
+            || self.active_path != scope.path
+            || self.workspace.as_ref().and_then(|w| {
+                Some((
+                    w.state.active_layout,
+                    w.state.working.focused_pane,
+                    w.focused_tab()?.id,
+                ))
+            }) != Some(scope.mount)
+            || self.draft_dirty()
+            || !hierarchy::may_open_map(campaign, &scope.id, &request.target)
+        {
+            return Err("Atlas link no longer matches the accepted Location.".into());
+        }
+        // Independently verify the exact current relation before opening anything.
+        let target = &request.target;
+        let accepted = self.host()?.map(&target.map_id)?;
+        if accepted.revision != self.revision || accepted.map.id != target.map_id {
+            return Err("Accepted atlas revision changed.".into());
+        }
+        let point = if target.pin_id.is_some() {
+            Some(hierarchy::pin_point(&accepted.raw_map, &scope.id, target)?)
+        } else {
+            if !accepted.raw_map["locationIds"]
+                .as_array()
+                .is_some_and(|ids| {
+                    ids.iter()
+                        .filter(|v| v.as_str() == Some(scope.id.as_str()))
+                        .count()
+                        == 1
+                })
+            {
+                return Err("Accepted map attachment changed.".into());
+            }
+            None
+        };
+        let dest = Destination::Record {
+            record_kind: RecordKind::Map,
+            record_id: target.map_id.clone(),
+        };
+        let prior = self.workspace.as_ref().ok_or("Workspace unavailable.")?;
+        let existing = prior.state.working.tree.destination_tab(&dest);
+        let expected_pane = existing.map_or(scope.mount.1, |(pane, _)| pane);
+        let expected_tab = existing.map(|(_, tab)| tab.id);
+        self.workspace_action(WorkspaceAction::Open {
+            destination: dest.clone(),
+            pane_id: Some(scope.mount.1),
+        })?;
+        let opened = self
+            .workspace
+            .as_ref()
+            .ok_or("Opened workspace unavailable.")?;
+        if opened.state.active_layout != scope.mount.0
+            || opened.state.working.focused_pane != expected_pane
+            || !opened
+                .focused_tab()
+                .is_some_and(|t| t.destination == dest && expected_tab.is_none_or(|id| id == t.id))
+        {
+            self.host()?
+                .require_reconcile("workspace.apply atlas destination");
+            return Err("Opened atlas destination differs from exact target.".into());
+        }
+        let Some(point) = point else { return Ok(()) };
+        let camera_scope = self
+            .map_camera_scope(generation)
+            .filter(|s| s.layout_id == scope.mount.0 && s.map_id == target.map_id)
+            .ok_or("Map opened but exact placement mount unavailable.")?;
+        let map = self
+            .active_map
+            .as_ref()
+            .ok_or("Map opened but unavailable.")?;
+        if map.raw_record != accepted.raw_map
+            || hierarchy::pin_point(&map.raw_record, &scope.id, target)? != point
+        {
+            return Err(
+                "Map opened but accepted placement changed; no camera movement applied.".into(),
+            );
+        }
+        let mut camera = map.canvas.camera();
+        camera.x = point.x;
+        camera.y = point.y;
+        // Keep the existing GM zoom; a fitted view still centers the saved pin.
+        let prior = self.workspace.clone().ok_or("Workspace unavailable.")?;
+        let tab = prior
+            .focused_tab()
+            .ok_or("Exact placement tab unavailable.")?;
+        let mut position = tab.position.clone();
+        position.camera = Some(camera);
+        position.selected_pin_id = target.pin_id.clone();
+        let path = self.active_path.clone();
+        self.workspace = Some(exact_position_checkpoint(
+            &prior,
+            self.host()?,
+            path.as_deref(),
+            expected_pane,
+            tab,
+            position,
+        )?);
+        if self.map_camera_scope(generation).as_ref() != Some(&camera_scope) {
+            return Err("Placement mount changed before selection.".into());
+        }
+        let map = self
+            .active_map
+            .as_mut()
+            .ok_or("Map opened but unavailable.")?;
+        map.canvas.set_camera(camera);
+        map.canvas
+            .select_accepted_pin(crate::map_canvas::AnchorKey {
+                kind: crate::map_canvas::AnchorKind::Pin,
+                id: target.pin_id.clone().expect("verified pin"),
+            })?;
+        map.refresh_label();
+        self.status = "Located accepted pin privately; Presenter output unchanged.".into();
+        Ok(())
     }
     fn open_location_link(&mut self, request: hierarchy::OpenLink) -> Result<(), String> {
         let scope = &request.owner;
@@ -5788,14 +5939,26 @@ impl Model {
         if response.revision != self.revision || response.map.id != id {
             return Err("Focused map identity/revision mismatch.".into());
         }
-        self.active_map = Some(ActiveMap::new(
+        let mut active = ActiveMap::new(
             tab.id,
             layout_id,
             response,
             tokens,
             self.active_path.as_deref(),
             tab.position.camera,
-        )?);
+        )?;
+        if let Some(pin_id) = tab.position.selected_pin_id.as_ref()
+            && active.record.pins.iter().any(|p| &p.id == pin_id)
+        {
+            active
+                .canvas
+                .select_accepted_pin(crate::map_canvas::AnchorKey {
+                    kind: crate::map_canvas::AnchorKind::Pin,
+                    id: pin_id.clone(),
+                })?;
+            active.refresh_label();
+        }
+        self.active_map = Some(active);
         Ok(())
     }
 
@@ -7299,6 +7462,7 @@ enum GmNavigation {
     History(crate::workspace::Direction),
     Npc(OpenLink),
     Location(hierarchy::OpenLink),
+    LocationMap(hierarchy::OpenMapLink),
 }
 struct DeferredGmNavigation {
     scope: GmNavigationScope,
@@ -13192,6 +13356,41 @@ impl State {
             self.request_gm_navigation(scope, GmNavigation::Location(request));
         }
     }
+    pub(crate) fn location_map_card(&self, placements: bool) -> Result<hierarchy::MapCard, String> {
+        let scope = self
+            .dossier_page_scope()
+            .filter(|s| s.kind == DossierKind::Location)
+            .ok_or("Accepted Location unavailable.")?;
+        hierarchy::map_card(
+            self.campaign.as_ref().ok_or("Campaign unavailable.")?,
+            &scope.id,
+            placements,
+        )
+    }
+    fn location_map_current(&self, request: &hierarchy::OpenMapLink) -> bool {
+        !self.draft_dirty()
+            && !self.model.map_label_dirty()
+            && !self.dossier_editing()
+            && self.artwork_editor.guard().is_none()
+            && self.dossier_page_scope().as_ref() == Some(&request.owner)
+            && self
+                .directory_pane_epochs
+                .borrow()
+                .get(&request.owner.mount.1)
+                == Some(&request.pane_epoch)
+            && self
+                .location_map_card(request.target.pin_id.is_some())
+                .is_ok_and(|card| {
+                    card.rows.iter().any(|r| {
+                        r.status == hierarchy::Status::Active && r.target == request.target
+                    })
+                })
+    }
+    pub(crate) fn open_location_map(&mut self, request: hierarchy::OpenMapLink) {
+        if let Some(scope) = self.gm_navigation_scope() {
+            self.request_gm_navigation(scope, GmNavigation::LocationMap(request));
+        }
+    }
     pub(crate) fn dossier_editing(&self) -> bool {
         self.dossier_edit_scope
             .as_ref()
@@ -14891,6 +15090,15 @@ impl State {
                         self.map_tools.rebase_clean(id, rev, raw)?;
                     } else {
                         self.map_editor.open(id, rev, raw.clone())?;
+                        if let Some(pin) = self
+                            .model
+                            .active_map
+                            .as_ref()
+                            .and_then(|m| m.canvas.selected())
+                            .filter(|k| k.kind == crate::map_canvas::AnchorKind::Pin)
+                        {
+                            self.map_editor.select_pin(Some(&pin.id))?;
+                        }
                         self.map_tools.open(id, rev, raw)?;
                         self.show_map_tools = false;
                         self.show_gm_fog = false;
@@ -16284,6 +16492,7 @@ impl State {
                 }
                 GmNavigation::Npc(request) => self.npc_link_current(request),
                 GmNavigation::Location(request) => self.location_link_current(request),
+                GmNavigation::LocationMap(request) => self.location_map_current(request),
             }
     }
     pub(crate) fn gm_shell_nav(
@@ -16341,6 +16550,9 @@ impl State {
                 }
                 GmNavigation::Npc(request) => m.open_npc_link(request),
                 GmNavigation::Location(request) => m.open_location_link(request),
+                GmNavigation::LocationMap(request) => {
+                    m.open_location_map(request, scope.campaign.generation)
+                }
             }
         });
     }
@@ -22574,7 +22786,7 @@ mod tests {
             assert!(scroll.apply(&old_ws, &mut scripted).is_err());
             assert_eq!(
                 scripted.take_unrecognized_ack().as_deref(),
-                Some("workspace.apply directory scroll readback")
+                Some("workspace.apply position checkpoint readback")
             );
         }
         position.scroll_x = 24.;
@@ -24516,6 +24728,7 @@ mod tests {
             maps: vec![crate::client::MapRegistryEntry {
                 id: "test-map".into(),
                 name: "Synthetic".into(),
+                location_ids: vec![],
                 pins: vec![],
             }],
             creature_definitions: vec![],

@@ -627,10 +627,221 @@ pub(crate) fn may_open_link(
     })
 }
 
+/// Private atlas navigation is independent of player-link permissions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MapTarget {
+    pub map_id: String,
+    pub pin_id: Option<String>,
+}
+#[derive(Clone, Debug)]
+pub(crate) struct OpenMapLink {
+    pub owner: PageScope,
+    pub pane_epoch: u64,
+    pub target: MapTarget,
+}
+pub(crate) struct MapRow {
+    pub target: MapTarget,
+    pub caption: String,
+    pub status: Status,
+}
+pub(crate) struct MapCard {
+    pub rows: Vec<MapRow>,
+    pub total: usize,
+}
+pub(crate) fn map_card(
+    c: &CampaignOverview,
+    owner: &str,
+    placements: bool,
+) -> Result<MapCard, String> {
+    if !may_open(c, Kind::Location, owner) || c.maps.len() > MAX_NODES {
+        return Err("Accepted Location atlas unavailable or browse budget exceeded.".into());
+    }
+    let mut ids = HashSet::new();
+    let mut rows = Vec::new();
+    let mut total = 0;
+    let mut count = 0usize;
+    let mut bytes = 0usize;
+    for map in &c.maps {
+        identity(&map.id)?;
+        if !ids.insert(&map.id) || map.name.trim().is_empty() {
+            return Err("Invalid or duplicate accepted map identity.".into());
+        }
+        bytes = bytes
+            .saturating_add(map.id.len())
+            .saturating_add(map.name.len());
+        count = count
+            .saturating_add(map.location_ids.len())
+            .saturating_add(map.pins.len());
+        if count > MAX_TRACE_STEPS {
+            return Err("Accepted atlas browse budget exceeded.".into());
+        }
+        let mut attachments = HashSet::new();
+        for id in &map.location_ids {
+            identity(id)?;
+            bytes = bytes.saturating_add(id.len());
+            if !attachments.insert(id) {
+                return Err("Duplicate accepted map attachment.".into());
+            }
+        }
+        let status = if c.is_archived("map", &map.id) {
+            Status::Archived
+        } else {
+            Status::Active
+        };
+        let caption = format!("{} · Map ID {}", bounded(&map.name), bounded(&map.id));
+        if !placements && map.location_ids.iter().any(|id| id == owner) {
+            total += 1;
+            if rows.len() < NAV_LIMIT {
+                rows.push(MapRow {
+                    target: MapTarget {
+                        map_id: map.id.clone(),
+                        pin_id: None,
+                    },
+                    caption: format!("Open · {caption}"),
+                    status,
+                });
+            }
+        }
+        let mut pins = HashSet::new();
+        for pin in &map.pins {
+            identity(&pin.id)?;
+            identity(&pin.location_id)?;
+            bytes = bytes
+                .saturating_add(pin.id.len())
+                .saturating_add(pin.location_id.len())
+                .saturating_add(pin.label.len());
+            if !pins.insert(&pin.id) {
+                return Err("Duplicate accepted map pin identity.".into());
+            }
+            if placements && pin.location_id == owner {
+                total += 1;
+                if rows.len() < NAV_LIMIT {
+                    rows.push(MapRow {
+                        target: MapTarget {
+                            map_id: map.id.clone(),
+                            pin_id: Some(pin.id.clone()),
+                        },
+                        caption: format!(
+                            "Locate · {} · {} · Pin ID {}",
+                            caption,
+                            bounded(&pin.label),
+                            bounded(&pin.id)
+                        ),
+                        status: if pin.id.len() > 256 {
+                            Status::Missing
+                        } else {
+                            status
+                        },
+                    });
+                }
+            }
+        }
+        if bytes > MAX_REGISTRY_BYTES {
+            return Err("Accepted atlas browse budget exceeded.".into());
+        }
+    }
+    Ok(MapCard { rows, total })
+}
+pub(crate) fn may_open_map(c: &CampaignOverview, owner: &str, target: &MapTarget) -> bool {
+    map_card(c, owner, target.pin_id.is_some()).is_ok_and(|card| {
+        card.rows
+            .iter()
+            .any(|r| r.status == Status::Active && r.target == *target)
+    })
+}
+/// Coordinates are read only from an exact accepted map response, not a stale caption or pin label.
+pub(crate) fn pin_point(
+    raw: &serde_json::Value,
+    owner: &str,
+    target: &MapTarget,
+) -> Result<crate::map_canvas::Point, String> {
+    let id = target.pin_id.as_deref().ok_or("No pin identity.")?;
+    if raw["id"].as_str() != Some(target.map_id.as_str()) {
+        return Err("Accepted map identity changed.".into());
+    }
+    let mut pins = raw["pins"]
+        .as_array()
+        .ok_or("Accepted map pins unavailable.")?
+        .iter()
+        .filter(|p| p["id"].as_str() == Some(id));
+    let pin = pins.next().ok_or("Accepted pin no longer exists.")?;
+    if pins.next().is_some() || pin["locationId"].as_str() != Some(owner) {
+        return Err("Accepted pin owner changed.".into());
+    }
+    let x = pin["x"]
+        .as_f64()
+        .filter(|n| (0.0..=1.0).contains(n))
+        .ok_or("Invalid accepted pin x.")?;
+    let y = pin["y"]
+        .as_f64()
+        .filter(|n| (0.0..=1.0).contains(n))
+        .ok_or("Invalid accepted pin y.")?;
+    Ok(crate::map_canvas::Point::new(x, y))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn location_atlas_exact_relations_duplicate_labels_archives_and_pin_validation() {
+        let c:CampaignOverview=serde_json::from_value(json!({"id":"c","name":"c","npcs":[],"locations":[{"id":"owner","name":"Place"},{"id":"other","name":"Place"}],"maps":[
+            {"id":"a","name":"Twin","locationIds":["owner"],"pins":[{"id":"p1","label":"Gate","locationId":"owner"},{"id":"p2","label":"Gate","locationId":"owner"},{"id":"p3","label":"Gate","locationId":"other"}]},
+            {"id":"b","name":"Twin","locationIds":[],"pins":[{"id":"p1","label":"Gate","locationId":"owner"}]},
+            {"id":"old","name":"Twin","locationIds":["owner"],"pins":[{"id":"p1","label":"Gate","locationId":"owner"}]}],
+            "recordLifecycle":{"archived":[{"kind":"map","id":"old"}]}})).unwrap();
+        let maps = map_card(&c, "owner", false).unwrap();
+        assert_eq!(maps.total, 2);
+        assert_eq!(
+            maps.rows[0].target,
+            MapTarget {
+                map_id: "a".into(),
+                pin_id: None
+            }
+        );
+        assert_eq!(maps.rows[1].status, Status::Archived);
+        let pins = map_card(&c, "owner", true).unwrap();
+        assert_eq!(pins.total, 4);
+        assert_eq!(
+            pins.rows[1].target,
+            MapTarget {
+                map_id: "a".into(),
+                pin_id: Some("p2".into())
+            }
+        );
+        assert!(may_open_map(&c, "owner", &pins.rows[2].target));
+        assert!(!may_open_map(&c, "owner", &pins.rows[3].target));
+        assert!(!may_open_map(
+            &c,
+            "owner",
+            &MapTarget {
+                map_id: "b".into(),
+                pin_id: None
+            }
+        ));
+        assert!(!may_open_map(
+            &c,
+            "owner",
+            &MapTarget {
+                map_id: "a".into(),
+                pin_id: Some("missing".into())
+            }
+        ));
+        let target = &pins.rows[1].target;
+        let mut raw = json!({"id":"a","pins":[{"id":"p2","locationId":"owner","x":0.7,"y":0.2}]});
+        assert_eq!(
+            pin_point(&raw, "owner", target).unwrap(),
+            crate::map_canvas::Point::new(0.7, 0.2)
+        );
+        raw["pins"][0]["locationId"] = json!("other");
+        assert!(pin_point(&raw, "owner", target).is_err());
+        raw["pins"][0]["locationId"] = json!("owner");
+        raw["pins"][0]["x"] = json!(1.1);
+        assert!(pin_point(&raw, "owner", target).is_err());
+        raw["pins"] = json!([]);
+        assert!(pin_point(&raw, "owner", target).is_err());
+    }
+
     #[test]
     fn exact_paths_missing_ancestor_duplicate_labels_local_collapse_and_search() {
         let campaign: CampaignOverview =
