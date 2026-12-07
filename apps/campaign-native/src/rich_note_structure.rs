@@ -195,13 +195,34 @@ impl RangeGuard {
         &self.removed
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RangeKind {
+    Paste,
+    Delete,
+}
+enum RangeReplacement<'a> {
+    Paste(&'a str),
+    Delete,
+}
+impl RangeReplacement<'_> {
+    fn kind(&self) -> RangeKind {
+        match self {
+            Self::Paste(_) => RangeKind::Paste,
+            Self::Delete => RangeKind::Delete,
+        }
+    }
+}
 #[derive(Clone, Debug)]
 pub(crate) struct RangePlan {
+    kind: RangeKind,
     guard: RangeGuard,
     after: Arc<Vec<Value>>,
     result: String,
 }
 impl RangePlan {
+    pub(crate) fn kind(&self) -> RangeKind {
+        self.kind
+    }
     pub(crate) fn removed(&self) -> &str {
         self.guard.removed()
     }
@@ -513,8 +534,19 @@ fn retained_suffix(leaves: &[Value], at: usize) -> Result<Vec<Value>, String> {
     }
     Ok(out)
 }
-fn range_after(guard: &RangeGuard, replacement: &str) -> Result<Vec<Value>, String> {
-    validate_range_replacement(replacement)?;
+fn range_after(
+    guard: &RangeGuard,
+    replacement: RangeReplacement<'_>,
+) -> Result<Vec<Value>, String> {
+    // Empty clipboard text is never deletion. Only this explicit typed
+    // deletion path may merge the surviving boundary leaves without insertion.
+    let replacement = match replacement {
+        RangeReplacement::Paste(text) => {
+            validate_range_replacement(text)?;
+            text
+        }
+        RangeReplacement::Delete => "",
+    };
     let (first, _) = range_paragraph(guard.before.first().ok_or("Range unavailable.")?)?;
     let (last, _) = range_paragraph(guard.before.last().ok_or("Range unavailable.")?)?;
     let prefix = retained_prefix(first, guard.start.byte)?;
@@ -1493,10 +1525,27 @@ impl StructureHistory {
         guard: RangeGuard,
         replacement: &str,
     ) -> Result<RangePlan, String> {
+        self.review_range_edit(document, guard, RangeReplacement::Paste(replacement))
+    }
+    pub(crate) fn review_range_deletion(
+        &self,
+        document: &RichNoteDocument,
+        guard: RangeGuard,
+    ) -> Result<RangePlan, String> {
+        self.review_range_edit(document, guard, RangeReplacement::Delete)
+    }
+    fn review_range_edit(
+        &self,
+        document: &RichNoteDocument,
+        guard: RangeGuard,
+        replacement: RangeReplacement<'_>,
+    ) -> Result<RangePlan, String> {
         self.range_current(document, &guard)?;
+        let kind = replacement.kind();
         let after = Arc::new(range_after(&guard, replacement)?);
         let result = range_result_text(&after);
         let plan = RangePlan {
+            kind,
             guard,
             after,
             result,
@@ -1751,6 +1800,84 @@ line tail kept"
         assert_eq!(undone.document.as_value(), &raw);
         let redone = history.redo(&undone.document).unwrap();
         assert_eq!(redone.document.as_value(), &expected);
+    }
+
+    #[test]
+    fn explicit_range_deletion_merges_surviving_raw_leaves_and_retains_empty_root() {
+        let raw = json!([
+            {"type":"futureWidget","children":[{"text":"OPAQUE BEFORE"}],"future":[null,7]},
+            {"type":"p","children":[{"text":"left αX","bold":true},{"text":"START","italic":false}]},
+            {"type":"p","children":[{"text":"MIDDLE","code":true}]},
+            {"type":"p","children":[{"text":"END β tail","underline":true},{"text":" kept","code":false}]},
+            {"type":"p","children":[{"text":"UNKNOWN AFTER","futureMark":{"keep":[1,null]}}]},
+            {"type":"img","url":"assets/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.webp","children":[{"text":""}],"caption":[{"text":"CAPTION","future":true}]}
+        ]);
+        let doc = RichNoteDocument::from_value(raw.clone()).unwrap();
+        let mut h = StructureHistory::default();
+        let start = RangeEndpoint {
+            root: 1,
+            byte: "left α".len(),
+        };
+        let end = RangeEndpoint {
+            root: 3,
+            byte: "END β".len(),
+        };
+        let guard = h.range_guard(&doc, start, end).unwrap();
+        assert_eq!(guard.removed(), "XSTART\nMIDDLE\nEND β");
+        assert!(h.review_range(&doc, guard.clone(), "").is_err());
+        let plan = h.review_range_deletion(&doc, guard).unwrap();
+        assert_eq!(plan.kind(), RangeKind::Delete);
+        assert_eq!(plan.result(), "left α tail kept");
+        let expected = json!([
+            raw[0],
+            {"type":"p","children":[{"text":"left α","bold":true},{"text":" tail","underline":true},{"text":" kept","code":false}]},
+            raw[4],raw[5]
+        ]);
+        assert_eq!(h.preview_range(&doc, &plan).unwrap(), expected);
+        let changed = h.apply_range(&doc, &plan).unwrap();
+        assert_eq!(changed.document.as_value(), &expected);
+        assert!(h.apply_range(&changed.document, &plan).is_err());
+        let undone = h.undo(&changed.document).unwrap();
+        assert_eq!(undone.document.as_value(), &raw);
+        let redone = h.redo(&undone.document).unwrap();
+        assert_eq!(redone.document.as_value(), &expected);
+        let undone = h.undo(&redone.document).unwrap();
+        let full = h
+            .range_guard(
+                &undone.document,
+                RangeEndpoint { root: 1, byte: 0 },
+                RangeEndpoint {
+                    root: 3,
+                    byte: "END β tail kept".len(),
+                },
+            )
+            .unwrap();
+        let empty = h.review_range_deletion(&undone.document, full).unwrap();
+        assert!(empty.result().is_empty());
+        assert_eq!(
+            h.preview_range(&undone.document, &empty).unwrap(),
+            json!([
+                raw[0],{"type":"p","children":[{"text":""}]},raw[4],raw[5]
+            ])
+        );
+        let join = h
+            .range_guard(
+                &undone.document,
+                RangeEndpoint {
+                    root: 1,
+                    byte: "left αXSTART".len(),
+                },
+                RangeEndpoint { root: 2, byte: 0 },
+            )
+            .unwrap();
+        assert_eq!(join.removed(), "\n");
+        let merge = h.review_range_deletion(&undone.document, join).unwrap();
+        assert_eq!(
+            h.preview_range(&undone.document, &merge).unwrap()[1],
+            json!({
+                "type":"p","children":[{"text":"left αX","bold":true},{"text":"START","italic":false},{"text":"MIDDLE","code":true}]
+            })
+        );
     }
 
     #[test]

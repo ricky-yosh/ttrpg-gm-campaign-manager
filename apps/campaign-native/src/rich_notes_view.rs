@@ -3,7 +3,7 @@
 
 use crate::rich_note_structure::{
     self as structure, Action, Guard, Mark, MarkGuard, MarkRange, NewBlock, RangeEndpoint,
-    RangeGuard, RangePlan, Removal, SelectionInfo, StructureHistory,
+    RangeGuard, RangeKind, RangePlan, Removal, SelectionInfo, StructureHistory,
 };
 use crate::rich_notes::{
     BlockKind, DisplayWidth, ImageSource, NoteError, NoteNode, NotePath, PathStep,
@@ -65,8 +65,8 @@ enum Event {
         index: usize,
     },
     SetRangeCaret(RangeSide),
-    ReviewRange,
-    ConfirmRange,
+    ReviewRange(RangeKind),
+    ConfirmRange(RangeKind),
     DiscardRange,
     SelectBlock(NotePath),
     SelectLeaf(NotePath),
@@ -355,6 +355,10 @@ impl RichNotesEditor {
                 .image_work
                 .as_ref()
                 .is_some_and(|w| w.path.is_composing())
+            || self
+                .range_work
+                .as_ref()
+                .is_some_and(|w| w.start.edit.is_composing() || w.end.edit.is_composing())
     }
     pub(crate) fn image_history_retained(&self) -> bool {
         self.image_history_retained
@@ -875,23 +879,32 @@ impl RichNotesEditor {
         }
         self.nonce = self.nonce.wrapping_add(1);
     }
-    fn review_range(&mut self) -> Result<(), String> {
+    fn review_range(&mut self, kind: RangeKind) -> Result<(), String> {
         let doc = self.range_document()?;
         let work = self.range_work.as_ref().expect("range checked");
         if work.pending.is_some() {
             return Err("Wait for or discard the pending clipboard read.".into());
         }
         let (start, end) = work.endpoints()?;
+        let replacement = work.replacement.clone();
+        self.range_work.as_mut().expect("range checked").review = None;
         let guard = self.history.range_guard(&doc, start, end)?;
-        let replacement = work
-            .replacement
-            .as_deref()
-            .ok_or("Paste plain text first.")?;
-        let plan = self.history.review_range(&doc, guard, replacement)?;
+        let plan = match kind {
+            RangeKind::Paste => self.history.review_range(
+                &doc,
+                guard,
+                replacement.as_deref().ok_or("Paste plain text first.")?,
+            )?,
+            RangeKind::Delete => self.history.review_range_deletion(&doc, guard)?,
+        };
         self.range_work.as_mut().expect("range checked").review = Some(plan);
         Ok(())
     }
-    fn preview_range_candidate(&self, g: UiGuard) -> Result<serde_json::Value, String> {
+    fn preview_range_candidate(
+        &self,
+        g: UiGuard,
+        kind: RangeKind,
+    ) -> Result<serde_json::Value, String> {
         if self.ui_guard() != g {
             return Err("Private range review changed.".into());
         }
@@ -900,18 +913,18 @@ impl RichNotesEditor {
         let plan = work
             .review
             .as_ref()
-            .filter(|_| work.pending.is_none())
-            .ok_or("Review the exact replacement before confirming.")?;
+            .filter(|plan| work.pending.is_none() && plan.kind() == kind)
+            .ok_or("Review the exact range operation before confirming.")?;
         self.history.preview_range(&doc, plan)
     }
-    fn confirm_range(&mut self) -> Result<(), String> {
+    fn confirm_range(&mut self, kind: RangeKind) -> Result<(), String> {
         let doc = self.range_document()?;
         let work = self.range_work.as_ref().expect("range checked");
         let plan = work
             .review
             .as_ref()
-            .filter(|_| work.pending.is_none())
-            .ok_or("Review the exact replacement before confirming.")?;
+            .filter(|plan| work.pending.is_none() && plan.kind() == kind)
+            .ok_or("Review the exact range operation before confirming.")?;
         let change = self.history.apply_range(&doc, plan)?;
         self.discard_range();
         self.editing_structure = true;
@@ -1008,8 +1021,8 @@ impl RichNotesEditor {
             Event::BeginRange(start) => return self.begin_range(start),
             Event::RangeParagraph { side, index } => return self.range_paragraph(side, index),
             Event::SetRangeCaret(side) => return self.range_choose(side),
-            Event::ReviewRange => return self.review_range(),
-            Event::ConfirmRange => return self.confirm_range(),
+            Event::ReviewRange(kind) => return self.review_range(kind),
+            Event::ConfirmRange(kind) => return self.confirm_range(kind),
             Event::DiscardRange => {
                 self.discard_range();
                 return Ok(());
@@ -1245,8 +1258,8 @@ impl RichNotesEditor {
             | Event::BeginRange(_)
             | Event::RangeParagraph { .. }
             | Event::SetRangeCaret(_)
-            | Event::ReviewRange
-            | Event::ConfirmRange
+            | Event::ReviewRange(_)
+            | Event::ConfirmRange(_)
             | Event::DiscardRange
             | Event::DiscardDetached
             | Event::BrowseImage
@@ -1686,15 +1699,15 @@ impl<S: 'static> Renderer<'_, S> {
                         event,
                         Event::ApplyImage
                             | Event::Apply(Action::RemoveImage { .. })
-                            | Event::ConfirmRange
+                            | Event::ConfirmRange(_)
                     ) && let Some(check) = &preflight
                     {
                         // No mutation until both the exact local candidate
                         // and the compound owner budget have passed.
                         let candidate = if matches!(event, Event::ApplyImage) {
                             lens(s).preview_image_candidate(guard)
-                        } else if matches!(event, Event::ConfirmRange) {
-                            lens(s).preview_range_candidate(guard)
+                        } else if let Event::ConfirmRange(kind) = &event {
+                            lens(s).preview_range_candidate(guard, *kind)
                         } else {
                             lens(s).preview_image_removal(guard)
                         };
@@ -1798,7 +1811,7 @@ impl<S: 'static> Renderer<'_, S> {
         let current = self.editor.range_scope_current(work);
         let mut panel = col().w_full().min_w(0.).gap(8.)
             .key(format!("{}-range-panel-{}", self.prefix, work.nonce))
-            .child(muted("Private replacement draft · explicit collapsed caret endpoints only. New text is unmarked; retained leaf marks and other raw blocks stay unchanged. Nothing changes until local Confirm."))
+            .child(muted("Private range draft · choose explicit collapsed caret endpoints. Replace with pasted plain text or review deletion without touching the clipboard. Retained leaf marks and other raw blocks stay unchanged. Nothing changes until local Confirm."))
             .child(self.button("range-discard", "Discard range draft", true, Event::DiscardRange));
         if let Some(error) = &self.editor.error {
             panel =
@@ -1870,13 +1883,29 @@ impl<S: 'static> Renderer<'_, S> {
                 );
         }
         if current {
-            panel = panel.child(self.button(
-                "range-review",
-                "Review replacement",
-                work.pending.is_none() && work.replacement.is_some() && work.endpoints().is_ok(),
-                Event::ReviewRange,
-            ));
+            panel = panel
+                .child(self.button(
+                    "range-review",
+                    "Review replacement",
+                    work.pending.is_none()
+                        && work.replacement.is_some()
+                        && work.endpoints().is_ok(),
+                    Event::ReviewRange(RangeKind::Paste),
+                ))
+                .child(self.button(
+                    "range-review-delete",
+                    "Review deletion",
+                    work.pending.is_none() && work.endpoints().is_ok(),
+                    Event::ReviewRange(RangeKind::Delete),
+                ));
             if let Some(plan) = &work.review {
+                let deleting = plan.kind() == RangeKind::Delete;
+                if deleting {
+                    panel = panel.child(
+                        muted("Deletion review · no clipboard access or insertion.")
+                            .key(format!("{}-range-delete-review", self.prefix)),
+                    );
+                }
                 panel = panel
                     .child(muted("Exact text to remove (including paragraph break)"))
                     .child(
@@ -1885,20 +1914,34 @@ impl<S: 'static> Renderer<'_, S> {
                             .wrap()
                             .key(format!("{}-range-removed", self.prefix)),
                     )
-                    .child(muted(
-                        "Resulting paragraph text; retained marks preserved, new text unmarked",
-                    ))
+                    .child(muted(if deleting {
+                        "Resulting merged paragraph; surviving marks preserved, no inserted text"
+                    } else {
+                        "Resulting paragraph text; retained marks preserved, new text unmarked"
+                    }))
                     .child(
-                        text(plan.result())
-                            .selectable(true)
-                            .wrap()
-                            .key(format!("{}-range-result", self.prefix)),
+                        text(if deleting && plan.result().is_empty() {
+                            "(One empty canonical paragraph remains)"
+                        } else {
+                            plan.result()
+                        })
+                        .selectable(true)
+                        .wrap()
+                        .key(format!("{}-range-result", self.prefix)),
                     )
                     .child(self.button(
-                        "range-confirm",
-                        "Confirm local replacement",
+                        if deleting {
+                            "range-confirm-delete"
+                        } else {
+                            "range-confirm"
+                        },
+                        if deleting {
+                            "Confirm local deletion"
+                        } else {
+                            "Confirm local replacement"
+                        },
                         work.pending.is_none(),
-                        Event::ConfirmRange,
+                        Event::ConfirmRange(plan.kind()),
                     ));
             }
         }
@@ -2927,12 +2970,12 @@ mod tests {
                 .as_deref(),
             Some("NEW γ\nline")
         );
-        rt.state.editor.review_range().unwrap();
+        rt.state.editor.review_range(RangeKind::Paste).unwrap();
         assert_eq!(rt.state.editor.materialized().unwrap().as_value(), &raw);
         let confirmed = rt
             .state
             .editor
-            .preview_range_candidate(rt.state.editor.ui_guard())
+            .preview_range_candidate(rt.state.editor.ui_guard(), RangeKind::Paste)
             .unwrap();
         assert_eq!(
             confirmed,
@@ -2942,13 +2985,75 @@ mod tests {
                 raw[2]
             ])
         );
-        rt.state.editor.confirm_range().unwrap();
+        rt.state.editor.confirm_range(RangeKind::Paste).unwrap();
         assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &confirmed);
         assert!(rt.state.editor.is_dirty());
         rt.state.editor.apply_event(Event::Undo).unwrap();
         assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &raw);
         rt.state.editor.apply_event(Event::Redo).unwrap();
         assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &confirmed);
+    }
+
+    #[test]
+    fn range_delete_requires_distinct_review_and_exact_confirmation_never_empty_clipboard() {
+        let raw = json!([
+            {"type":"p","children":[{"text":"left αX","bold":true},{"text":"START","italic":false}]},
+            {"type":"p","children":[{"text":"END β tail","underline":true},{"text":" kept","code":false}]},
+            {"type":"futureWidget","children":[{"text":"PRIVATE OPAQUE"}],"metadata":{"keep":[null,1]}}
+        ]);
+        let mut editor = RichNotesEditor::new(RichNoteDocument::from_value(raw.clone()).unwrap());
+        let scope = copy_scope_for(&editor);
+        editor.bind_images(Some(scope.owner.clone()));
+        editor.bind_copy(Some(scope.clone()));
+        editor.apply_event(Event::OpenCopy).unwrap();
+        editor.begin_range(0).unwrap();
+        let work = editor.range_work.as_mut().unwrap();
+        work.start.edit.set_caret("left α".len());
+        work.end.edit.set_caret("END β".len());
+        editor.range_choose(RangeSide::Start).unwrap();
+        editor.range_choose(RangeSide::End).unwrap();
+        assert!(editor.confirm_range(RangeKind::Delete).is_err());
+
+        let ticket = editor.start_range_paste(editor.ui_guard()).unwrap();
+        assert!(editor.review_range(RangeKind::Delete).is_err());
+        editor.finish_range_paste(ticket, Some(Vec::new()));
+        assert!(editor.range_work.as_ref().unwrap().replacement.is_none());
+        assert!(editor.review_range(RangeKind::Paste).is_err());
+        assert_eq!(editor.materialized().unwrap().as_value(), &raw);
+
+        editor.event(editor.ui_guard(), Event::ReviewRange(RangeKind::Delete));
+        let review = editor.ui_guard();
+        let expected = json!([
+            {"type":"p","children":[{"text":"left α","bold":true},{"text":" tail","underline":true},{"text":" kept","code":false}]},
+            raw[2]
+        ]);
+        assert_eq!(
+            editor
+                .preview_range_candidate(review, RangeKind::Delete)
+                .unwrap(),
+            expected
+        );
+        assert!(
+            editor
+                .preview_range_candidate(review, RangeKind::Paste)
+                .is_err()
+        );
+        assert!(editor.confirm_range(RangeKind::Paste).is_err());
+        assert_eq!(editor.materialized().unwrap().as_value(), &raw);
+
+        // Re-setting an endpoint retires the rendered review and its old
+        // Confirm callback even when the user chose the same caret.
+        editor.event(editor.ui_guard(), Event::SetRangeCaret(RangeSide::End));
+        editor.event(review, Event::ConfirmRange(RangeKind::Delete));
+        assert_eq!(editor.materialized().unwrap().as_value(), &raw);
+        assert!(editor.confirm_range(RangeKind::Delete).is_err());
+        editor.event(editor.ui_guard(), Event::ReviewRange(RangeKind::Delete));
+        editor.event(editor.ui_guard(), Event::ConfirmRange(RangeKind::Delete));
+        assert_eq!(editor.candidate().unwrap().as_value(), &expected);
+        editor.event(editor.ui_guard(), Event::Undo);
+        assert_eq!(editor.candidate().unwrap().as_value(), &raw);
+        editor.event(editor.ui_guard(), Event::Redo);
+        assert_eq!(editor.candidate().unwrap().as_value(), &expected);
     }
 
     #[test]
@@ -2966,7 +3071,7 @@ mod tests {
         editor.range_choose(RangeSide::End).unwrap();
         let ticket = editor.start_range_paste(editor.ui_guard()).unwrap();
         editor.finish_range_paste(ticket, Some(b"RETAINED".to_vec()));
-        editor.review_range().unwrap();
+        editor.review_range(RangeKind::Paste).unwrap();
         let later = editor.start_range_paste(editor.ui_guard()).unwrap();
         let mut moved = scope;
         moved.mount.1 += 1;
@@ -2978,7 +3083,7 @@ mod tests {
             editor.range_work.as_ref().unwrap().replacement.as_deref(),
             Some("RETAINED")
         );
-        assert!(editor.confirm_range().is_err());
+        assert!(editor.confirm_range(RangeKind::Paste).is_err());
         assert!(matches!(
             editor.candidate(),
             Err(NoteError::RangeDraftPending)
