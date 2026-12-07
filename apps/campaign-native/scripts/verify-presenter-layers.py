@@ -97,7 +97,10 @@ def capture(name, window, checkpoint, delayed_stop=False):
         scroll(t+13.3,1250)
         tap(t+14.0,"presenter-preview-mode")
         tap(t+15.0,"resume")
-        tap(t+21.2,"stop")
+        # The offscreen renderer advances a scripted timeline, but the
+        # actual native hint scheduler uses a monotonic clock. Leave a long
+        # idle interval after Resume before the exact expiry/Stop captures.
+        tap(t+33.2,"stop")
     script = work / f"{name}.json"
     script.write_text(json.dumps(dict(events=events)))
     environment = dict(os.environ, CAMPAIGN_HOST=str(proxy), CAMPAIGN_REAL_HOST=host,
@@ -168,17 +171,23 @@ if __name__ == "__main__":
         assert not has(tree,"public-spotlight") and not has(tree,"public-directory")
         assert has(tree,"public-hint-Inventory") and has(tree,"public-presence-image-1")
         assert ack_count(wire,"presentation.resume")==1
-        path,guide,unknown,location,tree,wire=capture("expired","player",20.5)
+        path,guide,unknown,location,tree,wire=capture("expired","player",32.5)
         assert_private(tree,guide,unknown,location)
         opened,status,live,knowledge,history=readback(path)
         public_frame(status["live"],"inventory",False,False,False)
         assert not has(tree,"public-hint") and has(tree,"public-presence-image-1")
         assert ack_count(wire,"presentation.layers.apply")==7,wire
-        path,guide,unknown,location,tree,wire=capture("stopped","gm",22.2)
+        assert ack_count(wire,"presentation.resume")==1 and ack_count(wire,"presentation.stop")==0
+        methods=[row["method"] for row in wire if row["phase"]=="ack" and row.get("ok")]
+        assert methods[methods.index("presentation.resume")+1:].count("presentation.layers.apply")==1
+        path,guide,unknown,location,tree,wire=capture("stopped","gm",34.2)
         opened,status,live,knowledge,history=readback(path)
         public_frame(status["live"],"inventory",False,False,False)
         assert live is None and has(tree,"presenter-status","Stopped")
         assert ack_count(wire,"presentation.stop")==1
+        assert ack_count(wire,"presentation.resume")==1 and ack_count(wire,"presentation.layers.apply")==7,wire
+        methods=[row["method"] for row in wire if row["phase"]=="ack" and row.get("ok")]
+        assert methods[methods.index("presentation.resume")+1:methods.index("presentation.stop")].count("presentation.layers.apply")==1
     if mode in ("all","delayed-stop"):
         path,guide,unknown,location,tree,wire=capture("delayed-stop","gm",9.7,True)
         opened,status,live,knowledge,history=readback(path)

@@ -66,13 +66,16 @@ def capture(name,window,at,tree_at=None,rect=None):
         replace(21.6,"map-tools-reference-distance","13.25");tap(22.4,"map-tools-units-metres");tap(23.0,"map-tools-confirm")
         tap(24.4,"map-tools-ruler");point(24.9,*start);point(25.3,*end);tap(26.0,"map-tools-measure")
         tap(27.2,"map-toggle-gm-fog");tap(27.8,"map-tools-reveal");stroke(28.3)
-        tap(29.3,"save-campaign");tap(30.0,"map-tools-discard")
-        tap(30.8,"map-tools-reveal");stroke(31.4);tap(32.4,"map-tools-confirm")
+        # Leave a complete post-gesture observation interval before the
+        # existing Save/Cancel sequence. The first synthetic capture had
+        # already observed the draft guard but sampled the previous status.
+        tap(31.3,"save-campaign");tap(32.0,"map-tools-discard")
+        tap(32.8,"map-tools-reveal");stroke(33.4);tap(34.4,"map-tools-confirm")
         # The dedicated Presenter workspace now owns the Preview. Switching
         # locally must not stage or resume; inspect saved-only Next before
         # and after Save, then explicitly Resume.
-        tap(34.0,"shell-mode-presenter")
-        tap(36.2,"save-campaign");tap(40.0,"resume")
+        tap(36.0,"shell-mode-presenter")
+        tap(38.2,"save-campaign");tap(42.0,"resume")
     script=work/"journey.json";script.write_text(json.dumps(dict(events=e)))
     args=[binary,"--realtime","--window",window,"--size","1440x1700" if window=="gm" else "720x520","--scale","1","--fps","30","--script",script,"--at",str(at),
           "--tree",out/f"{name}.json","--snap",out/f"{name}.png"]
@@ -108,7 +111,7 @@ def pixel(frame,x,y):
 _,_,geometry_tree,_=capture("display-geometry","gm",19.8)
 rect=artwork_rect(geometry_tree)
 assert "Record applied" in status(geometry_tree),status(geometry_tree)
-package,ids,tree,wire=capture("display-gm","gm",42.8,"19.8,23.9,26.9,28.9,29.7,30.5,32.0,33.2,35.5,39.2",rect)
+package,ids,tree,wire=capture("display-gm","gm",44.8,"19.8,23.9,26.9,30.9,31.7,32.5,34.0,35.2,37.5,41.2",rect)
 snapshots=[json.loads((out/f"display-gm.{i}.json").read_text()) for i in range(10)]
 assert all(artwork_rect(t)==rect for t in snapshots[:8])
 assert "Record applied" in status(snapshots[0]),status(snapshots[0])
@@ -143,7 +146,7 @@ assert revealed(64,64) and revealed(192,89) and not revealed(240,200)
 assert live is None and presenter["status"]=="stopped"
 assert [m["label"] for m in presenter["live"]["markers"]]==["Scout","FOG_HIDDEN_CANARY"]
 # Independent held and resumed actual player captures; no GM overlay/notes.
-held,held_ids,held_tree,held_wire=capture("display-held","player",39.2,rect=rect)
+held,held_ids,held_tree,held_wire=capture("display-held","player",41.2,rect=rect)
 public(held_tree,True)
 _,held_map,held_checkpoint,held_live=readback(held,held_ids)
 assert held_map["map"]["calibration"]==record["calibration"]
@@ -153,7 +156,7 @@ assert [m["label"] for m in held_checkpoint["live"]["markers"]]==["Scout"]
 assert [m["label"] for m in held_checkpoint["next"]["markers"]]==["Scout","FOG_HIDDEN_CANARY"]
 assert pixel(held_checkpoint["live"],300,105)!=pixel(held_checkpoint["next"],300,105)
 assert pixel(held_checkpoint["live"],380,250)==pixel(held_checkpoint["next"],380,250)
-resumed,resumed_ids,resumed_tree,resumed_wire=capture("display-resumed","player",42.8,rect=rect)
+resumed,resumed_ids,resumed_tree,resumed_wire=capture("display-resumed","player",44.8,rect=rect)
 public(resumed_tree,False)
 _,resumed_map,_,_=readback(resumed,resumed_ids)
 assert resumed_map["map"]["calibration"]==record["calibration"]
