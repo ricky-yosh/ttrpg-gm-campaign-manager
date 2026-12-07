@@ -74,6 +74,7 @@ CASES = {
     "capture-origin": Case("verify-quick-capture-origin.py"),
     "session-places": Case("verify-session-places.py"),
     "session-navigation": Case("verify-session-navigation-x11.py", "system-python", timeout=900),
+    "connected-sessions": Case("verify-connected-sessions-x11.py", "system-python", timeout=900),
     "session-beats": Case("verify-session-beats.py", timeout=900),
     "session-beats-recovery": Case("verify-session-beats.py", args=("--recovery",), timeout=900),
     "beat-images": Case("verify-beat-images.py", timeout=900),
