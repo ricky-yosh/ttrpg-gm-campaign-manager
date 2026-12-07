@@ -3,9 +3,10 @@
 //! workspace, never a Presenter checkpoint, history, or a writable source
 //! path. Restoring is a detached draft; the Session owns that transition.
 //!
-//! Recovery is deliberately opt-in and no-clobber. Only a fully written,
+//! Explicit recovery is deliberately opt-in and no-clobber. Only a fully written,
 //! independently read/verified file is published, and neither source packages
-//! nor earlier recovery files are modified or deleted.
+//! nor earlier explicit recovery files are modified or deleted. Automatic
+//! recovery uses the same verified format but has a separate private bounded store.
 use super::{assets, native_workspace, Campaign};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use schemars::JsonSchema;
@@ -483,6 +484,40 @@ pub(super) fn checkpoint(
     captured_at: &str,
     captured_revision: u64,
 ) -> Result<RecoverySummary> {
+    // An explicit filename can never become eligible for automatic pruning,
+    // even if the caller deliberately chooses a name matching our UUID format.
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if let Some(auto_store) = auto_root().ok().and_then(|root| root.canonicalize().ok()) {
+        if parent
+            .canonicalize()
+            .is_ok_and(|parent| parent.starts_with(auto_store))
+        {
+            return Err("Choose an explicit recovery filename outside the private automatic recovery store.".into());
+        }
+    }
+    checkpoint_with_prefix(
+        path,
+        campaign,
+        workspace,
+        source,
+        captured_at,
+        captured_revision,
+        ".campaign-recovery-",
+    )
+}
+
+fn checkpoint_with_prefix(
+    path: &Path,
+    campaign: &Campaign,
+    workspace: &native_workspace::State,
+    source: Option<(&Path, &Campaign)>,
+    captured_at: &str,
+    captured_revision: u64,
+    temporary_prefix: &str,
+) -> Result<RecoverySummary> {
     campaign.validate()?;
     workspace.validate()?;
     validate_capture(captured_at)?;
@@ -552,7 +587,7 @@ pub(super) fn checkpoint(
         .parent()
         .ok_or("Recovery destination parent is unavailable.")?;
     let mut temporary = tempfile::Builder::new()
-        .prefix(".campaign-recovery-")
+        .prefix(temporary_prefix)
         .tempfile_in(parent)
         .map_err(|e| e.to_string())?;
     {
@@ -597,6 +632,250 @@ fn publish_verified(temporary: &Path, destination: &Path) -> Result<()> {
         .map_err(|e| format!("Could not publish recovery without replacement: {e}"))
 }
 
+// Private automatic recovery uses the same verified portable format as explicit
+// checkpoints, but owns its filenames and retention. No RPC accepts a store path.
+const AUTO_RETAIN: usize = 5;
+const AUTO_PREFIX: &str = "auto-";
+const AUTO_TEMP_PREFIX: &str = ".automatic-recovery-tmp-";
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct AutoRecoveryList {
+    snapshots: Vec<RecoverySummary>,
+    warnings: Vec<String>,
+}
+
+fn auto_root() -> Result<PathBuf> {
+    #[cfg(target_os = "linux")]
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")));
+    #[cfg(target_os = "macos")]
+    let base = std::env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join("Library/Application Support"));
+    #[cfg(windows)]
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    let base: Option<PathBuf> = None;
+    let base = base
+        .filter(|path| path.is_absolute())
+        .ok_or("Private recovery state directory is unavailable.")?;
+    Ok(base.join("ttrpg-gm-campaign-manager-recovery-v1"))
+}
+
+struct AutoStore {
+    root: PathBuf,
+    // OS releases this advisory lock on abrupt host exit. Serialize cooperating
+    // hosts so a snapshot cannot be pruned while being published or listed.
+    _lock: fs::File,
+}
+
+impl AutoStore {
+    fn open(root: &Path) -> Result<Self> {
+        let parent = root
+            .parent()
+            .ok_or("Private recovery directory has no parent.")?;
+        let inside_package = |path: &Path| {
+            path.ancestors().any(|p| {
+                p.extension().and_then(|s| s.to_str()) == Some("campaign")
+                    || p.join("campaign.sqlite").is_file()
+            })
+        };
+        if inside_package(root) {
+            return Err("Private recovery directory cannot be inside a campaign package.".into());
+        }
+        let existing = parent
+            .ancestors()
+            .find(|path| path.exists())
+            .ok_or("Private recovery parent unavailable.")?;
+        if inside_package(&existing.canonicalize().map_err(|e| e.to_string())?) {
+            return Err("Private recovery directory cannot be inside a campaign package.".into());
+        }
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(root) {
+            Ok(()) => (),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(error) => return Err(error.to_string()),
+        }
+        let metadata = fs::symlink_metadata(root).map_err(|e| e.to_string())?;
+        if !metadata.is_dir() {
+            return Err("Private recovery directory must not be a symlink or regular file.".into());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if metadata.permissions().mode() & 0o077 != 0 {
+                return Err(
+                    "Private recovery directory must not grant group or other access.".into(),
+                );
+            }
+        }
+        let root = root.canonicalize().map_err(|e| e.to_string())?;
+        if inside_package(&root) {
+            return Err("Private recovery directory cannot be inside a campaign package.".into());
+        }
+        let lock_path = root.join(".automatic-recovery.lock");
+        let mut options = fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match fs::symlink_metadata(&lock_path) {
+            Ok(metadata) if !metadata.is_file() => {
+                return Err("Invalid private recovery lock file.".into())
+            }
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.to_string()),
+            _ => (),
+        }
+        let lock = options.open(lock_path).map_err(|e| e.to_string())?;
+        lock.try_lock()
+            .map_err(|e| format!("Private recovery store is busy or unavailable: {e}"))?;
+        Ok(Self { root, _lock: lock })
+    }
+
+    fn owns_name(name: &str) -> bool {
+        name.strip_prefix(AUTO_PREFIX)
+            .and_then(|name| name.strip_suffix(SUFFIX))
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id))
+    }
+
+    fn entries(&self) -> Result<Vec<(std::time::SystemTime, PathBuf)>> {
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(&self.root).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            if !entry.file_name().to_str().is_some_and(Self::owns_name) {
+                continue;
+            }
+            // Do not read or delete symlinks/directories, even when a foreign
+            // file is planted with a generated-looking name.
+            let metadata = fs::symlink_metadata(entry.path()).map_err(|e| e.to_string())?;
+            if metadata.is_file() {
+                entries.push((
+                    metadata.modified().map_err(|e| e.to_string())?,
+                    entry.path(),
+                ));
+            }
+        }
+        entries.sort_unstable_by(|a, b| b.cmp(a));
+        Ok(entries)
+    }
+
+    fn trim(&self, maximum: usize, preserve: Option<&Path>) -> Result<()> {
+        let mut entries = self.entries()?;
+        if let Some(path) = preserve {
+            // Retain the just-published snapshot even if wall clock moved
+            // backward or several files have identical modification times.
+            if let Some(index) = entries.iter().position(|(_, candidate)| candidate == path) {
+                let selected = entries.remove(index);
+                entries.insert(0, selected);
+            }
+        }
+        for (_, path) in entries.into_iter().skip(maximum) {
+            fs::remove_file(path).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn cleanup_temporaries(&self) -> Result<()> {
+        // Explicit recovery uses a different temporary-name prefix. Only
+        // generated six-character automatic tempfile names
+        // belong to interrupted writers in this store.
+        for entry in fs::read_dir(&self.root).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            if entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.strip_prefix(AUTO_TEMP_PREFIX))
+                .is_some_and(|suffix| {
+                    suffix.len() == 6 && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+                })
+                && entry.file_type().map_err(|e| e.to_string())?.is_file()
+            {
+                fs::remove_file(entry.path()).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn checkpoint(
+        &self,
+        campaign: &Campaign,
+        workspace: &native_workspace::State,
+        source: Option<(&Path, &Campaign)>,
+        captured_at: &str,
+        revision: u64,
+    ) -> Result<RecoverySummary> {
+        self.cleanup_temporaries()?;
+        self.trim(AUTO_RETAIN, None)?;
+        let path = self
+            .root
+            .join(format!("{AUTO_PREFIX}{}{SUFFIX}", uuid::Uuid::new_v4()));
+        let summary = checkpoint_with_prefix(
+            &path,
+            campaign,
+            workspace,
+            source,
+            captured_at,
+            revision,
+            AUTO_TEMP_PREFIX,
+        )?;
+        if let Err(error) = self.trim(AUTO_RETAIN, Some(&path)) {
+            return Err(format!(
+                "Automatic recovery published but retention cleanup failed: {error}"
+            ));
+        }
+        Ok(summary)
+    }
+
+    fn list(&self) -> Result<AutoRecoveryList> {
+        let mut snapshots = Vec::new();
+        let mut warnings = Vec::new();
+        let entries = self.entries()?;
+        if entries.len() > AUTO_RETAIN {
+            warnings.push("Interrupted recovery retention cleanup; older snapshots will be removed on the next checkpoint.".into());
+        }
+        // A crash immediately after publication can leave one extra file.
+        // Inspect that sixth candidate if necessary to avoid a corrupt recent
+        // file hiding an older valid snapshot, without an unbounded scan.
+        for (_, path) in entries.into_iter().take(AUTO_RETAIN + 1) {
+            if snapshots.len() == AUTO_RETAIN {
+                break;
+            }
+            match inspect(&path) {
+                Ok(summary) => snapshots.push(summary),
+                Err(_) => warnings.push(format!("Could not verify automatic recovery snapshot {}; it was not offered for restore.", path.file_name().unwrap_or_default().to_string_lossy())),
+            }
+        }
+        Ok(AutoRecoveryList {
+            snapshots,
+            warnings,
+        })
+    }
+}
+
+pub(super) fn auto_checkpoint(
+    campaign: &Campaign,
+    workspace: &native_workspace::State,
+    source: Option<(&Path, &Campaign)>,
+    captured_at: &str,
+    revision: u64,
+) -> Result<RecoverySummary> {
+    AutoStore::open(&auto_root()?)?.checkpoint(campaign, workspace, source, captured_at, revision)
+}
+
+pub(super) fn auto_list() -> Result<AutoRecoveryList> {
+    AutoStore::open(&auto_root()?)?.list()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -611,6 +890,125 @@ mod tests {
             ]}],
             "workspace":null,"section":null,"sidebar":{"width":256,"open":true}
         })).unwrap()
+    }
+
+    #[test]
+    fn private_automatic_store_bounds_retention_and_isolates_corruption() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("private");
+        let store = AutoStore::open(&root).unwrap();
+        assert!(
+            AutoStore::open(&root).is_err(),
+            "concurrent writer must fail safely"
+        );
+        let unrelated = root.join("explicit.campaign-recovery.json");
+        fs::write(&unrelated, "unrelated").unwrap();
+        let stale = root.join(format!("{AUTO_TEMP_PREFIX}ABC123"));
+        let explicit_temp = root.join(".campaign-recovery-ABC123");
+        fs::write(&stale, "abandoned").unwrap();
+        fs::write(&explicit_temp, "explicit writer").unwrap();
+        let mut campaign = campaign();
+        let workspace = native_workspace::State::default();
+        for revision in 1..=7 {
+            campaign.name = format!("Revision {revision}");
+            store
+                .checkpoint(&campaign, &workspace, None, "2026-01-01", revision)
+                .unwrap();
+        }
+        assert!(!stale.exists());
+        assert!(explicit_temp.exists());
+        assert_eq!(fs::read(&unrelated).unwrap(), b"unrelated");
+        let listed = store.list().unwrap();
+        assert_eq!(listed.snapshots.len(), AUTO_RETAIN);
+        assert!(listed.warnings.is_empty());
+        let last = listed
+            .snapshots
+            .iter()
+            .find(|summary| summary.captured_revision == 7)
+            .unwrap();
+        assert_eq!(restore(&last.path).unwrap().campaign.name, "Revision 7");
+        fs::write(&last.path, "corrupt").unwrap();
+        let listed = store.list().unwrap();
+        assert_eq!(listed.snapshots.len(), AUTO_RETAIN - 1);
+        assert_eq!(listed.warnings.len(), 1);
+        assert_eq!(store.entries().unwrap().len(), AUTO_RETAIN);
+        // Simulate publication succeeding just before an abrupt exit prevented
+        // retention cleanup. The older sixth file remains an eligible fallback.
+        let older = root.join(format!("{AUTO_PREFIX}{}{SUFFIX}", uuid::Uuid::new_v4()));
+        checkpoint_with_prefix(
+            &older,
+            &campaign,
+            &workspace,
+            None,
+            "2026-01-01",
+            0,
+            AUTO_TEMP_PREFIX,
+        )
+        .unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&older)
+            .unwrap()
+            .set_times(
+                fs::FileTimes::new()
+                    .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1)),
+            )
+            .unwrap();
+        let listed = store.list().unwrap();
+        assert_eq!(listed.snapshots.len(), AUTO_RETAIN);
+        assert!(listed
+            .snapshots
+            .iter()
+            .any(|snapshot| snapshot.path == older));
+        assert_eq!(listed.warnings.len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_automatic_store_rejects_unsafe_directory_and_leaves_foreign_links() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let temp = tempfile::tempdir().unwrap();
+        let public = temp.path().join("public");
+        fs::create_dir(&public).unwrap();
+        fs::set_permissions(&public, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(AutoStore::open(&public).is_err());
+        let linked = temp.path().join("linked");
+        symlink(&public, &linked).unwrap();
+        assert!(AutoStore::open(&linked).is_err());
+        let package = temp.path().join("outside.campaign");
+        fs::create_dir(&package).unwrap();
+        let bad = package.join("new-parent/private");
+        assert!(AutoStore::open(&bad).is_err());
+        assert!(!package.join("new-parent").exists());
+        // Opening a .campaign symlink may canonicalize into a folder with
+        // no identifying suffix. Its database still marks it as a package.
+        let canonical_package = temp.path().join("canonical-package");
+        fs::create_dir(&canonical_package).unwrap();
+        fs::write(canonical_package.join("campaign.sqlite"), "fixture").unwrap();
+        assert!(AutoStore::open(&canonical_package.join("new-parent/private")).is_err());
+        assert!(!canonical_package.join("new-parent").exists());
+        let root = temp.path().join("private");
+        let store = AutoStore::open(&root).unwrap();
+        assert_eq!(
+            fs::metadata(&root).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        let target = temp.path().join("target");
+        fs::write(&target, "keep me").unwrap();
+        let link = root.join(format!("{AUTO_PREFIX}{}{SUFFIX}", uuid::Uuid::new_v4()));
+        symlink(&target, &link).unwrap();
+        assert!(store.list().unwrap().snapshots.is_empty());
+        store
+            .checkpoint(
+                &campaign(),
+                &native_workspace::State::default(),
+                None,
+                "2026-01-01",
+                1,
+            )
+            .unwrap();
+        assert!(link.is_symlink());
+        assert_eq!(fs::read(&target).unwrap(), b"keep me");
     }
 
     #[test]

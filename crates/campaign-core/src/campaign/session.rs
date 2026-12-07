@@ -205,6 +205,12 @@ struct RecoveryCheckpointInput {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AutoRecoveryCheckpointInput {
+    expected_revision: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RecoveryInspectInput {
     path: PathBuf,
 }
@@ -1664,6 +1670,8 @@ impl Session {
         method!("campaign.save" => SaveCampaign, CampaignInspection<'static>);
         method!("campaign.saveCopy" => SaveCampaignCopy, CampaignCopyResult);
         method!("recovery.checkpoint" => RecoveryCheckpointInput, recovery::RecoverySummary);
+        method!("recovery.autoCheckpoint" => AutoRecoveryCheckpointInput, recovery::RecoverySummary);
+        method!("recovery.autoList" => Empty, recovery::AutoRecoveryList);
         method!("recovery.inspect" => RecoveryInspectInput, recovery::RecoverySummary);
         method!("recovery.restore" => RecoveryRestoreInput, CampaignInspection<'static>);
         method!("workspace.status" => Empty, WorkspaceResult<'static>);
@@ -1797,7 +1805,7 @@ impl Session {
             protocol_version: 1,
             transport: DiscoveryTransport::JsonRpcNdjson,
             queries: &[
-                "system.describe", "operation.status", "state.subscribe", "state.events", "campaign.inspect", "recovery.inspect", "workspace.status", "asset.prepareImage", "npc.list", "npc.get", "presentation.npc",
+                "system.describe", "operation.status", "state.subscribe", "state.events", "campaign.inspect", "recovery.inspect", "recovery.autoList", "workspace.status", "asset.prepareImage", "npc.list", "npc.get", "presentation.npc",
                 "location.list", "location.get", "presentation.location", "knowledge.list", "knowledge.get", "playerLink.list",
                 "faction.list", "faction.get", "faction.members", "presentation.faction",
                 "presentation.status", "presentation.live", "presentation.tabs.navigation",
@@ -1813,7 +1821,7 @@ impl Session {
                 "history.status"
             ],
             mutations: &[
-                "operation.start", "operation.cancel", "operation.takeResult", "campaign.new", "campaign.open", "campaign.close", "campaign.save", "campaign.saveCopy", "recovery.checkpoint", "recovery.restore", "workspace.apply", "asset.import",
+                "operation.start", "operation.cancel", "operation.takeResult", "campaign.new", "campaign.open", "campaign.close", "campaign.save", "campaign.saveCopy", "recovery.checkpoint", "recovery.autoCheckpoint", "recovery.restore", "workspace.apply", "asset.import",
                 "presentation.stage", "presentation.layers.apply", "presentation.tabs.apply", "presentation.play", "presentation.pause",
                 "presentation.resume", "presentation.discard", "presentation.stop", "presentation.new", "presentation.heartbeat",
                 "npc.create", "npc.update", "npc.undo", "npc.redo",
@@ -1845,8 +1853,8 @@ impl Session {
                 "First campaign.save verifies a privately staged package, publishes without replacement, and adopts it under a writer lock. published_not_adopted reports a publishedPath when adoption fails; the draft remains unsaved.",
                 "campaign.saveCopy creates a verified copy of the last committed database and referenced assets, including committed workspace and presentation checkpoints. Unsaved authoring changes are excluded; the source session is unchanged.",
                 "workspace.apply manages typed single-window GM layouts, tabs, view positions, and navigation. Saved-package changes checkpoint immediately without saving authoring edits or publishing to the projector; legacy Dockview state is preserved separately.",
-                "Game-session preparation, explicit visits and planned beat places are persistent GM data. Movement, navigation and playback never record visits. Automatic crash recovery and remaining native UI integration are deferred.",
-                "recovery.checkpoint explicitly captures accepted dirty GM authoring and workspace state to a verified immutable portable file outside campaign packages. recovery.inspect verifies and summarizes it. recovery.restore optionally guards the inspected integrity digest and creates a new unsaved campaign identity with no history, saved package or Presenter state; it never opens or merges the source. No automatic recovery, retention or deletion.",
+                "Game-session preparation, explicit visits and planned beat places are persistent GM data. Movement, navigation and playback never record visits. Remaining native UI integration is deferred.",
+                "recovery.checkpoint explicitly captures accepted dirty GM authoring and workspace state to a verified immutable portable file outside campaign packages. recovery.inspect verifies and summarizes it. recovery.restore optionally guards the inspected integrity digest and creates a new unsaved campaign identity with no history, saved package or Presenter state; it never opens or merges the source. recovery.autoCheckpoint captures the same accepted state into an app-owned private store with five retained snapshots; recovery.autoList lists verified candidates. No implicit restore or authoring Save.",
                 "asset.prepareImage validates and converts compact base64 PNG/JPEG/still WebP input, returns a WebP data URL and actual output dimensions, requires no campaign and does not write anything. asset.import installs already-encoded PNG/JPEG/WebP data URLs into an open saved package; no expectedRevision or conversion.",
                 "outputSchemas describes successful results for every advertised method, generated from the actual serialization DTOs. Schema documents are typed object/boolean JSON Schema values; structured errors are separate."
             ]
@@ -2215,6 +2223,15 @@ impl Session {
             }
             "recovery.checkpoint" => {
                 self.recovery_checkpoint(parse::<RecoveryCheckpointInput>(params)?)
+            }
+            "recovery.autoCheckpoint" => {
+                self.recovery_auto_checkpoint(parse::<AutoRecoveryCheckpointInput>(params)?)
+            }
+            "recovery.autoList" => {
+                let _: Empty = parse(params)?;
+                encode_output(
+                    recovery::auto_list().map_err(|error| CoreError::new("storage", error))?,
+                )
             }
             "recovery.inspect" => {
                 let input = parse::<RecoveryInspectInput>(params)?;
@@ -2874,6 +2891,40 @@ impl Session {
         )
         .map_err(|error| CoreError::new("storage", error))?;
         encode_output(summary)
+    }
+
+    fn recovery_auto_checkpoint(
+        &self,
+        input: AutoRecoveryCheckpointInput,
+    ) -> Result<Value, CoreError> {
+        self.check_revision(input.expected_revision)?;
+        let campaign = self.campaign()?;
+        if !self.dirty {
+            return Err(CoreError::new(
+                "validation",
+                "No accepted unsaved authoring changes to recover.",
+            ));
+        }
+        let source = match (&self.storage, &self.saved_campaign) {
+            (Some(storage), Some(saved)) => Some((storage.folder.as_path(), saved)),
+            (None, None) => None,
+            _ => {
+                return Err(CoreError::new(
+                    "storage",
+                    "Recovery source state is inconsistent.",
+                ))
+            }
+        };
+        encode_output(
+            recovery::auto_checkpoint(
+                campaign,
+                &self.native_workspace,
+                source,
+                &self.clock.now(),
+                self.revision,
+            )
+            .map_err(|error| CoreError::new("storage", error))?,
+        )
     }
 
     fn recovery_restore(&mut self, input: RecoveryRestoreInput) -> Result<Value, CoreError> {
@@ -8542,6 +8593,8 @@ mod discovery_tests {
             "campaign.close",
             "campaign.saveCopy",
             "recovery.checkpoint",
+            "recovery.autoCheckpoint",
+            "recovery.autoList",
             "recovery.inspect",
             "asset.import",
             "asset.prepareImage",
@@ -9078,6 +9131,9 @@ mod discovery_tests {
         let recovery = &outputs["recovery.inspect"];
         assert_required(recovery, "source");
         assert_eq!(recovery, &outputs["recovery.checkpoint"]);
+        assert_eq!(recovery, &outputs["recovery.autoCheckpoint"]);
+        assert_required(&outputs["recovery.autoList"], "snapshots");
+        assert_required(&outputs["recovery.autoList"], "warnings");
         let summary = &outputs["history.status"]["$defs"]["HistoryStatus"];
         for field in ["undoLabel", "redoLabel"] {
             assert_required(summary, field);

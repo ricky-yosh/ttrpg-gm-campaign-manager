@@ -172,8 +172,9 @@ Presentation mutations use a separate `expectedPresentationRevision` and
 presentation mutations, which mean the database transaction committed,
 workspace mutations to a saved package, which commit its workspace checkpoint,
 and Save Copy, which means a verified destination package has been published.
-There is no authoring autosave: EOF releases the package lock and discards
-unsaved authoring work, but keeps independent committed checkpoints.
+There is no authoring autosave to campaign packages: EOF releases the package
+lock and discards in-memory authoring work, but keeps independent committed
+checkpoints and previously captured private recovery snapshots.
 `campaign.inspect` returns complete GM data; it is not a
 player-safe endpoint. `session.references` and `session.backlinks` are also GM
 inspection queries, not player-safe projections.
@@ -2020,21 +2021,32 @@ other SQL tools that disregard the package lock. Process/power-loss durability,
 stale staging cleanup after abrupt termination, automatic backups, retention
 policy, ZIP export, and GUI file-picker wiring remain separate work.
 
-### Explicit recovery of accepted dirty drafts
+### Explicit and automatic recovery of accepted dirty drafts
 
-Recovery is an opt-in GM-only operation, separate from saving, verified Save Copy,
+Recovery is a GM-only operation, separate from saving, verified Save Copy,
 and Presenter checkpoints. It captures the accepted dirty authoring aggregate and
 current typed GM workspace, including records, links, private notes and referenced
 images. The unchanged v1 recovery format deliberately omits the independent
 Presenter sidebar preference; detached restoration defaults it while the source
 package and verified Save Copy retain it. It does **not** capture undo/redo
 history, Presenter Live/Next/timing,
-unsubmitted editor buffers or a package lock. It never fires automatically.
+unsubmitted editor buffers or a package lock. The portable explicit checkpoint
+is opt-in; a native client may schedule automatic checkpoints independently.
 
 - `recovery.checkpoint {path, expectedRevision}` requires accepted unsaved changes
   and an unused explicit filename ending in `.campaign-recovery.json` in an
-  existing directory outside campaign packages. It does not change revisions,
+  existing directory outside campaign packages and the private automatic recovery
+  store. It does not change revisions,
   workspace, history, Presenter, or the committed source.
+- `recovery.autoCheckpoint {expectedRevision}` captures precisely the same
+  accepted dirty authoring and GM workspace in the per-user automatic recovery
+  store. The caller supplies no filename; it returns the same recovery summary.
+  The host does not implicitly Save, advance revisions or change history.
+- `recovery.autoList {}` returns `{snapshots, warnings}` containing up to five
+  verified automatic snapshots, newest first by modification time, plus
+  warnings for unverifiable candidates. Corrupt files are never restored or
+  automatically selected. Listings do not open or switch campaigns; explicit
+  confirmation must precede the normal digest-guarded `recovery.restore`.
 - `recovery.inspect {path}` verifies the file and returns bounded GM metadata
   (`campaignId`, name/truncation marker, capture timestamp/revision, optional
   source package path and normalized saved-authoring SHA-256, integrity SHA-256,
@@ -2072,9 +2084,24 @@ Snapshot publication uses a private same-directory temporary file, flush/sync,
 independent read/verification and an atomic no-replace hard link; a competing
 destination is never overwritten, and unsupported filesystems fail safely.
 This is private GM data, not a player-safe export: store it in a trusted private
-folder. No automatic recovery detection, generation, retention/GC, cleanup
-of abrupt-termination temporary files or power-loss durability guarantee is
-implemented. Native GUI capture/inspect/restore workflow remains separate.
+folder. Automatic recovery on Linux uses the absolute `XDG_STATE_HOME` or
+`$HOME/.local/state`, and a dedicated `ttrpg-gm-campaign-manager-recovery-v1`
+subdirectory (mode 0700). Other planned platforms use the user Application
+Support or Local AppData directory; those OS releases are not yet qualified.
+The store rejects symlinked/public directories and serializes cooperating hosts
+with an OS-owned lock released on exit; a busy store returns a storage error.
+The five newest owned snapshots are retained globally, at up to 112 MiB each.
+The sixth may briefly exist during verified publication; interrupted retention
+and automatic staging-file cleanup are repaired on the next checkpoint. Explicit
+recovery files, foreign filenames and symlinks are never pruned by automatic
+retention. Explicit Save, Discard and normal exit do not silently erase prior
+recovery candidates: these are bounded historical snapshots, not detection or
+proof of a crash. The user must choose a candidate and confirm recovery as a
+new unsaved fork; no original package can be reopened or altered implicitly.
+No guarantee of power-loss durability, unsubmitted editor-buffer recovery or
+automatic host-side polling is made; clients own capture scheduling. The CLI
+journey tests abrupt host termination with an isolated per-user store, exact
+accepted-state recovery, empty restored history and unchanged saved source.
 
 The core accepts deterministic clock and ID implementations for tests; the host
 uses the system clock and UUIDs. A CLI process owns its own session and does not
@@ -2167,8 +2194,9 @@ attach to the desktop app.
    replacement, and desktop cutover are future work.
 4. Verified committed Save Copy and opening a copy are implemented, as is
    explicit immutable recovery of accepted dirty drafts into detached forks.
-   Automatic crash recovery, backup/retention policy,
-   ZIP export, stale staging cleanup after abrupt
+   Bounded app-owned recovery snapshots and explicit candidate discovery are
+   implemented; unsubmitted native UI drafts, power-loss durability, broader
+   backup/retention policy, ZIP export, stale package staging cleanup after abrupt
    termination, asset garbage collection, and native GUI wiring remain open.
 5. The core prepares and validates image files using shared Rust conversion
    through `asset.prepareImage`, and imports already-encoded images through

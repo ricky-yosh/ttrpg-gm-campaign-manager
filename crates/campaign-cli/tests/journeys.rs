@@ -139,7 +139,11 @@ struct Client {
 
 impl Client {
     fn new() -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_campaign"))
+        Self::with_command(Command::new(env!("CARGO_BIN_EXE_campaign")))
+    }
+
+    fn with_command(mut command: Command) -> Self {
+        let mut child = command
             .arg("serve")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -13893,4 +13897,100 @@ fn presenter_sidebar_is_private_independent_workspace_checkpoint_and_v26_compati
     assert_eq!(defaulted["state"], gm_only);
     assert!(!defaulted["layoutDirty"].as_bool().unwrap());
     fresh.close();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn automatic_recovery_retains_accepted_draft_after_abrupt_host_exit_without_saving_source() {
+    let folder = tempfile::tempdir().unwrap();
+    let state = folder.path().join("isolated-state");
+    let source = folder.path().join("source.campaign");
+    let fresh = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_campaign"));
+        command.env("XDG_STATE_HOME", &state);
+        Client::with_command(command)
+    };
+    let mut host = fresh();
+    assert_eq!(
+        host.ok("recovery.autoList", json!({})),
+        json!({"snapshots":[],"warnings":[]})
+    );
+    host.ok(
+        "campaign.new",
+        json!({"name":"Recovery","expectedRevision":0}),
+    );
+    let record = host.ok(
+        "npc.create",
+        json!({"name":"Committed","expectedRevision":1}),
+    );
+    let id = record["npc"]["id"].clone();
+    let saved = host.ok(
+        "campaign.save",
+        json!({"path":source,"expectedRevision":revision(&record)}),
+    );
+    assert_eq!(
+        error_code(&host.request(
+            "recovery.autoCheckpoint",
+            json!({"expectedRevision":revision(&saved)})
+        )),
+        "validation"
+    );
+    let mut rev = revision(&saved);
+    let mut newest = Value::Null;
+    for index in 1..=7 {
+        let change = host.ok(
+            "npc.update",
+            json!({"npcId":id,"name":format!("Accepted {index}"),"expectedRevision":rev}),
+        );
+        rev = revision(&change);
+        let before = host.ok("campaign.inspect", json!({}));
+        let history = host.ok("history.status", json!({}));
+        assert_eq!(
+            error_code(&host.request("recovery.autoCheckpoint", json!({"expectedRevision":rev-1}))),
+            "conflict"
+        );
+        newest = host.ok("recovery.autoCheckpoint", json!({"expectedRevision":rev}));
+        assert_eq!(host.ok("campaign.inspect", json!({})), before);
+        assert_eq!(host.ok("history.status", json!({})), history);
+    }
+    let path = newest["path"].as_str().unwrap();
+    assert!(std::path::Path::new(path).starts_with(&state));
+    let forbidden_explicit = std::path::Path::new(path)
+        .parent()
+        .unwrap()
+        .join("auto-00000000-0000-4000-8000-000000000000.campaign-recovery.json");
+    assert_eq!(
+        error_code(&host.request(
+            "recovery.checkpoint",
+            json!({"path":forbidden_explicit,"expectedRevision":rev})
+        )),
+        "storage"
+    );
+    assert!(!forbidden_explicit.exists());
+    let listed = host.ok("recovery.autoList", json!({}));
+    assert_eq!(listed["snapshots"].as_array().unwrap().len(), 5);
+    assert!(listed["snapshots"].as_array().unwrap().contains(&newest));
+    assert_eq!(listed["warnings"], json!([]));
+    host.child.kill().unwrap();
+    host.child.wait().unwrap();
+    let mut next = fresh();
+    let empty = next.ok("campaign.inspect", json!({}));
+    assert!(empty["campaign"].is_null());
+    assert_eq!(next.ok("recovery.autoList", json!({})), listed);
+    assert_eq!(next.ok("campaign.inspect", json!({})), empty);
+    let restored = next.ok("recovery.restore", json!({"path":path,"expectedRevision":0,"expectedIntegritySha256":newest["integritySha256"]}));
+    assert_eq!(restored["campaign"]["npcs"][0]["name"], "Accepted 7");
+    assert_ne!(restored["campaign"]["id"], saved["campaign"]["id"]);
+    assert_eq!(restored["dirty"], true);
+    assert!(restored["path"].is_null());
+    assert_eq!(
+        next.ok("history.status", json!({}))["history"]["canUndo"],
+        false
+    );
+    assert!(next.ok("presentation.live", json!({})).is_null());
+    let mut original = fresh();
+    let reopened = original.ok("campaign.open", json!({"path":source,"expectedRevision":0}));
+    assert_eq!(reopened["campaign"]["npcs"][0]["name"], "Committed");
+    original.close();
+    next.close();
 }
