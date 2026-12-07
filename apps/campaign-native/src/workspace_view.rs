@@ -2114,6 +2114,105 @@ fn location_link_cards(state: &State, kit: &Kit, owner: &crate::location_faction
         }
         body = body.child(card);
     }
+    let enabled =
+        state.gm_navigation_available() && !state.dossier_editing() && !state.draft_dirty();
+    let request = hierarchy::PrepareAtlasRequest {
+        owner: owner.clone(),
+        pane_epoch: epoch,
+        chooser_epoch: state.atlas_choice_epoch(),
+        action: hierarchy::PrepareAtlas::Import,
+    };
+    let toggle = request.clone();
+    let visible = state.atlas_choices_visible(owner, epoch);
+    let mut prepare=col().key("location-atlas-preparation").w_full().gap(4.).min_w(0.)
+        .child(heading("Prepare atlas · private drafts"))
+        .child(muted("Opens the exact Maps directory or map and seeds only a local draft. Apply/Create or Discard separately."))
+        .child(action_button(kit,"location-atlas-import","Import map for this location",false,move |s|s.prepare_location_atlas(request.clone())).disabled(!enabled));
+    prepare = prepare.child(
+        action_button(
+            kit,
+            "location-atlas-choose",
+            if visible {
+                "Hide map choices"
+            } else {
+                "Choose existing map"
+            },
+            false,
+            move |s| s.toggle_atlas_choices(&toggle),
+        )
+        .disabled(!enabled),
+    );
+    if visible {
+        match state.location_atlas_choices() {
+            Err(e) => prepare = prepare.child(muted(e)),
+            Ok((entries, total)) => {
+                let shown = entries.len();
+                for (index, row) in entries.into_iter().enumerate() {
+                    let attach = hierarchy::PrepareAtlasRequest {
+                        owner: owner.clone(),
+                        pane_epoch: epoch,
+                        chooser_epoch: state.atlas_choice_epoch(),
+                        action: hierarchy::PrepareAtlas::Attach(row.id.clone()),
+                    };
+                    let place = hierarchy::PrepareAtlasRequest {
+                        owner: owner.clone(),
+                        pane_epoch: epoch,
+                        chooser_epoch: state.atlas_choice_epoch(),
+                        action: hierarchy::PrepareAtlas::Place(row.id),
+                    };
+                    prepare = prepare.child(
+                        col()
+                            .min_w(0.)
+                            .gap(2.)
+                            .child(muted(format!(
+                                "{} · {}{}",
+                                row.caption,
+                                row.status.label(),
+                                if row.attached {
+                                    " · Already attached"
+                                } else {
+                                    ""
+                                }
+                            )))
+                            .child(
+                                rune::row()
+                                    .gap(4.)
+                                    .flex_wrap()
+                                    .child(
+                                        action_button(
+                                            kit,
+                                            &format!("location-atlas-attach-{index}"),
+                                            &format!("Attach existing map · {}", row.caption),
+                                            false,
+                                            move |s| s.prepare_location_atlas(attach.clone()),
+                                        )
+                                        .disabled(
+                                            !enabled
+                                                || row.status != Status::Active
+                                                || row.attached,
+                                        ),
+                                    )
+                                    .child(
+                                        action_button(
+                                            kit,
+                                            &format!("location-atlas-place-{index}"),
+                                            &format!("Prepare new pin form · {}", row.caption),
+                                            false,
+                                            move |s| s.prepare_location_atlas(place.clone()),
+                                        )
+                                        .disabled(!enabled || row.status != Status::Active),
+                                    ),
+                            ),
+                    );
+                }
+                if shown < total {
+                    prepare=prepare.child(muted(format!("Showing {shown} of {total} accepted maps; use Maps directory for additional maps.")));
+                }
+            }
+        }
+    }
+    body = body.child(prepare);
+
     body
 }
 

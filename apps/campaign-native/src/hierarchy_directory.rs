@@ -639,6 +639,61 @@ pub(crate) struct OpenMapLink {
     pub pane_epoch: u64,
     pub target: MapTarget,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PrepareAtlas {
+    Import,
+    Attach(String),
+    Place(String),
+}
+#[derive(Clone, Debug)]
+pub(crate) struct PrepareAtlasRequest {
+    pub owner: PageScope,
+    pub pane_epoch: u64,
+    pub chooser_epoch: u64,
+    pub action: PrepareAtlas,
+}
+pub(crate) struct PrepareAtlasChoice {
+    pub id: String,
+    pub caption: String,
+    pub status: Status,
+    pub attached: bool,
+}
+pub(crate) fn prepare_atlas_choices(
+    c: &CampaignOverview,
+    owner: &str,
+) -> Result<(Vec<PrepareAtlasChoice>, usize), String> {
+    // Share the complete bounded accepted registry validation; identity is
+    // never recovered from display text or a duplicate name.
+    map_card(c, owner, false)?;
+    let rows = c
+        .maps
+        .iter()
+        .take(NAV_LIMIT)
+        .map(|m| PrepareAtlasChoice {
+            id: m.id.clone(),
+            caption: format!("{} · Map ID {}", bounded(&m.name), bounded(&m.id)),
+            status: if c.is_archived("map", &m.id) {
+                Status::Archived
+            } else {
+                Status::Active
+            },
+            attached: m.location_ids.iter().any(|id| id == owner),
+        })
+        .collect();
+    Ok((rows, c.maps.len()))
+}
+pub(crate) fn may_prepare_atlas(c: &CampaignOverview, owner: &str, action: &PrepareAtlas) -> bool {
+    prepare_atlas_choices(c, owner).is_ok_and(|(rows, _)| match action {
+        PrepareAtlas::Import => true,
+        PrepareAtlas::Attach(id) => rows
+            .iter()
+            .any(|r| r.id == *id && r.status == Status::Active && !r.attached),
+        PrepareAtlas::Place(id) => rows
+            .iter()
+            .any(|r| r.id == *id && r.status == Status::Active),
+    })
+}
+
 pub(crate) struct MapRow {
     pub target: MapTarget,
     pub caption: String,
@@ -790,6 +845,37 @@ mod tests {
             {"id":"b","name":"Twin","locationIds":[],"pins":[{"id":"p1","label":"Gate","locationId":"owner"}]},
             {"id":"old","name":"Twin","locationIds":["owner"],"pins":[{"id":"p1","label":"Gate","locationId":"owner"}]}],
             "recordLifecycle":{"archived":[{"kind":"map","id":"old"}]}})).unwrap();
+        let (choices, total) = prepare_atlas_choices(&c, "owner").unwrap();
+        assert_eq!(total, 3);
+        assert!(choices[0].attached && !choices[1].attached);
+        assert!(choices[0].caption.contains("Map ID a") && choices[1].caption.contains("Map ID b"));
+        assert_eq!(choices[2].status, Status::Archived);
+        assert!(may_prepare_atlas(&c, "owner", &PrepareAtlas::Import));
+        assert!(may_prepare_atlas(
+            &c,
+            "owner",
+            &PrepareAtlas::Attach("b".into())
+        ));
+        assert!(!may_prepare_atlas(
+            &c,
+            "owner",
+            &PrepareAtlas::Attach("a".into())
+        ));
+        assert!(!may_prepare_atlas(
+            &c,
+            "owner",
+            &PrepareAtlas::Attach("old".into())
+        ));
+        assert!(may_prepare_atlas(
+            &c,
+            "owner",
+            &PrepareAtlas::Place("a".into())
+        ));
+        assert!(!may_prepare_atlas(
+            &c,
+            "owner",
+            &PrepareAtlas::Place("old".into())
+        ));
         let maps = map_card(&c, "owner", false).unwrap();
         assert_eq!(maps.total, 2);
         assert_eq!(

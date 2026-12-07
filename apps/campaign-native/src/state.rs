@@ -1217,6 +1217,14 @@ struct CompoundAck {
 }
 use crate::{presenter_navigation as nav, shell_shortcuts as shell, workspace_docking as docking};
 type ItemCreateReceipt = (String, u64, Option<PathBuf>, (Id, Id, Id));
+#[derive(Clone)]
+struct AtlasPreparationReceipt {
+    request: hierarchy::PrepareAtlasRequest,
+    destination: Destination,
+    mount: (Id, Id, Id),
+    raw_map: Option<serde_json::Value>,
+}
+
 pub struct Model {
     host: Option<Client>,
     host_baseline_ack: Option<reconciliation::Baseline>,
@@ -1230,6 +1238,7 @@ pub struct Model {
     item_created: Option<ItemCreateReceipt>,
     connected_cache: Option<Arc<connected::Cache>>,
     pin_history_cache: Option<(connected::PinScope, Arc<connected::Cache>)>,
+    atlas_prepared: Option<AtlasPreparationReceipt>,
     session_nav_cache: Option<Arc<session_nav::Cache>>,
     pub item_catalog: Option<crate::client::ItemCatalog>,
     creature_loaded: Option<(CreatureMount, creatures::Registry)>,
@@ -1313,6 +1322,7 @@ impl Model {
             item_created: None,
             connected_cache: None,
             pin_history_cache: None,
+            atlas_prepared: None,
             session_nav_cache: None,
             item_catalog: None,
             creature_loaded: None,
@@ -1396,6 +1406,7 @@ impl Model {
             item_created: None,
             connected_cache: self.connected_cache.clone(),
             pin_history_cache: self.pin_history_cache.clone(),
+            atlas_prepared: None,
             session_nav_cache: self.session_nav_cache.clone(),
             item_catalog: self.item_catalog.clone(),
             creature_loaded: self.creature_loaded.clone(),
@@ -2209,6 +2220,104 @@ impl Model {
             destination: Destination::from_target(target),
             pane_id: Some(scope.pane_id),
         })
+    }
+    fn prepare_location_atlas(
+        &mut self,
+        request: hierarchy::PrepareAtlasRequest,
+    ) -> Result<(), String> {
+        self.atlas_prepared = None;
+        let scope = &request.owner;
+        let campaign = self
+            .campaign
+            .as_ref()
+            .filter(|c| c.id == scope.campaign_id)
+            .ok_or("Atlas campaign changed.")?;
+        let owner=self.editor_record.as_ref().filter(|r|r.campaign_id==scope.campaign_id&&r.revision==scope.revision
+            && matches!(&r.target,EditorTarget::Dossier{kind:DossierKind::Location,id} if id==&scope.id)
+            && self.focused_editor_target().as_ref()==Some(&r.target)&&!r.target.is_archived(campaign)).ok_or("Atlas Location changed.")?;
+        if owner.record["id"].as_str() != Some(&scope.id)
+            || self.revision != scope.revision
+            || self.active_path != scope.path
+            || self.workspace.as_ref().and_then(|w| {
+                Some((
+                    w.state.active_layout,
+                    w.state.working.focused_pane,
+                    w.focused_tab()?.id,
+                ))
+            }) != Some(scope.mount)
+            || self.draft_dirty()
+            || self.map_label_dirty()
+            || !hierarchy::may_prepare_atlas(campaign, &scope.id, &request.action)
+        {
+            return Err("Atlas preparation no longer matches accepted Location.".into());
+        }
+        let owner_raw = owner.record.clone();
+        let fresh = self.host()?.dossier(DossierKind::Location, &scope.id)?;
+        if fresh.revision != scope.revision || fresh.record != owner_raw {
+            return Err("Atlas Location readback changed.".into());
+        }
+        let (destination, raw_map) = match &request.action {
+            hierarchy::PrepareAtlas::Import => (
+                Destination::Directory {
+                    directory: crate::workspace::DirectoryKind::Maps,
+                },
+                None,
+            ),
+            hierarchy::PrepareAtlas::Attach(id) | hierarchy::PrepareAtlas::Place(id) => {
+                let map = self.host()?.map(id)?;
+                if map.revision != scope.revision || map.map.id != *id {
+                    return Err("Atlas map changed.".into());
+                }
+                if matches!(&request.action, hierarchy::PrepareAtlas::Attach(_))
+                    && map.raw_map["locationIds"]
+                        .as_array()
+                        .is_none_or(|ids| ids.iter().any(|v| v.as_str() == Some(&scope.id)))
+                {
+                    return Err("Map attachment is already present or unavailable.".into());
+                }
+                (Destination::map(id.clone()), Some(map.raw_map))
+            }
+        };
+        let prior = self.workspace.as_ref().ok_or("Workspace unavailable.")?;
+        let existing = prior.state.working.tree.destination_tab(&destination);
+        let expected_pane = existing.map_or(scope.mount.1, |(pane, _)| pane);
+        let expected_tab = existing.map(|(_, tab)| tab.id);
+        self.workspace_action(WorkspaceAction::Open {
+            destination: destination.clone(),
+            pane_id: Some(scope.mount.1),
+        })?;
+        let exact_tab = self.workspace.as_ref().and_then(|opened| {
+            if opened.state.active_layout != scope.mount.0
+                || opened.state.working.focused_pane != expected_pane
+            {
+                return None;
+            }
+            opened
+                .focused_tab()
+                .filter(|t| {
+                    t.destination == destination && expected_tab.is_none_or(|id| id == t.id)
+                })
+                .map(|t| t.id)
+        });
+        let Some(tab) = exact_tab else {
+            self.host()?
+                .require_reconcile("workspace.apply atlas preparation destination");
+            return Err("Atlas preparation destination differs from exact target.".into());
+        };
+        if let Some(raw) = &raw_map
+            && !self.active_map.as_ref().is_some_and(|m| {
+                &m.raw_record == raw && m.tab_id == tab && m.layout_id == scope.mount.0
+            })
+        {
+            return Err("Opened map raw differs; no local preparation.".into());
+        }
+        self.atlas_prepared = Some(AtlasPreparationReceipt {
+            mount: (scope.mount.0, expected_pane, tab),
+            request,
+            destination,
+            raw_map,
+        });
+        Ok(())
     }
     fn open_location_map(
         &mut self,
@@ -8344,6 +8453,7 @@ enum GmNavigation {
     Npc(OpenLink),
     Location(hierarchy::OpenLink),
     LocationMap(hierarchy::OpenMapLink),
+    PrepareAtlas(hierarchy::PrepareAtlasRequest),
     Connected(connected::Scope, usize, Box<connected::Row>),
     PinHistory(Box<connected::PinScope>, usize, Box<connected::Row>),
     SessionNav(Box<session_nav::Open>),
@@ -8561,6 +8671,9 @@ pub struct State {
     directory_mount_epoch: Cell<u64>,
     note_copy_epoch: crate::note_plain_copy::AuthorityEpoch,
     directory_pane_epochs: RefCell<BTreeMap<Id, u64>>,
+    atlas_choice_scope: Option<(DossierPageScope, u64)>,
+    atlas_choice_epoch: u64,
+    atlas_map_draft: Option<map_authoring::EditIdentity>,
     comparison_scroll_visual: Rc<RefCell<BTreeMap<Id, ComparisonScrollVisual>>>,
     comparison_image_mounts: RefCell<BTreeMap<Id, ComparisonImageMount>>,
     directory_next_pane_epoch: Cell<u64>,
@@ -9202,6 +9315,9 @@ impl State {
             directory_mount_epoch: Cell::new(0),
             note_copy_epoch: Default::default(),
             directory_pane_epochs: RefCell::new(BTreeMap::new()),
+            atlas_choice_scope: None,
+            atlas_choice_epoch: 0,
+            atlas_map_draft: None,
             comparison_scroll_visual: Rc::new(RefCell::new(BTreeMap::new())),
             comparison_image_mounts: RefCell::new(BTreeMap::new()),
             directory_next_pane_epoch: Cell::new(0),
@@ -15609,6 +15725,152 @@ impl State {
             self.request_gm_navigation(scope, GmNavigation::LocationMap(request));
         }
     }
+    pub(crate) fn atlas_choice_epoch(&self) -> u64 {
+        self.atlas_choice_epoch
+    }
+    pub(crate) fn atlas_choices_visible(&self, scope: &DossierPageScope, epoch: u64) -> bool {
+        self.atlas_choice_scope
+            .as_ref()
+            .is_some_and(|(s, e)| s == scope && *e == epoch)
+    }
+    pub(crate) fn toggle_atlas_choices(&mut self, request: &hierarchy::PrepareAtlasRequest) {
+        if !self.blocked() && self.location_atlas_prepare_current(request) {
+            self.atlas_choice_epoch = self.atlas_choice_epoch.wrapping_add(1);
+            self.atlas_choice_scope =
+                if self.atlas_choices_visible(&request.owner, request.pane_epoch) {
+                    None
+                } else {
+                    Some((request.owner.clone(), request.pane_epoch))
+                };
+        }
+    }
+    pub(crate) fn location_atlas_choices(
+        &self,
+    ) -> Result<(Vec<hierarchy::PrepareAtlasChoice>, usize), String> {
+        let scope = self
+            .dossier_page_scope()
+            .filter(|s| s.kind == DossierKind::Location)
+            .ok_or("Accepted Location unavailable.")?;
+        hierarchy::prepare_atlas_choices(self.campaign.as_ref().ok_or("No campaign")?, &scope.id)
+    }
+    fn location_atlas_prepare_current(&self, request: &hierarchy::PrepareAtlasRequest) -> bool {
+        request.chooser_epoch == self.atlas_choice_epoch
+            && (matches!(request.action, hierarchy::PrepareAtlas::Import)
+                || self.atlas_choices_visible(&request.owner, request.pane_epoch))
+            && !self.draft_dirty()
+            && !self.model.map_label_dirty()
+            && !self.dossier_editing()
+            && self.artwork_editor.guard().is_none()
+            && self.dossier_page_scope().as_ref() == Some(&request.owner)
+            && self
+                .directory_pane_epochs
+                .borrow()
+                .get(&request.owner.mount.1)
+                == Some(&request.pane_epoch)
+            && self.campaign.as_ref().is_some_and(|c| {
+                hierarchy::may_prepare_atlas(c, &request.owner.id, &request.action)
+            })
+    }
+    pub(crate) fn prepare_location_atlas(&mut self, request: hierarchy::PrepareAtlasRequest) {
+        if let Some(scope) = self.gm_navigation_scope() {
+            self.request_gm_navigation(scope, GmNavigation::PrepareAtlas(request));
+        }
+    }
+    fn adopt_atlas_preparation(&mut self, receipt: AtlasPreparationReceipt) -> Result<(), String> {
+        let owner = &receipt.request.owner;
+        if self.shell_mode != shell::Mode::Gm
+            || self.generation != owner.host_generation
+            || self.mode_generation != owner.mode_generation
+            || self.active_path != owner.path
+            || self.revision != owner.revision
+            || self.atlas_choice_epoch != receipt.request.chooser_epoch
+            || self.editor_generation != self.submitted_editor_generation
+            || self.show_recovery
+            || self.show_keyboard_help
+            || self.palette.is_some()
+            || self.settings.is_some()
+            || self.recovery_draft.is_some()
+            || self.failed
+            || self.stop_requested
+            || self.reconciling
+            || self.reconcile_required.is_some()
+            || self.editor_conflict.is_some()
+            || self.draft_dirty()
+            || self.model.map_label_dirty()
+            || self.model.pending.is_some()
+            || self.model.pending_workspace.is_some()
+            || self.workspace.as_ref().and_then(|w| {
+                let tab = w.focused_tab()?;
+                (tab.destination == receipt.destination).then_some((
+                    w.state.active_layout,
+                    w.state.working.focused_pane,
+                    tab.id,
+                ))
+            }) != Some(receipt.mount)
+            || self.campaign.as_ref().is_none_or(|c| {
+                c.id != owner.campaign_id
+                    || !hierarchy::may_prepare_atlas(c, &owner.id, &receipt.request.action)
+            })
+        {
+            return Err(
+                "Location atlas preparation no longer matches exact destination; no draft created."
+                    .into(),
+            );
+        }
+        self.atlas_choice_scope = None;
+        self.atlas_choice_epoch = self.atlas_choice_epoch.wrapping_add(1);
+        let catalog = self.map_catalog();
+        match &receipt.request.action {
+            hierarchy::PrepareAtlas::Import => {
+                if !self.model.maps_focused() || receipt.raw_map.is_some() {
+                    return Err("Maps directory scope changed.".into());
+                }
+                let mut draft = MapCreateEditor::default();
+                draft.begin(&owner.campaign_id, owner.revision)?;
+                draft.toggle_location(&owner.id, &catalog)?;
+                self.map_create = draft;
+                self.map_image_path = TextEdit::new("");
+                self.prepared_map_path = None;
+                self.model.status="Local map import draft with exact Location attached; Prepare artwork and Create explicitly.".into();
+            }
+            hierarchy::PrepareAtlas::Attach(id) | hierarchy::PrepareAtlas::Place(id) => {
+                let raw = receipt.raw_map.ok_or("Accepted map unavailable.")?;
+                if self.model.active_map.as_ref().is_none_or(|m| {
+                    m.raw_record != raw || m.record.id != *id || m.tab_id != receipt.mount.2
+                }) || self
+                    .loaded_editor
+                    .as_ref()
+                    .is_none_or(|r| r.record != raw || r.revision != owner.revision)
+                    || self.map_editor.is_dirty()
+                    || self.map_tools.is_dirty()
+                {
+                    return Err("Map preparation destination changed.".into());
+                }
+                let mut draft = MapEditor::default();
+                draft.open(&owner.campaign_id, owner.revision, raw)?;
+                match &receipt.request.action {
+                    hierarchy::PrepareAtlas::Attach(_) => {
+                        draft.toggle_location(&owner.id, &catalog)?;
+                        self.model.status =
+                            "Local attachment draft; Apply map metadata or Discard explicitly."
+                                .into();
+                    }
+                    hierarchy::PrepareAtlas::Place(_) => {
+                        draft.set_pin_location(&owner.id, &catalog)?;
+                        self.model.status="Local new-pin form with exact Location selected; no placement armed or made.".into();
+                    }
+                    _ => unreachable!(),
+                }
+                self.atlas_map_draft = draft.identity().cloned();
+                self.map_editor = draft;
+                self.show_map_tools = false;
+                self.show_map_authoring = true;
+            }
+        }
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        self.model.external_draft_dirty = self.external_dirty();
+        Ok(())
+    }
     pub(crate) fn dossier_editing(&self) -> bool {
         self.dossier_edit_scope
             .as_ref()
@@ -16753,7 +17015,22 @@ impl State {
             Err(error) => self.model.status = error,
         }
     }
+    fn atlas_map_draft_dirty(&self) -> bool {
+        self.map_editor.is_dirty()
+            && self.map_editor.identity().is_some_and(|id| {
+                self.atlas_map_draft.as_ref().is_some_and(|atlas| {
+                    atlas.campaign_id == id.campaign_id
+                        && atlas.map_id == id.map_id
+                        && atlas.expected_revision == id.expected_revision
+                })
+            })
+    }
     pub fn save_with_draft(&mut self) {
+        if self.atlas_map_draft_dirty() {
+            self.model.status =
+                "Apply or discard the prepared Location atlas draft before Save.".into();
+            return;
+        }
         if self.dossier.is_dirty()
             || self.item_editor.is_dirty()
             || self.thread_editor.is_dirty()
@@ -16795,6 +17072,7 @@ impl State {
         }
     }
     fn discard_all_editors(&mut self) {
+        self.atlas_map_draft = None;
         self.decoration_draft = None;
         self.decoration_pending = None;
         self.decoration_preview_pending = None;
@@ -16942,6 +17220,7 @@ impl State {
                     record.clone(),
                     &self.map_catalog(),
                 )?;
+                self.atlas_map_draft = None;
                 self.map_tools
                     .rebase_clean(&campaign_id, revision, record)?;
             }
@@ -18832,6 +19111,7 @@ impl State {
                 GmNavigation::Npc(request) => self.npc_link_current(request),
                 GmNavigation::Location(request) => self.location_link_current(request),
                 GmNavigation::LocationMap(request) => self.location_map_current(request),
+                GmNavigation::PrepareAtlas(request) => self.location_atlas_prepare_current(request),
                 GmNavigation::Connected(scope, index, row) => {
                     self.connected_current(scope, *index, row)
                 }
@@ -18896,6 +19176,7 @@ impl State {
                 }
                 GmNavigation::Npc(request) => m.open_npc_link(request),
                 GmNavigation::Location(request) => m.open_location_link(request),
+                GmNavigation::PrepareAtlas(request) => m.prepare_location_atlas(request),
                 GmNavigation::LocationMap(request) => {
                     m.open_location_map(request, scope.campaign.generation)
                 }
@@ -20830,6 +21111,10 @@ impl State {
             self.model.status = "Stop the presentation before closing the campaign.".into();
             return;
         }
+        if matches!(decision, Decision::Save) && self.atlas_map_draft_dirty() {
+            self.model.status="Cancel this prompt and Apply or Discard the prepared Location atlas draft before Save.".into();
+            return;
+        }
         if matches!(decision, Decision::Save)
             && (self.dossier.is_dirty()
                 || self.item_editor.is_dirty()
@@ -21687,6 +21972,7 @@ impl State {
         let item_created = outcome.model.item_created.take();
         let measure_ack = outcome.model.map_measure_ack.take();
         let map_created = outcome.model.map_created.take();
+        let atlas_prepared = outcome.model.atlas_prepared.take();
         let scene_ack = outcome.model.scene_ack.take();
         let discarded = outcome.model.editor_discarded
             && self.editor_generation == self.submitted_editor_generation;
@@ -22454,6 +22740,16 @@ impl State {
             .and_then(|()| self.sync_editors(discarded))
         {
             self.editor_conflict = Some(error.clone());
+            self.model.status = error;
+        }
+        if let Some(receipt) = atlas_prepared
+            && matches
+            && outcome.error.is_none()
+            && outcome.uncertain.is_none()
+            && outcome.unavailable.is_none()
+            && outcome.unrecognized_ack.is_none()
+            && let Err(error) = self.adopt_atlas_preparation(receipt)
+        {
             self.model.status = error;
         }
         if let Some((id, revision, path, mount)) = item_created
@@ -24787,6 +25083,71 @@ mod tests {
         assert!(!runtime.state.dossier.has_composition());
         assert!(runtime.state.candidate_editor().unwrap().is_some());
     }
+    #[test]
+    fn location_atlas_import_handoff_is_explicit_local_and_rejects_stale_receipt() {
+        let mut model = Model::connect();
+        model.campaign_name = TextEdit::new("Synthetic location atlas");
+        model.request_new().unwrap();
+        model
+            .create_dossier(DossierKind::Location, "Twin harbor".into())
+            .unwrap();
+        model.refresh_record_controls().unwrap();
+        let mut ui = State::new();
+        ui.starting = false;
+        ui.model = model;
+        ui.sync_editors(false).unwrap();
+        let owner = ui.dossier_page_scope().unwrap();
+        let epoch = ui.location_link_epoch(&owner);
+        let request = hierarchy::PrepareAtlasRequest {
+            owner: owner.clone(),
+            pane_epoch: epoch,
+            chooser_epoch: ui.atlas_choice_epoch(),
+            action: hierarchy::PrepareAtlas::Import,
+        };
+        assert!(ui.location_atlas_prepare_current(&request));
+        ui.toggle_atlas_choices(&request);
+        assert!(ui.atlas_choices_visible(&owner, epoch));
+        assert!(!ui.location_atlas_prepare_current(&request));
+        let mut latest = request.clone();
+        latest.chooser_epoch = ui.atlas_choice_epoch();
+        ui.toggle_atlas_choices(&latest);
+        assert!(!ui.atlas_choices_visible(&owner, epoch));
+        latest.chooser_epoch = ui.atlas_choice_epoch();
+        ui.toggle_atlas_choices(&latest);
+        assert!(ui.atlas_choices_visible(&owner, epoch));
+        assert!(!ui.location_atlas_prepare_current(&request));
+        ui.begin_dossier_edit(&owner);
+        assert!(!ui.location_atlas_prepare_current(&request));
+        let scope = ui.dossier_page_scope().unwrap();
+        ui.cancel_dossier_edit(&scope);
+        let owner = ui.dossier_page_scope().unwrap();
+        let request = hierarchy::PrepareAtlasRequest {
+            pane_epoch: ui.location_link_epoch(&owner),
+            chooser_epoch: ui.atlas_choice_epoch(),
+            owner,
+            action: hierarchy::PrepareAtlas::Import,
+        };
+        let revision = ui.revision;
+        ui.submitted_editor_generation = ui.editor_generation;
+        ui.model.prepare_location_atlas(request).unwrap();
+        let receipt = ui.model.atlas_prepared.take().unwrap();
+        ui.sync_editors(false).unwrap();
+        let mut stale = receipt.clone();
+        stale.mount.2 += 1;
+        assert!(ui.adopt_atlas_preparation(stale).is_err());
+        assert!(!ui.map_create.is_dirty());
+        ui.stop_requested = true;
+        assert!(ui.adopt_atlas_preparation(receipt.clone()).is_err());
+        ui.stop_requested = false;
+        ui.adopt_atlas_preparation(receipt).unwrap();
+        assert!(ui.map_create.is_dirty() && ui.model.maps_focused());
+        assert_eq!(ui.revision, revision);
+        assert!(ui.campaign.as_ref().unwrap().maps.is_empty());
+        ui.discard_map_creation();
+        assert!(!ui.map_create.is_dirty());
+        assert_eq!(ui.revision, revision);
+    }
+
     #[test]
     fn explicit_dossier_owner_draft_artwork_and_stale_scope_guards() {
         let mut model = Model::connect();
