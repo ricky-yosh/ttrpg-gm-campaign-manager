@@ -922,7 +922,7 @@ fn editor(state: &State, kit: &Kit, pane_id: workspace::Id, controls: El) -> El 
         .child(state.private_artwork_slot_view(Slot::NpcToken).unwrap_or_else(|| muted("No token image selected.")))
         .child(npc_private_reference_panel(state, kit, Section::Statistics))
         .child(heading("Linked records & artwork"))
-        .child(muted("Artwork, relationships, faction affiliations and knowledge have their own explicit commit controls."))
+        .child(muted("Artwork belongs to the NPC page draft. Relationships, faction affiliations and knowledge have separate explicit commit controls."))
         .child(controls);
     if state.npc_wide_dossier(pane_id) {
         body.child(

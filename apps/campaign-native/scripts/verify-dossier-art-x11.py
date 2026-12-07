@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 """Actual exact private dossier artwork on private X11; synthetic campaign only."""
-import base64, hashlib, io, json, os, select, subprocess, sys, tempfile, time
+import base64, hashlib, io, json, os, select, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 if os.environ.get("CAMPAIGN_DOSSIER_ART_PROXY"):
     with subprocess.Popen([os.environ["CAMPAIGN_REAL_HOST"],"serve"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as child, open(os.environ["CAMPAIGN_DOSSIER_ART_WIRE"],"w",buffering=1) as log:
@@ -25,8 +25,9 @@ APP = Path(__file__).resolve().parent.parent
 HOST = Path(os.environ.get("CAMPAIGN_HOST", APP.parent.parent / "target/debug/campaign")).resolve()
 NATIVE = Path(os.environ.get("CAMPAIGN_NATIVE_BIN", APP / "target/debug/campaign-native")).resolve()
 OUT = Path(sys.argv[1]).resolve() if len(sys.argv) >= 2 else Path(tempfile.mkdtemp(prefix="native-a11y-proof-"))
-PAGE = "--npc-page" in sys.argv[2:]
-assert len(sys.argv) <= 2 or sys.argv[2:] == ["--npc-page"]
+ART_PAGE = "--npc-art-page" in sys.argv[2:]
+PAGE = "--npc-page" in sys.argv[2:] or ART_PAGE
+assert len(sys.argv) <= 2 or sys.argv[2:] in (["--npc-page"], ["--npc-art-page"])
 OUT.mkdir(parents=True, exist_ok=True)
 PACKAGE = Path(tempfile.mkdtemp(prefix="synthetic-", dir=OUT)) / "synthetic.campaign"
 WIRE = OUT / "wire.jsonl"
@@ -93,6 +94,16 @@ def seed():
         p.stdin.close();assert p.wait(timeout=8)==0
         return cid,tabs,baseline
 CID,TABS,BASELINE=seed()
+REPLACEMENTS={}
+if ART_PAGE:
+    for slot, color, size in (("NpcBanner",(44,73,190),(120,120)), ("NpcPortrait",(19,180,86),(75,100))):
+        source=PACKAGE.parent/(slot+".png")
+        Image.new("RGB",size,color).save(source)
+        prepared=json.loads(subprocess.check_output([HOST,"run"],text=True,input=json.dumps(dict(method="asset.prepareImage",params=dict(base64=base64.b64encode(source.read_bytes()).decode())))+"\n"))["result"]["dataUrl"]
+        raw=base64.b64decode(prepared.split(",",1)[1])
+        DECODED[slot]=Image.open(io.BytesIO(raw)).convert("RGB").getpixel((size[0]//2,size[1]//2))
+        REPLACEMENTS[slot]=(source, dict(type="img",url=prepared),raw)
+
 for file,raw in ASSETS.items():assert (PACKAGE/"assets"/file).read_bytes()==raw
 A = "org.a11y.atspi.Accessible"
 ACTION = "org.a11y.atspi.Action"
@@ -359,10 +370,45 @@ def proof():
                     x,y,w,h=call(access,tuple(row["ref"]),COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0]
                     assert w>0 and h>0,(key,x,y,w,h)
                     xdo("mousemove",int(x+w/2),int(y+h/2));xdo("click",1)
+                if ART_PAGE:
+                    assert not enabled("artwork-slot-NpcBanner")
+                def stage_slot(slot, *, cancel=False):
+                    click("artwork-slot-"+slot)
+                    try:wait(lambda:exists("record-artwork-path"),3)
+                    except AssertionError:
+                        assert exists("description-field") and enabled("artwork-slot-"+slot) and wire_count("npc.update",sent=True)==0
+                        click("artwork-slot-"+slot)
+                        wait(lambda:exists("record-artwork-path"))
+                    if slot=="NpcToken":
+                        # Local, idempotent removal staging can race the elapsed
+                        # checkpoint's inert frame. No retry of a host mutation.
+                        click("record-artwork-remove")
+                        try:wait(lambda:enabled("record-artwork-apply"),3)
+                        except AssertionError:
+                            assert enabled("record-artwork-remove") and wire_count("npc.update",sent=True)==0
+                            click("record-artwork-remove")
+                    else:
+                        replace("record-artwork-path",str(REPLACEMENTS[slot][0]))
+                        click("record-artwork-prepare")
+                    try:wait(lambda:enabled("record-artwork-apply"))
+                    except AssertionError:
+                        capture(gm_wid,"failed-prepare-"+slot)
+                        (OUT/("failed-prepare-"+slot+".json")).write_text(json.dumps(rows(),indent=2))
+                        raise
+                    capture(gm_wid,"prepared-"+slot+("-cancel" if cancel else ""))
+                    assert wire_count("npc.update",sent=True)==0
+                    assert wire_count("campaign.save",sent=True)==0
+                    click("record-artwork-discard" if cancel else "record-artwork-apply")
+                    wait(lambda:enabled("description-field"))
+                    assert wire_count("npc.update",sent=True)==0
                 click("npc-edit");wait(lambda:enabled("description-field"))
                 replace("description-field","Never committed")
                 replace("npc-reference-gm-background","PRIVATE CANCELLED")
                 replace("npc-notes-leaf-0-c0","PRIVATE CANCELLED NOTE")
+                if ART_PAGE:
+                    stage_slot("NpcBanner")
+                    stage_slot("NpcPortrait",cancel=True)
+                    stage_slot("NpcToken")
                 capture(gm_wid,"npc-page-dirty-cancel")
                 assert wire_count("npc.update",sent=True)==0
                 page_button("discard");wait(lambda:enabled("npc-edit") and not exists("description-field"))
@@ -371,14 +417,43 @@ def proof():
                 replace("description-field","An updated public guide.")
                 replace("npc-reference-gm-background","PRIVATE EDITED REFERENCE")
                 replace("npc-notes-leaf-0-c0","PRIVATE EDITED NOTE")
+                if ART_PAGE:
+                    stage_slot("NpcBanner")
+                    stage_slot("NpcPortrait")
+                    stage_slot("NpcToken")
+                    click("save-campaign")
+                    time.sleep(.5)
+                    assert wire_count("npc.update",sent=True)==0 and wire_count("campaign.save",sent=True)==0
                 assert wire_count("npc.update",sent=True)==0
                 capture(gm_wid,"npc-page-wide-edit")
                 page_button("apply");wait(lambda:wire_count("npc.update")==1 and enabled("npc-edit"))
+                def next_view(name, color, description):
+                    click("shell-mode-presenter")
+                    wait(lambda:enabled("preview-next"))
+                    click("preview-next")
+                    wait(lambda:any(row["name"]==description for row in rows()))
+                    measure(gm_wid,name,[color],set(DECODED)-{color})
+                    click("shell-mode-gm")
+                    wait(lambda:enabled("npc-edit"))
+                if ART_PAGE:
+                    owner("npc-page-working-art",["NpcBanner","NpcPortrait"])
+                    assert wire_count("campaign.save",sent=True)==0
+                    next_view("next-before-save","portrait","An ordinary guide.")
                 click("save-campaign");wait(lambda:wire_count("campaign.save")==1)
+                if ART_PAGE:
+                    next_view("next-after-save","NpcPortrait","An updated public guide.")
                 measure(player_wid,"held-after-save",["portrait"],set(DECODED)-{"portrait"})
                 assert subprocess.run(["compare","-metric","AE",str(OUT/"held-before.png"),str(OUT/"held-after-save.png"),"null:"],capture_output=True,text=True).returncode==0
                 page_button("npc-history-undo");wait(lambda:wire_count("history.undo")==1 and enabled("npc-edit"))
-                click("save-campaign");wait(lambda:wire_count("campaign.save")==2)
+                if ART_PAGE:
+                    owner("npc-page-undo-art",["banner","portrait","token"])
+                    page_button("npc-history-redo");wait(lambda:wire_count("history.redo")==1 and enabled("npc-edit"))
+                    owner("npc-page-redo-art",["NpcBanner","NpcPortrait"])
+                    click("save-campaign");wait(lambda:wire_count("campaign.save")==2)
+                    measure(player_wid,"held-after-redo-save",["portrait"],set(DECODED)-{"portrait"})
+                    shutil.copytree(PACKAGE, PACKAGE.parent/"saved-edited-copy.campaign")
+                    page_button("npc-history-undo");wait(lambda:wire_count("history.undo")==2 and enabled("npc-edit"))
+                click("save-campaign");wait(lambda:wire_count("campaign.save")==3 if ART_PAGE else wire_count("campaign.save")==2)
                 wait(lambda:enabled("npc-edit"))
                 assert not exists("description-field")
                 # Actual native window resize and reflow; use pane width, not whole window.
@@ -446,23 +521,45 @@ mutations=[row["method"] for row in wire if row["phase"]=="sent" and row["method
 allowed={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat"}
 if PAGE:
     allowed|={"npc.update","campaign.save","history.undo"}
-    assert mutations.count("npc.update")==1 and mutations.count("history.undo")==1 and mutations.count("campaign.save")==2,mutations
+    if ART_PAGE:
+        allowed.add("history.redo")
+        assert mutations.count("npc.update")==1 and mutations.count("history.undo")==2 and mutations.count("history.redo")==1 and mutations.count("campaign.save")==3,mutations
+    else:
+        assert mutations.count("npc.update")==1 and mutations.count("history.undo")==1 and mutations.count("campaign.save")==2,mutations
     update=next(row["params"] for row in wire if row["phase"]=="sent" and row["method"]=="npc.update")
     original=BASELINE["npcs"][0]
     expected=json.loads(json.dumps(original))
     expected["presentation"]["playerDescription"]="An updated public guide."
     expected["presentation"]["gmReference"]["background"]="PRIVATE EDITED REFERENCE"
     expected["notes"][0]["children"][0]["text"]="PRIVATE EDITED NOTE"
+    if ART_PAGE:
+        expected["presentation"]["banner"]=REPLACEMENTS["NpcBanner"][1]
+        expected["presentation"]["portrait"]=REPLACEMENTS["NpcPortrait"][1]
+        expected["presentation"]["statblock"]["tokenImage"]=None
+        for _,(_,_,raw) in REPLACEMENTS.items():
+            assert (PACKAGE/"assets"/(hashlib.sha256(raw).hexdigest()+".webp")).read_bytes()==raw
     assert update["npcId"]==original["id"] and update["presentation"]==expected["presentation"] and update["notes"]==expected["notes"],update
     saved=[r["result"]["campaign"] for r in wire if r["phase"]=="ack" and r["method"]=="campaign.save"]
-    assert len(saved)==2 and saved[0]["npcs"]==[expected,*BASELINE["npcs"][1:]]
-    assert saved[1]["npcs"]==BASELINE["npcs"]
+    assert len(saved)==(3 if ART_PAGE else 2) and saved[0]["npcs"]==[expected,*BASELINE["npcs"][1:]]
+    if ART_PAGE:
+        assert saved[1]["npcs"]==saved[0]["npcs"]
+        reopened_rows=[json.loads(x) for x in subprocess.check_output([HOST,"run"],text=True,input="".join(json.dumps(dict(method=m,params=p))+"\n" for m,p in [("campaign.open",dict(path=str(PACKAGE.parent/"saved-edited-copy.campaign"),expectedRevision=0)),("campaign.inspect",{})])).splitlines()]
+        assert all("result" in row for row in reopened_rows),reopened_rows
+        assert reopened_rows[1]["result"]["campaign"]["npcs"]==saved[1]["npcs"]
+        for _,(_,_,raw) in REPLACEMENTS.items():
+            assert (PACKAGE.parent/"saved-edited-copy.campaign"/"assets"/(hashlib.sha256(raw).hexdigest()+".webp")).read_bytes()==raw
+    assert saved[-1]["npcs"]==BASELINE["npcs"]
     held={"kind":"npc","name":original["name"],"description":original["presentation"]["playerDescription"],
           "portraitUrl":original["presentation"]["portrait"]["url"]}
     updated=dict(held,description="An updated public guide.")
+    if ART_PAGE:updated["portraitUrl"]=REPLACEMENTS["NpcPortrait"][1]["url"]
     states=[r["result"] for r in wire if r["phase"]=="ack" and r["method"]=="presentation.status" and r["result"]["status"]=="paused"]
     assert states and all(r["live"]==held and r["next"] in (held,updated) for r in states),states
     assert any(r["next"]==updated for r in states) and states[-1]["next"]==held,states
+    if ART_PAGE:
+        first_save=next(i for i,r in enumerate(wire) if r["phase"]=="ack" and r["method"]=="campaign.save")
+        before_save=[r["result"] for r in wire[:first_save] if r["phase"]=="ack" and r["method"] in ("presentation.status","presentation.pause") and r["result"]["status"]=="paused"]
+        assert before_save and all(r["next"]==held for r in before_save),before_save
     workspace=[r["params"] for r in wire if r["phase"]=="sent" and r["method"]=="workspace.apply"]
     assert workspace and all(r["campaignId"]==CID for r in workspace),workspace
     assert workspace[-1]["action"]==dict(kind="split",tabId=TABS["npc"],targetPaneId=2,axis="horizontal",side="after"),workspace

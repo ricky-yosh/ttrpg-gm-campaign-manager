@@ -78,9 +78,12 @@ pick(package)
 tap("open-campaign",1.4)
 tap("npc-0",1.3)
 npc_point = checkpoint()
+tap("npc-edit",1.0)
 npc_prepared = slot("NpcBanner")
 slot("NpcPortrait")
 slot("NpcToken")
+tap("save-campaign")  # whole NPC page still local
+tap("apply",1.2)
 tap("knowledge-refresh",1.2)
 tap("party-knowledge-known",1.2)
 npc_knowledge = checkpoint()
@@ -112,7 +115,7 @@ with (out/"native.log").open("w") as log:
                     "--snap",out/"saved.png","--tree",out/"saved.json"],env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
 rows=[json.loads(line) for line in wire.read_text().splitlines()]
 sent=lambda method:sum(r["method"]==method and r["phase"]=="sent" for r in rows)
-for method,count in [("npc.update",3),("location.update",2),("faction.update",1),("item.update",1),("knowledge.set",3),("campaign.save",1)]:
+for method,count in [("npc.update",1),("location.update",2),("faction.update",1),("item.update",1),("knowledge.set",3),("campaign.save",1)]:
     assert sent(method)==count,(method,sent(method),count)
 for method in ["presentation.stage","presentation.play","presentation.tabs.apply","presentation.layers.apply"]:
     assert sent(method)==0

@@ -765,6 +765,27 @@ pub fn recovery_editor(state: &State, kit: &Kit) -> El {
         muted("The retained draft could not be mounted. Explicit refresh or discard is required.")
     };
     let mut recovered = content;
+    if state.artwork_dirty() || state.retained_npc_artwork().next().is_some() {
+        if let Some(description) = state.retained_npc_description() {
+            recovered = recovered
+                .child(muted("Retained NPC page public description"))
+                .child(text(description).selectable(true).wrap());
+        }
+        if state.npc_notes.is_dirty() {
+            recovered = recovered.child(crate::rich_notes_view::retained_note_view(
+                &state.npc_notes,
+                "retained-artwork-npc-notes",
+            ));
+        }
+    }
+    for (label, path) in state.retained_npc_artwork() {
+        recovered = recovered.child(muted(format!("Retained NPC page artwork: {label}")));
+        recovered = recovered.child(
+            text(path.unwrap_or("Removal staged"))
+                .selectable(true)
+                .wrap(),
+        );
+    }
     if state.npc_reference_dirty() {
         recovered = recovered.child(muted("Retained private NPC reference. Copy the literal text or explicitly discard; no automatic merge."));
         if let Some(draft) = &state.npc_reference {
@@ -1107,11 +1128,27 @@ fn artwork_knowledge_panel(
     }
     let mut controls = row().gap(5.).flex_wrap();
     for &slot in state.artwork_slots() {
+        let npc_owner = state.npc_reference_scope();
         controls = controls.child(
             Button::new(slot.label())
                 .variant(ButtonVariant::Ghost)
-                .disabled(state.blocked() || state.draft_dirty() || state.npc_editing())
-                .on_press(move |s: &mut State| s.open_artwork(slot))
+                .disabled(
+                    state.blocked()
+                        || if slot.kind() == crate::artwork_editor::Kind::Npc {
+                            !state.npc_editing()
+                        } else {
+                            state.draft_dirty()
+                        },
+                )
+                .on_press(move |s: &mut State| {
+                    if slot.kind() == crate::artwork_editor::Kind::Npc {
+                        if let Some(owner) = npc_owner.as_ref() {
+                            s.open_npc_artwork(owner, slot);
+                        }
+                    } else {
+                        s.open_artwork(slot);
+                    }
+                })
                 .build(kit)
                 .key(format!("artwork-slot-{slot:?}")),
         );

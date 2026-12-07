@@ -3,6 +3,8 @@
 This focused milestone changes the native Rune GM NPC page, not the legacy
 React/Tauri app, campaign schema, or Presenter projection allowlist.
 
+> Follow-up: [page-wide NPC artwork draft](native-npc-dossier-art-page-proof.md) supersedes this milestone’s separate NPC-artwork transaction limitation. The historical evidence below remains unchanged.
+
 ## Behavior
 
 - Opening/focusing a current active accepted NPC starts in read mode. Explicit

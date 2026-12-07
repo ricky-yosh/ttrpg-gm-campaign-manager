@@ -1,5 +1,7 @@
 # Native record artwork and party knowledge
 
+> Follow-up: NPC artwork now participates in the [page-wide NPC artwork draft](native-npc-dossier-art-page-proof.md). The original milestone and its evidence below are historical. Location, faction and item artwork retain their independent transactions.
+
 This increment exposes seven independent existing record artwork slots in the
 Rust/Rune GM workspace: NPC GM banner, NPC player-card portrait, NPC token
 artwork, location GM banner, location player-card image, faction player-card

@@ -2413,6 +2413,9 @@ impl Model {
         Ok(())
     }
     fn apply_artwork(&mut self, submission: artwork::Submission) -> Result<(), String> {
+        if submission.guard.slot.kind() == artwork::Kind::Npc {
+            return Err("NPC artwork must be applied with the whole NPC page.".into());
+        }
         let scope = &submission.guard.scope;
         let target = self
             .focused_editor_target()
@@ -6897,6 +6900,8 @@ pub struct State {
     pub(crate) npc_reference: Option<PrivateReferenceDraft>,
     pub(crate) npc_reference_error: Option<String>,
     npc_edit_scope: Option<ReferenceScope>,
+    npc_artwork_slots: Vec<(artwork::Slot, serde_json::Value, Option<String>)>,
+    npc_artwork_subeditor: Option<ReferenceScope>,
     stale_npc_reference_input: TextEdit,
     note_media_pending: Option<NoteMediaPending>,
     note_clipboard_pending: Option<Box<note_media::PrepareTicket>>,
@@ -7225,6 +7230,8 @@ impl State {
             npc_reference: None,
             npc_reference_error: None,
             npc_edit_scope: None,
+            npc_artwork_slots: Vec::new(),
+            npc_artwork_subeditor: None,
             stale_npc_reference_input: TextEdit::new("")
                 .with_input_budget(rune::InputBudget::chars(16 * 1024)),
             note_media_pending: None,
@@ -9155,6 +9162,7 @@ impl State {
     }
     pub(crate) fn artwork_dirty(&self) -> bool {
         self.artwork_editor.is_dirty()
+            || self.npc_artwork_subeditor.is_some()
             || self.artwork_editor.has_late_path()
             || self.stale_artwork_editor.has_late_path()
     }
@@ -9452,6 +9460,7 @@ impl State {
             || self.dossier.is_dirty()
             || self.inventory_editor.is_dirty()
             || self.npc_notes.is_dirty()
+            || !self.npc_artwork_slots.is_empty()
             || self.npc_reference_dirty()
             || self.session_editor.is_dirty()
             || self.scene_editor.is_dirty()
@@ -9536,6 +9545,8 @@ impl State {
         self.npc_reference = None;
         self.npc_reference_error = None;
         self.npc_edit_scope = None;
+        self.npc_artwork_slots.clear();
+        self.npc_artwork_subeditor = None;
     }
     fn mount_npc_reference(&mut self, record: &AcceptedEditor, _preserve_open: bool) {
         self.clear_npc_reference();
@@ -9654,6 +9665,11 @@ impl State {
                     "NPC private reference draft mounting changed; reconcile explicitly.".into(),
                 );
             }
+        }
+        for (slot, value, _) in &self.npc_artwork_slots {
+            *record
+                .pointer_mut(slot.pointer())
+                .ok_or("NPC artwork slot no longer exists.")? = value.clone();
         }
         Ok(record["presentation"].clone())
     }
@@ -10366,6 +10382,22 @@ impl State {
     }
 
     pub(crate) fn private_artwork_slot_view(&self, slot: artwork::Slot) -> Option<rune::El> {
+        if self.npc_editing()
+            && let Some((_, value, _)) = self.npc_artwork_slots.iter().find(|(s, _, _)| *s == slot)
+        {
+            return Some(
+                rune::col()
+                    .key(format!("private-art-{slot:?}"))
+                    .w_full()
+                    .gap(3.)
+                    .child(rune::text(slot.label()))
+                    .child(crate::muted(if value.is_null() {
+                        "Removal staged locally — Apply to campaign to remove."
+                    } else {
+                        "Replacement staged locally — Apply to campaign to view."
+                    })),
+            );
+        }
         let scope = self.private_artwork_scope()?;
         crate::artwork_rendering::view_slot(
             self.artwork_render_cache.as_ref(),
@@ -10436,6 +10468,20 @@ impl State {
             revision: self.model.revision,
         })
     }
+    pub(crate) fn retained_npc_artwork(
+        &self,
+    ) -> impl Iterator<Item = (&'static str, Option<&str>)> {
+        self.npc_artwork_slots
+            .iter()
+            .map(|(slot, _, path)| (slot.label(), path.as_deref()))
+    }
+    pub(crate) fn open_npc_artwork(&mut self, expected: &ReferenceScope, slot: artwork::Slot) {
+        if self.npc_edit_scope.as_ref() == Some(expected)
+            && self.npc_reference_scope().as_ref() == Some(expected)
+        {
+            self.open_artwork(slot);
+        }
+    }
     pub(crate) fn artwork_slots(&self) -> &'static [artwork::Slot] {
         self.loaded_editor
             .as_ref()
@@ -10448,24 +10494,58 @@ impl State {
         }
         if self.blocked()
             || self.show_relationships
-            || self.draft_dirty()
-            || self.npc_editing()
+            || self.artwork_editor.guard().is_some()
             || !self.artwork_slots().contains(&slot)
         {
             return;
         }
+        let npc_owner = if slot.kind() == artwork::Kind::Npc {
+            if !self.npc_editing() || !self.npc_reference_panel_allowed() {
+                return;
+            }
+            if self.model.description.is_composing()
+                || self.npc_notes.has_composition()
+                || self.npc_notes.image_edit_pending()
+                || self.npc_notes.image_removal_armed()
+                || self.note_clipboard_pending.is_some()
+                || self.note_image_picker.is_some()
+                || self
+                    .npc_reference
+                    .as_ref()
+                    .is_some_and(PrivateReferenceDraft::has_composition)
+                || self.npc_reference_detached_dirty()
+                || self.npc_notes.detached_dirty()
+            {
+                self.model.status = "Complete composition and apply or discard private note image input before opening NPC artwork.".into();
+                return;
+            }
+            self.npc_edit_scope.clone()
+        } else {
+            if self.draft_dirty() || self.npc_editing() {
+                return;
+            }
+            None
+        };
         let Some(scope) = self.artwork_scope() else {
             return;
         };
         let Some(r) = self.model.editor_record.as_ref() else {
             return;
         };
-        if let Err(e) =
-            self.artwork_editor
-                .begin(scope, slot, r.record.clone(), r.item_fields.clone())
+        let mut candidate = r.record.clone();
+        for (slot, value, _) in &self.npc_artwork_slots {
+            let Some(node) = candidate.pointer_mut(slot.pointer()) else {
+                return;
+            };
+            *node = value.clone();
+        }
+        if let Err(e) = self
+            .artwork_editor
+            .begin(scope, slot, candidate, r.item_fields.clone())
         {
             self.model.status = e;
         } else {
+            self.npc_artwork_subeditor = npc_owner;
             self.model.player_link_snapshot = None;
         }
     }
@@ -10474,6 +10554,34 @@ impl State {
             && self.model.editor_record.as_ref().is_some_and(|r| {
                 r.target.id() == Some(g.record_id.as_str())
                     && artwork_kind(&r.target) == Some(g.slot.kind())
+                    && (g.slot.kind() != artwork::Kind::Npc
+                        || (self.shell_mode == shell::Mode::Gm
+                            && self.model.pending.is_none()
+                            && self.model.pending_workspace.is_none()
+                            && !self.stop_requested
+                            && !self.failed
+                            && !self.reconciling
+                            && self.reconcile_required.is_none()
+                            && self.editor_conflict.is_none()
+                            && self.recovery_draft.is_none()
+                            && !self.show_public_card
+                            && !self.show_session_places
+                            && !self.show_faction_panel
+                            && !self.show_relationships
+                            && !self.show_recovery
+                            && !self.show_keyboard_help
+                            && self.palette.is_none()
+                            && self.settings.is_none()
+                            && self.focused_record_scope().is_some_and(|scope| {
+                                self.lifecycle_panel
+                                    .as_ref()
+                                    .is_some_and(|panel| panel.may_edit(&scope))
+                            })
+                            && self.npc_artwork_subeditor.as_ref().is_some_and(|scope| {
+                                self.npc_edit_scope.as_ref() == Some(scope)
+                                    && self.loaded_editor.as_ref() == Some(r)
+                                    && self.reference_scope_for_record(r).as_ref() == Some(scope)
+                            })))
             })
     }
     pub(crate) fn artwork_lens(&mut self) -> &mut artwork::Editor {
@@ -10507,6 +10615,7 @@ impl State {
         if let Some(g) = self.artwork_editor.guard().cloned() {
             self.artwork_editor.discard(&g);
             self.artwork_editor = artwork::Editor::default();
+            self.npc_artwork_subeditor = None;
             self.stale_artwork_editor = artwork::Editor::default();
             self.editor_generation = self.editor_generation.wrapping_add(1);
             self.model.external_draft_dirty = self.external_dirty();
@@ -10614,7 +10723,46 @@ impl State {
         if self.blocked()
             || self.artwork_editor.has_late_path()
             || self.stale_artwork_editor.has_late_path()
-            || self.other_record_editor_dirty()
+        {
+            return;
+        }
+        let Some(scope) = self.artwork_scope() else {
+            return;
+        };
+        let Some(guard) = self.artwork_editor.guard().cloned() else {
+            return;
+        };
+        if !self.artwork_guard_current(&guard) {
+            return;
+        }
+        if guard.slot.kind() == artwork::Kind::Npc {
+            match self.artwork_editor.submission(&scope) {
+                Ok(submission) => {
+                    let Some(original) = self
+                        .loaded_editor
+                        .as_ref()
+                        .and_then(|r| r.record.pointer(guard.slot.pointer()))
+                    else {
+                        return;
+                    };
+                    let value = submission.slot_value().clone();
+                    self.npc_artwork_slots
+                        .retain(|(slot, _, _)| *slot != guard.slot);
+                    if &value != original {
+                        self.npc_artwork_slots.push((
+                            guard.slot,
+                            value,
+                            submission.prepared_path().map(str::to_owned),
+                        ));
+                    }
+                    self.discard_artwork();
+                    self.model.status = "NPC artwork staged locally. Apply the whole NPC page to change the campaign; Save separately.".into();
+                }
+                Err(e) => self.model.status = e,
+            }
+            return;
+        }
+        if self.other_record_editor_dirty()
             || self.model.npc_draft_dirty()
             || self.faction_dirty()
             || self.public_card_dirty()
@@ -10622,9 +10770,6 @@ impl State {
         {
             return;
         }
-        let Some(scope) = self.artwork_scope() else {
-            return;
-        };
         match self.artwork_editor.submission(&scope) {
             Ok(submission) => self.report(move |m| m.apply_artwork(submission)),
             Err(e) => self.model.status = e,
@@ -12606,8 +12751,10 @@ impl State {
         if self.npc_reference_detached_dirty() {
             return Err("Copy or discard detached private reference input before Apply, Save, or navigation.".into());
         }
-        let npc_dirty =
-            self.model.npc_draft_dirty() || self.npc_notes.is_dirty() || self.npc_reference_dirty();
+        let npc_dirty = self.model.npc_draft_dirty()
+            || self.npc_notes.is_dirty()
+            || self.npc_reference_dirty()
+            || !self.npc_artwork_slots.is_empty();
         let kinds = [
             npc_dirty,
             self.dossier.is_dirty(),
@@ -12732,6 +12879,10 @@ impl State {
         }
     }
     pub fn save_with_draft(&mut self) {
+        if !self.npc_artwork_slots.is_empty() {
+            self.model.status = "Apply or cancel the whole NPC artwork draft before Save.".into();
+            return;
+        }
         if self.scene_editor.is_dirty() {
             self.model.status = "Apply or discard the Scene cue draft before Save.".into();
             return;
@@ -12925,6 +13076,7 @@ impl State {
                         ))
                     }) != Some(s.owner_scope.mount)
                     || prior_description != s.description
+                    || self.artwork_dirty()
                     || self.combined_npc_presentation(
                         &s.original,
                         prior_description,
@@ -13662,6 +13814,7 @@ impl State {
                 if !self.failed
                     && self.reconcile_required.is_none()
                     && !self.stop_requested
+                    && self.artwork_guard_current(&inner.guard)
                     && self.artwork_editor.complete_picker(&inner, &scope, path)
                 {
                     self.model.status =
@@ -16308,6 +16461,12 @@ impl State {
             self.model.status = "Stop the presentation before closing the campaign.".into();
             return;
         }
+        if matches!(decision, Decision::Save) && !self.npc_artwork_slots.is_empty() {
+            self.model.status =
+                "Cancel this prompt and apply or cancel the whole NPC artwork draft before Save."
+                    .into();
+            return;
+        }
         if matches!(decision, Decision::Save) && self.map_tools.is_dirty() {
             self.model.status = "Confirm or cancel the display-tool draft before saving.".into();
             return;
@@ -17784,7 +17943,10 @@ impl State {
         let artwork_result = (|| {
             if let Some((ticket, result)) = artwork_prepared {
                 self.pending_artwork_prepare = None;
-                if let Some(scope) = self.artwork_scope() {
+                if let Some(scope) = self
+                    .artwork_scope()
+                    .filter(|_| self.artwork_guard_current(&ticket.guard))
+                {
                     if let Err(e) = self
                         .artwork_editor
                         .complete_prepare(&ticket, &scope, result)
@@ -20592,6 +20754,148 @@ mod tests {
         ui.sync_editors(false).unwrap();
         ui
     }
+    #[test]
+    fn npc_page_artwork_staged_slots_share_one_exact_owner_candidate() {
+        use artwork::Slot;
+        use serde_json::json;
+        let mut ui = npc_reference_fixture();
+        let scope = ui.npc_reference_scope().unwrap();
+        ui.open_npc_artwork(&scope, Slot::NpcBanner);
+        assert!(ui.artwork_editor.guard().is_none());
+        ui.begin_npc_edit(&scope);
+        ui.npc_description_scoped_lens(&scope)
+            .replace_text("New public description");
+        let original = ui.loaded_editor.as_ref().unwrap().record.clone();
+        let raw = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAFklEQVR4nGOQS9nyH4T/MzCAMQPpAgBxxCGZy1uojAAAAABJRU5ErkJggg==";
+        let prepared = campaign_media::prepare_image_base64(raw).unwrap();
+        let stage = |ui: &mut State, slot: Slot, cancel: bool| {
+            ui.open_npc_artwork(&scope, slot);
+            let guard = ui.artwork_editor.guard().unwrap().clone();
+            assert!(ui.artwork_guard_current(&guard));
+            assert!(ui.artwork_dirty());
+            assert!(
+                ui.artwork_editor
+                    .choose_path(&guard, "synthetic.png".into())
+            );
+            let ticket = ui.artwork_editor.start_prepare(&guard).unwrap();
+            let image = artwork::Prepared::verify(
+                slot,
+                prepared.data_url.clone(),
+                prepared.width,
+                prepared.height,
+            )
+            .unwrap();
+            ui.artwork_editor
+                .complete_prepare(&ticket, &guard.scope, Ok(image))
+                .unwrap();
+            if cancel {
+                ui.discard_artwork();
+            } else {
+                ui.apply_artwork();
+            }
+            assert!(ui.artwork_editor.guard().is_none());
+            assert!(ui.npc_editing());
+            assert_eq!(ui.model.revision, scope.revision);
+            assert_eq!(ui.model.editor_record.as_ref().unwrap().record, original);
+            assert!(!ui.artwork_editor.choose_path(&guard, "stale.png".into()));
+        };
+        stage(&mut ui, Slot::NpcBanner, false);
+        stage(&mut ui, Slot::NpcPortrait, true);
+        stage(&mut ui, Slot::NpcToken, false);
+        assert_eq!(ui.npc_artwork_slots.len(), 2);
+        let Some(EditorSubmission::Npc(submission)) = ui.candidate_editor().unwrap() else {
+            panic!("expected whole NPC submission");
+        };
+        let mut expected = original.clone();
+        expected["presentation"]["playerDescription"] = json!("New public description");
+        for slot in [Slot::NpcBanner, Slot::NpcToken] {
+            *expected.pointer_mut(slot.pointer()).unwrap() =
+                json!({"type":"img","url":prepared.data_url});
+        }
+        assert_eq!(submission.expected_record().unwrap(), expected);
+        ui.save_with_draft();
+        assert!(ui.status.contains("before Save"));
+        assert_eq!(ui.npc_artwork_slots.len(), 2);
+        ui.cancel_npc_edit(&scope);
+        assert!(ui.npc_artwork_slots.is_empty());
+        assert!(!ui.draft_dirty() && !ui.npc_editing());
+        assert_eq!(ui.model.editor_record.as_ref().unwrap().record, original);
+        assert!(ui.candidate_editor().unwrap().is_none());
+    }
+
+    #[test]
+    fn npc_artwork_open_preserves_composition_and_pending_private_note_image() {
+        use artwork::Slot;
+        let mut ui = npc_reference_fixture();
+        let scope = ui.npc_reference_scope().unwrap();
+        ui.begin_npc_edit(&scope);
+        let mut rt =
+            rune::Runtime::new(ui, npc_test_view, (1500., 2000.), rune::Env::new(true, 1.));
+        settle_inventory(&mut rt);
+        let tap = |rt: &mut rune::Runtime<State>, key: &str| {
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            settle_inventory(rt);
+        };
+        tap(&mut rt, "description-field");
+        rt.ime(rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+        settle_inventory(&mut rt);
+        assert!(rt.state.description.is_composing());
+        rt.state.open_npc_artwork(&scope, Slot::NpcBanner);
+        assert!(rt.state.artwork_editor.guard().is_none());
+        assert!(rt.state.description.is_composing());
+        rt.ime(rune::Ime::Commit("確定".into()));
+        settle_inventory(&mut rt);
+        assert!(!rt.state.description.is_composing());
+        let scopes = rt.state.current_note_scopes();
+        rt.state.refresh_note_bindings(&scopes);
+        rt.invalidate();
+        settle_inventory(&mut rt);
+        tap(&mut rt, "npc-notes-structure-toggle");
+        tap(&mut rt, "npc-notes-select-block-0");
+        tap(&mut rt, "npc-notes-image-after-0");
+        assert!(rt.state.npc_notes.image_edit_pending());
+        rt.state.open_npc_artwork(&scope, Slot::NpcPortrait);
+        assert!(rt.state.artwork_editor.guard().is_none());
+        assert!(rt.state.npc_notes.image_edit_pending());
+    }
+
+    #[test]
+    fn npc_artwork_subeditor_rejects_changed_mount_and_retains_late_path() {
+        use artwork::Slot;
+        let mut ui = npc_reference_fixture();
+        let scope = ui.npc_reference_scope().unwrap();
+        ui.begin_npc_edit(&scope);
+        ui.open_npc_artwork(&scope, Slot::NpcPortrait);
+        let guard = ui.artwork_editor.guard().unwrap().clone();
+        assert!(ui.artwork_guard_current(&guard));
+        ui.model.pending = Some(PendingAction::Close);
+        assert!(!ui.artwork_guard_current(&guard));
+        ui.apply_artwork();
+        assert!(ui.npc_artwork_slots.is_empty());
+        ui.model.pending = None;
+        ui.stop_requested = true;
+        assert!(!ui.artwork_guard_current(&guard));
+        ui.stop_requested = false;
+        assert!(ui.artwork_guard_current(&guard));
+        ui.npc_epoch = ui.npc_epoch.wrapping_add(1);
+        assert!(!ui.artwork_guard_current(&guard));
+        assert!(ui.artwork_lens().guard().is_none());
+        ui.artwork_input_lens().path_field(&guard, false).text = "retained-stale.png".into();
+        assert!(ui.detect_late_artwork());
+        assert!(ui.candidate_editor().is_err());
+        assert!(
+            ui.artwork_late_paths()
+                .iter()
+                .any(|(path, _)| *path == "retained-stale.png")
+        );
+        ui.discard_external_draft();
+        assert!(ui.npc_artwork_subeditor.is_none());
+        assert!(!ui.draft_dirty());
+    }
+
     #[test]
     fn npc_private_reference_combines_with_notes_and_description_and_ack_exactly() {
         use crate::npc_private_reference::ReferenceField;
