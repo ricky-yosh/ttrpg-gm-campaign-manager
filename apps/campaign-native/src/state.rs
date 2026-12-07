@@ -4440,8 +4440,12 @@ impl Model {
                 PreviewMode::Live
             };
         }
-        let raster_result = maps::update_public_raster(&mut self.presenter_live_map, &status.live)
-            .and_then(|_| maps::update_public_raster(&mut self.presenter_next_map, &status.next));
+        let raster_result = maps::update_public_raster_pair(
+            &mut self.presenter_live_map,
+            &mut self.presenter_next_map,
+            &status.live,
+            &status.next,
+        );
         self.presenter_live_images.update(&status.live);
         self.presenter_next_images.update(&status.next);
         self.presenter = Some(status);
@@ -4764,8 +4768,12 @@ impl Model {
         // ordinary campaign close. Never deserialize them into PlayerWindow.
         match self.host()?.presenter_status() {
             Ok(status) if status.campaign_id == id => {
-                let _ = maps::update_public_raster(&mut self.presenter_live_map, &status.live);
-                let _ = maps::update_public_raster(&mut self.presenter_next_map, &status.next);
+                let _ = maps::update_public_raster_pair(
+                    &mut self.presenter_live_map,
+                    &mut self.presenter_next_map,
+                    &status.live,
+                    &status.next,
+                );
                 self.presenter_live_images.update(&status.live);
                 self.presenter_next_images.update(&status.next);
                 self.presenter = Some(status);
@@ -4831,8 +4839,24 @@ impl Model {
         if self.player.is_none() && !open_window {
             return Ok(());
         }
+        // This frame came from an independent presentation.live query. The
+        // accepted GM status is used only to authorize exact reusable public
+        // pixels, never substituted for the endpoint DTO or its metadata.
+        if self
+            .presenter
+            .as_ref()
+            .is_none_or(|status| status.status == Playback::Stopped || status.live != frame)
+        {
+            self.blank_player();
+            return Err(
+                "Player endpoint differs from accepted public Live; output cleared.".into(),
+            );
+        }
+        let reuse: Vec<_> = self.presenter_live_map.as_ref().into_iter().collect();
         let projection = self.player.get_or_insert_with(PlayerProjection::default);
-        if let Err(error) = maps::update_public_raster(&mut projection.raster, &frame) {
+        if let Err(error) =
+            maps::update_public_raster_with_reuse(&mut projection.raster, &frame, &reuse)
+        {
             projection.frame = None;
             projection.images = PublicCardImages::default();
             return Err(error);
@@ -9343,7 +9367,7 @@ impl State {
             return;
         }
         let frame = projection.frame.clone();
-        let raster = projection.raster.as_ref().map(|r| r.pixels.clone());
+        let raster = projection.raster.as_ref().map(|r| r.pixels().clone());
         let images = projection.images.clone();
         if let Some(connection) = &self.player_window {
             if connection.ticket != ticket
@@ -11967,6 +11991,66 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Rejecte
             state.active_map.as_ref().unwrap().canvas.camera(),
             Camera::default()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn public_raster_sharing_requires_independent_exact_endpoint_and_keeps_held_pixels() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        use image::ImageEncoder;
+        use serde_json::{Value, json};
+        fn frame(title: &str, pixel: [u8; 4]) -> Value {
+            let mut bytes = Vec::new();
+            image::codecs::webp::WebPEncoder::new_lossless(&mut bytes)
+                .write_image(&pixel, 1, 1, image::ExtendedColorType::Rgba8)
+                .unwrap();
+            json!({"kind":"map","title":title,"width":1,"height":1,"markers":[],
+                "imageUrl":format!("data:image/webp;base64,{}", STANDARD.encode(bytes))})
+        }
+        fn status(mode: &str, revision: u64, live: &Value, next: &Value) -> PresenterStatus {
+            serde_json::from_value(json!({"campaignId":"raster-fixture","presentationRevision":revision,
+                "status":mode,"checkpointPaused":mode=="paused","elapsedMs":0,
+                "liveSelection":{"kind":"map","mapId":"map"},"nextSelection":{"kind":"map","mapId":"map"},
+                "live":live,"next":next})).unwrap()
+        }
+        let first = frame("Public atlas", [20, 30, 40, 255]);
+        let second = frame("Next atlas", [50, 60, 70, 255]);
+        // A different title with identical raster bytes is NOT an equal
+        // independent endpoint, even though the preview cache can reuse art.
+        let mut inconsistent = first.clone();
+        inconsistent["title"] = json!("Altered endpoint");
+        let replies = [first.clone(), first.clone(), inconsistent];
+        let script = replies.iter().enumerate().map(|(i, value)| format!(
+            "IFS= read -r line; case \"$line\" in *'\"method\":\"presentation.live\"'*) ;; *) exit 91;; esac; printf '%s\\n' '{}'\n",
+            json!({"jsonrpc":"2.0","id":i+1,"result":value})
+        )).collect::<String>();
+        let mut model = Model::empty();
+        model.campaign = Some(
+            serde_json::from_value(json!({"id":"raster-fixture","name":"Synthetic","npcs":[]}))
+                .unwrap(),
+        );
+        model.host = Some(Client::scripted_test_host(&script));
+        model
+            .adopt_presenter(status("live", 1, &first, &first), true)
+            .unwrap();
+        let signature =
+            |raster: &Option<PublicMapRaster>| raster.as_ref().unwrap().pixels().signature();
+        let held = signature(&model.presenter_live_map);
+        assert_eq!(signature(&model.presenter_next_map), held);
+        assert_eq!(signature(&model.player.as_ref().unwrap().raster), held);
+        model
+            .adopt_presenter(status("paused", 2, &first, &second), false)
+            .unwrap();
+        assert_eq!(signature(&model.presenter_live_map), held);
+        assert_eq!(signature(&model.player.as_ref().unwrap().raster), held);
+        assert_ne!(signature(&model.presenter_next_map), held);
+        assert!(
+            model
+                .adopt_presenter(status("paused", 3, &first, &second), false)
+                .is_err()
+        );
+        assert!(!model.has_accepted_player_frame());
+        assert!(model.player.as_ref().unwrap().raster.is_none());
     }
 
     #[cfg(unix)]

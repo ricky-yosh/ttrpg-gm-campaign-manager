@@ -203,3 +203,37 @@ uncontrolled concurrent load, not a frame rendering or user-facing
 latency guarantee. The reused handles share one 48 MiB RGBA8 buffer
 instead of three; aggregate process/GPU memory and the benefit after
 actual application integration are not established by this probe.
+
+## Native cross-slot public raster reuse regression
+
+The later native integration reuses static, already validated public Live/Next
+pixels only for exact raster URL, dimensions, base kind and unchanged pixel
+signature. It still validates every frame's metadata. The independent
+`presentation.live` endpoint is queried and its complete public DTO must equal
+the accepted Live frame before a player projection can reuse those pixels.
+The actual player receives that endpoint, not GM status or original map art.
+A mismatched endpoint or invalid raster clears output; no reuse can bypass
+public validation or a held-Live boundary. Unit tests cover swapped slots,
+metadata changes with identical raster bytes, and shared held pixel handles.
+
+An actual rerun of the existing large-atlas X11 verifier against the current
+stable relationship-era CLI and native reuse build passed:
+
+- Native SHA-256 `34795c642e8fd256fb95dc708a631c03b6399d33b90fca467766de5e3eecd524`.
+- CLI SHA-256 `60b1556d0ddc605c1c8a72acab81bcc884f090765868226e72d7d17602178880`.
+- The initial half-revealed and paused-after-Save player screenshots were
+  byte-identical, SHA-256 `71eeb9a5c1e4445e54ed1ce47c6b2f424ceec7d1fb80d208d654766e3e2af40d`.
+  The held map retained 16 markers and the resumed map showed exactly 32.
+- During the deliberately delayed Stage and Resume acknowledgements, actual
+  local Stop closed the separate player window in 535.39 ms and 536.98 ms
+  respectively, approximately 7.46 seconds before each acknowledgement.
+  Both authoritative Stops were accepted, no window resurrection was
+  observed, and independent fresh host readback was stopped with null live
+  output.
+
+[Report](../apps/campaign-native/evidence/native-public-raster-reuse-report.json),
+[held player](../apps/campaign-native/evidence/native-public-raster-reuse-held.png),
+and [GM after authoritative Stop](../apps/campaign-native/evidence/native-public-raster-reuse-stopped.png)
+are from this synthetic rerun. These are actual behavioral observations on the
+private X11/software-rendering environment, **not** a controlled comparison
+with the earlier historical optimized CLI or a release performance guarantee.

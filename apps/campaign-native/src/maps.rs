@@ -559,7 +559,7 @@ pub struct PublicMapRaster {
     kind: PublicRasterKind,
     signature: (u64, u64),
     // Existing renderer API. These are static, validated source pixels only.
-    pub pixels: Pixels,
+    pixels: Pixels,
 }
 
 #[derive(Clone, Copy)]
@@ -570,6 +570,12 @@ struct PublicRasterRequest<'a> {
 }
 
 impl PublicMapRaster {
+    /// Static validated source pixels; renderer only. Rune handles are
+    /// shared internally, so callers must never invoke a pixel mutator.
+    pub(crate) fn pixels(&self) -> &Pixels {
+        &self.pixels
+    }
+
     fn new(request: PublicRasterRequest<'_>, pixels: Pixels) -> Self {
         Self {
             url: Arc::from(request.url),
@@ -651,11 +657,36 @@ fn public_raster_request(frame: &PublicFrame) -> Result<Option<PublicRasterReque
     }
 }
 
+#[cfg(test)]
 pub fn update_public_raster(
     cache: &mut Option<PublicMapRaster>,
     frame: &PublicFrame,
 ) -> Result<(), String> {
     update_public_raster_with_reuse(cache, frame, &[])
+}
+
+/// Independently validate both accepted public preview frames. Their raster
+/// handles may be reused only within these static public slots; a changed
+/// title or marker is still checked on every frame. Preserve both previous
+/// slots as reuse candidates through a swap, but clear both on any failure.
+pub(crate) fn update_public_raster_pair(
+    live: &mut Option<PublicMapRaster>,
+    next: &mut Option<PublicMapRaster>,
+    live_frame: &PublicFrame,
+    next_frame: &PublicFrame,
+) -> Result<(), String> {
+    let previous_live = live.clone();
+    let result = (|| {
+        let reuse: Vec<_> = next.as_ref().into_iter().collect();
+        update_public_raster_with_reuse(live, live_frame, &reuse)?;
+        let reuse: Vec<_> = live.iter().chain(previous_live.iter()).collect();
+        update_public_raster_with_reuse(next, next_frame, &reuse)
+    })();
+    if result.is_err() {
+        *live = None;
+        *next = None;
+    }
+    result
 }
 
 /// Reuse another already validated, immutable *public* raster slot only on
@@ -740,6 +771,29 @@ mod tests {
                 label: Some("Landmark".into()),
             }],
         })
+    }
+
+    #[test]
+    fn paired_preview_slots_reuse_both_old_handles_during_swap_and_clear_on_error() {
+        let frame_a = map_frame(webp_rgba([20, 30, 40, 255]));
+        let frame_b = map_frame(webp_rgba([50, 60, 70, 255]));
+        let (mut live, mut next) = (None, None);
+        update_public_raster_pair(&mut live, &mut next, &frame_a, &frame_a).unwrap();
+        let a = live.as_ref().unwrap().pixels().signature();
+        assert_eq!(next.as_ref().unwrap().pixels().signature(), a);
+        update_public_raster_pair(&mut live, &mut next, &frame_a, &frame_b).unwrap();
+        let b = next.as_ref().unwrap().pixels().signature();
+        assert_ne!(a, b);
+        update_public_raster_pair(&mut live, &mut next, &frame_b, &frame_a).unwrap();
+        assert_eq!(live.as_ref().unwrap().pixels().signature(), b);
+        assert_eq!(next.as_ref().unwrap().pixels().signature(), a);
+        let mut invalid = frame_a;
+        let PublicFrame::Base(PublicBaseFrame::Map { title, .. }) = &mut invalid else {
+            unreachable!()
+        };
+        title.push('\n');
+        assert!(update_public_raster_pair(&mut live, &mut next, &frame_b, &invalid).is_err());
+        assert!(live.is_none() && next.is_none());
     }
 
     #[test]

@@ -1332,7 +1332,7 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
                         PreviewMode::Live => state.presenter_live_map.as_ref(),
                         PreviewMode::Next => state.presenter_next_map.as_ref(),
                     }
-                    .map(|r| &r.pixels),
+                    .map(|r| r.pixels()),
                     match state.preview_mode {
                         PreviewMode::Live => &state.presenter_live_images,
                         PreviewMode::Next => &state.presenter_next_images,
