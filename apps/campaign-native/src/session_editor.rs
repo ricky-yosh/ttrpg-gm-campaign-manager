@@ -6,6 +6,7 @@
 use crate::{
     rich_notes::RichNoteDocument,
     rich_notes_view::{OwnerActions, RichNotesEditor, rich_notes_read_view, rich_notes_view},
+    session_beats_view as beats,
 };
 use rune::{El, InputBudget, TextEdit, TextStyle, col, color::hex, row, text, text_input};
 use rune_kit::{Button, ButtonVariant, Kit};
@@ -27,30 +28,6 @@ const NOTE_LABELS: [&str; 4] = [
 ];
 static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum BeatStatus {
-    Planned,
-    Happened,
-    Skipped,
-}
-impl BeatStatus {
-    fn parse(value: &Value) -> Result<Self, String> {
-        match value.as_str() {
-            Some("planned") => Ok(Self::Planned),
-            Some("happened") => Ok(Self::Happened),
-            Some("skipped") => Ok(Self::Skipped),
-            _ => Err("Invalid accepted beat status.".into()),
-        }
-    }
-    fn wire(self) -> &'static str {
-        match self {
-            Self::Planned => "planned",
-            Self::Happened => "happened",
-            Self::Skipped => "skipped",
-        }
-    }
-}
-
 struct Field {
     original: String,
     edit: TextEdit,
@@ -68,9 +45,12 @@ impl Field {
         }
     }
     fn dirty(&self) -> bool {
-        self.editable && self.original != self.edit.text
+        self.editable && (self.original != self.edit.text || self.edit.is_composing())
     }
     fn changed(&self) -> Result<Option<&str>, String> {
+        if self.edit.is_composing() {
+            return Err("Finish composing the session field.".into());
+        }
         if !self.dirty() {
             return Ok(None);
         }
@@ -79,14 +59,6 @@ impl Field {
         }
         Ok(Some(&self.edit.text))
     }
-}
-
-struct BeatDraft {
-    original_index: usize,
-    id: String,
-    title: Field,
-    status: BeatStatus,
-    original_status: BeatStatus,
 }
 
 struct Draft {
@@ -101,7 +73,8 @@ struct Draft {
     previous: bool,
     original_previous: bool,
     notes: [RichNotesEditor; 4],
-    beats: Vec<BeatDraft>,
+    beats: Option<beats::Editor>,
+    beat_error: Option<String>,
 }
 
 fn string(record: &Value, key: &str) -> Result<String, String> {
@@ -144,7 +117,7 @@ impl Draft {
             ));
         }
         let notes: [RichNotesEditor; 4] = notes.try_into().ok().expect("four note documents");
-        let accepted_beats = original
+        let _accepted_beats = original
             .get("beats")
             .and_then(Value::as_array)
             .ok_or("Invalid accepted session beats.")?;
@@ -152,22 +125,6 @@ impl Draft {
             if !original.get(key).is_some_and(Value::is_array) {
                 return Err(format!("Invalid accepted session {key}."));
             }
-        }
-        let mut seen = HashSet::new();
-        let mut beats = Vec::with_capacity(accepted_beats.len());
-        for (original_index, beat) in accepted_beats.iter().enumerate() {
-            let id = string(beat, "id")?;
-            if id.trim().is_empty() || !seen.insert(id.clone()) {
-                return Err("Invalid or duplicate accepted beat identity.".into());
-            }
-            let status = BeatStatus::parse(&beat["status"])?;
-            beats.push(BeatDraft {
-                original_index,
-                id,
-                title: Field::new(string(beat, "title")?),
-                status,
-                original_status: status,
-            });
         }
         Ok(Self {
             epoch: NEXT_EPOCH.fetch_add(1, Ordering::Relaxed),
@@ -181,7 +138,8 @@ impl Draft {
             previous,
             original_previous: previous,
             notes,
-            beats,
+            beats: None,
+            beat_error: None,
         })
     }
     fn dirty(&self) -> bool {
@@ -190,9 +148,7 @@ impl Draft {
             || self.date.dirty()
             || self.previous != self.original_previous
             || self.notes.iter().any(RichNotesEditor::is_dirty)
-            || self.beats.iter().enumerate().any(|(i, b)| {
-                i != b.original_index || b.title.dirty() || b.status != b.original_status
-            })
+            || self.beats.as_ref().is_some_and(beats::Editor::is_dirty)
     }
     fn candidate(&self) -> Result<SessionSubmission, String> {
         let mut session = self.original.clone();
@@ -222,30 +178,35 @@ impl Draft {
                 session[key] = editor.candidate().map_err(|e| e.to_string())?.into_value();
             }
         }
-        if self
+        let beat_submission = self
             .beats
-            .iter()
-            .enumerate()
-            .any(|(i, b)| i != b.original_index || b.title.dirty() || b.status != b.original_status)
-        {
-            let mut beats = Vec::with_capacity(self.beats.len());
-            for beat in &self.beats {
-                let mut value = self.original["beats"][beat.original_index].clone();
-                if let Some(title) = beat.title.changed()? {
-                    value["title"] = json!(title.trim());
-                }
-                if beat.status != beat.original_status {
-                    value["status"] = json!(beat.status.wire());
-                }
-                beats.push(value);
-            }
-            session["beats"] = Value::Array(beats);
+            .as_ref()
+            .map(|b| b.candidate(b.scope(), &session))
+            .transpose()?;
+        if let Some(b) = &beat_submission {
+            session = b.proposed().clone();
         }
+        let mut expected = session.clone();
+        beats::normalize(&mut expected)?;
+        let accepted_revision = self
+            .revision
+            .checked_add(u64::from(expected != self.original))
+            .ok_or("Revision exhausted")?;
+        debug_assert!(
+            beat_submission
+                .as_ref()
+                .is_none_or(|b| b.expected_revision() == accepted_revision)
+        );
         Ok(SessionSubmission {
             epoch: self.epoch,
             campaign_id: self.campaign_id.clone(),
             expected_revision: self.revision,
             session,
+            original: self.original.clone(),
+            expected,
+            accepted_revision,
+            beats: beat_submission,
+            origins: self.beats.as_ref().map(|b| b.origins().entries().to_vec()),
         })
     }
 }
@@ -256,6 +217,11 @@ pub(crate) struct SessionSubmission {
     campaign_id: String,
     expected_revision: u64,
     session: Value,
+    original: Value,
+    expected: Value,
+    accepted_revision: u64,
+    beats: Option<beats::Submission>,
+    origins: Option<Vec<beats::ThreadOriginEntry>>,
 }
 impl SessionSubmission {
     pub(crate) fn campaign_id(&self) -> &str {
@@ -267,7 +233,33 @@ impl SessionSubmission {
     pub(crate) fn session(&self) -> &Value {
         &self.session
     }
+    pub(crate) fn original(&self) -> &Value {
+        &self.original
+    }
+    pub(crate) fn origins(&self) -> Option<&[beats::ThreadOriginEntry]> {
+        self.origins.as_deref()
+    }
+    pub(crate) fn validate_beat_source(
+        &self,
+        scope: &beats::Scope,
+        original: &Value,
+    ) -> Result<(), String> {
+        self.beats
+            .as_ref()
+            .ok_or("Missing beat source.")?
+            .validate_source(scope, original)
+    }
+    pub(crate) fn beat_scope(&self) -> Option<&beats::Scope> {
+        self.beats.as_ref().map(|b| &b.guard().scope)
+    }
+    pub(crate) fn matches_ack(&self, campaign: &str, revision: u64, raw: &Value) -> bool {
+        campaign == self.campaign_id && revision == self.accepted_revision && raw == &self.expected
+    }
     pub(crate) fn params(&self) -> Value {
+        if let Some(b) = &self.beats {
+            debug_assert_eq!(b.method(), "session.update");
+            return b.params();
+        }
         json!({"session":self.session,"expectedRevision":self.expected_revision})
     }
 }
@@ -320,6 +312,9 @@ pub(crate) struct SessionEditor {
     stale_notes: RichNotesEditor,
     editing: bool,
     capture: TextEdit,
+    retired: HashSet<String>,
+    retired_owner: Option<(String, String)>,
+    stale_beat_title: TextEdit,
 }
 impl Default for SessionEditor {
     fn default() -> Self {
@@ -327,6 +322,9 @@ impl Default for SessionEditor {
             draft: None,
             editing: false,
             capture: capture_input(),
+            retired: HashSet::new(),
+            retired_owner: None,
+            stale_beat_title: TextEdit::new(""),
             stale_input: TextEdit::new(""),
             stale_notes: RichNotesEditor::new(blank_notes()),
         }
@@ -342,6 +340,11 @@ impl SessionEditor {
         if self.is_dirty() || self.capture_dirty() {
             return Err("Apply or discard the current session draft before navigating.".into());
         }
+        let owner = (campaign_id.clone(), string(&session, "id")?);
+        if self.retired_owner.as_ref() != Some(&owner) {
+            self.retired.clear();
+            self.retired_owner = Some(owner);
+        }
         self.draft = Some(Draft::new(campaign_id, revision, session)?);
         self.editing = false;
         self.capture = capture_input();
@@ -351,6 +354,7 @@ impl SessionEditor {
         if self.is_dirty() || self.capture_dirty() {
             return Err("Apply or discard the current session draft before navigating.".into());
         }
+        self.keep_reservations();
         self.draft = None;
         self.editing = false;
         self.capture = capture_input();
@@ -362,11 +366,20 @@ impl SessionEditor {
             .map(|d| (d.campaign_id.as_str(), d.id.as_str()))
     }
     pub(crate) fn is_dirty(&self) -> bool {
-        self.stale_notes.detached_dirty() || self.draft.as_ref().is_some_and(Draft::dirty)
+        !self.stale_beat_title.text.is_empty()
+            || self.stale_beat_title.is_composing()
+            || self.stale_notes.detached_dirty()
+            || self.draft.as_ref().is_some_and(Draft::dirty)
     }
     pub(crate) fn detached_notes(&self) -> impl Iterator<Item = &RichNotesEditor> {
         std::iter::once(&self.stale_notes)
             .chain(self.draft.iter().flat_map(|d| d.notes.iter()))
+            .chain(
+                self.draft
+                    .iter()
+                    .filter_map(|d| d.beats.as_ref())
+                    .flat_map(beats::Editor::detached_notes),
+            )
             .filter(|n| n.detached_dirty())
     }
     pub(crate) fn dirty_notes(&self) -> impl Iterator<Item = (&'static str, &RichNotesEditor)> {
@@ -377,7 +390,11 @@ impl SessionEditor {
     }
     pub(crate) fn discard_detached_notes(&mut self) {
         self.stale_notes.discard_detached();
+        self.stale_beat_title = TextEdit::new("");
         if let Some(d) = &mut self.draft {
+            if let Some(b) = &mut d.beats {
+                b.discard_detached();
+            }
             for n in &mut d.notes {
                 n.discard_detached();
             }
@@ -388,7 +405,10 @@ impl SessionEditor {
         campaign_id: &str,
         revision: u64,
     ) -> Result<SessionSubmission, String> {
-        if self.detached_notes().next().is_some() {
+        if self.detached_notes().next().is_some()
+            || !self.stale_beat_title.text.is_empty()
+            || self.stale_beat_title.is_composing()
+        {
             return Err("Copy or discard detached private note input first.".into());
         }
         if self.capture_dirty() {
@@ -414,6 +434,7 @@ impl SessionEditor {
     ) -> Result<(), String> {
         let d = self.draft.as_ref().ok_or("No focused session.")?;
         if self.detached_notes().next().is_some()
+            || self.detached_beat_titles().next().is_some()
             || self.capture_dirty()
             || d.epoch != submission.epoch
             || d.campaign_id != submission.campaign_id
@@ -426,29 +447,27 @@ impl SessionEditor {
         {
             return Err("Session response does not match the current draft.".into());
         }
-        // Core session.update trims these accepted fields, including
-        // unchanged legacy whitespace. Everything else must roundtrip.
-        let mut expected = submission.session.clone();
-        let trim = |value: &mut Value, key: &str| -> Result<(), String> {
-            let normalized = value
-                .get(key)
-                .and_then(Value::as_str)
-                .ok_or_else(|| format!("Invalid submitted session {key}."))?
-                .trim()
-                .to_owned();
-            value[key] = Value::String(normalized);
-            Ok(())
-        };
-        trim(&mut expected, "title")?;
-        trim(&mut expected, "date")?;
-        for beat in expected["beats"].as_array_mut().expect("accepted beats") {
-            trim(beat, "title")?;
-        }
-
-        if session != expected {
+        if !submission.matches_ack(campaign_id, revision, &session) {
             return Err("Session response does not preserve the submitted fields.".into());
         }
-        self.draft = Some(Draft::new(campaign_id.to_owned(), revision, session)?);
+        let mut replacement = Draft::new(campaign_id.to_owned(), revision, session.clone())?;
+        if let (Some(mut beat), Some(sub)) = (
+            self.draft.as_mut().and_then(|d| d.beats.take()),
+            &submission.beats,
+        ) {
+            let mut scope = beat.scope().clone();
+            scope.revision = revision;
+            scope.owner_epoch = replacement.epoch;
+            let origins = beats::Origins::new(scope.clone(), beat.origins().entries().to_vec())?;
+            let ack = beats::Reply { revision, session };
+            if let Err(e) = beat.accept(sub, scope, &ack, &ack, origins) {
+                self.draft.as_mut().unwrap().beats = Some(beat);
+                return Err(e);
+            }
+            self.retired.extend(beat.reservations().iter().cloned());
+            replacement.beats = Some(beat);
+        }
+        self.draft = Some(replacement);
         Ok(())
     }
     pub(crate) fn rebase_clean(
@@ -459,6 +478,7 @@ impl SessionEditor {
     ) -> Result<(), String> {
         let d = self.draft.as_ref().ok_or("No focused session.")?;
         if self.detached_notes().next().is_some()
+            || self.detached_beat_titles().next().is_some()
             || self.capture_dirty()
             || d.dirty()
             || d.campaign_id != campaign_id
@@ -469,10 +489,12 @@ impl SessionEditor {
                 "Session changed since the draft opened; apply or discard it explicitly.".into(),
             );
         }
+        self.keep_reservations();
         self.draft = Some(Draft::new(campaign_id.to_owned(), revision, session)?);
         Ok(())
     }
     pub(crate) fn discard(&mut self) {
+        self.keep_reservations();
         self.discard_detached_notes();
         self.capture = capture_input();
         if let Some(d) = &self.draft {
@@ -501,8 +523,20 @@ impl SessionEditor {
         if self.is_dirty() || self.capture_dirty() {
             return Err("Apply or discard the current draft before changing session mode.".into());
         }
+        self.keep_reservations();
         let d = self.draft.as_mut().ok_or("No focused session.")?;
         d.epoch = NEXT_EPOCH.fetch_add(1, Ordering::Relaxed);
+        if let Some(b) = d.beats.take() {
+            let mut scope = b.scope().clone();
+            scope.owner_epoch = d.epoch;
+            let origins = beats::Origins::new(scope.clone(), b.origins().entries().to_vec())?;
+            d.beats = Some(beats::Editor::new(
+                scope,
+                d.original.clone(),
+                origins,
+                self.retired.clone(),
+            )?);
+        }
         self.editing = editing;
         Ok(())
     }
@@ -569,6 +603,7 @@ impl SessionEditor {
         }) {
             return Err("Private capture was acknowledged, but the local draft changed. Review retained text; do not resend the accepted note.".into());
         }
+        self.keep_reservations();
         self.draft = Some(Draft::new(campaign_id.into(), revision, record)?);
         self.capture = capture_input();
         self.editing = false;
@@ -607,34 +642,145 @@ impl SessionEditor {
         }
         &mut self.stale_notes
     }
-    fn beat_title(&mut self, epoch: u64, id: &str) -> &mut TextEdit {
-        if let Some(d) = &mut self.draft
-            && d.epoch == epoch
-            && let Some(beat) = d.beats.iter_mut().find(|b| b.id == id)
-            && beat.title.editable
-        {
-            return &mut beat.title.edit;
-        }
-        &mut self.stale_input
+    pub(crate) fn beat_scope(&self) -> Option<&beats::Scope> {
+        self.draft
+            .as_ref()?
+            .beats
+            .as_ref()
+            .map(beats::Editor::scope)
     }
-    fn set_status(&mut self, epoch: u64, id: &str, status: BeatStatus) {
-        if let Some(d) = &mut self.draft
-            && d.epoch == epoch
-            && let Some(beat) = d.beats.iter_mut().find(|b| b.id == id)
+    pub(crate) fn detached_beat_titles(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
+        std::iter::once((
+            self.stale_beat_title.text.as_str(),
+            self.stale_beat_title.preedit().map(|(s, _)| s),
+        ))
+        .chain(
+            self.draft
+                .iter()
+                .filter_map(|d| d.beats.as_ref())
+                .map(beats::Editor::detached_title),
+        )
+        .filter(|(text, preedit)| !text.is_empty() || preedit.is_some())
+    }
+    pub(crate) fn stale_beat_title_dirty(&self) -> bool {
+        !self.stale_beat_title.text.is_empty() || self.stale_beat_title.is_composing()
+    }
+    pub(crate) fn retained_beats_view(&self, prefix: &str) -> El {
+        let mut panel = col().w_full().gap(5.);
+        if self.stale_beat_title_dirty() {
+            panel = panel
+                .child(muted("Detached late beat title"))
+                .child(text(&self.stale_beat_title.text).selectable(true).wrap());
+            if let Some((p, _)) = self.stale_beat_title.preedit() {
+                panel = panel.child(text(p).selectable(true).wrap());
+            }
+        }
+        if let Some(b) = self
+            .draft
+            .as_ref()
+            .and_then(|d| d.beats.as_ref())
+            .filter(|b| b.is_dirty())
         {
-            beat.status = status;
+            panel = panel.child(b.retained_view(prefix));
+        }
+        panel
+    }
+    fn keep_reservations(&mut self) {
+        if let Some(b) = self.draft.as_ref().and_then(|d| d.beats.as_ref()) {
+            self.retired.extend(b.reservations().iter().cloned());
         }
     }
-    fn move_beat(&mut self, epoch: u64, id: &str, delta: isize) {
-        if let Some(d) = &mut self.draft
-            && d.epoch == epoch
-            && let Some(index) = d.beats.iter().position(|b| b.id == id)
-            && let Some(next) = index
-                .checked_add_signed(delta)
-                .filter(|i| *i < d.beats.len())
+    pub(crate) fn mount_beats(
+        &mut self,
+        generation: u64,
+        path: Option<std::path::PathBuf>,
+        mount: (u32, u32, u32),
+        entries: Vec<beats::ThreadOriginEntry>,
+    ) {
+        let Some(d) = &self.draft else {
+            return;
+        };
+        let mut scope = beats::Scope {
+            host_generation: generation,
+            package_path: path,
+            campaign_id: d.campaign_id.clone(),
+            revision: d.revision,
+            session_id: d.id.clone(),
+            owner_epoch: d.epoch,
+            mount,
+        };
+        if d.beats.as_ref().is_some_and(|b| {
+            b.scope() == &scope && b.original() == &d.original && b.origins().entries() == entries
+        }) || d.dirty()
         {
-            d.beats.swap(index, next);
+            return;
         }
+        self.keep_reservations();
+        let d = self.draft.as_mut().unwrap();
+        if d.beats.is_some() {
+            d.epoch = NEXT_EPOCH.fetch_add(1, Ordering::Relaxed);
+            scope.owner_epoch = d.epoch;
+        }
+        match beats::Origins::new(scope.clone(), entries).and_then(|origins| {
+            beats::Editor::new(scope, d.original.clone(), origins, self.retired.clone())
+        }) {
+            Ok(b) => {
+                d.beats = Some(b);
+                d.beat_error = None;
+            }
+            Err(e) => {
+                d.beats = None;
+                d.beat_error = Some(e);
+            }
+        }
+    }
+    pub(crate) fn beat_event(
+        &mut self,
+        guard: beats::Guard,
+        event: beats::Event,
+        allowed: bool,
+    ) -> Result<(), String> {
+        if let Some(d) = self.draft.as_mut()
+            && let Some(b) = d.beats.as_mut()
+        {
+            let scope = b.scope().clone();
+            let result = b.event(&scope, &guard, event, allowed && self.editing, || {
+                let mut bytes = [0; 16];
+                getrandom::fill(&mut bytes)
+                    .map_err(|e| format!("Could not create a fresh beat ID: {e}"))?;
+                Ok(uuid::Builder::from_random_bytes(bytes)
+                    .into_uuid()
+                    .to_string())
+            });
+            d.beat_error = result.as_ref().err().cloned();
+            result
+        } else {
+            Err("Beat editor not mounted.".into())
+        }
+    }
+    pub(crate) fn beat_title_input(
+        &mut self,
+        guard: &beats::Guard,
+        id: &str,
+        allowed: bool,
+    ) -> &mut TextEdit {
+        if let Some(b) = self.draft.as_mut().and_then(|d| d.beats.as_mut()) {
+            let scope = b.scope().clone();
+            return b.title_input(&scope, guard, id, allowed && self.editing);
+        }
+        &mut self.stale_beat_title
+    }
+    pub(crate) fn beat_notes_input(
+        &mut self,
+        guard: &beats::Guard,
+        id: &str,
+        allowed: bool,
+    ) -> &mut RichNotesEditor {
+        if let Some(b) = self.draft.as_mut().and_then(|d| d.beats.as_mut()) {
+            let scope = b.scope().clone();
+            return b.notes_input(&scope, guard, id, allowed && self.editing);
+        }
+        &mut self.stale_notes
     }
 }
 
@@ -752,12 +898,13 @@ pub(crate) fn session_read_view<S: 'static>(
             &format!("{prefix}-read-{key}"),
         ));
     }
-    panel = panel.child(heading(format!("Planned beats ({})", d.beats.len())));
-    for beat in d.beats.iter().take(MAX_VISIBLE_BEATS) {
+    let accepted_beats = d.original["beats"].as_array().expect("accepted beats");
+    panel = panel.child(heading(format!("Planned beats ({})", accepted_beats.len())));
+    for beat in accepted_beats.iter().take(MAX_VISIBLE_BEATS) {
         panel = panel.child(muted(format!(
             "{} · {}",
-            read_excerpt(&beat.title.original),
-            beat.original_status.wire()
+            read_excerpt(beat["title"].as_str().unwrap_or("")),
+            beat["status"].as_str().unwrap_or("")
         )));
     }
     panel.child(muted(format!(
@@ -886,84 +1033,42 @@ pub(crate) fn session_view<S: 'static>(
                 )),
         );
     }
-    panel = panel.child(heading(format!("Planned beats ({})", d.beats.len())));
-    if d.beats.is_empty() {
-        panel = panel.child(muted("No existing beats."));
+    if let Some(e) = &d.beat_error {
+        panel = panel.child(muted(e));
     }
-    for (index, beat) in d.beats.iter().enumerate().take(MAX_VISIBLE_BEATS) {
-        // Stable key by original index, not mutable display order.
-        let key = format!("{prefix}-beat-{}", beat.original_index);
-        let id = beat.id.clone();
-        let mut card = col()
-            .w_full()
-            .min_w(0.)
-            .gap(4.)
-            .padding(7.)
-            .radius(4.)
-            .border(1., tint("#52686e"))
-            .child(muted(format!("Beat {}", index + 1)))
-            .child(field(
-                format!("{key}-title"),
-                "Beat title",
-                &beat.title,
-                move |s: &mut S| lens(s).beat_title(epoch, &id),
-            ));
-        let mut statuses = row().gap(3.);
-        for status in [
-            BeatStatus::Planned,
-            BeatStatus::Happened,
-            BeatStatus::Skipped,
-        ] {
-            let id = beat.id.clone();
-            statuses = statuses.child(button(
-                kit,
-                format!("{key}-{}", status.wire()),
-                status.wire(),
-                beat.status == status,
-                true,
-                move |s: &mut S| lens(s).set_status(epoch, &id, status),
-            ));
-        }
-        let up = beat.id.clone();
-        let down = beat.id.clone();
-        card = card
-            .child(statuses)
-            .child(
-                row()
-                    .gap(5.)
-                    .child(button(
-                        kit,
-                        format!("{key}-up"),
-                        "Move up",
-                        false,
-                        index > 0,
-                        move |s: &mut S| lens(s).move_beat(epoch, &up, -1),
-                    ))
-                    .child(button(
-                        kit,
-                        format!("{key}-down"),
-                        "Move down",
-                        false,
-                        index + 1 < d.beats.len() && index + 1 < MAX_VISIBLE_BEATS,
-                        move |s: &mut S| lens(s).move_beat(epoch, &down, 1),
-                    )),
-            )
-            .child(muted(
-                if d.original["beats"][beat.original_index]
-                    .get("place")
-                    .is_some_and(|p| !p.is_null())
-                {
-                    "Planned place and beat notes retained unchanged."
-                } else {
-                    "Beat notes retained unchanged."
+    if prefix == "retained-session" {
+        panel = panel.child(editor.retained_beats_view(prefix));
+    } else if let Some(b) = &d.beats {
+        panel = panel.child(beats::editor_view(
+            b,
+            kit,
+            &format!("{prefix}-beats"),
+            beats::Admission {
+                actions_blocked: !editor.editing,
+                input_blocked: !editor.editing,
+            },
+            beats::ViewActions {
+                context: (lens, note_admission),
+                event: |(lens, note_admission), s: &mut S, g, e| {
+                    let allowed = note_admission(s);
+                    let _ = lens(s).beat_event(g, e, allowed);
                 },
-            ));
-        panel = panel.child(card);
-    }
-    if d.beats.len() > MAX_VISIBLE_BEATS {
-        panel = panel.child(muted(
-            "Additional beats retained unchanged (display limit).",
+                title: |(lens, note_admission), s: &mut S, g: &beats::Guard, id: &str| {
+                    let allowed = note_admission(s);
+                    lens(s).beat_title_input(g, id, allowed)
+                },
+                notes: |(lens, note_admission), s: &mut S, g: &beats::Guard, id: &str| {
+                    let allowed = note_admission(s);
+                    lens(s).beat_notes_input(g, id, allowed)
+                },
+                note_admission,
+            },
         ));
+    } else {
+        panel =
+            panel.child(muted(d.beat_error.as_deref().unwrap_or(
+                "Beat editing unavailable until the exact owner is mounted.",
+            )));
     }
     panel.child(muted(format!("{} recorded visits and {} references retained unchanged. Visit/place authoring is separate; no recorded visits or party knowledge changes from this editor.",d.original["visits"].as_array().map_or(0,Vec::len),d.original["links"].as_array().map_or(0,Vec::len))))
 }
@@ -994,12 +1099,14 @@ mod tests {
     fn editor() -> SessionEditor {
         let mut editor = SessionEditor::default();
         editor.open("campaign-1".into(), 8, fixture()).unwrap();
+        editor.mount_beats(1, None, (1, 2, 3), vec![]);
         editor
     }
 
     #[test]
     fn candidate_edits_only_fields_and_reorders_whole_beat_records() {
         let mut editor = editor();
+        editor.set_editing(true).unwrap();
         assert_eq!(
             editor.candidate("campaign-1", 8).unwrap().session,
             fixture()
@@ -1008,9 +1115,54 @@ mod tests {
         editor.input(epoch, Metadata::Title).text = " Revised market ".into();
         editor.input(epoch, Metadata::Number).text = "9".into();
         editor.input(epoch, Metadata::Date).text = "2026-12-06".into();
-        editor.beat_title(epoch, "beat-a").text = "Changed title".into();
-        editor.set_status(epoch, "beat-a", BeatStatus::Skipped);
-        editor.move_beat(epoch, "beat-a", 1);
+        let guard = editor
+            .draft
+            .as_ref()
+            .unwrap()
+            .beats
+            .as_ref()
+            .unwrap()
+            .guard();
+        editor
+            .beat_event(guard, beats::Event::Select("beat-a".into()), true)
+            .unwrap();
+        let guard = editor
+            .draft
+            .as_ref()
+            .unwrap()
+            .beats
+            .as_ref()
+            .unwrap()
+            .guard();
+        editor.beat_title_input(&guard, "beat-a", true).text = "Changed title".into();
+        editor
+            .beat_event(
+                guard,
+                beats::Event::Status {
+                    beat_id: "beat-a".into(),
+                    status: beats::Status::Skipped,
+                },
+                true,
+            )
+            .unwrap();
+        let guard = editor
+            .draft
+            .as_ref()
+            .unwrap()
+            .beats
+            .as_ref()
+            .unwrap()
+            .guard();
+        editor
+            .beat_event(
+                guard,
+                beats::Event::Move {
+                    beat_id: "beat-a".into(),
+                    to: 1,
+                },
+                true,
+            )
+            .unwrap();
         let submission = editor.candidate("campaign-1", 8).unwrap();
         let mut expected = fixture();
         expected["title"] = json!("Revised market");
@@ -1045,8 +1197,7 @@ mod tests {
         assert_eq!(editor.candidate("campaign-1", 9).unwrap().session, expected);
         // Old callbacks do not edit replacement record or its note leaves.
         editor.input(epoch, Metadata::Title).text = "late".into();
-        editor.set_status(epoch, "beat-a", BeatStatus::Planned);
-        editor.move_beat(epoch, "beat-b", 1);
+
         assert!(!editor.is_dirty());
     }
 
@@ -1185,7 +1336,7 @@ PRIVATE_CAPTURE_CANARY"}]}));
         let mut rt = Runtime::new(
             Fixture { editor: editor() },
             read,
-            (1000., 1150.),
+            (1000., 1800.),
             Env::new(true, 1.),
         );
         settle(&mut rt);
@@ -1242,18 +1393,16 @@ PRIVATE_CAPTURE_CANARY"}]}));
     }
     #[test]
     fn rune_input_produces_lossless_nested_note_and_status_changes() {
-        let mut rt = Runtime::new(
-            Fixture { editor: editor() },
-            view,
-            (1000., 1150.),
-            Env::new(true, 1.),
-        );
+        let mut editor = editor();
+        editor.set_editing(true).unwrap();
+        let mut rt = Runtime::new(Fixture { editor }, view, (1000., 1800.), Env::new(true, 1.));
         settle(&mut rt);
         tap(&mut rt, "session-prep-leaf-0-c0");
         rt.paste(" — revised");
         settle(&mut rt);
-        tap(&mut rt, "session-beat-0-skipped");
-        tap(&mut rt, "session-beat-0-down");
+        tap(&mut rt, "session-beats-row-0");
+        tap(&mut rt, "session-beats-skipped");
+        tap(&mut rt, "session-beats-move-down");
         let mut expected = fixture();
         expected["prep"][0]["children"][0]["text"] = json!("Private clue — revised");
         expected["beats"][0]["status"] = json!("skipped");

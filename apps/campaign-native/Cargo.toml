@@ -20,6 +20,8 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 campaign-media = { path = "../../crates/campaign-media" }
 base64 = "0.22"
 sha2 = "0.10"
+uuid = "=1.29.3"
+getrandom = "=0.4.3"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 
 [dev-dependencies]

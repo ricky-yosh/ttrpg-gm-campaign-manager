@@ -541,6 +541,12 @@ impl EditorSubmission {
                 && response.origin_inspection.is_none()
                 && s.matches_ack(&response.campaign_id, response.revision, &response.record);
         }
+        if let Self::Session(s) = self {
+            return self.target().is_ok_and(|t| t == response.target)
+                && response.item_fields.is_none()
+                && response.origin_inspection.is_none()
+                && s.matches_ack(&response.campaign_id, response.revision, &response.record);
+        }
         if let Self::Capture(s) = self {
             return self.target().is_ok_and(|t| t == response.target)
                 && response.item_fields.is_none()
@@ -3690,6 +3696,7 @@ impl Model {
                     .into(),
             );
         }
+        let mut verified_session_snapshot = None;
         let response = match &submission {
             EditorSubmission::MapDisplay(s) => {
                 if self.map_label_dirty() {
@@ -3726,7 +3733,120 @@ impl Model {
                     item_fields: None,
                 }
             }
-            EditorSubmission::Session(s) => self.host()?.update_session(s)?,
+            EditorSubmission::Session(s) => {
+                let Some(id) = s.session()["id"].as_str() else {
+                    return Err("Missing session ID.".into());
+                };
+                if self
+                    .campaign
+                    .as_ref()
+                    .is_none_or(|c| c.is_archived("session", id))
+                    || self.editor_record.as_ref().is_none_or(|r| {
+                        r.record != *s.original()
+                            || r.revision != self.revision
+                            || r.target != target
+                    })
+                {
+                    return Err("Session update requires exact active accepted owner.".into());
+                }
+                let before: serde_json::Value = self
+                    .host()?
+                    .call("campaign.inspect", serde_json::json!({}))?;
+                let snap: CampaignState =
+                    serde_json::from_value(before.clone()).map_err(|e| e.to_string())?;
+                let session_matches = before["campaign"]["sessions"].as_array().is_some_and(|v| {
+                    v.iter()
+                        .filter(|r| r["id"].as_str() == Some(id))
+                        .eq(std::iter::once(s.original()))
+                });
+                if snap.revision != self.revision
+                    || snap.path != self.active_path
+                    || snap.dirty != self.campaign_dirty
+                    || !session_matches
+                    || snap
+                        .campaign
+                        .as_ref()
+                        .is_none_or(|c| c.id != campaign_id || c.is_archived("session", id))
+                {
+                    return Err("Session source readback differs.".into());
+                }
+                if let Some(scope) = s.beat_scope() {
+                    let workspace = self.workspace.as_ref().ok_or("No active workspace.")?;
+                    let tab = workspace.focused_tab().ok_or("No focused tab.")?;
+                    if scope.package_path != self.active_path
+                        || scope.mount
+                            != (
+                                workspace.state.active_layout,
+                                workspace.state.working.focused_pane,
+                                tab.id,
+                            )
+                        || scope.revision != self.revision
+                        || scope.campaign_id != campaign_id
+                        || scope.session_id != id
+                    {
+                        return Err("Beat owner mount changed.".into());
+                    }
+                    let origins = snap
+                        .campaign
+                        .as_ref()
+                        .unwrap()
+                        .threads
+                        .iter()
+                        .map(|t| crate::session_beats_view::ThreadOriginEntry {
+                            thread_id: t.id.clone(),
+                            origin_ref: t.origin_ref.clone(),
+                        })
+                        .collect::<Vec<_>>();
+                    if s.origins() != Some(origins.as_slice()) {
+                        return Err("Historical thread origins changed.".into());
+                    }
+                    s.validate_beat_source(scope, s.original())?;
+                }
+                let result = self.host()?.update_session(s)?;
+                let proof = (|| -> Result<CampaignState, String> {
+                    if !s.matches_ack(&campaign_id, result.revision, &result.record) {
+                        return Err("Unexpected whole session acknowledgement.".into());
+                    }
+                    let check = self.host()?.session(id)?;
+                    if check.revision != result.revision || check.record != result.record {
+                        return Err("Independent full session readback differs.".into());
+                    }
+                    let after: serde_json::Value = self
+                        .host()?
+                        .call("campaign.inspect", serde_json::json!({}))?;
+                    let post: CampaignState =
+                        serde_json::from_value(after.clone()).map_err(|e| e.to_string())?;
+                    let mut expected = before["campaign"].clone();
+                    let changed = expected["sessions"]
+                        .as_array_mut()
+                        .ok_or("Missing sessions.")?
+                        .iter_mut()
+                        .find(|r| r["id"].as_str() == Some(id))
+                        .ok_or("Missing owner.")?;
+                    *changed = result.record.clone();
+                    if result.revision != self.revision && expected.get("updatedAt").is_some() {
+                        expected["updatedAt"] = after["campaign"]["updatedAt"].clone();
+                    }
+                    if post.revision != result.revision
+                        || post.path != self.active_path
+                        || post.dirty != (self.campaign_dirty || result.revision != self.revision)
+                        || expected != after["campaign"]
+                    {
+                        return Err("Whole campaign readback differs after session update.".into());
+                    }
+                    Ok(post)
+                })();
+                match proof {
+                    Ok(post) => verified_session_snapshot = Some(post),
+                    Err(error) => {
+                        self.host()?.require_reconcile("session.update");
+                        return Err(format!(
+                            "Session update acknowledged; {error} Reconcile without retry."
+                        ));
+                    }
+                }
+                result
+            }
             EditorSubmission::Capture(s) => {
                 if self
                     .campaign
@@ -3816,7 +3936,7 @@ impl Model {
         let map_edit = matches!(accepted.target, EditorTarget::Map { .. });
         let expected_map = map_edit.then(|| accepted.record.clone());
         self.editor_record = Some(accepted);
-        let snapshot = match self.host()?.inspect() {
+        let snapshot = match verified_session_snapshot.map_or_else(|| self.host()?.inspect(), Ok) {
             Ok(s) => s,
             Err(error) => {
                 if map_edit || place_edit {
@@ -7756,6 +7876,9 @@ impl State {
             return;
         }
         self.show_relationships = entering;
+        if !entering {
+            self.mount_session_beats();
+        }
         self.model.player_link_snapshot = None;
         self.editor_generation = self.editor_generation.wrapping_add(1);
     }
@@ -7885,6 +8008,17 @@ impl State {
             .chain(self.stale_session_editor.detached_notes())
             .chain(self.stale_thread_editor.detached_notes())
     }
+    pub(crate) fn detached_beat_titles(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
+        self.session_editor
+            .detached_beat_titles()
+            .chain(self.stale_session_editor.detached_beat_titles())
+    }
+    pub(crate) fn retained_stale_beat_title(&self) -> Option<rune::El> {
+        self.stale_session_editor.stale_beat_title_dirty().then(|| {
+            self.stale_session_editor
+                .retained_beats_view("stale-session")
+        })
+    }
     pub(crate) fn discard_detached_notes(&mut self) {
         if self.busy() || self.dialog_pending() {
             return;
@@ -7901,6 +8035,7 @@ impl State {
     }
     fn other_record_editor_dirty(&self) -> bool {
         self.detached_notes().next().is_some()
+            || self.stale_session_editor.stale_beat_title_dirty()
             || self.dossier.is_dirty()
             || self.inventory_editor.is_dirty()
             || self.npc_notes.is_dirty()
@@ -8340,6 +8475,21 @@ impl State {
                         EditorTarget::Npc { .. } | EditorTarget::Thread { .. }
                     ) || matches!(record.target, EditorTarget::Session { .. })
                         && self.session_editor.editing())
+            })
+            && self.session_editor.beat_scope().is_none_or(|scope| {
+                self.model
+                    .workspace
+                    .as_ref()
+                    .and_then(|w| {
+                        w.focused_tab()
+                            .map(|t| (w.state.active_layout, w.state.working.focused_pane, t.id))
+                    })
+                    .is_some_and(|mount| {
+                        scope.mount == mount
+                            && scope.host_generation == self.generation
+                            && scope.package_path == self.model.active_path
+                            && scope.revision == self.model.revision
+                    })
             })
             && !self.show_public_card
             && !self.show_session_places
@@ -9331,6 +9481,7 @@ impl State {
             return;
         }
         self.editor_generation = self.editor_generation.wrapping_add(1);
+        self.mount_session_beats();
         if let Err(e) = self.session_editor.set_editing(editing) {
             self.model.status = e;
         }
@@ -10206,6 +10357,12 @@ impl State {
                     .into(),
             );
         }
+        if self.detached_beat_titles().next().is_some() {
+            return Err(
+                "Copy or discard detached private beat title before Apply, Save or switching."
+                    .into(),
+            );
+        }
         if self.artwork_dirty() {
             return Err(
                 "Apply or discard artwork explicitly before Save, Apply or switching.".into(),
@@ -10306,6 +10463,17 @@ impl State {
                     .candidate(campaign_id, self.revision)?,
             )))
         } else if self.session_editor.is_dirty() {
+            if self.session_editor.beat_scope().is_some_and(|scope| {
+                scope.host_generation != self.generation
+                    || scope.package_path != self.model.active_path
+                    || scope.revision != self.model.revision
+                    || self.model.workspace.as_ref().and_then(|w| {
+                        w.focused_tab()
+                            .map(|t| (w.state.active_layout, w.state.working.focused_pane, t.id))
+                    }) != Some(scope.mount)
+            }) {
+                return Err("The exact beat owner changed; copy or discard the retained draft before applying.".into());
+            }
             Ok(Some(EditorSubmission::Session(
                 self.session_editor.candidate(campaign_id, self.revision)?,
             )))
@@ -10460,6 +10628,11 @@ impl State {
         }
     }
     fn accept_editor_ack(&mut self, ack: EditorAck, prior_description: &str) -> Result<(), String> {
+        if matches!(ack.submission, EditorSubmission::Session(_))
+            && self.detached_beat_titles().next().is_some()
+        {
+            return Err("Session accepted but detached late private beat input requires explicit review, no retry.".into());
+        }
         if !ack.submission.matches_ack(&ack.accepted) {
             return Err("Host acknowledged an unexpected record result. Retained draft needs reconciliation.".into());
         }
@@ -10592,6 +10765,36 @@ impl State {
         self.loaded_editor = Some(ack.accepted);
         Ok(())
     }
+    fn mount_session_beats(&mut self) {
+        let Some(workspace) = self.model.workspace.as_ref() else {
+            return;
+        };
+        let Some(tab) = workspace.focused_tab() else {
+            return;
+        };
+        let Some(campaign) = self.model.campaign.as_ref() else {
+            return;
+        };
+        let mount = (
+            workspace.state.active_layout,
+            workspace.state.working.focused_pane,
+            tab.id,
+        );
+        let entries = campaign
+            .threads
+            .iter()
+            .map(|t| crate::session_beats_view::ThreadOriginEntry {
+                thread_id: t.id.clone(),
+                origin_ref: t.origin_ref.clone(),
+            })
+            .collect();
+        self.session_editor.mount_beats(
+            self.generation,
+            self.model.active_path.clone(),
+            mount,
+            entries,
+        );
+    }
     fn sync_editors(&mut self, discard_authorized: bool) -> Result<(), String> {
         let target = self.model.focused_editor_target();
         let accepted = self.model.editor_record.clone().filter(|record| {
@@ -10612,6 +10815,7 @@ impl State {
             return Ok(());
         }
         if self.loaded_editor.as_ref() == accepted.as_ref() {
+            self.mount_session_beats();
             return Ok(());
         }
         self.artwork_editor = artwork::Editor::default();
@@ -10820,6 +11024,7 @@ impl State {
             self.show_relationships = false;
         }
         self.loaded_editor = accepted;
+        self.mount_session_beats();
         Ok(())
     }
     pub fn editor_archived(&self, destination: &Destination) -> bool {
@@ -15391,8 +15596,10 @@ mod tests {
                 .candidate(&record.campaign_id, record.revision)
                 .unwrap(),
         );
-        record.revision += 1;
         assert!(submitted.matches_ack(&record));
+        record.revision += 1;
+        assert!(!submitted.matches_ack(&record));
+        record.revision -= 1;
         record.record["links"][0]["label"] = serde_json::json!("historical");
         assert!(!submitted.matches_ack(&record));
     }

@@ -567,6 +567,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "campaign-media",
+ "getrandom",
  "image",
  "rune",
  "rune-kit",
@@ -574,6 +575,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "uuid",
 ]
 
 [[package]]

@@ -804,6 +804,9 @@ pub fn recovery_editor(state: &State, kit: &Kit) -> El {
         muted("The retained draft could not be mounted. Explicit refresh or discard is required.")
     };
     let mut recovered = content;
+    if let Some(stale) = state.retained_stale_beat_title() {
+        recovered = recovered.child(stale);
+    }
     for (i, (label, note)) in state
         .session_editor
         .dirty_notes()

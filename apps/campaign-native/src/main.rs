@@ -41,6 +41,7 @@ mod rich_note_structure;
 mod rich_notes;
 mod rich_notes_view;
 mod scene_editor;
+mod session_beats_view;
 mod session_editor;
 mod session_places_view;
 mod shell_shortcuts;
@@ -1847,8 +1848,24 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                 ),
         );
     }
-    if state.detached_notes().next().is_some() {
+    if state.detached_notes().next().is_some() || state.detached_beat_titles().next().is_some() {
         let mut panel=col().w_full().gap(6.).padding(8.).child(muted("Detached late private note input · copy or discard explicitly. Never merged into a different note."));
+        for (i, (title, preedit)) in state.detached_beat_titles().enumerate() {
+            panel = panel.child(
+                text(title)
+                    .key(format!("detached-beat-title-{i}"))
+                    .selectable(true)
+                    .wrap(),
+            );
+            if let Some(p) = preedit {
+                panel = panel.child(
+                    text(p)
+                        .key(format!("detached-beat-title-ime-{i}"))
+                        .selectable(true)
+                        .wrap(),
+                );
+            }
+        }
         for (i, note) in state.detached_notes().enumerate() {
             let (value, composition) = note.retained_detached();
             if !value.is_empty() {
