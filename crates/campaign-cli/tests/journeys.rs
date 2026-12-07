@@ -13276,3 +13276,341 @@ fn historical_thread_beat_identity_cannot_be_reused_by_generic_session_update() 
     );
     fresh.close();
 }
+
+/// Bounded cross-feature acceptance journey using a real default CLI host,
+/// not a second implementation of the focused contract tests.
+#[test]
+fn gm_session_atlas_player_links_workspace_and_recovery_integrate_in_one_campaign() {
+    const PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAEUlEQVR4nGP4z1D/H4YZkDkAwLMO74j5T2kAAAAASUVORK5CYII=";
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("integrated.campaign");
+    let copy = folder.path().join("committed-copy.campaign");
+    let recovery = folder.path().join("accepted-draft.campaign-recovery.json");
+    let mut host = Client::new();
+    let initial = host.ok("state.subscribe", json!({}));
+    let epoch = initial["cursor"]["hostEpoch"].clone();
+    let mut rev = revision(&host.ok(
+        "campaign.new",
+        json!({"name":"PRIVATE_CAMPAIGN","expectedRevision":0}),
+    ));
+    let parent = host.ok(
+        "location.create",
+        json!({"name":"Harbor district","expectedRevision":rev}),
+    );
+    rev = revision(&parent);
+    let parent_id = parent["location"]["id"].clone();
+    let faction = host.ok(
+        "faction.create",
+        json!({"name":"Wardens","expectedRevision":rev}),
+    );
+    rev = revision(&faction);
+    let faction_id = faction["faction"]["id"].clone();
+    let npc = host.ok("npc.create", json!({"name":"Scout","expectedRevision":rev}));
+    rev = revision(&npc);
+    let npc_id = npc["npc"]["id"].clone();
+    rev=revision(&host.ok("faction.affiliation.set",json!({"npcId":npc_id,"factionId":faction_id,"affiliation":{"label":"Member","classification":{"kind":"member","role":"PRIVATE_MEMBER_ROLE"}},"expectedRevision":rev})));
+    let map=host.ok("map.create",json!({"name":"PRIVATE_ATLAS_NAME","kind":"City","image":{"type":"img","url":PNG},"width":3,"height":2,"locationIds":[parent_id],"party":null,"expectedRevision":rev}));
+    rev = revision(&map);
+    let map_id = map["map"]["id"].clone();
+    let compound=host.ok("map.pin.createWithLocation",json!({"mapId":map_id,"location":{"name":"Lantern quay","parentId":parent_id},"pin":{"point":{"x":0.25,"y":0.25},"label":"PRIVATE_PIN_LABEL","destinationMapId":null},"expectedRevision":rev}));
+    rev = revision(&compound);
+    let location_id = compound["location"]["id"].clone();
+    let pin_id = compound["pin"]["id"].clone();
+    assert_eq!(compound["location"]["partyKnowledge"], "unknown");
+    assert_eq!(compound["map"]["party"], Value::Null);
+    let place = json!({"kind":"pin","mapId":map_id,"pinId":pin_id});
+    let session=host.ok("session.create",json!({"title":"Low tide meeting","beats":[{"id":"meeting","title":"Meet Scout","status":"planned","notes":[{"type":"p","children":[{"text":"PRIVATE_BEAT"}]}]}],"links":[{"kind":"npc","targetId":npc_id,"label":"PRIVATE_SESSION_LINK"},{"kind":"location","targetId":location_id,"label":"Meeting place"}],"expectedRevision":rev}));
+    rev = revision(&session);
+    let session_id = session["session"]["id"].clone();
+    rev = revision(&host.ok(
+        "session.beat.setPlace",
+        json!({"sessionId":session_id,"beatId":"meeting","place":place,"expectedRevision":rev}),
+    ));
+    let visit = host.ok(
+        "session.visit.record",
+        json!({"sessionId":session_id,"place":place,"note":"PRIVATE_VISIT","expectedRevision":rev}),
+    );
+    rev = revision(&visit);
+    let recorded = visit["session"].clone();
+    assert_eq!(recorded["visits"][0]["locationId"], location_id);
+    assert_eq!(
+        host.ok(
+            "knowledge.get",
+            json!({"target":{"kind":"location","id":location_id}})
+        )["state"],
+        "unknown"
+    );
+    let thread = host.ok(
+        "thread.create",
+        json!({"title":"Missing ledger","expectedRevision":rev}),
+    );
+    let mut thread_record = thread["thread"].clone();
+    let thread_id = thread_record["id"].clone();
+    let origin = json!({"kind":"beat","sessionId":session_id,"beatId":"meeting"});
+    thread_record["originRef"] = origin.clone();
+    thread_record["playerReminder"] = json!("PRIVATE_THREAD_REMINDER");
+    rev = revision(&host.ok(
+        "thread.update",
+        json!({"thread":thread_record,"expectedRevision":revision(&thread)}),
+    ));
+    let member = json!({"kind":"factionMember","npcId":npc_id,"factionId":faction_id});
+    let appears =
+        json!({"kind":"appearsOn","locationId":location_id,"mapId":map_id,"pinId":pin_id});
+    assert_rejected(
+        &mut host,
+        "playerLink.set",
+        json!({"link":member,"revealed":true,"expectedRevision":rev}),
+        "validation",
+    );
+    for (kind, id) in [
+        ("npc", &npc_id),
+        ("faction", &faction_id),
+        ("location", &location_id),
+    ] {
+        rev = revision(&host.ok(
+            "knowledge.set",
+            json!({"target":{"kind":kind,"id":id},"state":"known","expectedRevision":rev}),
+        ));
+    }
+    edit_fixture_map(
+        &mut host,
+        "map.visibility.setTitle",
+        &map_id,
+        &mut rev,
+        json!({"publicTitle":"Public harbor atlas"}),
+    );
+    edit_fixture_map(
+        &mut host,
+        "map.fog.paint",
+        &map_id,
+        &mut rev,
+        json!({"mode":"reveal","rects":[{"min":{"x":0.0,"y":0.0},"max":{"x":1.0,"y":1.0}}]}),
+    );
+    edit_fixture_map(
+        &mut host,
+        "map.visibility.set",
+        &map_id,
+        &mut rev,
+        json!({"target":{"kind":"pin","pinId":pin_id},"visible":true,"publicLabel":"Public meeting"}),
+    );
+    for link in [&member, &appears] {
+        rev = revision(&host.ok(
+            "playerLink.set",
+            json!({"link":link,"revealed":true,"expectedRevision":rev}),
+        ));
+    }
+    assert!(host
+        .ok("presentation.faction", json!({"factionId":faction_id}))
+        .get("links")
+        .is_none());
+    assert!(host
+        .ok("presentation.location", json!({"locationId":location_id}))
+        .get("links")
+        .is_none());
+    let gm_session = json!({"kind":"record","recordKind":"session","recordId":session_id});
+    let gm_location = json!({"kind":"record","recordKind":"location","recordId":location_id});
+    workspace_action(&mut host, json!({"kind":"open","destination":gm_session}));
+    workspace_action(&mut host, json!({"kind":"open","destination":gm_location}));
+    rev = revision(&host.ok("campaign.save", json!({"path":path,"expectedRevision":rev})));
+    let gm = host.ok("workspace.status", json!({}));
+    let select_faction = json!({"kind":"faction","factionId":faction_id});
+    let select_location = json!({"kind":"location","locationId":location_id});
+    let faction_view =
+        presenter_tabs_action(&mut host, json!({"kind":"open","selection":select_faction}));
+    assert_eq!(
+        faction_view["next"]["links"],
+        json!([{"kind":"member","name":"Scout"}])
+    );
+    presenter_action(&mut host, "presentation.play");
+    presenter_action(&mut host, "presentation.pause");
+    let held_faction = host.ok("presentation.live", json!({}));
+    let location_view = presenter_tabs_action(
+        &mut host,
+        json!({"kind":"open","selection":select_location}),
+    );
+    assert_eq!(
+        location_view["next"]["links"],
+        json!([{"kind":"appearsOn","name":"Public harbor atlas"}])
+    );
+    assert_eq!(
+        presenter_tabs_action(&mut host, json!({"kind":"navigate","direction":"back"}))
+            ["nextSelection"],
+        select_faction
+    );
+    assert_eq!(
+        presenter_tabs_action(&mut host, json!({"kind":"navigate","direction":"forward"}))
+            ["nextSelection"],
+        select_location
+    );
+    assert_eq!(host.ok("workspace.status", json!({})), gm);
+    let gm_back = workspace_action(&mut host, json!({"kind":"navigate","direction":"back"}));
+    assert_eq!(active_workspace_tab(&gm_back)["destination"], gm_session);
+    assert_eq!(host.ok("presentation.live", json!({})), held_faction);
+    let expected_gm = host.ok("workspace.status", json!({}));
+
+    // Archive a linked NPC without removing the historical GM relationship
+    // or mutating the session. The held public bytes stay exact until a new
+    // exposure; Discard must filter stale member evidence.
+    rev = revision(&host.ok(
+        "record.archive",
+        json!({"target":{"kind":"npc","id":npc_id},"expectedRevision":rev}),
+    ));
+    assert_eq!(
+        host.ok("session.get", json!({"sessionId":session_id}))["session"],
+        recorded
+    );
+    let historical = host.ok("record.backlinks", json!({"kind":"npc","targetId":npc_id}));
+    assert_eq!(historical["record"]["archived"], true);
+    assert!(historical["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|edge| edge["source"]["id"] == session_id));
+    assert!(host.ok("playerLink.list", json!({}))["links"]
+        .as_array()
+        .unwrap()
+        .contains(&member));
+    rev = revision(&host.ok("campaign.save", json!({"expectedRevision":rev})));
+    assert_eq!(host.ok("presentation.live", json!({})), held_faction);
+    assert!(presenter_action(&mut host, "presentation.discard")["next"]
+        .get("links")
+        .is_none());
+    assert!(presenter_action(&mut host, "presentation.resume")["live"]
+        .get("links")
+        .is_none());
+
+    presenter_tabs_action(
+        &mut host,
+        json!({"kind":"open","selection":select_location}),
+    );
+    presenter_action(&mut host, "presentation.pause");
+    let held_location = host.ok("presentation.live", json!({}));
+    assert_eq!(
+        held_location["links"],
+        json!([{"kind":"appearsOn","name":"Public harbor atlas"}])
+    );
+    rev = revision(&host.ok(
+        "playerLink.set",
+        json!({"link":appears,"revealed":false,"expectedRevision":rev}),
+    ));
+    rev = revision(&host.ok("campaign.save", json!({"expectedRevision":rev})));
+    assert_eq!(host.ok("presentation.live", json!({})), held_location);
+    let resumed = presenter_action(&mut host, "presentation.resume");
+    assert!(resumed["live"].get("links").is_none());
+    assert_eq!(host.ok("workspace.status", json!({})), expected_gm);
+    for frame in [&held_faction, &held_location, &resumed["live"]] {
+        let wire = frame.to_string();
+        for private in [
+            "PRIVATE_",
+            "targetId",
+            "pinId",
+            "npcId",
+            "role",
+            "mapId",
+            "linkEvidence",
+        ] {
+            assert!(
+                !wire.contains(private),
+                "public frame exposed {private}: {wire}"
+            );
+        }
+    }
+    presenter_action(&mut host, "presentation.stop");
+    let committed = host.ok("campaign.inspect", json!({}))["campaign"].clone();
+    assert_eq!(committed["sessions"][0], recorded);
+    let nav = host.ok("presentation.tabs.navigation", json!({}));
+    let staged = host.ok("presentation.status", json!({}));
+    let saved_cursor = host.ok("state.subscribe", json!({}));
+    // Dirty accepted capture is recoverable but must not enter committed copy.
+    rev = revision(&host.ok(
+        "session.capture",
+        json!({"sessionId":session_id,"text":"PRIVATE_UNSAVED_CAPTURE","expectedRevision":rev}),
+    ));
+    let dirty = host.ok("campaign.inspect", json!({}));
+    assert!(dirty["dirty"].as_bool().unwrap());
+    let cursor_before_copy = host.ok("state.subscribe", json!({}));
+    assert_eq!(
+        cursor_before_copy["cursor"]["sequence"].as_u64().unwrap(),
+        saved_cursor["cursor"]["sequence"].as_u64().unwrap() + 1
+    );
+    assert_eq!(
+        host.ok(
+            "campaign.saveCopy",
+            json!({"path":copy,"expectedRevision":rev})
+        )["databaseVersion"],
+        26
+    );
+    let checkpoint = host.ok(
+        "recovery.checkpoint",
+        json!({"path":recovery,"expectedRevision":rev}),
+    );
+    assert_eq!(host.ok("campaign.inspect", json!({})), dirty);
+    let final_cursor = host.ok("state.subscribe", json!({}));
+    assert_eq!(cursor_before_copy, final_cursor);
+    let events = host.ok(
+        "state.events",
+        json!({"hostEpoch":epoch,"afterSequence":initial["cursor"]["sequence"],"limit":128}),
+    );
+    assert_eq!(events["resnapshotRequired"], false);
+    assert_eq!(events["nextCursor"], final_cursor["cursor"]);
+    assert_eq!(
+        events["events"].as_array().unwrap().last().unwrap()["state"],
+        final_cursor["state"]
+    );
+    for (index, event) in events["events"].as_array().unwrap().iter().enumerate() {
+        assert_eq!(
+            event["sequence"],
+            initial["cursor"]["sequence"].as_u64().unwrap() + index as u64 + 1
+        );
+    }
+    assert!(!events.to_string().contains("PRIVATE_"));
+    assert!(!events.to_string().contains(session_id.as_str().unwrap()));
+    host.close();
+
+    let mut fork = Client::new();
+    let detached=fork.ok("recovery.restore",json!({"path":recovery,"expectedRevision":0,"expectedIntegritySha256":checkpoint["integritySha256"]}));
+    assert_ne!(detached["campaign"]["id"], committed["id"]);
+    assert!(detached["path"].is_null() && detached["dirty"] == true);
+    assert_eq!(
+        detached["campaign"]["sessions"],
+        dirty["campaign"]["sessions"]
+    );
+    assert_eq!(
+        detached["campaign"]["playerLinkReveals"],
+        committed["playerLinkReveals"]
+    );
+    assert_eq!(
+        fork.ok("workspace.status", json!({}))["state"],
+        expected_gm["state"]
+    );
+    assert_eq!(fork.ok("presentation.live", json!({})), Value::Null);
+    fork.close();
+
+    for package in [path, copy] {
+        let mut fresh = Client::new();
+        let opened = fresh.ok(
+            "campaign.open",
+            json!({"path":package,"expectedRevision":0}),
+        );
+        assert_eq!(opened["campaign"], committed);
+        assert_eq!(
+            fresh.ok("workspace.status", json!({}))["state"],
+            expected_gm["state"]
+        );
+        assert_eq!(
+            fresh.ok("thread.origin.get", json!({"threadId":thread_id}))["originRef"],
+            origin
+        );
+        let state = fresh.ok("presentation.status", json!({}));
+        assert_eq!(state["nextSelection"], staged["nextSelection"]);
+        let fresh_nav = fresh.ok("presentation.tabs.navigation", json!({}));
+        for key in ["historyIndex", "visitCount", "recentlyClosed"] {
+            assert_eq!(fresh_nav[key], nav[key]);
+        }
+        assert_eq!(fresh.ok("presentation.live", json!({})), Value::Null);
+        let played = presenter_action(&mut fresh, "presentation.play");
+        assert!(played["live"].get("links").is_none());
+        assert_eq!(fresh.ok("state.events",json!({"hostEpoch":epoch,"afterSequence":final_cursor["cursor"]["sequence"],"limit":1}))["resnapshotRequired"],true);
+        fresh.close();
+    }
+}
