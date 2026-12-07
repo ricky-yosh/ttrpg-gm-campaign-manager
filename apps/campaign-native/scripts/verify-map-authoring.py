@@ -205,7 +205,7 @@ reopen,location_tree,shortcut_tree=[json.loads((out/f"reopen-links.{i}.json").re
 archived_tree=json.loads((out/"reopen-links.json").read_text())
 assert has(reopen,"gm-map-canvas-image"),status(reopen)
 assert "Tea-house" in json.dumps(reopen) and "Party" in json.dumps(reopen)
-assert has(location_tree,"dossier-public-description") and "Market" in json.dumps(location_tree)
+assert has(location_tree,"dossier-public-description-read") and "Market" in json.dumps(location_tree)
 assert has(shortcut_tree,"gm-map-canvas-image") and "Existing shortcut" in json.dumps(shortcut_tree)
 assert has(archived_tree,"record-restore") and not has(archived_tree,"gm-map-canvas") and not has(archived_tree,"toggle-map-authoring")
 wire=[json.loads(x) for x in (out/"reopen-links-wire.jsonl").read_text().splitlines()]

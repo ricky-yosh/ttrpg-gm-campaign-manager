@@ -1,6 +1,7 @@
 //! GM-only location/faction drafts. The accepted host JSON remains the source
 //! of truth; candidates replace only explicitly edited authoring fields.
-//! Identity, images, relationships, and party knowledge are not edited here.
+//! Existing identity, narrative and artwork share an explicit whole-owner draft.
+//! Separate relationship and party knowledge operations remain outside it.
 
 use rune::{El, InputBudget, TextEdit, col, color::hex, row, text, text_input, tok::type_};
 use rune_kit::{Button, ButtonVariant, Kit};
@@ -8,6 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
+    path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -232,8 +234,21 @@ impl FieldDraft {
     }
 
     fn dirty(&self) -> bool {
-        self.editable && self.edit.text != self.original
+        self.editable && (self.edit.text != self.original || self.edit.is_composing())
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PageScope {
+    pub host_generation: u64,
+    pub mode_generation: u64,
+    pub path: Option<PathBuf>,
+    pub campaign_id: String,
+    pub revision: u64,
+    pub kind: DossierKind,
+    pub id: String,
+    pub mount: (u32, u32, u32),
+    pub editor_epoch: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -243,9 +258,24 @@ pub(crate) struct DossierSubmission {
     pub expected_revision: u64,
     pub kind: DossierKind,
     pub record: Value,
+    pub original: Value,
+    pub scope: Option<PageScope>,
 }
 
 impl DossierSubmission {
+    pub(crate) fn matches_receipt(&self, revision: u64, record: &Value) -> bool {
+        let mut expected = self.record.clone();
+        let Some(name) = expected["name"].as_str() else {
+            return false;
+        };
+        expected["name"] = json!(name.trim());
+        let rev = if expected == self.original {
+            Some(self.expected_revision)
+        } else {
+            self.expected_revision.checked_add(1)
+        };
+        rev == Some(revision) && &expected == record
+    }
     pub(crate) fn params(&self) -> Value {
         let mut params = json!({"expectedRevision":self.expected_revision});
         params[self.kind.record_key()] = self.record.clone();
@@ -266,6 +296,7 @@ struct DossierDraft {
     parent_search: TextEdit,
     associated_npcs: Vec<Association>,
     associated_factions: Vec<Association>,
+    artwork: Vec<(crate::artwork_editor::Slot, Value, Option<String>)>,
 }
 
 impl DossierDraft {
@@ -346,15 +377,22 @@ impl DossierDraft {
             parent_search: TextEdit::new("").with_input_budget(InputBudget::chars(128)),
             associated_npcs,
             associated_factions,
+            artwork: Vec::new(),
         })
     }
 
     fn dirty(&self) -> bool {
-        self.parent != self.original_parent || self.fields.iter().any(FieldDraft::dirty)
+        self.parent != self.original_parent
+            || self.fields.iter().any(FieldDraft::dirty)
+            || !self.artwork.is_empty()
+            || self.parent_search.is_composing()
     }
 
     fn candidate(&self) -> Result<DossierSubmission, String> {
-        let mut record = self.original.clone();
+        if self.fields.iter().any(|f| f.edit.is_composing()) || self.parent_search.is_composing() {
+            return Err("Finish dossier composition before applying.".into());
+        }
+        let mut record = self.artwork_record()?;
         for field in &self.fields {
             if !field.dirty() {
                 continue;
@@ -416,7 +454,19 @@ impl DossierDraft {
             expected_revision: self.revision,
             kind: self.kind,
             record,
+            original: self.original.clone(),
+            scope: None,
         })
+    }
+
+    fn artwork_record(&self) -> Result<Value, String> {
+        let mut record = self.original.clone();
+        for (slot, value, _) in &self.artwork {
+            *record
+                .pointer_mut(slot.pointer())
+                .ok_or("Artwork slot no longer exists.")? = value.clone();
+        }
+        Ok(record)
     }
 }
 
@@ -491,7 +541,103 @@ impl DossierEditor {
     }
 
     pub(crate) fn is_dirty(&self) -> bool {
-        self.draft.as_ref().is_some_and(DossierDraft::dirty)
+        self.draft.as_ref().is_some_and(DossierDraft::dirty) || self.detached_dirty()
+    }
+    pub(crate) fn detached_dirty(&self) -> bool {
+        !self.stale_input.text.is_empty() || self.stale_input.is_composing()
+    }
+    pub(crate) fn epoch(&self) -> Option<u64> {
+        self.draft.as_ref().map(|d| d.epoch)
+    }
+    pub(crate) fn has_composition(&self) -> bool {
+        self.stale_input.is_composing()
+            || self.draft.as_ref().is_some_and(|d| {
+                d.parent_search.is_composing() || d.fields.iter().any(|f| f.edit.is_composing())
+            })
+    }
+    pub(crate) fn artwork_record(&self) -> Result<Value, String> {
+        self.draft.as_ref().ok_or("No dossier.")?.artwork_record()
+    }
+    pub(crate) fn artwork_value(&self, slot: crate::artwork_editor::Slot) -> Option<&Value> {
+        self.draft
+            .as_ref()?
+            .artwork
+            .iter()
+            .find(|(s, _, _)| *s == slot)
+            .map(|(_, v, _)| v)
+    }
+    pub(crate) fn stage_artwork(
+        &mut self,
+        submission: &crate::artwork_editor::Submission,
+    ) -> Result<(), String> {
+        let d = self.draft.as_mut().ok_or("No dossier.")?;
+        let slot = submission.guard.slot;
+        let accepted_kind = match d.kind {
+            DossierKind::Location => crate::artwork_editor::Kind::Location,
+            DossierKind::Faction => crate::artwork_editor::Kind::Faction,
+        };
+        if slot.kind() != accepted_kind
+            || submission.guard.record_id != d.id
+            || submission.guard.scope.revision != d.revision
+            || submission.guard.scope.campaign_id != d.campaign_id
+            || submission.original_record() != &d.artwork_record()?
+        {
+            return Err("Artwork candidate does not match the local dossier.".into());
+        }
+        let original = d
+            .original
+            .pointer(slot.pointer())
+            .ok_or("Missing artwork slot.")?;
+        let value = submission.slot_value().clone();
+        d.artwork.retain(|(s, _, _)| *s != slot);
+        if &value != original {
+            d.artwork
+                .push((slot, value, submission.prepared_path().map(str::to_owned)));
+        }
+        Ok(())
+    }
+    pub(crate) fn retained_fields(&self) -> impl Iterator<Item = (&str, &str, Option<&str>)> {
+        self.draft
+            .iter()
+            .flat_map(|d| {
+                d.fields.iter().filter(|f| f.dirty()).map(|f| {
+                    (
+                        f.field.label(),
+                        f.edit.text.as_str(),
+                        f.edit.preedit().map(|(s, _)| s),
+                    )
+                })
+            })
+            .chain(
+                self.draft
+                    .as_ref()
+                    .filter(|d| d.parent_search.is_composing())
+                    .map(|d| {
+                        (
+                            "Parent search composition",
+                            d.parent_search.text.as_str(),
+                            d.parent_search.preedit().map(|(s, _)| s),
+                        )
+                    }),
+            )
+            .chain((self.detached_dirty()).then(|| {
+                (
+                    "Detached dossier input",
+                    self.stale_input.text.as_str(),
+                    self.stale_input.preedit().map(|(s, _)| s),
+                )
+            }))
+    }
+    pub(crate) fn retained_artwork(&self) -> impl Iterator<Item = (&'static str, Option<&str>)> {
+        self.draft
+            .iter()
+            .flat_map(|d| d.artwork.iter().map(|(s, _, p)| (s.label(), p.as_deref())))
+    }
+    pub(crate) fn retained_parent(&self) -> Option<&str> {
+        self.draft
+            .as_ref()
+            .filter(|d| d.parent != d.original_parent)
+            .map(|d| d.parent.as_deref().unwrap_or("Top level"))
     }
 
     pub(crate) fn candidate(
@@ -500,6 +646,9 @@ impl DossierEditor {
         revision: u64,
     ) -> Result<DossierSubmission, String> {
         let draft = self.draft.as_ref().ok_or("No focused dossier.")?;
+        if self.detached_dirty() {
+            return Err("Review detached dossier input before applying.".into());
+        }
         if draft.campaign_id != campaign_id || draft.revision != revision {
             return Err(
                 "Dossier revision or campaign no longer matches; reconcile before applying.".into(),
@@ -520,13 +669,13 @@ impl DossierEditor {
         record: Value,
     ) -> Result<(), String> {
         let draft = self.draft.as_ref().ok_or("No focused dossier.")?;
-        if draft.epoch != submission.epoch
+        if self.detached_dirty()
+            || draft.epoch != submission.epoch
             || draft.campaign_id != submission.campaign_id
             || draft.campaign_id != campaign_id
             || draft.kind != submission.kind
             || record.get("id").and_then(Value::as_str) != Some(&draft.id)
-            || revision < submission.expected_revision
-            || revision > submission.expected_revision.saturating_add(1)
+            || !submission.matches_receipt(revision, &record)
             || draft.revision != submission.expected_revision
             || draft.candidate()?.record != submission.record
         {
@@ -551,6 +700,7 @@ impl DossierEditor {
     }
 
     pub(crate) fn discard(&mut self) {
+        self.stale_input = TextEdit::new("");
         if let Some(draft) = &self.draft {
             // This immutable original was already parsed when opening.
             self.draft = Some(
@@ -574,7 +724,7 @@ impl DossierEditor {
         record: Value,
     ) -> Result<(), String> {
         let draft = self.draft.as_ref().ok_or("No focused dossier.")?;
-        if draft.dirty()
+        if self.is_dirty()
             || draft.campaign_id != campaign_id
             || revision < draft.revision
             || record.get("id").and_then(Value::as_str) != Some(&draft.id)
@@ -588,12 +738,10 @@ impl DossierEditor {
         Ok(())
     }
 
-    fn matches_epoch(&self, epoch: u64) -> bool {
-        self.draft
-            .as_ref()
-            .is_some_and(|draft| draft.epoch == epoch)
+    #[cfg(test)]
+    pub(crate) fn test_name_input(&mut self, epoch: u64) -> &mut TextEdit {
+        self.input_for(epoch, Field::Name)
     }
-
     fn input_for(&mut self, epoch: u64, field: Field) -> &mut TextEdit {
         if let Some(draft) = &mut self.draft
             && draft.epoch == epoch
@@ -664,12 +812,28 @@ fn field<S: 'static>(
     field: &FieldDraft,
     prefix: &str,
     lens: fn(&mut S) -> &mut DossierEditor,
+    editing: bool,
 ) -> El {
     let mut panel = col()
         .w_full()
         .min_w(0.0)
         .gap(4.0)
         .child(muted(field.field.label()));
+    if !editing {
+        let value: String = field.original.chars().take(MAX_FIELD_CHARS).collect();
+        return panel.child(
+            text(if value.is_empty() {
+                "Not set".into()
+            } else {
+                value
+            })
+            .key(format!("{prefix}-{}-read", field.field.key()))
+            .selectable(true)
+            .wrap()
+            .font(type_::BODY)
+            .color(tint("#e8e3d8")),
+        );
+    }
     if !field.editable {
         return panel.child(muted(
             "Existing text exceeds this editor's input limit. Retained unchanged.",
@@ -770,6 +934,7 @@ fn hierarchy<S: 'static>(
     kit: &Kit,
     prefix: &str,
     lens: fn(&mut S) -> &mut DossierEditor,
+    editing: bool,
 ) -> El {
     let epoch = draft.epoch;
     let parent_label = draft
@@ -789,48 +954,57 @@ fn hierarchy<S: 'static>(
         .min_w(0.0)
         .gap(5.0)
         .child(title("Hierarchy"))
-        .child(muted(format!("Draft parent: {parent_label}")).key(format!("{prefix}-parent-label")))
-        .child(button(
-            kit,
-            format!("{prefix}-parent-root"),
-            "No parent (top level)",
-            draft.parent.is_none(),
-            move |state: &mut S| lens(state).choose_parent(epoch, None),
-        ))
         .child(
-            text_input(&draft.parent_search, type_::BODY)
-                .key(format!("{prefix}-parent-search"))
-                .label("Search parent locations")
-                .single_line()
-                .w_full()
-                .min_w(0.0)
-                .padding(7.0)
-                .min_h(32.0)
-                .fill(tint("#263239"))
-                .color(tint("#e8e3d8"))
-                .max_len(128)
-                .on_edit(move |state: &mut S| lens(state).parent_search_for(epoch)),
+            muted(format!(
+                "{} parent: {parent_label}",
+                if editing { "Draft" } else { "Accepted" }
+            ))
+            .key(format!("{prefix}-parent-label")),
         );
-    let choices = index.parent_choices(&draft.id, &draft.parent_search.text);
-    let total = choices.len();
-    for choice in choices.into_iter().take(MAX_PARENT_OPTIONS) {
-        let id = choice.id.clone();
-        let active = draft.parent.as_deref() == Some(id.as_str());
-        let label = index.location_path(&id);
-        panel = panel.child(button(
-            kit,
-            format!("{prefix}-parent-option-{}", choice.id),
-            &label,
-            active,
-            move |state: &mut S| lens(state).choose_parent(epoch, Some(id.clone())),
-        ));
-    }
-    if total > MAX_PARENT_OPTIONS {
-        panel = panel.child(muted(format!(
-            "Showing {MAX_PARENT_OPTIONS} of {total} parents. Refine the search."
-        )));
-    } else if total == 0 {
-        panel = panel.child(muted("No eligible parent matches."));
+    if editing {
+        panel = panel
+            .child(button(
+                kit,
+                format!("{prefix}-parent-root"),
+                "No parent (top level)",
+                draft.parent.is_none(),
+                move |state: &mut S| lens(state).choose_parent(epoch, None),
+            ))
+            .child(
+                text_input(&draft.parent_search, type_::BODY)
+                    .key(format!("{prefix}-parent-search"))
+                    .label("Search parent locations")
+                    .single_line()
+                    .w_full()
+                    .min_w(0.0)
+                    .padding(7.0)
+                    .min_h(32.0)
+                    .fill(tint("#263239"))
+                    .color(tint("#e8e3d8"))
+                    .max_len(128)
+                    .on_edit(move |state: &mut S| lens(state).parent_search_for(epoch)),
+            );
+        let choices = index.parent_choices(&draft.id, &draft.parent_search.text);
+        let total = choices.len();
+        for choice in choices.into_iter().take(MAX_PARENT_OPTIONS) {
+            let id = choice.id.clone();
+            let active = draft.parent.as_deref() == Some(id.as_str());
+            let label = index.location_path(&id);
+            panel = panel.child(button(
+                kit,
+                format!("{prefix}-parent-option-{}", choice.id),
+                &label,
+                active,
+                move |state: &mut S| lens(state).choose_parent(epoch, Some(id.clone())),
+            ));
+        }
+        if total > MAX_PARENT_OPTIONS {
+            panel = panel.child(muted(format!(
+                "Showing {MAX_PARENT_OPTIONS} of {total} parents. Refine the search."
+            )));
+        } else if total == 0 {
+            panel = panel.child(muted("No eligible parent matches."));
+        }
     }
     panel = panel.child(muted("Places within (accepted hierarchy)"));
     let mut children = index
@@ -848,78 +1022,161 @@ fn hierarchy<S: 'static>(
     panel
 }
 
-/// The host still owns Apply. Callers supply a callback that submits the
-/// candidate with its expected revision and accepts only a matching response.
+/// The state adapter owns exact page scope and the authoritative Apply.
+pub(crate) struct PageView<S> {
+    pub editing: bool,
+    pub enabled: bool,
+    pub wide: bool,
+    pub banner: Option<El>,
+    pub image: Option<El>,
+    pub controls: El,
+    pub lens: fn(&mut S) -> &mut DossierEditor,
+    pub begin: Box<dyn Fn(&mut S)>,
+    pub apply: Box<dyn Fn(&mut S)>,
+    pub discard: Box<dyn Fn(&mut S)>,
+    pub undo: Box<dyn Fn(&mut S)>,
+    pub redo: Box<dyn Fn(&mut S)>,
+}
 pub(crate) fn dossier_view<S: 'static>(
     editor: &DossierEditor,
     index: &DossierIndex,
     kit: &Kit,
     prefix: &str,
-    lens: fn(&mut S) -> &mut DossierEditor,
-    apply: fn(&mut S),
-    discard: fn(&mut S),
+    view: PageView<S>,
 ) -> El {
     let Some(draft) = &editor.draft else {
         return muted("Select a location or faction.");
     };
-    let epoch = draft.epoch;
+    let PageView {
+        editing,
+        enabled,
+        wide,
+        banner,
+        image,
+        controls,
+        lens,
+        begin,
+        apply,
+        discard,
+        undo,
+        redo,
+    } = view;
     let mut panel = col()
         .key(format!("{prefix}-editor"))
         .w_full()
-        .min_w(0.0)
-        .gap(12.0)
-        .padding(12.0)
-        .child(title(format!("{} dossier", draft.kind.label())))
-        .child(muted(if draft.dirty() {
-            "Unsaved dossier draft"
-        } else {
-            "Accepted working record"
-        }))
-        .child(
-            row()
-                .gap(6.0)
-                .child(button(
-                    kit,
-                    format!("{prefix}-apply"),
-                    "Apply changes",
-                    true,
-                    move |state: &mut S| {
-                        if lens(state).matches_epoch(epoch) {
-                            apply(state);
-                        }
-                    },
-                ))
-                .child(button(
-                    kit,
-                    format!("{prefix}-discard"),
-                    "Discard draft",
-                    false,
-                    move |state: &mut S| {
-                        if lens(state).matches_epoch(epoch) {
-                            discard(state);
-                        }
-                    },
-                )),
-        );
-    for item in &draft.fields {
-        panel = panel.child(field(draft, item, prefix, lens));
+        .min_w(0.)
+        .gap(12.)
+        .padding(12.);
+    if let Some(banner) = banner {
+        panel = panel.child(banner);
     }
+    panel = panel
+        .child(title(format!(
+            "{} dossier — {}",
+            draft.kind.label(),
+            draft.original["name"].as_str().unwrap_or("")
+        )))
+        .child(muted(if draft.dirty() {
+            "Uncommitted dossier draft — does not change player output"
+        } else if editing {
+            "Editing local dossier"
+        } else {
+            "Read-only working record"
+        }));
+    let mut actions = row().gap(6.).flex_wrap();
+    if editing {
+        actions = actions
+            .child(
+                Button::new("Apply to campaign")
+                    .variant(ButtonVariant::Contrast)
+                    .disabled(!enabled)
+                    .on_press(apply)
+                    .build(kit)
+                    .key(format!("{prefix}-apply")),
+            )
+            .child(
+                Button::new("Cancel")
+                    .disabled(!enabled)
+                    .on_press(discard)
+                    .build(kit)
+                    .key(format!("{prefix}-discard")),
+            );
+    } else {
+        actions = actions
+            .child(
+                Button::new("Edit")
+                    .variant(ButtonVariant::Contrast)
+                    .disabled(!enabled)
+                    .on_press(begin)
+                    .build(kit)
+                    .key(format!("{prefix}-edit")),
+            )
+            .child(
+                Button::new("Undo campaign edit")
+                    .disabled(!enabled)
+                    .on_press(undo)
+                    .build(kit)
+                    .key(format!("{prefix}-undo")),
+            )
+            .child(
+                Button::new("Redo campaign edit")
+                    .disabled(!enabled)
+                    .on_press(redo)
+                    .build(kit)
+                    .key(format!("{prefix}-redo")),
+            );
+    }
+    panel = panel.child(actions.key(format!("{prefix}-actions")));
+    let mut narrative = col()
+        .key(format!("{prefix}-narrative"))
+        .w_full()
+        .min_w(0.)
+        .gap(10.);
+    if let Some(image) = image {
+        narrative = narrative.child(image);
+    }
+    for item in &draft.fields {
+        narrative = narrative.child(field(draft, item, prefix, lens, editing));
+    }
+    let mut linked = col()
+        .key(format!("{prefix}-links"))
+        .w_full()
+        .min_w(0.)
+        .gap(10.);
     if draft.kind == DossierKind::Location {
         let knowledge = draft
             .original
             .get("partyKnowledge")
             .and_then(Value::as_str)
             .unwrap_or("unknown");
-        panel = panel
+        linked = linked
             .child(muted(format!(
                 "Party knowledge: {knowledge} (read only; no reveal from editing)"
             )))
-            .child(hierarchy(draft, index, kit, prefix, lens));
+            .child(hierarchy(draft, index, kit, prefix, lens, editing));
     }
-    panel = panel.child(muted(
-        "Images and private relationships retained unchanged.",
-    ));
-    panel.child(links(draft, index))
+    linked = linked.child(muted("Artwork belongs to the page draft; links and knowledge have separate explicit actions."))
+        .child(controls).child(links(draft,index));
+    if wide {
+        panel.child(
+            row()
+                .key(format!("{prefix}-wide"))
+                .w_full()
+                .min_w(0.)
+                .gap(14.)
+                .child(narrative.grow(1.))
+                .child(linked.grow(1.)),
+        )
+    } else {
+        panel.child(
+            col()
+                .key(format!("{prefix}-stacked"))
+                .w_full()
+                .gap(12.)
+                .child(narrative)
+                .child(linked),
+        )
+    }
 }
 
 #[cfg(test)]
@@ -952,6 +1209,43 @@ mod tests {
     fn edit(editor: &mut DossierEditor, field: Field, value: &str) {
         let epoch = editor.draft.as_ref().unwrap().epoch;
         editor.input_for(epoch, field).text = value.into();
+    }
+
+    #[test]
+    fn mixed_artwork_and_narrative_candidate_has_exact_revision_and_cancels() {
+        use crate::artwork_editor as art;
+        let mut editor = opened();
+        let mut slot = art::Editor::default();
+        let scope = art::Scope {
+            host_generation: 1,
+            campaign_id: "campaign-1".into(),
+            path: None,
+            revision: 7,
+        };
+        slot.begin(
+            scope.clone(),
+            art::Slot::LocationBanner,
+            editor.artwork_record().unwrap(),
+            None,
+        )
+        .unwrap();
+        let guard = slot.guard().unwrap().clone();
+        assert!(slot.stage_remove(&guard));
+        let submission = slot.submission(&scope).unwrap();
+        editor.stage_artwork(&submission).unwrap();
+        edit(&mut editor, Field::PublicDescription, "Changed");
+        let next = editor.candidate("campaign-1", 7).unwrap();
+        let mut expected = location();
+        expected["banner"] = Value::Null;
+        expected["publicDescription"] = json!("Changed");
+        assert_eq!(next.record, expected);
+        assert!(next.matches_receipt(8, &expected));
+        assert!(!next.matches_receipt(7, &expected));
+        editor.discard();
+        assert_eq!(
+            editor.candidate("campaign-1", 7).unwrap().record,
+            location()
+        );
     }
 
     #[test]
@@ -1020,15 +1314,14 @@ mod tests {
         assert!(!editor.is_dirty());
         editor.input_for(epoch, Field::Name).text = "Stale".into();
         editor.choose_parent(epoch, Some("bad".into()));
-        assert_eq!(
-            editor.candidate("campaign-1", 7).unwrap().record,
-            location()
-        );
+        assert!(editor.detached_dirty());
+        assert!(editor.candidate("campaign-1", 7).is_err());
         assert!(
             editor
                 .accept(&first, "campaign-1", 8, first.record.clone())
                 .is_err()
         );
+        editor.discard();
         editor.clear().unwrap();
         editor.input_for(epoch, Field::Name).text = "Again".into();
         assert!(editor.identity().is_none());
@@ -1183,6 +1476,9 @@ mod tests {
             Field::GmNotes,
             "should not replace oversized field",
         );
+        assert!(editor.detached_dirty());
+        assert!(editor.candidate("c", 1).is_err());
+        editor.discard();
         edit(&mut editor, Field::Secrets, "new");
         let mut expected = record.clone();
         expected["gmReference"] = json!({"secrets":"new"});

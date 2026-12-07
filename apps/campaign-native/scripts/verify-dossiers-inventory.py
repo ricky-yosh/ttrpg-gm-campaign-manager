@@ -85,6 +85,7 @@ def capture(name, window, checkpoint, full, failed_switch=False):
     tap(t, "open-campaign")
     tap(t+1.0, "workspace-locations")
     tap(t+2.0, "directory-2-dossier-0")
+    tap(t+2.5, "dossier-edit")
     tap(t+3.0, "dossier-public-description")
     type_at(t+3.2, " revised")
     tap(t+4.0, "workspace-factions")  # Must reject dirty focus change.
@@ -94,9 +95,11 @@ def capture(name, window, checkpoint, full, failed_switch=False):
         tap(t+6.0, "open-campaign")
         tap(t+7.0, "pending-discard")
     if full:
-        tap(t+5.0, "save-campaign")  # Applies immutable draft, then saves.
+        tap(t+5.0, "dossier-apply")  # Explicit owner Apply; Save remains separate.
+        tap(t+6.0, "save-campaign")
         tap(t+7.0, "workspace-factions")
         tap(t+8.0, "directory-2-dossier-0")
+        tap(t+8.5, "dossier-edit")
         tap(t+9.0, "dossier-public-description")
         type_at(t+9.2, " revised")
         tap(t+10.0, "dossier-apply")

@@ -160,6 +160,7 @@ tap(6.3, "record-search-submit")
 tap(8.2, "record-search-kind-1")
 tap(9.4, "record-search-submit")
 tap(11.5, f"record-search-result-{south_index}")
+tap(13.1, "dossier-edit")
 type_field(13.9, "dossier-name", "UNSUBMITTED_SEARCH_DRAFT", replace=True)
 tap(15.4, "workspace-search")  # must not navigate; retained local draft
 tap(17.0, "dossier-discard")

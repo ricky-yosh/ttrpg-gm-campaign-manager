@@ -717,7 +717,7 @@ pub(crate) fn view<S: 'static>(
     };
     col().key(format!("{prefix}-artwork")).w_full().gap(6.)
         .child(text(guard.slot.label()))
-        .child(text(if guard.slot.kind() == Kind::Npc { "Preparing artwork changes nothing. Apply artwork stages only this slot in the local NPC page; Apply to campaign and Save are separate." } else { "Preparing artwork changes nothing. Apply updates only this slot; Save is separate. No automatic staging or publishing." }).wrap())
+        .child(text(if guard.slot.kind() != Kind::Item { "Preparing artwork changes nothing. Apply artwork stages only this slot in the local dossier page; Apply to campaign and Save are separate." } else { "Preparing artwork changes nothing. Apply updates only this slot; Save is separate. No automatic staging or publishing." }).wrap())
         .child(text_input(&d.path,rune::tok::type_::BODY).key(format!("{prefix}-path"))
             .label("Explicit artwork file path").single_line().w_full().min_h(32.)
             .on_edit(move|s:&mut S|input_lens(s).path_field(&field_guard,input_blocked)))

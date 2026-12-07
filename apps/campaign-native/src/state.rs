@@ -24,7 +24,10 @@ use crate::{
     host_worker::{Event, Guard, SubmitError, Worker},
     inventory_editor::{InventoryEditor, InventorySubmission},
     item_editor::{ItemEditor, ItemSubmission},
-    location_faction::{DossierEditor, DossierIndex, DossierKind, DossierSubmission, NpcSummary},
+    location_faction::{
+        DossierEditor, DossierIndex, DossierKind, DossierSubmission, NpcSummary,
+        PageScope as DossierPageScope,
+    },
     map_authoring::{
         self, CanvasScope, CreateSubmission as MapCreateSubmission, MapCreateEditor, MapEditor,
         PlacementMode, PrepareTicket, PreparedImage, UpdateSubmission as MapUpdateSubmission,
@@ -618,6 +621,12 @@ impl EditorSubmission {
                 && response.item_fields.is_none()
                 && response.origin_inspection.is_none()
                 && s.matches_ack(&response.campaign_id, response.revision, &response.record);
+        }
+        if let Self::Dossier(s) = self {
+            return self.campaign_id() == response.campaign_id
+                && self.target().is_ok_and(|t| t == response.target)
+                && response.item_fields.is_none()
+                && s.matches_receipt(response.revision, &response.record);
         }
         let mut expected = match self {
             Self::Map(_) | Self::MapDisplay(_) => unreachable!(),
@@ -2418,8 +2427,8 @@ impl Model {
         Ok(())
     }
     fn apply_artwork(&mut self, submission: artwork::Submission) -> Result<(), String> {
-        if submission.guard.slot.kind() == artwork::Kind::Npc {
-            return Err("NPC artwork must be applied with the whole NPC page.".into());
+        if submission.guard.slot.kind() != artwork::Kind::Item {
+            return Err("Record artwork must be applied with the whole dossier page.".into());
         }
         let scope = &submission.guard.scope;
         let target = self
@@ -4504,7 +4513,102 @@ impl Model {
             }
             EditorSubmission::Thread(s) => self.host()?.update_thread(s)?,
             EditorSubmission::Item(s) => self.host()?.update_item(s)?,
-            EditorSubmission::Dossier(s) => self.host()?.update_dossier(s)?,
+            EditorSubmission::Dossier(s) => {
+                let scope = s.scope.as_ref().ok_or("Dossier owner scope missing.")?;
+                let id = scope.id.as_str();
+                let collection = match s.kind {
+                    DossierKind::Location => "locations",
+                    DossierKind::Faction => "factions",
+                };
+                let mount = self.workspace.as_ref().and_then(|w| {
+                    Some((
+                        w.state.active_layout,
+                        w.state.working.focused_pane,
+                        w.focused_tab()?.id,
+                    ))
+                });
+                if scope.path != self.active_path
+                    || mount != Some(scope.mount)
+                    || scope.campaign_id != campaign_id
+                    || scope.revision != self.revision
+                    || scope.kind != s.kind
+                    || s.record["id"].as_str() != Some(id)
+                    || self.campaign.as_ref().is_none_or(|c| target.is_archived(c))
+                    || self.editor_record.as_ref().is_none_or(|r| {
+                        r.target != target
+                            || r.record != s.original
+                            || r.revision != self.revision
+                            || r.campaign_id != campaign_id
+                    })
+                {
+                    return Err(
+                        "Dossier requires the exact accepted active owner and mount.".into(),
+                    );
+                }
+                let before: serde_json::Value = self
+                    .host()?
+                    .call("campaign.inspect", serde_json::json!({}))?;
+                let snap: CampaignState =
+                    serde_json::from_value(before.clone()).map_err(|e| e.to_string())?;
+                if snap.revision != self.revision
+                    || snap.path != self.active_path
+                    || snap.dirty != self.campaign_dirty
+                    || snap
+                        .campaign
+                        .as_ref()
+                        .is_none_or(|c| c.id != campaign_id || target.is_archived(c))
+                    || !before["campaign"][collection]
+                        .as_array()
+                        .is_some_and(|rows| {
+                            rows.iter()
+                                .filter(|r| r["id"].as_str() == Some(id))
+                                .eq(std::iter::once(&s.original))
+                        })
+                {
+                    return Err("Dossier source readback differs.".into());
+                }
+                let result = self.host()?.update_dossier(s)?;
+                let proof = (|| -> Result<CampaignState, String> {
+                    if !s.matches_receipt(result.revision, &result.record) {
+                        return Err("Unexpected whole dossier acknowledgement.".into());
+                    }
+                    let check = self.host()?.dossier(s.kind, id)?;
+                    if check.revision != result.revision || check.record != result.record {
+                        return Err("Independent dossier readback differs.".into());
+                    }
+                    let after: serde_json::Value = self
+                        .host()?
+                        .call("campaign.inspect", serde_json::json!({}))?;
+                    let post: CampaignState =
+                        serde_json::from_value(after.clone()).map_err(|e| e.to_string())?;
+                    let mut expected = before["campaign"].clone();
+                    *expected[collection]
+                        .as_array_mut()
+                        .and_then(|rows| rows.iter_mut().find(|r| r["id"].as_str() == Some(id)))
+                        .ok_or("Missing dossier owner.")? = result.record.clone();
+                    if result.revision != self.revision && expected.get("updatedAt").is_some() {
+                        expected["updatedAt"] = after["campaign"]["updatedAt"].clone();
+                    }
+                    if post.revision != result.revision
+                        || post.path != self.active_path
+                        || post.dirty != (self.campaign_dirty || result.revision != self.revision)
+                        || expected != after["campaign"]
+                    {
+                        return Err("Whole campaign readback differs after dossier update.".into());
+                    }
+                    Ok(post)
+                })();
+                match proof {
+                    Ok(post) => verified_owner_snapshot = Some(post),
+                    Err(error) => {
+                        self.host()?.require_reconcile("dossier.update");
+                        return Err(format!(
+                            "Dossier update acknowledged; {error} Reconcile without retry."
+                        ));
+                    }
+                }
+                result
+            }
             EditorSubmission::Inventory(s) => self.host()?.update_inventory(s)?,
         };
         let accepted = AcceptedEditor {
@@ -6900,6 +7004,9 @@ pub struct State {
     pub show_map_authoring: bool,
     stale_canvas: MapCanvas,
     pub dossier: DossierEditor,
+    stale_dossier: DossierEditor,
+    dossier_edit_scope: Option<DossierPageScope>,
+    dossier_artwork_subeditor: Option<DossierPageScope>,
     pub npc_notes: RichNotesEditor,
     stale_npc_notes: RichNotesEditor,
     pub(crate) npc_reference: Option<PrivateReferenceDraft>,
@@ -7233,6 +7340,9 @@ impl State {
                 None,
             ),
             dossier: DossierEditor::default(),
+            stale_dossier: DossierEditor::default(),
+            dossier_edit_scope: None,
+            dossier_artwork_subeditor: None,
             npc_notes: RichNotesEditor::new(blank_note_document()),
             stale_npc_notes: RichNotesEditor::new(blank_note_document()),
             npc_reference: None,
@@ -8449,7 +8559,8 @@ impl State {
         let dirty = self.blocked()
             || self.draft_dirty()
             || self.model.map_label_dirty()
-            || self.npc_editing();
+            || self.npc_editing()
+            || self.dossier_editing();
         let Some(panel) = self.model.lifecycle_panel.as_mut() else {
             return;
         };
@@ -9246,6 +9357,7 @@ impl State {
     pub(crate) fn artwork_dirty(&self) -> bool {
         self.artwork_editor.is_dirty()
             || self.npc_artwork_subeditor.is_some()
+            || self.dossier_artwork_subeditor.is_some()
             || self.artwork_editor.has_late_path()
             || self.stale_artwork_editor.has_late_path()
     }
@@ -9326,6 +9438,7 @@ impl State {
         !self.blocked()
             && !self.draft_dirty()
             && !self.npc_editing()
+            && !self.dossier_editing()
             && self.relationship_scope().is_some()
             && !self.show_faction_panel
             && !self.show_public_card
@@ -9541,6 +9654,7 @@ impl State {
         self.detached_notes().next().is_some()
             || self.stale_session_editor.stale_beat_title_dirty()
             || self.dossier.is_dirty()
+            || self.stale_dossier.is_dirty()
             || self.inventory_editor.is_dirty()
             || self.npc_notes.is_dirty()
             || !self.npc_artwork_slots.is_empty()
@@ -10481,6 +10595,22 @@ impl State {
                     })),
             );
         }
+        if self.dossier_editing()
+            && let Some(value) = self.dossier.artwork_value(slot)
+        {
+            return Some(
+                rune::col()
+                    .key(format!("private-art-{slot:?}"))
+                    .w_full()
+                    .gap(3.)
+                    .child(rune::text(slot.label()))
+                    .child(crate::muted(if value.is_null() {
+                        "Removal staged locally — Apply to campaign to remove."
+                    } else {
+                        "Replacement staged locally — Apply to campaign to view."
+                    })),
+            );
+        }
         let scope = self.private_artwork_scope()?;
         crate::artwork_rendering::view_slot(
             self.artwork_render_cache.as_ref(),
@@ -10565,6 +10695,17 @@ impl State {
             self.open_artwork(slot);
         }
     }
+    pub(crate) fn open_dossier_artwork(
+        &mut self,
+        expected: &DossierPageScope,
+        slot: artwork::Slot,
+    ) {
+        if self.dossier_edit_scope.as_ref() == Some(expected)
+            && self.dossier_page_scope().as_ref() == Some(expected)
+        {
+            self.open_artwork(slot);
+        }
+    }
     pub(crate) fn artwork_slots(&self) -> &'static [artwork::Slot] {
         self.loaded_editor
             .as_ref()
@@ -10603,10 +10744,27 @@ impl State {
                 return;
             }
             self.npc_edit_scope.clone()
-        } else {
-            if self.draft_dirty() || self.npc_editing() {
+        } else if slot.kind() != artwork::Kind::Item {
+            if !self.dossier_editing()
+                || self.dossier.has_composition()
+                || self.dossier.detached_dirty()
+                || self.stale_dossier.detached_dirty()
+            {
                 return;
             }
+            None
+        } else {
+            if self.draft_dirty() || self.npc_editing() || self.dossier_editing() {
+                return;
+            }
+            None
+        };
+        let dossier_owner = if matches!(
+            slot.kind(),
+            artwork::Kind::Location | artwork::Kind::Faction
+        ) {
+            self.dossier_edit_scope.clone()
+        } else {
             None
         };
         let Some(scope) = self.artwork_scope() else {
@@ -10615,7 +10773,17 @@ impl State {
         let Some(r) = self.model.editor_record.as_ref() else {
             return;
         };
-        let mut candidate = r.record.clone();
+        let mut candidate = if dossier_owner.is_some() {
+            match self.dossier.artwork_record() {
+                Ok(value) => value,
+                Err(e) => {
+                    self.model.status = e;
+                    return;
+                }
+            }
+        } else {
+            r.record.clone()
+        };
         for (slot, value, _) in &self.npc_artwork_slots {
             let Some(node) = candidate.pointer_mut(slot.pointer()) else {
                 return;
@@ -10629,6 +10797,7 @@ impl State {
             self.model.status = e;
         } else {
             self.npc_artwork_subeditor = npc_owner;
+            self.dossier_artwork_subeditor = dossier_owner;
             self.model.player_link_snapshot = None;
         }
     }
@@ -10637,6 +10806,16 @@ impl State {
             && self.model.editor_record.as_ref().is_some_and(|r| {
                 r.target.id() == Some(g.record_id.as_str())
                     && artwork_kind(&r.target) == Some(g.slot.kind())
+                    && (!matches!(
+                        g.slot.kind(),
+                        artwork::Kind::Location | artwork::Kind::Faction
+                    ) || self
+                        .dossier_artwork_subeditor
+                        .as_ref()
+                        .is_some_and(|scope| {
+                            self.dossier_edit_scope.as_ref() == Some(scope)
+                                && self.dossier_page_scope().as_ref() == Some(scope)
+                        }))
                     && (g.slot.kind() != artwork::Kind::Npc
                         || (self.shell_mode == shell::Mode::Gm
                             && self.model.pending.is_none()
@@ -10699,6 +10878,7 @@ impl State {
             self.artwork_editor.discard(&g);
             self.artwork_editor = artwork::Editor::default();
             self.npc_artwork_subeditor = None;
+            self.dossier_artwork_subeditor = None;
             self.stale_artwork_editor = artwork::Editor::default();
             self.editor_generation = self.editor_generation.wrapping_add(1);
             self.model.external_draft_dirty = self.external_dirty();
@@ -10845,6 +11025,25 @@ impl State {
             }
             return;
         }
+        if matches!(
+            guard.slot.kind(),
+            artwork::Kind::Location | artwork::Kind::Faction
+        ) {
+            match self
+                .artwork_editor
+                .submission(&scope)
+                .and_then(|s| self.dossier.stage_artwork(&s))
+            {
+                Ok(()) => {
+                    self.discard_artwork();
+                    self.model.status =
+                        "Artwork staged in dossier locally. Apply the whole page; Save separately."
+                            .into();
+                }
+                Err(e) => self.model.status = e,
+            }
+            return;
+        }
         if self.other_record_editor_dirty()
             || self.model.npc_draft_dirty()
             || self.faction_dirty()
@@ -10879,6 +11078,7 @@ impl State {
     fn player_link_blocked(&self) -> bool {
         self.blocked()
             || self.draft_dirty()
+            || self.dossier_editing()
             || self.show_relationships
             || self.show_faction_panel
             || self.artwork_editor.guard().is_some()
@@ -10900,7 +11100,7 @@ impl State {
         }
     }
     pub(crate) fn apply_player_link(&mut self, action: player_links::Action) {
-        if self.player_link_blocked() || self.npc_editing() {
+        if self.player_link_blocked() || self.npc_editing() || self.dossier_editing() {
             return;
         }
         let Some(scope) = self.player_link_scope() else {
@@ -10946,7 +11146,8 @@ impl State {
             .filter(|k| k.scope == s)
     }
     pub(crate) fn refresh_knowledge(&mut self) {
-        if self.blocked() || self.show_relationships || self.draft_dirty() {
+        if self.blocked() || self.show_relationships || self.draft_dirty() || self.dossier_editing()
+        {
             return;
         }
         if let Some(s) = self.knowledge_scope() {
@@ -10954,7 +11155,12 @@ impl State {
         }
     }
     pub(crate) fn apply_knowledge(&mut self, a: knowledge::Action) {
-        if self.blocked() || self.show_relationships || self.draft_dirty() || self.npc_editing() {
+        if self.blocked()
+            || self.show_relationships
+            || self.draft_dirty()
+            || self.npc_editing()
+            || self.dossier_editing()
+        {
             return;
         }
         let Some(scope) = self.knowledge_scope() else {
@@ -11426,7 +11632,12 @@ impl State {
         if !self.scroll_mode_change_ready() {
             return;
         }
-        if self.blocked() || self.show_relationships || self.draft_dirty() || self.npc_editing() {
+        if self.blocked()
+            || self.show_relationships
+            || self.draft_dirty()
+            || self.npc_editing()
+            || self.dossier_editing()
+        {
             return;
         }
         let Some(r) = self.loaded_editor.clone() else {
@@ -12024,9 +12235,128 @@ impl State {
                 .collect(),
         }
     }
+    fn dossier_scope_for_record(&self, r: &AcceptedEditor) -> Option<DossierPageScope> {
+        let EditorTarget::Dossier { kind, id } = &r.target else {
+            return None;
+        };
+        if self.dossier.identity() != Some((r.campaign_id.as_str(), *kind, id.as_str())) {
+            return None;
+        }
+        let w = self.model.workspace.as_ref()?;
+        Some(DossierPageScope {
+            host_generation: self.generation,
+            mode_generation: self.mode_generation,
+            path: self.model.active_path.clone(),
+            campaign_id: r.campaign_id.clone(),
+            revision: r.revision,
+            kind: *kind,
+            id: id.clone(),
+            mount: (
+                w.state.active_layout,
+                w.state.working.focused_pane,
+                w.focused_tab()?.id,
+            ),
+            editor_epoch: self.dossier.epoch()?,
+        })
+    }
+    pub(crate) fn dossier_page_scope(&self) -> Option<DossierPageScope> {
+        if self.shell_mode != shell::Mode::Gm
+            || self.failed
+            || self.stop_requested
+            || self.reconciling
+            || self.reconcile_required.is_some()
+            || self.editor_conflict.is_some()
+            || self.recovery_draft.is_some()
+            || self.show_relationships
+            || self.show_faction_panel
+            || self.show_public_card
+            || self.show_session_places
+            || self.show_recovery
+            || self.show_keyboard_help
+            || self.palette.is_some()
+            || self.settings.is_some()
+            || self.model.pending.is_some()
+            || self.model.pending_workspace.is_some()
+            || !self.focused_record_scope().is_some_and(|scope| {
+                self.lifecycle_panel
+                    .as_ref()
+                    .is_some_and(|p| p.may_edit(&scope))
+            })
+        {
+            return None;
+        }
+        let r = self.loaded_editor.as_ref()?;
+        if self.model.editor_record.as_ref() != Some(r)
+            || self.model.focused_editor_target().as_ref() != Some(&r.target)
+            || r.revision != self.revision
+            || self
+                .campaign
+                .as_ref()
+                .is_none_or(|c| c.id != r.campaign_id || r.target.is_archived(c))
+        {
+            return None;
+        }
+        self.dossier_scope_for_record(r)
+    }
+    pub(crate) fn dossier_editing(&self) -> bool {
+        self.dossier_edit_scope
+            .as_ref()
+            .is_some_and(|scope| self.dossier_page_scope().as_ref() == Some(scope))
+    }
+    pub(crate) fn begin_dossier_edit(&mut self, expected: &DossierPageScope) {
+        if !self.blocked()
+            && !self.draft_dirty()
+            && self.artwork_editor.guard().is_none()
+            && self.dossier_page_scope().as_ref() == Some(expected)
+        {
+            // Each explicit Edit is a new draft incarnation, even if the prior page was clean.
+            self.dossier.discard();
+            self.dossier_edit_scope = self.dossier_page_scope();
+            self.editor_generation = self.editor_generation.wrapping_add(1);
+        }
+    }
+    pub(crate) fn apply_dossier_edit(&mut self, expected: &DossierPageScope) {
+        if !self.blocked()
+            && self.dossier_editing()
+            && self.dossier_edit_scope.as_ref() == Some(expected)
+            && self.artwork_editor.guard().is_none()
+        {
+            if self.draft_dirty() {
+                self.apply_external_draft();
+            } else {
+                self.discard_external_draft();
+            }
+        }
+    }
+    pub(crate) fn cancel_dossier_edit(&mut self, expected: &DossierPageScope) {
+        if !self.blocked()
+            && self.dossier_editing()
+            && self.dossier_edit_scope.as_ref() == Some(expected)
+            && self.artwork_editor.guard().is_none()
+        {
+            self.discard_external_draft();
+        }
+    }
+    pub(crate) fn dossier_history(&mut self, expected: &DossierPageScope, redo: bool) {
+        if !self.blocked()
+            && !self.draft_dirty()
+            && !self.dossier_editing()
+            && self.artwork_editor.guard().is_none()
+            && self.dossier_page_scope().as_ref() == Some(expected)
+        {
+            self.step_map_history(redo);
+        }
+    }
     pub fn dossier_lens(&mut self) -> &mut DossierEditor {
         self.editor_generation = self.editor_generation.wrapping_add(1);
-        &mut self.dossier
+        if self.dossier_editing()
+            && !self.workspace_input_blocked()
+            && self.artwork_editor.guard().is_none()
+        {
+            &mut self.dossier
+        } else {
+            &mut self.stale_dossier
+        }
     }
     pub fn inventory_lens(&mut self) -> &mut InventoryEditor {
         self.editor_generation = self.editor_generation.wrapping_add(1);
@@ -12774,6 +13104,9 @@ impl State {
     }
 
     fn candidate_editor(&self) -> Result<Option<EditorSubmission>, String> {
+        if self.dossier.detached_dirty() || self.stale_dossier.detached_dirty() {
+            return Err("Review or discard detached dossier input before applying.".into());
+        }
         if self.model.description.is_composing() {
             return Err("Finish NPC player-description composition before applying.".into());
         }
@@ -12914,9 +13247,13 @@ impl State {
                     .candidate(campaign_id, self.revision, &self.map_catalog())?,
             ))))
         } else if self.dossier.is_dirty() {
-            Ok(Some(EditorSubmission::Dossier(
-                self.dossier.candidate(campaign_id, self.revision)?,
-            )))
+            let scope = self
+                .dossier_page_scope()
+                .filter(|scope| self.dossier_edit_scope.as_ref() == Some(scope))
+                .ok_or("Dossier edit owner changed; reconcile or discard.")?;
+            let mut candidate = self.dossier.candidate(campaign_id, self.revision)?;
+            candidate.scope = Some(scope);
+            Ok(Some(EditorSubmission::Dossier(candidate)))
         } else if self.inventory_editor.is_dirty() {
             Ok(Some(EditorSubmission::Inventory(
                 self.inventory_editor
@@ -12962,8 +13299,8 @@ impl State {
         }
     }
     pub fn save_with_draft(&mut self) {
-        if !self.npc_artwork_slots.is_empty() {
-            self.model.status = "Apply or cancel the whole NPC artwork draft before Save.".into();
+        if self.dossier.is_dirty() || !self.npc_artwork_slots.is_empty() {
+            self.model.status = "Apply or cancel the whole dossier draft before Save.".into();
             return;
         }
         if self.scene_editor.is_dirty() {
@@ -13035,6 +13372,9 @@ impl State {
         self.npc_notes.replace_document(blank_note_document());
         self.npc_epoch = self.npc_epoch.wrapping_add(1);
         self.dossier.discard();
+        self.stale_dossier.discard();
+        self.dossier_edit_scope = None;
+        self.dossier_artwork_subeditor = None;
         self.inventory_editor.discard();
         self.session_editor.discard();
         self.stale_session_editor.discard_detached_notes();
@@ -13248,7 +13588,29 @@ impl State {
                 item_fields.ok_or("Missing field definition acknowledgement")?,
             )?,
             EditorSubmission::Dossier(s) => {
-                self.dossier.accept(s, &campaign_id, revision, record)?
+                let scope = s
+                    .scope
+                    .as_ref()
+                    .ok_or("Dossier acknowledgement lost page scope.")?;
+                if self.artwork_dirty()
+                    || self.stale_dossier.detached_dirty()
+                    || self.dossier_edit_scope.as_ref() != Some(scope)
+                    || scope.host_generation != self.generation
+                    || scope.mode_generation != self.mode_generation
+                    || scope.path.as_ref() != prior_path
+                    || scope.editor_epoch != self.dossier.epoch().ok_or("No dossier epoch.")?
+                    || self.model.workspace.as_ref().and_then(|w| {
+                        Some((
+                            w.state.active_layout,
+                            w.state.working.focused_pane,
+                            w.focused_tab()?.id,
+                        ))
+                    }) != Some(scope.mount)
+                {
+                    return Err("Dossier acknowledgement no longer matches local owner; reconcile retained inputs.".into());
+                }
+                self.dossier.accept(s, &campaign_id, revision, record)?;
+                self.dossier_edit_scope = None;
             }
             EditorSubmission::Inventory(s) => {
                 self.inventory_editor
@@ -13327,9 +13689,22 @@ impl State {
             {
                 self.mount_npc_reference(record, true);
             }
+            if let Some(scope) = self.dossier_edit_scope.as_ref()
+                && self
+                    .loaded_editor
+                    .as_ref()
+                    .and_then(|r| self.dossier_scope_for_record(r))
+                    .as_ref()
+                    != Some(scope)
+            {
+                self.dossier_edit_scope = None;
+                self.dossier.discard();
+            }
             self.mount_session_beats();
             return Ok(());
         }
+        self.dossier_edit_scope = None;
+        self.dossier_artwork_subeditor = None;
         self.artwork_editor = artwork::Editor::default();
         let same = accepted.as_ref().is_some_and(|record| {
             self.loaded_editor.as_ref().is_some_and(|old| {
@@ -14942,6 +15317,8 @@ impl State {
         self.cancel_docking();
         self.dock_measurements.clear();
         self.npc_edit_scope = None;
+        self.dossier_edit_scope = None;
+        self.dossier.discard();
         self.npc_epoch = self.npc_epoch.wrapping_add(1);
         if let Some(record) = self
             .loaded_editor
@@ -16588,9 +16965,11 @@ impl State {
             self.model.status = "Stop the presentation before closing the campaign.".into();
             return;
         }
-        if matches!(decision, Decision::Save) && !self.npc_artwork_slots.is_empty() {
+        if matches!(decision, Decision::Save)
+            && (self.dossier.is_dirty() || !self.npc_artwork_slots.is_empty())
+        {
             self.model.status =
-                "Cancel this prompt and apply or cancel the whole NPC artwork draft before Save."
+                "Cancel this prompt and apply or cancel the whole dossier draft before Save."
                     .into();
             return;
         }
@@ -18314,6 +18693,26 @@ impl State {
         }
         true
     }
+    fn detect_late_dossier(&mut self) -> bool {
+        if !(self.dossier.detached_dirty() || self.stale_dossier.detached_dirty())
+            || self.editor_conflict.is_some()
+        {
+            return false;
+        }
+        self.editor_conflict =
+            Some("Late dossier input belongs to an older page. Copy or discard explicitly.".into());
+        if !self.failed && !self.stop_requested && self.reconcile_required.is_none() {
+            self.model.status = "Retained detached dossier input; no automatic write.".into();
+        }
+        true
+    }
+    pub(crate) fn retained_dossier_fields(
+        &self,
+    ) -> impl Iterator<Item = (&str, &str, Option<&str>)> {
+        self.dossier
+            .retained_fields()
+            .chain(self.stale_dossier.retained_fields())
+    }
     fn detect_late_artwork(&mut self) -> bool {
         if !(self.artwork_editor.has_late_path() || self.stale_artwork_editor.has_late_path())
             || self.editor_conflict.is_some()
@@ -18384,6 +18783,9 @@ impl State {
             changed = true;
         }
         if self.reveal_late_gm_draft() {
+            changed = true;
+        }
+        if self.detect_late_dossier() {
             changed = true;
         }
         if self.detect_late_artwork() {
@@ -20005,6 +20407,138 @@ mod tests {
         assert!(ui.directory_scroll.borrow().is_empty());
         remounted(event);
         assert!(!ui.directory_scroll.borrow().is_empty());
+    }
+
+    fn dossier_test_view(state: &State, _: &mut rune::Cx<State>) -> rune::El {
+        crate::location_faction::dossier_view(
+            &state.dossier,
+            &state.dossier_index(),
+            &rune_kit::Kit::neutral(true),
+            "dossier",
+            crate::location_faction::PageView {
+                editing: state.dossier_editing(),
+                enabled: true,
+                wide: true,
+                banner: None,
+                image: None,
+                controls: rune::col(),
+                lens: State::dossier_lens,
+                begin: Box::new(|_| {}),
+                apply: Box::new(|_| {}),
+                discard: Box::new(|_| {}),
+                undo: Box::new(|_| {}),
+                redo: Box::new(|_| {}),
+            },
+        )
+    }
+    #[test]
+    fn actual_dossier_ime_preedit_blocks_candidate_and_artwork_open() {
+        let mut model = Model::connect();
+        model.campaign_name = TextEdit::new("Synthetic dossier composition");
+        model.request_new().unwrap();
+        model
+            .create_dossier(DossierKind::Location, "Synthetic place".into())
+            .unwrap();
+        model.refresh_record_controls().unwrap();
+        let mut ui = State::new();
+        ui.starting = false;
+        ui.model = model;
+        ui.sync_editors(false).unwrap();
+        let scope = ui.dossier_page_scope().unwrap();
+        ui.begin_dossier_edit(&scope);
+        let scope = ui.dossier_page_scope().unwrap();
+        let mut runtime = rune::Runtime::new(
+            ui,
+            dossier_test_view,
+            (1400., 1400.),
+            rune::Env::new(true, 1.),
+        );
+        settle_inventory(&mut runtime);
+        let (x, y) = runtime.find("dossier-name").unwrap();
+        runtime.pointer_move(x, y);
+        runtime.pointer_down(x, y);
+        runtime.pointer_up(x, y);
+        settle_inventory(&mut runtime);
+        runtime.ime(rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+        settle_inventory(&mut runtime);
+        assert!(runtime.state.dossier.has_composition());
+        assert!(runtime.state.draft_dirty() && runtime.state.candidate_editor().is_err());
+        runtime
+            .state
+            .open_dossier_artwork(&scope, artwork::Slot::LocationBanner);
+        assert!(runtime.state.artwork_editor.guard().is_none());
+        assert!(
+            runtime
+                .state
+                .retained_dossier_fields()
+                .any(|(_, _, composition)| composition == Some("未確定"))
+        );
+        runtime.ime(rune::Ime::Commit("確定".into()));
+        settle_inventory(&mut runtime);
+        assert!(!runtime.state.dossier.has_composition());
+        assert!(runtime.state.candidate_editor().unwrap().is_some());
+    }
+    #[test]
+    fn explicit_dossier_owner_draft_artwork_and_stale_scope_guards() {
+        let mut model = Model::connect();
+        model.campaign_name = TextEdit::new("Synthetic dossier edit");
+        model.request_new().unwrap();
+        model
+            .create_dossier(DossierKind::Location, "Synthetic place".into())
+            .unwrap();
+        model.refresh_record_controls().unwrap();
+        let mut ui = State::new();
+        ui.starting = false;
+        ui.model = model;
+        ui.sync_editors(false).unwrap();
+        let scope = ui.dossier_page_scope().unwrap();
+        assert!(!ui.dossier_editing());
+        ui.open_dossier_artwork(&scope, artwork::Slot::LocationBanner);
+        assert!(ui.artwork_editor.guard().is_none());
+        ui.begin_dossier_edit(&scope);
+        let status = ui.status.clone();
+        ui.dossier_history(&scope, false);
+        assert_eq!(ui.status, status);
+        let scope = ui.dossier_page_scope().unwrap();
+        assert!(ui.dossier_editing());
+        ui.dossier_history(&scope, true);
+        assert_eq!(ui.status, status);
+        ui.dossier_lens()
+            .test_name_input(scope.editor_epoch)
+            .replace_text("Changed place");
+        assert!(ui.draft_dirty());
+        ui.open_dossier_artwork(&scope, artwork::Slot::LocationBanner);
+        let guard = ui.artwork_editor.guard().unwrap().clone();
+        assert!(ui.artwork_guard_current(&guard));
+        ui.model.pending = Some(PendingAction::Close);
+        assert!(!ui.artwork_guard_current(&guard));
+        ui.model.pending = None;
+        ui.stop_requested = true;
+        assert!(!ui.artwork_guard_current(&guard));
+        ui.stop_requested = false;
+        assert!(ui.artwork_guard_current(&guard));
+        ui.discard_artwork();
+        assert!(ui.dossier_editing());
+        let Some(EditorSubmission::Dossier(s)) = ui.candidate_editor().unwrap() else {
+            panic!("expected whole dossier")
+        };
+        assert_eq!(s.record["name"], "Changed place");
+        assert_eq!(s.scope.as_ref(), Some(&scope));
+        ui.save_with_draft();
+        assert!(ui.status.contains("before Save"));
+        ui.cancel_dossier_edit(&scope);
+        assert!(!ui.dossier_editing() && !ui.draft_dirty());
+        ui.dossier_lens()
+            .test_name_input(scope.editor_epoch)
+            .replace_text("Stale input");
+        assert!(ui.detect_late_dossier());
+        assert!(ui.draft_dirty() && ui.candidate_editor().is_err());
+        assert!(
+            ui.retained_dossier_fields()
+                .any(|(_, value, _)| value == "Stale input")
+        );
+        ui.discard_external_draft();
+        assert!(!ui.draft_dirty());
     }
 
     #[test]

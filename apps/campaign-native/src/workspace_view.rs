@@ -723,16 +723,8 @@ pub fn recovery_editor(state: &State, kit: &Kit) -> El {
             State::thread_lens,
             note_owner_actions(),
         )
-    } else if state.dossier.is_dirty() {
-        dossier_view(
-            &state.dossier,
-            &crate::location_faction::DossierIndex::default(),
-            kit,
-            "retained-dossier",
-            State::dossier_lens,
-            State::apply_external_draft,
-            State::discard_external_draft,
-        )
+    } else if state.dossier.is_dirty() || state.retained_dossier_fields().next().is_some() {
+        col().w_full().gap(6.).child(muted("Retained dossier draft; copy or discard explicitly. Never retry an uncertain acknowledgement."))
     } else if state.item_editor.is_dirty() {
         item_view(
             &state.item_editor,
@@ -765,6 +757,28 @@ pub fn recovery_editor(state: &State, kit: &Kit) -> El {
         muted("The retained draft could not be mounted. Explicit refresh or discard is required.")
     };
     let mut recovered = content;
+    for (label, value, preedit) in state.retained_dossier_fields() {
+        recovered = recovered
+            .child(muted(label))
+            .child(text(value).selectable(true).wrap());
+        if let Some(preedit) = preedit {
+            recovered = recovered
+                .child(muted("Uncommitted composition"))
+                .child(text(preedit).selectable(true).wrap());
+        }
+    }
+    for (label, path) in state.dossier.retained_artwork() {
+        recovered = recovered.child(muted(label)).child(
+            text(path.unwrap_or("Removal staged"))
+                .selectable(true)
+                .wrap(),
+        );
+    }
+    if let Some(parent) = state.dossier.retained_parent() {
+        recovered = recovered
+            .child(muted("Retained parent choice"))
+            .child(text(parent).selectable(true).wrap());
+    }
     if state.artwork_dirty() || state.retained_npc_artwork().next().is_some() {
         if let Some(description) = state.retained_npc_description() {
             recovered = recovered
@@ -901,7 +915,8 @@ fn pane_content(state: &State, kit: &Kit, pane_id: Id, active: Option<&Tab>, foc
                 state.blocked()
                     || state.draft_dirty()
                     || state.map_label_dirty()
-                    || state.npc_editing(),
+                    || state.npc_editing()
+                    || state.dossier_editing(),
                 State::lifecycle_event,
             );
             let read_only = !panel.may_edit(&scope);
@@ -1086,6 +1101,7 @@ pub(crate) fn faction_record_panel(state: &State, kit: &Kit, regular: impl FnOnc
                     state.blocked()
                         || state.draft_dirty()
                         || state.npc_editing()
+                        || state.dossier_editing()
                         || state.faction_guard().is_none(),
                 ),
             )
@@ -1129,6 +1145,7 @@ fn artwork_knowledge_panel(
     let mut controls = row().gap(5.).flex_wrap();
     for &slot in state.artwork_slots() {
         let npc_owner = state.npc_reference_scope();
+        let dossier_owner = state.dossier_page_scope();
         controls = controls.child(
             Button::new(slot.label())
                 .variant(ButtonVariant::Ghost)
@@ -1136,8 +1153,10 @@ fn artwork_knowledge_panel(
                     state.blocked()
                         || if slot.kind() == crate::artwork_editor::Kind::Npc {
                             !state.npc_editing()
-                        } else {
+                        } else if slot.kind() == crate::artwork_editor::Kind::Item {
                             state.draft_dirty()
+                        } else {
+                            !state.dossier_editing()
                         },
                 )
                 .on_press(move |s: &mut State| {
@@ -1145,8 +1164,10 @@ fn artwork_knowledge_panel(
                         if let Some(owner) = npc_owner.as_ref() {
                             s.open_npc_artwork(owner, slot);
                         }
-                    } else {
+                    } else if slot.kind() == crate::artwork_editor::Kind::Item {
                         s.open_artwork(slot);
+                    } else if let Some(owner) = dossier_owner.as_ref() {
+                        s.open_dossier_artwork(owner, slot);
                     }
                 })
                 .build(kit)
@@ -1166,7 +1187,7 @@ fn artwork_knowledge_panel(
             .child(
                 Button::new("Read party knowledge")
                     .variant(ButtonVariant::Ghost)
-                    .disabled(state.blocked() || state.draft_dirty())
+                    .disabled(state.blocked() || state.draft_dirty() || state.dossier_editing())
                     .on_press(State::refresh_knowledge)
                     .build(kit)
                     .key("knowledge-refresh"),
@@ -1175,7 +1196,10 @@ fn artwork_knowledge_panel(
                 state.current_knowledge(),
                 kit,
                 "party-knowledge",
-                state.blocked() || state.draft_dirty() || state.npc_editing(),
+                state.blocked()
+                    || state.draft_dirty()
+                    || state.npc_editing()
+                    || state.dossier_editing(),
                 State::apply_knowledge,
             ));
     }
@@ -1184,7 +1208,7 @@ fn artwork_knowledge_panel(
             .child(
                 Button::new("Read player-link permissions")
                     .variant(ButtonVariant::Ghost)
-                    .disabled(state.blocked() || state.draft_dirty())
+                    .disabled(state.blocked() || state.draft_dirty() || state.dossier_editing())
                     .on_press(State::refresh_player_links)
                     .build(kit)
                     .key("player-link-refresh"),
@@ -1193,7 +1217,10 @@ fn artwork_knowledge_panel(
                 state.current_player_links(),
                 kit,
                 state.player_link_page,
-                state.blocked() || state.draft_dirty() || state.npc_editing(),
+                state.blocked()
+                    || state.draft_dirty()
+                    || state.npc_editing()
+                    || state.dossier_editing(),
                 State::apply_player_link,
                 State::set_player_link_page,
             ));
@@ -1332,8 +1359,31 @@ fn pane_record_content(
         }
         Destination::Record {record_kind:RecordKind::Location|RecordKind::Faction,..} => {
             if focused && state.editor_ready(&tab.destination) {
-                relationship_record_panel(state,kit,||artwork_knowledge_panel(state,kit,true,||if matches!(&tab.destination,Destination::Record{record_kind:RecordKind::Faction,..}){faction_record_panel(state,kit,||dossier_view(&state.dossier,&state.dossier_index(),kit,"dossier",State::dossier_lens,State::apply_external_draft,State::discard_external_draft))}
-                 else{dossier_view(&state.dossier,&state.dossier_index(),kit,"dossier",State::dossier_lens,State::apply_external_draft,State::discard_external_draft)}))
+                let faction=matches!(&tab.destination,Destination::Record{record_kind:RecordKind::Faction,..});
+                if state.show_relationships || state.show_faction_panel || state.artwork_editor.guard().is_some() {
+                    relationship_record_panel(state,kit,||artwork_knowledge_panel(state,kit,false,||if faction {faction_record_panel(state,kit,col)} else {col()}))
+                } else {
+                    let controls=relationship_record_panel(state,kit,||artwork_knowledge_panel(state,kit,false,||if faction {faction_record_panel(state,kit,col)} else {col()}));
+                    let scope=state.dossier_page_scope();
+                    let begin=scope.clone();
+                    let apply=scope.clone();
+                    let cancel=scope.clone();
+                    let undo=scope.clone();
+                    let redo=scope.clone();
+                    let editing=state.dossier_editing();
+                    dossier_view(&state.dossier,&state.dossier_index(),kit,"dossier",crate::location_faction::PageView {
+                        editing, enabled: scope.is_some() && !state.blocked() && (editing || !state.draft_dirty()),
+                        wide: state.npc_wide_dossier(pane_id),
+                        banner: if faction {None} else {state.private_artwork_slot_view(crate::artwork_editor::Slot::LocationBanner)},
+                        image: state.private_artwork_slot_view(if faction {crate::artwork_editor::Slot::FactionImage} else {crate::artwork_editor::Slot::LocationImage}),
+                        controls, lens: State::dossier_lens,
+                        begin: Box::new(move |s: &mut State| if let Some(scope)=begin.as_ref() {s.begin_dossier_edit(scope)}),
+                        apply: Box::new(move |s: &mut State| if let Some(scope)=apply.as_ref() {s.apply_dossier_edit(scope)}),
+                        discard: Box::new(move |s: &mut State| if let Some(scope)=cancel.as_ref() {s.cancel_dossier_edit(scope)}),
+                        undo: Box::new(move |s: &mut State| if let Some(scope)=undo.as_ref() {s.dossier_history(scope,false)}),
+                        redo: Box::new(move |s: &mut State| if let Some(scope)=redo.as_ref() {s.dossier_history(scope,true)}),
+                    })
+                }
             } else {
                 col().w_full().padding(16.).gap(12.).child(heading(&title(state,&tab.destination)))
                     .child(if state.editor_archived(&tab.destination) {muted("Archived record (read only). Restore it explicitly before editing.")} else if focused {muted("Accepted record unavailable; open or refresh explicitly.")} else {button(kit,&format!("focus-pane-{pane_id}"),"Focus to edit",true,true,Action::Focus{tab_id:tab.id})})
