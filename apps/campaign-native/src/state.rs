@@ -24006,6 +24006,26 @@ impl State {
             self.model.status = "Stale ruler result ignored; no campaign change.".into();
         }
         self.model.external_draft_dirty = self.external_dirty() || self.recovery_draft.is_some();
+        // The panel performs a stronger exact submitted-form/readback check
+        // than the aggregate UI generation. A harmless generation change
+        // must not display a false retained-draft warning after successful
+        // canonical adoption. Actual late input still requires reconciliation.
+        if had_faction_mutation_ack
+            && pending_faction.is_some()
+            && !invalid_ack
+            && !self.draft_dirty()
+            && self.recovery_draft.is_none()
+            && self.editor_conflict.is_none()
+            && self.reconcile_required.is_none()
+            && outcome.error.is_none()
+            && outcome.uncertain.is_none()
+            && outcome.unavailable.is_none()
+            && outcome.unrecognized_ack.is_none()
+            && self.model.status
+                == "Host result adopted with a local edit; review before continuing."
+        {
+            self.model.status = "Private canonical faction relationship updated. Save separately; no stage or publication.".into();
+        }
         if (self.draft_dirty() || self.recovery_draft.is_some())
             && let Some(quit) = self.model.exit_ready.take()
         {
@@ -27912,104 +27932,126 @@ mod tests {
     #[test]
     fn canonical_faction_late_input_retains_draft_after_acknowledged_mutation() {
         use serde_json::json;
-        let mut ui = npc_editor_fixture();
-        let mut record = ui.loaded_editor.clone().unwrap();
-        record.record["presentation"]["factions"] =
-            json!([{"targetId":" faction ","label":"Member"}]);
-        let npc: NpcRecord = serde_json::from_value(record.record.clone()).unwrap();
-        ui.model.selected = Some(npc.clone());
-        ui.model.campaign.as_mut().unwrap().npcs[0] = npc;
-        ui.model.campaign.as_mut().unwrap().factions = vec![crate::client::FactionRegistryEntry {
-            id: " faction ".into(),
-            name: "Guild".into(),
-            structure: None,
-        }];
-        ui.model.editor_record = Some(record.clone());
-        ui.loaded_editor = None;
-        ui.sync_editors(false).unwrap();
-        ui.toggle_faction_panel();
-        assert!(ui.show_faction_panel);
-        let g = ui.faction_guard().unwrap();
-        let e = ui
-            .faction_panel
-            .as_ref()
-            .unwrap()
-            .event(&g, affiliations::Action::SelectFaction(" faction ".into()));
-        ui.faction_event(e);
-        let g = ui.faction_guard().unwrap();
-        let e = ui.faction_panel.as_ref().unwrap().event(
-            &g,
-            affiliations::Action::Classify(affiliations::ClassificationChoice::Member),
-        );
-        ui.faction_event(e);
-        let g = ui.faction_guard().unwrap();
-        let e = ui
-            .faction_panel
-            .as_ref()
-            .unwrap()
-            .event(&g, affiliations::Action::ApplyAffiliation);
-        ui.faction_input(&e, affiliations::Input::MemberRole).text = "submitted role".into();
-        let g = ui.faction_guard().unwrap();
-        let e = ui
-            .faction_panel
-            .as_ref()
-            .unwrap()
-            .event(&g, affiliations::Action::ApplyAffiliation);
-        let Some(affiliations::Intent::Mutation(m)) = ui
-            .faction_panel
-            .as_mut()
-            .unwrap()
-            .activate(&e, &g, ui.faction_panel_catalog.as_ref().unwrap())
-            .unwrap()
-        else {
-            panic!()
-        };
-        ui.faction_pending = Some(m.clone());
-        ui.submitted_editor_generation = ui.editor_generation;
-        let worker_guard = ui.guard();
-        let mut model = ui.model.snapshot();
-        model.revision = m.revision();
-        model.campaign_dirty = true;
-        let mut accepted = record;
-        accepted.revision = m.revision();
-        accepted.record = m.expected_record().clone();
-        let npc: NpcRecord = serde_json::from_value(accepted.record.clone()).unwrap();
-        model.selected = Some(npc.clone());
-        model.campaign.as_mut().unwrap().npcs[0] = npc;
-        model.editor_record = Some(accepted);
-        model.faction_ack = Some(FactionAck::Mutation(
-            m.clone(),
-            json!({"revision":m.revision(),"npc":m.expected_record()}),
-            true,
-        ));
-        ui.faction_input(&e, affiliations::Input::MemberRole)
-            .text
-            .push_str(" late");
-        ui.adopt(
-            crate::host_worker::Ticket {
-                id: 1,
-                guard: worker_guard,
-            },
-            success_outcome(model),
-        );
-        assert_eq!(ui.revision, m.revision());
-        assert!(ui.reconcile_required.is_some());
-        assert!(ui.editor_conflict.is_some());
-        assert!(ui.faction_dirty());
-        assert!(
-            ui.faction_panel
+        for late in [false, true] {
+            let mut ui = npc_editor_fixture();
+            let mut record = ui.loaded_editor.clone().unwrap();
+            record.record["presentation"]["factions"] =
+                json!([{"targetId":" faction ","label":"Member"}]);
+            let npc: NpcRecord = serde_json::from_value(record.record.clone()).unwrap();
+            ui.model.selected = Some(npc.clone());
+            ui.model.campaign.as_mut().unwrap().npcs[0] = npc;
+            ui.model.campaign.as_mut().unwrap().factions =
+                vec![crate::client::FactionRegistryEntry {
+                    id: " faction ".into(),
+                    name: "Guild".into(),
+                    structure: None,
+                }];
+            ui.model.editor_record = Some(record.clone());
+            ui.loaded_editor = None;
+            ui.sync_editors(false).unwrap();
+            ui.toggle_faction_panel();
+            assert!(ui.show_faction_panel);
+            let g = ui.faction_guard().unwrap();
+            let e = ui
+                .faction_panel
                 .as_ref()
                 .unwrap()
-                .retained_fields()
-                .iter()
-                .any(|(label, text, _)| *label == "Member role" && *text == "submitted role late")
-        );
-        assert!(ui.candidate_editor().is_err());
-        ui.discard_external_draft();
-        assert!(!ui.faction_dirty());
-        ui.faction_input(&e, affiliations::Input::MemberRole).text = "detached late".into();
-        assert!(ui.faction_dirty());
-        assert_eq!(ui.retained_faction_input().0, "detached late");
+                .event(&g, affiliations::Action::SelectFaction(" faction ".into()));
+            ui.faction_event(e);
+            let g = ui.faction_guard().unwrap();
+            let e = ui.faction_panel.as_ref().unwrap().event(
+                &g,
+                affiliations::Action::Classify(affiliations::ClassificationChoice::Member),
+            );
+            ui.faction_event(e);
+            let g = ui.faction_guard().unwrap();
+            let e = ui
+                .faction_panel
+                .as_ref()
+                .unwrap()
+                .event(&g, affiliations::Action::ApplyAffiliation);
+            ui.faction_input(&e, affiliations::Input::MemberRole).text = "submitted role".into();
+            let g = ui.faction_guard().unwrap();
+            let e = ui
+                .faction_panel
+                .as_ref()
+                .unwrap()
+                .event(&g, affiliations::Action::ApplyAffiliation);
+            let Some(affiliations::Intent::Mutation(m)) = ui
+                .faction_panel
+                .as_mut()
+                .unwrap()
+                .activate(&e, &g, ui.faction_panel_catalog.as_ref().unwrap())
+                .unwrap()
+            else {
+                panic!()
+            };
+            ui.faction_pending = Some(m.clone());
+            ui.submitted_editor_generation = ui.editor_generation;
+            let worker_guard = ui.guard();
+            let mut model = ui.model.snapshot();
+            model.revision = m.revision();
+            model.campaign_dirty = true;
+            let mut accepted = record;
+            accepted.revision = m.revision();
+            accepted.record = m.expected_record().clone();
+            let npc: NpcRecord = serde_json::from_value(accepted.record.clone()).unwrap();
+            model.selected = Some(npc.clone());
+            model.campaign.as_mut().unwrap().npcs[0] = npc;
+            model.editor_record = Some(accepted);
+            model.faction_ack = Some(FactionAck::Mutation(
+                m.clone(),
+                json!({"revision":m.revision(),"npc":m.expected_record()}),
+                true,
+            ));
+            if late {
+                ui.faction_input(&e, affiliations::Input::MemberRole)
+                    .text
+                    .push_str(" late");
+            } else {
+                ui.editor_generation = ui.editor_generation.wrapping_add(1);
+            }
+            ui.adopt(
+                crate::host_worker::Ticket {
+                    id: 1,
+                    guard: worker_guard,
+                },
+                success_outcome(model),
+            );
+            assert_eq!(ui.revision, m.revision());
+            if !late {
+                assert!(
+                    !ui.draft_dirty()
+                        && ui.editor_conflict.is_none()
+                        && ui.reconcile_required.is_none()
+                );
+                assert!(
+                    ui.status
+                        .contains("Private canonical faction relationship updated"),
+                    "{}",
+                    ui.status
+                );
+                continue;
+            }
+            assert!(ui.reconcile_required.is_some());
+            assert!(ui.editor_conflict.is_some());
+            assert!(ui.faction_dirty());
+            assert!(
+                ui.faction_panel
+                    .as_ref()
+                    .unwrap()
+                    .retained_fields()
+                    .iter()
+                    .any(|(label, text, _)| *label == "Member role"
+                        && *text == "submitted role late")
+            );
+            assert!(ui.candidate_editor().is_err());
+            ui.discard_external_draft();
+            assert!(!ui.faction_dirty());
+            ui.faction_input(&e, affiliations::Input::MemberRole).text = "detached late".into();
+            assert!(ui.faction_dirty());
+            assert_eq!(ui.retained_faction_input().0, "detached late");
+        }
     }
 
     fn npc_editor_fixture() -> State {
