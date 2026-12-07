@@ -196,6 +196,9 @@ inspection queries, not player-safe projections.
 | `faction.members` | GM-only bounded computed membership from canonical NPC affiliations |
 | `faction.affiliation.set` | Guarded shared NPC/faction membership/role edit or explicit unlink |
 | `faction.structure.set` | Guarded independently authored parent and directed ally/rival structure or explicit clear |
+| `record.publicCard.get` | GM-only inspect optional separately authored item/thread public card and reveal permission |
+| `record.publicCard.set` | Guarded explicit configure/replace/clear item/thread public text |
+| `record.publicCard.reveal` | Guarded independent reveal/hide permission, does not stage or publish |
 | `inventory.get` / `inventory.update` | Atomic party inventory replacement with validated gold and entries |
 | `item.list` / `item.get` / `item.create` / `item.update` / `item.delete` | Item catalog, typed custom-field definitions, values, images; deprecated delete alias requires confirmed: true |
 | `thread.origin.get` | GM-only resolved optional thread origin session/beat, including unavailable historical targets |
@@ -1321,6 +1324,62 @@ remain part of the original package and can be reopened by another host,
 or the same host after close. EOF remains process termination, not this
 guarded workflow.
 
+### Explicit item and story-thread public cards
+
+Catalog and story-thread records remain GM-only by default. In v24 an
+item or thread can carry a separate optional `publicCard` consisting only
+of explicitly authored title, description and reveal permission. Never
+derive the public title from the private item/thread name, use the
+existing thread reminder as a public description, or fall back to the
+private catalog description, image, custom properties, notes, links or
+status. This initial slice is text-only.
+
+```json
+{"method":"record.publicCard.set","params":{"target":{"kind":"item","id":"item-id"},"card":{"title":"Public object","description":"Separately written text"},"expectedRevision":7}}
+{"method":"record.publicCard.reveal","params":{"target":{"kind":"item","id":"item-id"},"revealed":true,"expectedRevision":8}}
+```
+
+`record.publicCard.get {target}` returns revision, exact typed target
+(`item` or `thread`) and required nullable `publicCard`.
+`record.publicCard.set` requires `card` (explicit null clears it);
+configuration is hidden by default and editing existing public text
+retains only its already granted permission. Title is nonempty single-line
+text up to 512 UTF-8 bytes; description up to 64 KiB plain text. Reveal
+requires separately configured text; hiding is explicit. These guarded
+actions are ordinary one-record undoable edits with no-op/stale/archive
+guards. No automatic inventory award, party knowledge, navigation,
+checkpoint publication, or record/directory reveal occurs. Generic older
+item/thread updates preserve omitted fields, reject changed injection,
+and cannot configure, clear or reveal the card.
+
+After explicit Save, deliberate Presenter selection
+`{"kind":"item","itemId":"item-id"}` or
+`{"kind":"thread","threadId":"thread-id"}` is allowed only for a
+currently revealed active saved card. Both are supported as base and
+spotlight, and base cards support normalized scroll framing. The player
+payload has exactly `kind`, `title`, `description`; no record ID, reveal
+metadata or private fields. No public catalog/thread directory or new
+available-views category is introduced. Saving relevant explicitly public
+text refreshes an already displayed card; private/unsaved edits do not.
+
+Hide, clear, archive or delete becomes a publication revocation only
+when saved. Running output removes that base (blank) or spotlight;
+Pause holds exact prior Live and sanitizes Next. A held revoked card has
+private durable invalidation metadata so even after re-reveal/restore,
+Discard, Resume, Stop/Play or fresh process Play cannot resurrect it.
+The GM must deliberately stage the now saved revealed card again.
+Unrevoked independent layers and ordinary exact held Discard are preserved.
+
+Database v24 adds omitted-by-default card fields to existing item
+catalog/thread JSON and new typed checkpoint selections/frames; no new
+table. Existing v23 packages open unchanged as unconfigured. The legacy
+snapshot adapter preserves authoritative native card fields (including
+absent or hidden), ignores stale echoes, rejects omission of a native
+card source and refuses legacy Save As containing native cards. Verified
+Save Copy and detached recovery retain explicit public text and permission;
+a recovered detached campaign has no active Presenter. Public and GM
+result schemas are generated from their actual closed DTOs.
+
 ### Canonical faction affiliation and structure
 
 The NPC's `presentation.factions` is the only canonical affiliation vector.
@@ -1471,9 +1530,9 @@ remaining actual output DTOs are migrated.
 - Campaign packages are folders containing `campaign.sqlite` and `assets/`.
   Turso may leave a `campaign.sqlite-wal` sidecar; keep the entire package
   together. Use the verified Save Copy operation for an open campaign.
-- The Turso adapter reads database versions 1–23 and writes version 23. Missing
+- The Turso adapter reads database versions 1–24 and writes version 24. Missing
   collections default to empty; older packages upgrade on Save or explicit
-  workspace/presentation checkpoint mutation. Version 23 adds canonical native faction affiliation ownership/classification and directed structure in existing JSON. Version 22 adds the typed Scenes workspace directory. Version 21 adds the scene_record table and explicit saved Scene cues. Version 20 adds default-empty private Presenter tabs and optional normalized Live/Next viewport in the existing checkpoint JSON. Version 19 adds typed Search/Archive directory and CreatureDefinition workspace destinations without changing existing destination meanings or record tables. Version 18 adds optional typed session/beat origin references in existing story_thread JSON. Version 17 adds default-empty independent layer composition within the existing presentation checkpoint JSON; Version 16 adds the lifecycle singleton; Version 15 adds the campaign-level party_knowledge table (NPC/faction IDs); existing location classifications are preserved. Version 14 adds default-empty retained geometric overlays in existing map_record JSON. Version 13 adds ordered session visits
+  workspace/presentation checkpoint mutation. Version 24 adds separate explicit item/thread public cards and checkpoint frame variants. Version 23 adds canonical native faction affiliation ownership/classification and directed structure in existing JSON. Version 22 adds the typed Scenes workspace directory. Version 21 adds the scene_record table and explicit saved Scene cues. Version 20 adds default-empty private Presenter tabs and optional normalized Live/Next viewport in the existing checkpoint JSON. Version 19 adds typed Search/Archive directory and CreatureDefinition workspace destinations without changing existing destination meanings or record tables. Version 18 adds optional typed session/beat origin references in existing story_thread JSON. Version 17 adds default-empty independent layer composition within the existing presentation checkpoint JSON; Version 16 adds the lifecycle singleton; Version 15 adds the campaign-level party_knowledge table (NPC/faction IDs); existing location classifications are preserved. Version 14 adds default-empty retained geometric overlays in existing map_record JSON. Version 13 adds ordered session visits
   and optional planned beat places in existing `session_record` JSON; earlier rows
   default to empty visits/absent plans. Legacy snapshots preserve complete persisted
   native sessions, including omitted records. Version 12 adds map visibility as
@@ -1715,7 +1774,7 @@ attach to the desktop app.
   composite pin provenance, historical location preservation after relink/removal,
   GM-only plan/visit backlinks, old update compatibility and legacy snapshot
   retention, movement/knowledge/Presenter isolation, saved reopen and verified copy;
-- v1–v23 database reads, v23 writes, v5/v6/v7/v8/v9/v10/v11/v12/v13/v14/v15/v16/v17/v18/v19/v20/v21/v22 upgrades, a complex legacy package
+- v1–v24 database reads, v24 writes, v5/v6/v7/v8/v9/v10/v11/v12/v13/v14/v15/v16/v17/v18/v19/v20/v21/v22/v23 upgrades, a complex legacy package
   round trip through both adapters after moving the package, FK enforcement,
   transaction rollback, asset hashing/verification, and future-version rejection;
 - JSON-RPC parse/request/method/parameter errors, notifications, CLI exit status,

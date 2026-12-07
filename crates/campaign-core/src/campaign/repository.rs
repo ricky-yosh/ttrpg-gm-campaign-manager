@@ -45,6 +45,7 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
     // Strip stale fields before ordinary validation and restore the canonical
     // persisted source after acquiring the package writer lock.
     let supplied_factions = strip_native_faction_fields(&mut campaign);
+    let supplied_public_cards = strip_native_public_cards(&mut campaign);
     campaign.validate()?;
     if folder.extension().and_then(|ext| ext.to_str()) != Some("campaign") {
         return Err("Choose a folder ending in .campaign.".into());
@@ -102,6 +103,11 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
             "Use native campaign.saveCopy to copy native faction affiliations or structure.".into(),
         );
     }
+    if !folder.join("campaign.sqlite").is_file() && !supplied_public_cards.is_empty() {
+        return Err(
+            "Use native campaign.saveCopy to copy explicitly authored public cards.".into(),
+        );
+    }
     if !supplied_lifecycle.is_empty() {
         return Err(
             "Use the native app to edit or campaign.saveCopy to copy a campaign with archived records.".into(),
@@ -121,6 +127,7 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
     reconcile_legacy_session_places(folder, &mut campaign)?;
     reconcile_legacy_thread_origins(folder, &mut campaign, supplied_thread_origins)?;
     reconcile_legacy_factions(folder, &mut campaign, supplied_factions)?;
+    reconcile_legacy_public_cards(folder, &mut campaign, supplied_public_cards)?;
     reconcile_legacy_knowledge(folder, &mut campaign)?;
     campaign.validate()?;
     assets::prepare_asset_directory(folder)?;
@@ -219,7 +226,7 @@ fn reconcile_legacy_map_native_state(
         let version: i32 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(|error| error.to_string())?;
-        if version > 23 {
+        if version > 24 {
             return Err(format!(
                 "Campaign database version {version} is newer than this app supports."
             ));
@@ -475,6 +482,103 @@ fn reconcile_legacy_creature_catalog(
     if supplied_nonempty {
         return Err(
             "Use native campaign.saveCopy to copy a campaign with native creature records.".into(),
+        );
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct SuppliedPublicCards {
+    items: HashSet<String>,
+    threads: HashSet<String>,
+}
+impl SuppliedPublicCards {
+    fn is_empty(&self) -> bool {
+        self.items.is_empty() && self.threads.is_empty()
+    }
+}
+
+fn strip_native_public_cards(campaign: &mut Campaign) -> SuppliedPublicCards {
+    let mut supplied = SuppliedPublicCards::default();
+    for item in &mut campaign.items {
+        if item.public_card.take().is_some() {
+            supplied.items.insert(item.id.clone());
+        }
+    }
+    for thread in &mut campaign.threads {
+        if thread.public_card.take().is_some() {
+            supplied.threads.insert(thread.id.clone());
+        }
+    }
+    supplied
+}
+
+/// The reference editor cannot author this separate public text or reveal
+/// permission. The accepted saved field is authoritative, including None.
+fn reconcile_legacy_public_cards(
+    folder: &Path,
+    campaign: &mut Campaign,
+    mut supplied: SuppliedPublicCards,
+) -> Result<(), String> {
+    let path = folder.join("campaign.sqlite");
+    if !path.is_file() {
+        return Ok(());
+    }
+    let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|error| error.to_string())?;
+    if table_exists(&connection, "item_catalog")? {
+        let saved = connection
+            .query_row(
+                "SELECT items_json FROM item_catalog WHERE campaign_id=?1",
+                [&campaign.id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?;
+        if let Some(json) = saved {
+            let items: Vec<CampaignItem> =
+                serde_json::from_str(&json).map_err(|error| error.to_string())?;
+            for saved in items {
+                supplied.items.remove(&saved.id);
+                if let Some(item) = campaign.items.iter_mut().find(|item| item.id == saved.id) {
+                    item.public_card = saved.public_card;
+                } else if saved.public_card.is_some() {
+                    return Err(
+                        "Legacy snapshot would remove an item with a native public card.".into(),
+                    );
+                }
+            }
+        }
+    }
+    if table_exists(&connection, "story_thread")? {
+        let mut statement = connection
+            .prepare("SELECT id,record_json FROM story_thread WHERE campaign_id=?1")
+            .map_err(|error| error.to_string())?;
+        let rows = statement
+            .query_map([&campaign.id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|error| error.to_string())?;
+        for row in rows {
+            let (id, json) = row.map_err(|error| error.to_string())?;
+            let saved: StoryThread =
+                serde_json::from_str(&json).map_err(|error| error.to_string())?;
+            if saved.id != id {
+                return Err("Story thread ID does not match its stored ID.".into());
+            }
+            supplied.threads.remove(&id);
+            if let Some(thread) = campaign.threads.iter_mut().find(|thread| thread.id == id) {
+                thread.public_card = saved.public_card;
+            } else if saved.public_card.is_some() {
+                return Err(
+                    "Legacy snapshot would remove a thread with a native public card.".into(),
+                );
+            }
+        }
+    }
+    if !supplied.is_empty() {
+        return Err(
+            "Use the native app to author public cards, or campaign.saveCopy to copy them.".into(),
         );
     }
     Ok(())
@@ -1012,7 +1116,7 @@ pub(super) fn read_campaign(folder: &Path) -> Result<Campaign, String> {
     let version: i32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(|e| e.to_string())?;
-    if !(1..=23).contains(&version) {
+    if !(1..=24).contains(&version) {
         return Err(format!("Unsupported campaign database version {version}."));
     }
     let mut statement = connection.prepare("SELECT id,name,schema_version,created_at,updated_at,section,sidebar_width,sidebar_open FROM campaign").map_err(|e| e.to_string())?;

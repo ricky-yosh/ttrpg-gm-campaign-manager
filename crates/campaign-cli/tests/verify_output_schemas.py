@@ -35,6 +35,7 @@ EXPECTED = {
     "presentation.resume", "presentation.discard", "presentation.stop", "presentation.new",
     "campaign.inspect", "campaign.new", "campaign.open", "campaign.save", "recovery.restore",
     "faction.members", "faction.affiliation.set", "faction.structure.set",
+    "record.publicCard.get", "record.publicCard.set", "record.publicCard.reveal",
 }
 
 
@@ -290,6 +291,23 @@ def main():
             instance = c.call("creature.instance.create", definitionId=definition["definition"]["id"],
                               name="Local fixture", expectedRevision=definition["revision"])
             rev = instance["revision"]
+            public_item = c.call("item.create", name="PRIVATE_ITEM_TITLE", expectedRevision=rev)
+            rev = public_item["revision"]
+            card_targets = ({"kind": "item", "id": public_item["item"]["id"]},
+                            {"kind": "thread", "id": thread_id})
+            for target_card, title in zip(card_targets, ("Public item", "Public thread")):
+                absent = c.call("record.publicCard.get", target=target_card)
+                assert absent["publicCard"] is None
+                malformed = copy.deepcopy(absent)
+                del malformed["publicCard"]
+                c.reject("record.publicCard.get", malformed)
+                configured = c.call("record.publicCard.set", target=target_card,
+                                    card={"title": title, "description": "Explicit text"}, expectedRevision=rev)
+                assert configured["publicCard"]["revealed"] is False
+                revealed = c.call("record.publicCard.reveal", target=target_card, revealed=True,
+                                  expectedRevision=configured["revision"])
+                assert revealed["publicCard"]["revealed"] is True
+                rev = revealed["revision"]
 
             draft = c.call("recovery.checkpoint", path=draft_path, expectedRevision=rev)
             assert draft["source"] is None
@@ -385,6 +403,24 @@ def main():
             assert stage({"kind": "scene", "sceneId": scene["scene"]["id"]}) == {
                 "kind": "scene", "title": None, "width": 3, "height": 2,
                 "imageUrl": image["dataUrl"]}
+            public_item_frame = stage({"kind": "item", "itemId": public_item["item"]["id"]})
+            assert public_item_frame == {"kind": "item", "title": "Public item", "description": "Explicit text"}
+            public_thread_frame = stage({"kind": "thread", "threadId": thread_id})
+            assert public_thread_frame == {"kind": "thread", "title": "Public thread", "description": "Explicit text"}
+            action("presentation.layers.apply", action={"kind": "setSpotlight",
+                   "selection": {"kind": "item", "itemId": public_item["item"]["id"]}})
+            assert c.call("presentation.live")["spotlight"] == public_item_frame
+            action("presentation.layers.apply", action={"kind": "setSpotlight",
+                   "selection": {"kind": "thread", "threadId": thread_id}})
+            assert c.call("presentation.live")["spotlight"] == public_thread_frame
+            for frame in (public_item_frame, public_thread_frame):
+                malformed = copy.deepcopy(frame)
+                malformed["revealed"] = True
+                c.reject("presentation.live", malformed)
+                malformed = copy.deepcopy(frame)
+                malformed["privateNotes"] = "forbidden"
+                c.reject("presentation.live", malformed)
+            action("presentation.layers.apply", action={"kind": "dismissSpotlight"})
             inventory = stage({"kind": "inventory"})
             assert inventory == {"kind": "inventory", "inventory": inventory_value}
             opened = action("presentation.tabs.apply", action={"kind": "open", "selection": {"kind": "inventory"}})

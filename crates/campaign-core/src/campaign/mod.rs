@@ -12,6 +12,7 @@ mod map_templates;
 mod map_visibility;
 mod native_workspace;
 mod party_knowledge;
+mod public_card;
 use items::{CampaignItem, ItemFieldDefinition};
 #[cfg(feature = "legacy-sqlite")]
 mod migrations;
@@ -401,6 +402,9 @@ struct StoryThread {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "omittable_option_schema::<thread_origin::ThreadOriginRef>")]
     origin_ref: Option<thread_origin::ThreadOriginRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "omittable_option_schema::<public_card::PublicCard>")]
+    public_card: Option<public_card::PublicCard>,
     source_label: String,
     current_situation: Vec<Value>,
     gm_possibilities: Vec<Value>,
@@ -750,7 +754,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            23
+            24
         );
         assert!(table_exists(&db, "item_catalog").unwrap());
     }
@@ -849,7 +853,7 @@ mod tests {
             database
                 .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            23
+            24
         );
     }
 
@@ -946,7 +950,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            23
+            24
         );
     }
 
@@ -1181,7 +1185,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            23
+            24
         );
         assert!(table_exists(&db, "location").unwrap());
     }
@@ -1363,7 +1367,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            23
+            24
         );
         assert!(table_exists(&db, "faction").unwrap());
     }
@@ -1518,7 +1522,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            23
+            24
         );
     }
 }

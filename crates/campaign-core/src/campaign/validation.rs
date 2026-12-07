@@ -73,6 +73,7 @@ impl Campaign {
     pub(super) fn validate(&self) -> Result<(), String> {
         self.record_lifecycle.validate(self)?;
         scene::validate_library(&self.scenes)?;
+        public_card::validate_campaign(self)?;
         self.party_knowledge
             .validate(self)
             .map_err(|e| e.to_string())?;

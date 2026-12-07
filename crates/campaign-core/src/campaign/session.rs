@@ -428,11 +428,11 @@ struct UpdateFaction {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(untagged)]
-enum RequiredFactionEdit<T> {
+enum RequiredNullableEdit<T> {
     Set(T),
     Clear(()),
 }
-impl<T> RequiredFactionEdit<T> {
+impl<T> RequiredNullableEdit<T> {
     fn into_option(self) -> Option<T> {
         match self {
             Self::Set(value) => Some(value),
@@ -446,7 +446,7 @@ impl<T> RequiredFactionEdit<T> {
 struct SetFactionAffiliation {
     npc_id: String,
     faction_id: String,
-    affiliation: RequiredFactionEdit<faction_relationships::AffiliationEdit>,
+    affiliation: RequiredNullableEdit<faction_relationships::AffiliationEdit>,
     expected_revision: u64,
 }
 
@@ -454,7 +454,7 @@ struct SetFactionAffiliation {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SetFactionStructure {
     faction_id: String,
-    structure: RequiredFactionEdit<faction_relationships::Structure>,
+    structure: RequiredNullableEdit<faction_relationships::Structure>,
     expected_revision: u64,
 }
 
@@ -470,6 +470,36 @@ struct AffiliationResult {
 struct FactionStructureResult {
     revision: u64,
     faction: Faction,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PublicCardTargetInput {
+    target: public_card::Target,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetPublicCard {
+    target: public_card::Target,
+    card: RequiredNullableEdit<public_card::CardText>,
+    expected_revision: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RevealPublicCard {
+    target: public_card::Target,
+    revealed: bool,
+    expected_revision: u64,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PublicCardResult {
+    revision: u64,
+    target: public_card::Target,
+    public_card: Option<public_card::PublicCard>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1199,6 +1229,9 @@ impl Session {
         method!("thread.list" => Empty);
         method!("thread.get" => GetThread);
         method!("thread.origin.get" => GetThread, thread_origin::OriginInspection<'static>);
+        method!("record.publicCard.get" => PublicCardTargetInput, PublicCardResult);
+        method!("record.publicCard.set" => SetPublicCard, PublicCardResult);
+        method!("record.publicCard.reveal" => RevealPublicCard, PublicCardResult);
         method!("thread.create" => CreateThread);
         method!("thread.update" => UpdateThread);
         method!("session.list" => Empty);
@@ -1271,7 +1304,7 @@ impl Session {
                 "location.list", "location.get", "presentation.location", "knowledge.list", "knowledge.get",
                 "faction.list", "faction.get", "faction.members", "presentation.faction",
                 "presentation.status", "presentation.live",
-                "inventory.get", "presentation.inventory", "item.list", "item.get", "thread.list", "thread.get", "thread.origin.get",
+                "inventory.get", "presentation.inventory", "item.list", "item.get", "thread.list", "thread.get", "thread.origin.get", "record.publicCard.get",
                 "session.list", "session.get", "session.references", "session.backlinks",
                 "record.search", "record.references", "record.backlinks", "record.lifecycle.get", "record.lifecycle.list", "record.deletePreview",
                 "session.places", "session.placeBacklinks",
@@ -1290,7 +1323,7 @@ impl Session {
                 "location.create", "location.update", "knowledge.set",
                 "faction.create", "faction.update", "faction.affiliation.set", "faction.structure.set", "inventory.update",
                 "item.create", "item.update", "item.delete",
-                "thread.create", "thread.update",
+                "thread.create", "thread.update", "record.publicCard.set", "record.publicCard.reveal",
                 "session.create", "session.update", "session.capture", "session.visit.record", "session.visit.update",
                 "session.visit.remove", "session.visit.reorder", "session.beat.setPlace",
                 "map.create", "map.update", "map.calibrate", "map.configure", "map.delete",
@@ -1772,7 +1805,14 @@ impl Session {
             }
             "item.get" => self.item_get(parse::<GetItem>(params)?),
             "item.create" => self.item_create(parse::<CreateItem>(params)?),
-            "item.update" => self.item_update(parse::<UpdateItem>(params)?),
+            "item.update" => self.item_update(params),
+            "record.publicCard.get" => {
+                self.public_card_get(parse::<PublicCardTargetInput>(params)?)
+            }
+            "record.publicCard.set" => self.public_card_set(parse::<SetPublicCard>(params)?),
+            "record.publicCard.reveal" => {
+                self.public_card_reveal(parse::<RevealPublicCard>(params)?)
+            }
             "item.delete" => self.item_delete(parse::<DeleteItem>(params)?),
             "thread.list" => {
                 parse::<Empty>(params)?;
@@ -2972,7 +3012,8 @@ impl Session {
         Ok(json!({"revision": self.revision, "item": item}))
     }
 
-    fn item_update(&mut self, input: UpdateItem) -> Result<Value, CoreError> {
+    fn item_update(&mut self, params: Value) -> Result<Value, CoreError> {
+        let input = parse::<UpdateItem>(params.clone())?;
         self.check_revision(input.expected_revision)?;
         let current = self.campaign()?.clone();
         require_active(&current, LifecycleKind::Item, &input.item.id)?;
@@ -2984,6 +3025,14 @@ impl Session {
         let mut item = input.item;
         item.name = item.name.trim().into();
         let before_item = current.items[index].clone();
+        if params["item"].get("publicCard").is_some() && item.public_card != before_item.public_card
+        {
+            return Err(CoreError::new(
+                "validation",
+                "Use record.publicCard.set or reveal to edit the public card.",
+            ));
+        }
+        item.public_card.clone_from(&before_item.public_card);
         let before_fields = serde_json::to_value(&current.item_fields).map_err(json_error)?;
         let label = rename_label("item", "name", &before_item, &item)?;
         let mut next = current.clone();
@@ -3018,6 +3067,109 @@ impl Session {
             "item": item,
             "itemFields": next.item_fields,
         }))
+    }
+
+    fn public_card_get(&self, input: PublicCardTargetInput) -> Result<Value, CoreError> {
+        let card = public_card::get(self.campaign()?, input.target.kind, &input.target.id)
+            .ok_or_else(|| CoreError::new("not_found", "Public card source record not found."))?;
+        encode_output(PublicCardResult {
+            revision: self.revision,
+            target: input.target,
+            public_card: card.clone(),
+        })
+    }
+
+    fn public_card_set(&mut self, input: SetPublicCard) -> Result<Value, CoreError> {
+        self.check_revision(input.expected_revision)?;
+        let current = self.campaign()?.clone();
+        let before = self.require_public_card_source(&current, &input.target)?;
+        let card = input
+            .card
+            .into_option()
+            .map(|text| public_card::PublicCard::configure(text, before.as_ref()))
+            .transpose()
+            .map_err(|error| CoreError::new("validation", error))?;
+        self.commit_public_card(current, input.target, card, "Configure public card")
+    }
+
+    fn public_card_reveal(&mut self, input: RevealPublicCard) -> Result<Value, CoreError> {
+        self.check_revision(input.expected_revision)?;
+        let current = self.campaign()?.clone();
+        let mut card = self
+            .require_public_card_source(&current, &input.target)?
+            .clone();
+        if let Some(card) = &mut card {
+            card.revealed = input.revealed;
+        } else if input.revealed {
+            return Err(CoreError::new(
+                "validation",
+                "Configure separate public card text before revealing it.",
+            ));
+        }
+        self.commit_public_card(
+            current,
+            input.target,
+            card,
+            if input.revealed {
+                "Reveal public card"
+            } else {
+                "Hide public card"
+            },
+        )
+    }
+
+    fn require_public_card_source<'a>(
+        &self,
+        campaign: &'a Campaign,
+        target: &public_card::Target,
+    ) -> Result<&'a Option<public_card::PublicCard>, CoreError> {
+        require_active(campaign, target.kind.record_kind(), &target.id)?;
+        public_card::get(campaign, target.kind, &target.id)
+            .ok_or_else(|| CoreError::new("not_found", "Public card source record not found."))
+    }
+
+    fn commit_public_card(
+        &mut self,
+        current: Campaign,
+        target: public_card::Target,
+        card: Option<public_card::PublicCard>,
+        label: &str,
+    ) -> Result<Value, CoreError> {
+        let mut next = current.clone();
+        let change = match target.kind {
+            public_card::Kind::Item => {
+                let index = current
+                    .items
+                    .iter()
+                    .position(|record| record.id == target.id)
+                    .ok_or_else(|| CoreError::new("not_found", "Item not found."))?;
+                next.items[index].public_card = card.clone();
+                update_change(
+                    RecordTarget::new(RecordKind::Item, target.id.clone()),
+                    &current.items[index],
+                    &next.items[index],
+                )?
+            }
+            public_card::Kind::Thread => {
+                let index = current
+                    .threads
+                    .iter()
+                    .position(|record| record.id == target.id)
+                    .ok_or_else(|| CoreError::new("not_found", "Story thread not found."))?;
+                next.threads[index].public_card = card.clone();
+                update_change(
+                    RecordTarget::new(RecordKind::Thread, target.id.clone()),
+                    &current.threads[index],
+                    &next.threads[index],
+                )?
+            }
+        };
+        self.commit(current, next, label, change.into_iter().collect())?;
+        encode_output(PublicCardResult {
+            revision: self.revision,
+            target,
+            public_card: card,
+        })
     }
 
     fn set_record_lifecycle(
@@ -3120,6 +3272,7 @@ impl Session {
             player_reminder: String::new(),
             origin: String::new(),
             origin_ref: None,
+            public_card: None,
             source_label: String::new(),
             current_situation: notes.clone(),
             gm_possibilities: notes,
@@ -3163,6 +3316,14 @@ impl Session {
         let mut thread = input.thread;
         thread.title = thread.title.trim().into();
         let before = current.threads[index].clone();
+        if params["thread"].get("publicCard").is_some() && thread.public_card != before.public_card
+        {
+            return Err(CoreError::new(
+                "validation",
+                "Use record.publicCard.set or reveal to edit the public card.",
+            ));
+        }
+        thread.public_card.clone_from(&before.public_card);
         // Omission from an older full-dossier client is not an explicit
         // clear. A supplied null clears; a changed nonnull link must resolve.
         if params["thread"].get("originRef").is_none() {
@@ -7277,6 +7438,9 @@ mod discovery_tests {
             "faction.members",
             "faction.affiliation.set",
             "faction.structure.set",
+            "record.publicCard.get",
+            "record.publicCard.set",
+            "record.publicCard.reveal",
         ];
         assert_eq!(outputs.len(), expected.len());
         for method in expected {
@@ -7474,7 +7638,7 @@ mod discovery_tests {
                 variant["properties"]["kind"]["const"].as_str().unwrap()
             })
             .collect::<Vec<_>>();
-        assert_eq!(kinds, ["npc", "location", "faction"]);
+        assert_eq!(kinds, ["npc", "location", "faction", "item", "thread"]);
         let close = &outputs["campaign.close"];
         for field in ["revision", "dirty", "path", "campaign"] {
             assert_required(close, field);

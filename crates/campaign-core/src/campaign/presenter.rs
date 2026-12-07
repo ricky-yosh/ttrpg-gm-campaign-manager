@@ -42,6 +42,14 @@ pub(super) enum Selection {
         #[serde(rename = "factionId")]
         faction_id: String,
     },
+    Item {
+        #[serde(rename = "itemId")]
+        item_id: String,
+    },
+    Thread {
+        #[serde(rename = "threadId")]
+        thread_id: String,
+    },
     Inventory {},
     Directory {
         #[serde(rename = "directoryKind")]
@@ -258,6 +266,14 @@ enum PublicFrame<'a> {
         description: &'a str,
         image_url: Option<&'a str>,
     },
+    Item {
+        title: &'a str,
+        description: &'a str,
+    },
+    Thread {
+        title: &'a str,
+        description: &'a str,
+    },
     Directory {
         directory_kind: DirectoryKind,
         #[schemars(with = "Vec<PublicDirectoryEntry<'static>>")]
@@ -318,6 +334,14 @@ enum Frame {
         name: String,
         description: String,
         image: Option<FrameImage>,
+    },
+    Item {
+        title: String,
+        description: String,
+    },
+    Thread {
+        title: String,
+        description: String,
     },
     Directory {
         #[serde(rename = "directoryKind")]
@@ -411,6 +435,21 @@ impl Frame {
                     name: faction.name.clone(),
                     description: faction.description.clone(),
                     image: public_image(faction.image.as_ref()),
+                }
+            }
+            Selection::Item { item_id } => {
+                let card = explicit_saved_card(campaign, super::public_card::Kind::Item, item_id)?;
+                Self::Item {
+                    title: card.title.clone(),
+                    description: card.description.clone(),
+                }
+            }
+            Selection::Thread { thread_id } => {
+                let card =
+                    explicit_saved_card(campaign, super::public_card::Kind::Thread, thread_id)?;
+                Self::Thread {
+                    title: card.title.clone(),
+                    description: card.description.clone(),
                 }
             }
             Selection::Map { map_id } => {
@@ -559,6 +598,8 @@ impl Frame {
                 | (Self::Npc { .. }, Selection::Npc { .. })
                 | (Self::Location { .. }, Selection::Location { .. })
                 | (Self::Faction { .. }, Selection::Faction { .. })
+                | (Self::Item { .. }, Selection::Item { .. })
+                | (Self::Thread { .. }, Selection::Thread { .. })
                 | (Self::Inventory { .. }, Selection::Inventory {})
                 | (Self::Map { .. }, Selection::Map { .. })
                 | (Self::Scene { .. }, Selection::Scene { .. })
@@ -583,6 +624,9 @@ impl Frame {
 
     fn validate_metadata(&self) -> Result<(), String> {
         self.validate_budget()?;
+        if let Self::Item { title, description } | Self::Thread { title, description } = self {
+            super::public_card::validate_text(title, description)?;
+        }
         if let Self::Map {
             title,
             width,
@@ -808,6 +852,8 @@ impl Frame {
                 description,
                 image_url: image.as_ref().map(|i| i.url.as_str()),
             },
+            Self::Item { title, description } => PublicFrame::Item { title, description },
+            Self::Thread { title, description } => PublicFrame::Thread { title, description },
             Self::Directory {
                 directory_kind,
                 entries,
@@ -848,9 +894,9 @@ impl Frame {
 struct SelectedFrame {
     selection: Selection,
     frame: Frame,
-    // GM checkpoint metadata only. An actively held map may predate an
-    // archive/delete operation (even after other saved placement changes).
-    // Preserve its Live bytes while paused, but never publish it again.
+    // GM checkpoint metadata only. A held map can predate archive/delete;
+    // a held explicit card can predate saved reveal revocation. Preserve
+    // its Live bytes while paused, but never expose the stale frame again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     lifecycle_invalidated: bool,
     #[serde(default, skip_serializing_if = "Layers::is_default")]
@@ -880,15 +926,27 @@ impl SelectedFrame {
         self.layers.retarget_hint(current_view(&self.selection));
     }
 
+    fn invalidate_revoked_cards(&mut self, previous: &Campaign, campaign: &Campaign) -> bool {
+        let revoked = public_card_revoked(&self.selection, previous, campaign);
+        if revoked {
+            self.lifecycle_invalidated = true;
+        }
+        self.layers.invalidate_revoked_card(previous, campaign) || revoked
+    }
+
     fn validate_metadata(&self) -> Result<(), String> {
         self.selection.validate_budget()?;
         Viewport::validate_stored(self.viewport, &self.selection)?;
         if !self.frame.matches(&self.selection) {
             return Err("Checkpoint selection and public frame kinds do not agree.".into());
         }
-        if self.lifecycle_invalidated && !matches!(self.selection, Selection::Map { .. }) {
+        if self.lifecycle_invalidated
+            && !matches!(self.selection, Selection::Map { .. })
+            && !is_explicit_public_card(&self.selection)
+        {
             return Err(
-                "Only an explicitly held map can have invalidated lifecycle metadata.".into(),
+                "Only a held map or explicit public card can have invalidated lifecycle metadata."
+                    .into(),
             );
         }
         self.frame.validate_metadata()?;
@@ -1468,7 +1526,16 @@ impl Presenter {
         now: Instant,
     ) -> Result<Self, String> {
         let mut next = self.clone();
-        let destructive = super::record_lifecycle::destructive_change(previous, campaign);
+        let lifecycle_destructive = super::record_lifecycle::destructive_change(previous, campaign);
+        let revoked_live = next
+            .checkpoint
+            .live
+            .invalidate_revoked_cards(previous, campaign);
+        let revoked_next = next
+            .checkpoint
+            .next
+            .invalidate_revoked_cards(previous, campaign);
+        let destructive = lifecycle_destructive || revoked_live || revoked_next;
         if !self.active() && !destructive {
             return Ok(next);
         }
@@ -1476,7 +1543,7 @@ impl Presenter {
         // immediately preceding saved campaign. Any saved archive or delete
         // invalidates this snapshot for future exposure, without changing
         // the active paused output. Ordinary saves keep exact frozen frames.
-        if destructive {
+        if lifecycle_destructive {
             if matches!(next.checkpoint.live.selection, Selection::Map { .. }) {
                 next.checkpoint.live.lifecycle_invalidated = true;
             }
@@ -1514,7 +1581,7 @@ impl Presenter {
 
 fn current_view(selection: &Selection) -> Option<AvailableView> {
     Some(match selection {
-        Selection::Blank {} => return None,
+        Selection::Blank {} | Selection::Item { .. } | Selection::Thread { .. } => return None,
         Selection::Npc { .. } => AvailableView::Characters,
         Selection::Location { .. } => AvailableView::Locations,
         Selection::Faction { .. } => AvailableView::Factions,
@@ -1535,6 +1602,8 @@ fn require_active_selection(selection: &Selection, campaign: &Campaign) -> Resul
         Selection::Npc { npc_id } => (Kind::Npc, npc_id),
         Selection::Location { location_id } => (Kind::Location, location_id),
         Selection::Faction { faction_id } => (Kind::Faction, faction_id),
+        Selection::Item { item_id } => (Kind::Item, item_id),
+        Selection::Thread { thread_id } => (Kind::Thread, thread_id),
         Selection::Map { map_id } => (Kind::Map, map_id),
         Selection::Scene { scene_id } => (Kind::Scene, scene_id),
         _ => return Ok(()),
@@ -1542,7 +1611,44 @@ fn require_active_selection(selection: &Selection, campaign: &Campaign) -> Resul
     campaign.record_lifecycle.require_active(kind, id)
 }
 
+fn explicit_card_identity(selection: &Selection) -> Option<(super::public_card::Kind, &str)> {
+    use super::public_card::Kind;
+    match selection {
+        Selection::Item { item_id } => Some((Kind::Item, item_id)),
+        Selection::Thread { thread_id } => Some((Kind::Thread, thread_id)),
+        _ => None,
+    }
+}
+
+fn is_explicit_public_card(selection: &Selection) -> bool {
+    explicit_card_identity(selection).is_some()
+}
+
+fn explicit_saved_card<'a>(
+    campaign: &'a Campaign,
+    kind: super::public_card::Kind,
+    id: &str,
+) -> Result<&'a super::public_card::PublicCard, String> {
+    let card = super::public_card::get(campaign, kind, id).ok_or(match kind {
+        super::public_card::Kind::Item => "Item not found in saved campaign.",
+        super::public_card::Kind::Thread => "Story thread not found in saved campaign.",
+    })?;
+    card.as_ref().filter(|card| card.revealed).ok_or_else(|| {
+        "The saved public card must be explicitly configured and revealed before staging.".into()
+    })
+}
+
+fn public_card_revoked(selection: &Selection, previous: &Campaign, campaign: &Campaign) -> bool {
+    explicit_card_identity(selection).is_some_and(|(kind, id)| {
+        super::public_card::revealed(previous, kind, id).is_some()
+            && super::public_card::revealed(campaign, kind, id).is_none()
+    })
+}
+
 fn selection_available(selection: &Selection, campaign: &Campaign) -> bool {
+    if let Some((kind, id)) = explicit_card_identity(selection) {
+        return super::public_card::revealed(campaign, kind, id).is_some();
+    }
     use super::record_connections::RecordKind as Kind;
     let (kind, id) = match selection {
         Selection::Npc { npc_id } => (Kind::Npc, npc_id),
@@ -1562,7 +1668,9 @@ fn revalidate_for_exposure(
     folder: &Path,
 ) -> Result<bool, String> {
     selected.layers.revalidate_for_exposure(campaign);
-    if !selection_available(&selected.selection, campaign) {
+    if !selection_available(&selected.selection, campaign)
+        || (selected.lifecycle_invalidated && is_explicit_public_card(&selected.selection))
+    {
         selected.replace_base(SelectedFrame::default());
         return Ok(true);
     }

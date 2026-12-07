@@ -56,6 +56,8 @@ pub(crate) enum SpotlightSelection {
     Npc { npc_id: String },
     Location { location_id: String },
     Faction { faction_id: String },
+    Item { item_id: String },
+    Thread { thread_id: String },
 }
 
 impl SpotlightSelection {
@@ -64,6 +66,8 @@ impl SpotlightSelection {
             Self::Npc { npc_id } => npc_id,
             Self::Location { location_id } => location_id,
             Self::Faction { faction_id } => faction_id,
+            Self::Item { item_id } => item_id,
+            Self::Thread { thread_id } => thread_id,
         };
         if !valid_id(id) {
             return Err("Spotlight needs a nonempty, bounded record ID.".into());
@@ -82,6 +86,12 @@ impl SpotlightSelection {
             Self::Faction { faction_id } => Selection::Faction {
                 faction_id: faction_id.clone(),
             },
+            Self::Item { item_id } => Selection::Item {
+                item_id: item_id.clone(),
+            },
+            Self::Thread { thread_id } => Selection::Thread {
+                thread_id: thread_id.clone(),
+            },
         }
     }
 }
@@ -93,6 +103,10 @@ impl SpotlightSelection {
 struct Spotlight {
     selection: SpotlightSelection,
     frame: Frame,
+    // Revocation of a previously revealed explicit card cannot be undone
+    // by re-reveal followed by Discard/Play of a held historical snapshot.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    revoked: bool,
 }
 
 impl Spotlight {
@@ -103,7 +117,11 @@ impl Spotlight {
     ) -> Result<Self, String> {
         selection.validate()?;
         let frame = Frame::project(&selection.base_selection(), campaign, folder)?;
-        Ok(Self { selection, frame })
+        Ok(Self {
+            selection,
+            frame,
+            revoked: false,
+        })
     }
 
     fn validate_metadata(&self) -> Result<(), String> {
@@ -111,7 +129,10 @@ impl Spotlight {
         if !self.frame.matches(&self.selection.base_selection()) {
             return Err("Spotlight selection and card kind do not agree.".into());
         }
-        Ok(())
+        if self.revoked && !super::is_explicit_public_card(&self.selection.base_selection()) {
+            return Err("Only an explicit public card can have revoked spotlight metadata.".into());
+        }
+        self.frame.validate_metadata()
     }
 
     fn validate(&self) -> Result<(), String> {
@@ -129,7 +150,7 @@ impl Spotlight {
         folder: &Path,
     ) -> Result<Option<Self>, String> {
         let selection = self.selection.base_selection();
-        if !super::selection_available(&selection, campaign) {
+        if self.revoked || !super::selection_available(&selection, campaign) {
             return Ok(None);
         }
         let before = Frame::project(&selection, previous, folder).ok();
@@ -140,6 +161,7 @@ impl Spotlight {
         Ok(Some(Self {
             selection: self.selection.clone(),
             frame: after,
+            revoked: false,
         }))
     }
 }
@@ -558,6 +580,14 @@ pub(super) enum PublicSpotlight<'a> {
         description: &'a str,
         image_url: Option<&'a str>,
     },
+    Item {
+        title: &'a str,
+        description: &'a str,
+    },
+    Thread {
+        title: &'a str,
+        description: &'a str,
+    },
 }
 impl<'a> PublicSpotlight<'a> {
     fn from_frame(frame: &'a Frame) -> Option<Self> {
@@ -589,6 +619,8 @@ impl<'a> PublicSpotlight<'a> {
                 description,
                 image_url,
             }),
+            PublicFrame::Item { title, description } => Some(Self::Item { title, description }),
+            PublicFrame::Thread { title, description } => Some(Self::Thread { title, description }),
             _ => None, // Invalid checkpoint spotlight variants are rejected before exposure.
         }
     }
@@ -712,8 +744,9 @@ impl Layers {
         };
         if let Some(spotlight) = &mut self.spotlight {
             let image = match &mut spotlight.frame {
-                Frame::Npc { portrait, .. } => portrait,
-                Frame::Location { image, .. } | Frame::Faction { image, .. } => image,
+                Frame::Npc { portrait, .. } => portrait.as_mut(),
+                Frame::Location { image, .. } | Frame::Faction { image, .. } => image.as_mut(),
+                Frame::Item { .. } | Frame::Thread { .. } => None,
                 _ => return Err("Spotlight selection and card kind do not agree.".into()),
             };
             if let Some(image) = image {
@@ -732,13 +765,29 @@ impl Layers {
         self.validate()
     }
 
+    pub(super) fn invalidate_revoked_card(
+        &mut self,
+        previous: &Campaign,
+        campaign: &Campaign,
+    ) -> bool {
+        if let Some(spotlight) = &mut self.spotlight {
+            if super::public_card_revoked(&spotlight.selection.base_selection(), previous, campaign)
+            {
+                spotlight.revoked = true;
+                return true;
+            }
+        }
+        false
+    }
+
     /// A new exposure cannot publish an archived/deleted source, even
     /// when the frozen frame predates that lifecycle change. Preserve the
     /// exact snapshots of other available sources.
     pub(super) fn revalidate_for_exposure(&mut self, campaign: &Campaign) {
         use super::super::record_connections::RecordKind;
         if self.spotlight.as_ref().is_some_and(|spotlight| {
-            !super::selection_available(&spotlight.selection.base_selection(), campaign)
+            spotlight.revoked
+                || !super::selection_available(&spotlight.selection.base_selection(), campaign)
         }) {
             self.spotlight = None;
         }

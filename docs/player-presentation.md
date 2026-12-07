@@ -126,7 +126,11 @@ The player window should receive an explicit player-safe **Live** state assemble
 Owner-approved item and story-thread publication is GM-only by default.
 Publishing either requires a separate explicitly authored public card or
 description and an explicit reveal, never a fallback to the existing
-private reminder, notes, or catalog text.
+private reminder, notes, or catalog text. v24 headless supports text-only
+Item/Thread base and spotlight cards with explicit saved reveal permission.
+Hide/clear/archive/delete preserves exact active paused Live but invalidates
+held output for future exposure even if later re-revealed. Native GUI
+integration follows; [headless card contract](headless-development.md#explicit-item-and-story-thread-public-cards).
 
 The campaign should have one source record for each NPC, faction, and location. The player directory is a filtered projection of those records, not a separate copy that the GM has to maintain. The GM controls whether a record is known to players and edits its public details separately from private notes.
 

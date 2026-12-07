@@ -16,6 +16,9 @@ pub(super) struct CampaignItem {
     description: String,
     gm_notes: String,
     values: HashMap<String, Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "super::omittable_option_schema::<super::public_card::PublicCard>")]
+    pub(super) public_card: Option<super::public_card::PublicCard>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
@@ -42,6 +45,7 @@ pub(super) fn new_item(id: String, name: String) -> CampaignItem {
         description: String::new(),
         gm_notes: String::new(),
         values: HashMap::new(),
+        public_card: None,
     }
 }
 

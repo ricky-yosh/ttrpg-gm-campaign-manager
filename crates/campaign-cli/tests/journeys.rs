@@ -5265,7 +5265,7 @@ fn verified_save_copy_preserves_committed_campaign_and_checkpoint_without_touchi
             "revision":revision,
             "copyPath":destination.canonicalize().unwrap(),
             "assetCount":2,
-            "databaseVersion":23
+            "databaseVersion":24
         })
     );
     assert_eq!(client.ok("campaign.inspect", json!({})), state);
@@ -6007,7 +6007,7 @@ fn player_map_fog_visibility_and_frozen_checkpoint_are_private_and_persistent() 
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev}),
         );
-        assert_eq!(result["databaseVersion"], 23);
+        assert_eq!(result["databaseVersion"], 24);
         // Shared original PNG plus frozen partial and fully concealed WebPs.
         assert_eq!(result["assetCount"], 3);
         copy
@@ -6666,7 +6666,7 @@ fn session_places_are_explicit_ordered_historical_and_persistent() {
                 "campaign.saveCopy",
                 json!({"path":copy,"expectedRevision":rev})
             )["databaseVersion"],
-            23
+            24
         );
         copy
     };
@@ -6864,7 +6864,7 @@ fn private_geometric_overlays_are_previewable_retained_and_not_projected() {
                 "campaign.saveCopy",
                 json!({"path":dest,"expectedRevision":rev})
             )["databaseVersion"],
-            23
+            24
         );
         dest
     };
@@ -7095,7 +7095,7 @@ fn persistent_knowledge_directories_are_saved_only_and_never_reexpose_revocation
                 "campaign.saveCopy",
                 json!({"path":dest,"expectedRevision":rev})
             )["databaseVersion"],
-            23
+            24
         );
         dest
     };
@@ -7604,7 +7604,7 @@ fn archive_first_lifecycle_preserves_history_and_requires_confirmed_permanent_de
                 "campaign.saveCopy",
                 json!({"path":copy,"expectedRevision":rev})
             )["databaseVersion"],
-            23
+            24
         );
         copy
     };
@@ -7948,7 +7948,7 @@ fn presenter_layers_are_saved_only_frozen_and_private_with_archive_copy_and_rest
         "campaign.saveCopy",
         json!({"path":copy_path,"expectedRevision":rev}),
     );
-    assert_eq!(copy["databaseVersion"], 23);
+    assert_eq!(copy["databaseVersion"], 24);
     assert_eq!(
         copy["assetCount"], 2,
         "checkpoint-only portrait and authored private portrait must be copied"
@@ -8583,7 +8583,7 @@ fn thread_origin_preserves_exact_session_beat_history_and_dossier_atomicity() {
                 "campaign.saveCopy",
                 json!({"path":dest,"expectedRevision":rev})
             )["databaseVersion"],
-            23
+            24
         );
         dest
     };
@@ -8853,7 +8853,7 @@ fn search_archive_and_creature_definition_workspace_destinations_are_exact_and_i
                 "campaign.saveCopy",
                 json!({"path":copy,"expectedRevision":rev})
             )["databaseVersion"],
-            23
+            24
         );
         copy
     };
@@ -9499,7 +9499,7 @@ fn presenter_tabs_viewports_are_saved_only_independent_and_frozen_with_exact_res
         "campaign.saveCopy",
         json!({"path":copy_path,"expectedRevision":rev}),
     );
-    assert_eq!(copy["databaseVersion"], 23);
+    assert_eq!(copy["databaseVersion"], 24);
     let resumed = presenter_action(&mut client, "presentation.resume");
     assert_eq!(resumed["live"]["viewport"], changed_scroll);
     assert_eq!(resumed["live"]["base"]["kind"], "inventory");
@@ -9727,7 +9727,7 @@ fn explicitly_authored_scene_cues_are_saved_only_portable_and_archive_safe() {
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev})
         )["databaseVersion"],
-        23
+        24
     );
     let resumed = presenter_action(&mut client, "presentation.resume");
     assert_eq!(resumed["live"], next);
@@ -10544,7 +10544,7 @@ fn scenes_workspace_directory_and_record_persist_independently_of_campaign_and_p
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev})
         )["databaseVersion"],
-        23
+        24
     );
     let expected = reopened["state"].clone();
     client.close();
@@ -10897,7 +10897,7 @@ fn canonical_faction_membership_structure_and_history_are_private_and_portable()
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev})
         )["databaseVersion"],
-        23
+        24
     );
     client.close();
     for package in [path, copy] {
@@ -10924,4 +10924,461 @@ fn canonical_faction_membership_structure_and_history_are_private_and_portable()
         assert_eq!(fresh.ok("presentation.status", json!({}))["live"], held);
         fresh.close();
     }
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn explicit_item_thread_public_cards_are_saved_only_and_revocation_cannot_reexpose_held_text() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("public-cards.campaign");
+    let copy = folder.path().join("public-cards-copy.campaign");
+    let held_copy = folder.path().join("public-cards-held-copy.campaign");
+    let recovery = folder.path().join("public-cards.campaign-recovery.json");
+    let mut client = Client::new();
+    let mut rev = revision(&client.ok(
+        "campaign.new",
+        json!({"name":"Explicit public cards","expectedRevision":0}),
+    ));
+    let item = client.ok(
+        "item.create",
+        json!({"name":"PRIVATE_ITEM_NAME","expectedRevision":rev}),
+    );
+    let item_id = item["item"]["id"].clone();
+    let mut item_dossier = item["item"].clone();
+    item_dossier["description"] = json!("PRIVATE_CATALOG_DESCRIPTION");
+    item_dossier["gmNotes"] = json!("PRIVATE_ITEM_NOTE");
+    item_dossier["values"] = json!({"field":"PRIVATE_CUSTOM_VALUE"});
+    rev = revision(&client.ok(
+        "item.update",
+        json!({"item":item_dossier,"newFields":[
+        {"id":"field","label":"PRIVATE_FIELD_LABEL","kind":"text","options":[]}],
+        "expectedRevision":revision(&item)}),
+    ));
+    let thread = client.ok(
+        "thread.create",
+        json!({"title":"PRIVATE_THREAD_TITLE","expectedRevision":rev}),
+    );
+    let thread_id = thread["thread"]["id"].clone();
+    let mut thread_dossier = thread["thread"].clone();
+    thread_dossier["playerReminder"] = json!("PRIVATE_REMINDER");
+    thread_dossier["gmPossibilities"] =
+        json!([{"type":"p","children":[{"text":"PRIVATE_THREAD_NOTE"}]}]);
+    rev = revision(&client.ok(
+        "thread.update",
+        json!({"thread":thread_dossier,"expectedRevision":revision(&thread)}),
+    ));
+    let item_target = json!({"kind":"item","id":item_id});
+    let thread_target = json!({"kind":"thread","id":thread_id});
+    let item_selection = json!({"kind":"item","itemId":item_id});
+    let thread_selection = json!({"kind":"thread","threadId":thread_id});
+    let inventory = client.ok("inventory.get", json!({}))["inventory"].clone();
+    let original_workspace = client.ok("workspace.status", json!({}));
+    for target in [&item_target, &thread_target] {
+        assert_eq!(
+            client.ok("record.publicCard.get", json!({"target":target}))["publicCard"],
+            Value::Null
+        );
+        assert_rejected(
+            &mut client,
+            "record.publicCard.reveal",
+            json!({"target":target,"revealed":true,"expectedRevision":rev}),
+            "validation",
+        );
+    }
+    assert_rejected(
+        &mut client,
+        "record.publicCard.set",
+        json!({"target":item_target,"expectedRevision":rev}),
+        "invalid_params",
+    );
+    assert_rejected(
+        &mut client,
+        "record.publicCard.set",
+        json!({"target":item_target,"card":{"title":"X","description":"","revealed":true},"expectedRevision":rev}),
+        "invalid_params",
+    );
+    assert_rejected(
+        &mut client,
+        "record.publicCard.set",
+        json!({"target":item_target,"card":{"title":" ","description":""},"expectedRevision":rev}),
+        "validation",
+    );
+    assert_rejected(
+        &mut client,
+        "record.publicCard.set",
+        json!({"target":{"kind":"npc","id":item_id},"card":null,"expectedRevision":rev}),
+        "invalid_params",
+    );
+    let item_text =
+        json!({"title":"Public object","description":"A separately written description."});
+    let thread_text =
+        json!({"title":"Public thread","description":"A separately written summary."});
+    let configured = client.ok(
+        "record.publicCard.set",
+        json!({"target":item_target,"card":item_text,"expectedRevision":rev}),
+    );
+    rev = revision(&configured);
+    assert_eq!(
+        configured["publicCard"],
+        json!({"title":"Public object","description":"A separately written description.","revealed":false})
+    );
+    assert_eq!(
+        revision(&client.ok(
+            "record.publicCard.set",
+            json!({"target":item_target,"card":item_text,"expectedRevision":rev})
+        )),
+        rev
+    );
+    rev = revision(&client.ok("history.undo", json!({"expectedRevision":rev})));
+    assert_eq!(
+        client.ok("record.publicCard.get", json!({"target":item_target}))["publicCard"],
+        Value::Null
+    );
+    rev = revision(&client.ok("history.redo", json!({"expectedRevision":rev})));
+    assert_eq!(
+        client.ok("record.publicCard.get", json!({"target":item_target}))["publicCard"]["revealed"],
+        false
+    );
+    rev = revision(&client.ok(
+        "record.publicCard.set",
+        json!({"target":thread_target,"card":thread_text,"expectedRevision":rev}),
+    ));
+    rev = revision(&client.ok("campaign.save", json!({"path":path,"expectedRevision":rev})));
+    for selection in [&item_selection, &thread_selection] {
+        let mut stage = presenter_params(&mut client);
+        stage["selection"] = selection.clone();
+        assert_eq!(
+            error_code(&client.request("presentation.stage", stage)),
+            "validation"
+        );
+    }
+    for target in [&item_target, &thread_target] {
+        rev = revision(&client.ok(
+            "record.publicCard.reveal",
+            json!({"target":target,"revealed":true,"expectedRevision":rev}),
+        ));
+    }
+    // Reveal is a saved authoring permission, not an implicit stage.
+    assert_eq!(client.ok("presentation.live", json!({})), Value::Null);
+    let mut stage = presenter_params(&mut client);
+    stage["selection"] = item_selection.clone();
+    assert_eq!(
+        error_code(&client.request("presentation.stage", stage)),
+        "validation"
+    );
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    let item_frame = json!({"kind":"item","title":"Public object","description":"A separately written description."});
+    let thread_frame = json!({"kind":"thread","title":"Public thread","description":"A separately written summary."});
+    presenter_stage(&mut client, thread_selection.clone());
+    presenter_action(&mut client, "presentation.play");
+    assert_eq!(client.ok("presentation.live", json!({})), thread_frame);
+    presenter_layers(
+        &mut client,
+        json!({"kind":"setSpotlight","selection":item_selection}),
+    );
+    assert_eq!(
+        client.ok("presentation.live", json!({}))["spotlight"],
+        item_frame
+    );
+    presenter_layers(&mut client, json!({"kind":"dismissSpotlight"}));
+    presenter_stage(&mut client, item_selection.clone());
+    assert_eq!(client.ok("presentation.live", json!({})), item_frame);
+    presenter_layers(
+        &mut client,
+        json!({"kind":"setSpotlight","selection":thread_selection}),
+    );
+    let composition = json!({"kind":"composition","base":item_frame,"spotlight":thread_frame,"presence":null,"hint":null});
+    assert_eq!(client.ok("presentation.live", json!({})), composition);
+    assert!(!composition.to_string().contains("PRIVATE_"));
+
+    // Old generic dossier updates omit the native card, but cannot change
+    // reveal/text implicitly (including an explicitly injected null).
+    item_dossier["gmNotes"] = json!("PRIVATE_CHANGED_NOTE");
+    let update = client.ok(
+        "item.update",
+        json!({"item":item_dossier,"newFields":[],"expectedRevision":rev}),
+    );
+    rev = revision(&update);
+    assert_eq!(update["item"]["publicCard"]["revealed"], true);
+    let mut injection = update["item"].clone();
+    injection["publicCard"] = Value::Null;
+    assert_rejected(
+        &mut client,
+        "item.update",
+        json!({"item":injection,"newFields":[],"expectedRevision":rev}),
+        "validation",
+    );
+    thread_dossier["playerReminder"] = json!("PRIVATE_CHANGED_REMINDER");
+    let update = client.ok(
+        "thread.update",
+        json!({"thread":thread_dossier,"expectedRevision":rev}),
+    );
+    rev = revision(&update);
+    assert_eq!(update["thread"]["publicCard"]["revealed"], true);
+    let mut injection = update["thread"].clone();
+    injection["publicCard"]["title"] = json!("INJECTED");
+    assert_rejected(
+        &mut client,
+        "thread.update",
+        json!({"thread":injection,"expectedRevision":rev}),
+        "validation",
+    );
+    let before = client.ok("presentation.status", json!({}));
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    assert_eq!(client.ok("presentation.live", json!({})), composition);
+    assert_eq!(
+        client.ok("presentation.status", json!({}))["presentationRevision"],
+        before["presentationRevision"]
+    );
+
+    // Explicitly authored replacement retains prior reveal, but only Save
+    // refreshes current projection; Pause still holds exact old Live.
+    let revised_item = json!({"title":"Public object changed","description":"New explicit text."});
+    rev = revision(&client.ok(
+        "record.publicCard.set",
+        json!({"target":item_target,"card":revised_item,"expectedRevision":rev}),
+    ));
+    assert_eq!(client.ok("presentation.live", json!({})), composition);
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    let current = client.ok("presentation.live", json!({}));
+    assert_eq!(current["base"]["title"], "Public object changed");
+    presenter_action(&mut client, "presentation.pause");
+    let held = client.ok("presentation.live", json!({}));
+    let revised_thread = json!({"title":"Public thread changed","description":"New staged text."});
+    rev = revision(&client.ok(
+        "record.publicCard.set",
+        json!({"target":thread_target,"card":revised_thread,"expectedRevision":rev}),
+    ));
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    assert_eq!(client.ok("presentation.live", json!({})), held);
+    assert_eq!(
+        client.ok("presentation.status", json!({}))["next"]["spotlight"]["title"],
+        "Public thread changed"
+    );
+    presenter_action(&mut client, "presentation.discard");
+    assert_eq!(client.ok("presentation.status", json!({}))["next"], held);
+
+    rev = revision(&client.ok(
+        "record.publicCard.reveal",
+        json!({"target":item_target,"revealed":false,"expectedRevision":rev}),
+    ));
+    rev = revision(&client.ok(
+        "record.publicCard.set",
+        json!({"target":thread_target,"card":null,"expectedRevision":rev}),
+    ));
+    assert!(
+        client.ok("thread.get", json!({"threadId":thread_id}))["thread"]
+            .get("publicCard")
+            .is_none()
+    );
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    assert_eq!(client.ok("presentation.live", json!({})), held);
+    assert_eq!(
+        client.ok("presentation.status", json!({}))["next"],
+        json!({"kind":"blank"})
+    );
+    // Re-reveal after committed revocation still cannot re-expose the old
+    // held card/spotlight through Discard or playback; explicit stage needed.
+    rev = revision(&client.ok(
+        "record.publicCard.reveal",
+        json!({"target":item_target,"revealed":true,"expectedRevision":rev}),
+    ));
+    rev = revision(&client.ok(
+        "record.publicCard.set",
+        json!({"target":thread_target,"card":revised_thread,"expectedRevision":rev}),
+    ));
+    rev = revision(&client.ok(
+        "record.publicCard.reveal",
+        json!({"target":thread_target,"revealed":true,"expectedRevision":rev}),
+    ));
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    assert_eq!(client.ok("presentation.live", json!({})), held);
+    assert_eq!(
+        client.ok(
+            "campaign.saveCopy",
+            json!({"path":held_copy,"expectedRevision":rev})
+        )["databaseVersion"],
+        24
+    );
+    let mut restored_held = Client::new();
+    restored_held.ok(
+        "campaign.open",
+        json!({"path":held_copy,"expectedRevision":0}),
+    );
+    assert_eq!(
+        restored_held.ok("presentation.status", json!({}))["live"],
+        held
+    );
+    assert_eq!(
+        restored_held.ok("presentation.live", json!({})),
+        Value::Null
+    );
+    assert_eq!(
+        presenter_action(&mut restored_held, "presentation.play")["live"],
+        json!({"kind":"blank"})
+    );
+    restored_held.close();
+    assert_eq!(
+        presenter_action(&mut client, "presentation.discard")["next"],
+        json!({"kind":"blank"})
+    );
+    assert_eq!(
+        presenter_action(&mut client, "presentation.resume")["live"],
+        json!({"kind":"blank"})
+    );
+    presenter_tabs_action(
+        &mut client,
+        json!({"kind":"open","selection":item_selection}),
+    );
+    presenter_tabs_action(
+        &mut client,
+        json!({"kind":"setViewport","viewport":{"kind":"scroll","position":0.25}}),
+    );
+    assert_eq!(
+        client.ok("presentation.live", json!({}))["viewport"],
+        json!({"kind":"scroll","position":0.25})
+    );
+    presenter_tabs_action(&mut client, json!({"kind":"setViewport","viewport":null}));
+    presenter_layers(
+        &mut client,
+        json!({"kind":"setSpotlight","selection":thread_selection}),
+    );
+    let deliberate = client.ok("presentation.live", json!({}));
+    assert_eq!(deliberate["base"]["title"], "Public object changed");
+    assert_eq!(deliberate["spotlight"]["title"], "Public thread changed");
+    assert!(!deliberate.to_string().contains("PRIVATE_"));
+
+    // Archive + restore is also a saved revoke boundary while paused.
+    presenter_action(&mut client, "presentation.pause");
+    rev = revision(&client.ok(
+        "record.archive",
+        json!({"target":item_target,"expectedRevision":rev}),
+    ));
+    assert_rejected(
+        &mut client,
+        "record.publicCard.reveal",
+        json!({"target":item_target,"revealed":false,"expectedRevision":rev}),
+        "archived_record",
+    );
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    assert_eq!(client.ok("presentation.live", json!({})), deliberate);
+    rev = revision(&client.ok(
+        "record.restore",
+        json!({"target":item_target,"expectedRevision":rev}),
+    ));
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    let discarded = presenter_action(&mut client, "presentation.discard");
+    assert_eq!(discarded["next"]["base"], json!({"kind":"blank"}));
+    assert_eq!(discarded["next"]["spotlight"]["kind"], "thread");
+    presenter_action(&mut client, "presentation.resume");
+    presenter_stage(&mut client, item_selection.clone());
+    let held_delete = client.ok("presentation.live", json!({}));
+    presenter_action(&mut client, "presentation.pause");
+    rev=revision(&client.ok("record.deletePermanent",json!({
+        "target":thread_target,"expectedRevision":rev,"confirmation":{"target":thread_target,"confirmed":true}
+    })));
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    assert_eq!(client.ok("presentation.live", json!({})), held_delete);
+    assert_eq!(
+        client.ok("presentation.status", json!({}))["next"]["kind"],
+        "item"
+    );
+    rev = revision(&client.ok("history.undo", json!({"expectedRevision":rev})));
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    assert_eq!(
+        presenter_action(&mut client, "presentation.discard")["next"]["kind"],
+        "item"
+    );
+    assert_eq!(
+        presenter_action(&mut client, "presentation.resume")["live"]["kind"],
+        "item"
+    );
+    presenter_layers(
+        &mut client,
+        json!({"kind":"setSpotlight","selection":thread_selection}),
+    );
+    presenter_action(&mut client, "presentation.stop");
+
+    // A stopped saved checkpoint has no audience hold. Hide/clear commits
+    // sanitize both sides before future Play, including after restart.
+    rev = revision(&client.ok(
+        "record.publicCard.reveal",
+        json!({"target":item_target,"revealed":false,"expectedRevision":rev}),
+    ));
+    rev = revision(&client.ok(
+        "record.publicCard.set",
+        json!({"target":thread_target,"card":null,"expectedRevision":rev}),
+    ));
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    let stopped = client.ok("presentation.status", json!({}));
+    assert_eq!(stopped["live"], json!({"kind":"blank"}));
+    assert_eq!(stopped["next"], json!({"kind":"blank"}));
+    rev = revision(&client.ok(
+        "record.publicCard.reveal",
+        json!({"target":item_target,"revealed":true,"expectedRevision":rev}),
+    ));
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    assert_eq!(
+        client.ok("inventory.get", json!({}))["inventory"],
+        inventory
+    );
+    assert_eq!(
+        client.ok("workspace.status", json!({}))["state"],
+        original_workspace["state"]
+    );
+    // Explicit text and reveal permission survive recovery, independent of
+    // original package and no automatic public checkpoint in the fork.
+    rev=revision(&client.ok("record.publicCard.set",json!({"target":item_target,
+        "card":{"title":"Recovered unsaved public text","description":"Draft"},"expectedRevision":rev})));
+    let draft = client.ok(
+        "recovery.checkpoint",
+        json!({"path":recovery,"expectedRevision":rev}),
+    );
+    assert_eq!(
+        client.ok(
+            "campaign.saveCopy",
+            json!({"path":copy,"expectedRevision":rev})
+        )["databaseVersion"],
+        24
+    );
+    client.close();
+    for package in [path, copy] {
+        let mut fresh = Client::new();
+        fresh.ok(
+            "campaign.open",
+            json!({"path":package,"expectedRevision":0}),
+        );
+        assert_eq!(fresh.ok("presentation.live", json!({})), Value::Null);
+        assert_eq!(
+            presenter_action(&mut fresh, "presentation.play")["live"],
+            json!({"kind":"blank"})
+        );
+        assert_eq!(
+            fresh.ok("record.publicCard.get", json!({"target":item_target}))["publicCard"]["title"],
+            "Public object changed"
+        );
+        assert_eq!(
+            fresh.ok("record.publicCard.get", json!({"target":thread_target}))["publicCard"],
+            Value::Null
+        );
+        presenter_stage(&mut fresh, item_selection.clone());
+        assert_eq!(
+            fresh.ok("presentation.live", json!({}))["title"],
+            "Public object changed"
+        );
+        fresh.close();
+    }
+    let mut fresh = Client::new();
+    let restored=fresh.ok("recovery.restore",json!({"path":recovery,"expectedRevision":0,"expectedIntegritySha256":draft["integritySha256"]}));
+    assert!(restored["dirty"].as_bool().unwrap());
+    assert_eq!(
+        fresh.ok("record.publicCard.get", json!({"target":item_target}))["publicCard"]["revealed"],
+        true
+    );
+    assert_eq!(
+        fresh.ok("record.publicCard.get", json!({"target":item_target}))["publicCard"]["title"],
+        "Recovered unsaved public text"
+    );
+    assert_eq!(fresh.ok("presentation.live", json!({})), Value::Null);
+    fresh.close();
 }

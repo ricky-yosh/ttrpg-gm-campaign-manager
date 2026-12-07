@@ -48,6 +48,8 @@ impl Viewport {
                 Selection::Npc { .. }
                 | Selection::Location { .. }
                 | Selection::Faction { .. }
+                | Selection::Item { .. }
+                | Selection::Thread { .. }
                 | Selection::Inventory {}
                 | Selection::Directory { .. },
             ) if normalized(position) => Ok(()),
