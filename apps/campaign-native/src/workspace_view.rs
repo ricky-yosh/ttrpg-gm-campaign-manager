@@ -1588,14 +1588,19 @@ fn pane(
                 active.and_then(|tab| state.directory_scroll_view(pane_id, tab))
             {
                 let restore = key.clone();
+                let inner = col().key(key).w_full().grow(1.).min_h(0.).min_w(0.);
+                // Keep record editors wrapped to the available pane width;
+                // a two-axis viewport measures natural width and would
+                // change the existing text/IME layout.
+                let inner = if active
+                    .is_some_and(|tab| matches!(tab.destination, Destination::Record { .. }))
+                {
+                    inner.scroll(ScrollSpec::default())
+                } else {
+                    inner.scroll_xy()
+                };
                 viewport.child(
-                    col()
-                        .key(key)
-                        .w_full()
-                        .grow(1.)
-                        .min_h(0.)
-                        .min_w(0.)
-                        .scroll_xy()
+                    inner
                         .on_mount(move |_: &mut State, tx| {
                             tx.scroll_to_instant(restore.clone(), x, y)
                         })

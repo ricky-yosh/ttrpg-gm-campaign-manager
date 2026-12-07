@@ -2197,11 +2197,13 @@ fn settings_view(
 fn view(state: &State, _: &mut Cx<State>) -> El {
     let kit = Kit::neutral(true);
     if let Some((epoch, field)) = state.settings_view() {
+        state.invalidate_directory_scroll_mount();
         return settings_view(state, &kit, epoch, field);
     }
     if let Some(p) = state.palette.as_ref()
         && state.workspace.is_some()
     {
+        state.invalidate_directory_scroll_mount();
         return palette_view(state, &kit, p);
     }
     let mut layout = col()
@@ -2508,6 +2510,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                 .child(sidebar_handle(state));
         }
         body = body.child(if state.editor_conflict.is_some() {
+            state.invalidate_directory_scroll_mount();
             let recovery = workspace_view::recovery_editor(state, &kit);
             if state.busy() || state.dialog_pending() {
                 recovery.inert()
@@ -2520,6 +2523,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
             workspace_view::workspace(state, &kit)
         });
     } else {
+        state.invalidate_directory_scroll_mount();
         if state.sidebar_preference().open {
             body = body
                 .child(presenter_sources(state, &kit))
