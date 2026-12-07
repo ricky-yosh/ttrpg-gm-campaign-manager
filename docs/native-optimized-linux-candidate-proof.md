@@ -1,6 +1,6 @@
 # Native optimized Linux candidate proof
 
-**Status: local development distribution verified on private Linux X11.** This is not a redistribution, final release, physical projector or legacy cutover approval. The exact candidate source is `74a9de3f55c6b07ae1727a6c0bab86d4678b0d1d` on `rust/native-migration`; later evidence-only commits do not alter that candidate. Original campaigns and React/Tauri reference remain untouched.
+**Status: historical local development distribution verified on private Linux X11.** This candidate predates the later combined first-Save correction (`689dc52`) and subsequent native milestones; a new exact current candidate is required. This is not a redistribution, final release, physical projector or legacy cutover approval. The exact candidate source is `74a9de3f55c6b07ae1727a6c0bab86d4678b0d1d` on `rust/native-migration`; later evidence-only commits do not alter that candidate. Original campaigns and React/Tauri reference remain untouched.
 
 ## Exact build and verification
 
