@@ -344,11 +344,12 @@ def proof():
                     img.crop((290,y,1410,y+600)).save(OUT/(name+"-content.png"))
                     return True
                 assert crop(first),first
-                for _ in range(8):
+                for attempt in range(9):
+                    if attempt:
+                        time.sleep(.65);capture(gm_wid,second)
                     if crop(second):
                         diff=subprocess.run(["compare","-metric","AE",str(OUT/(first+"-content.png")),str(OUT/(second+"-content.png")),"null:"],capture_output=True,text=True)
                         if diff.returncode==0:return
-                    time.sleep(.65);capture(gm_wid,second)
                 raise AssertionError((first,second,"no pixel-identical settled crop"))
             def scroll(tab,notches):
                 pointer(910,720)
