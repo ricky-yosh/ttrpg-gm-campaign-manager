@@ -116,7 +116,7 @@ wire=out/"artwork-knowledge.jsonl"
 env=dict(os.environ,CAMPAIGN_HOST=str(proxy),CAMPAIGN_REAL_HOST=str(host),CAMPAIGN_WORKER_TEST_MODE="pass-through",CAMPAIGN_WORKER_TEST_LOG=str(wire))
 env.pop("CAMPAIGN_DEVELOPMENT_FIXTURE_PATH",None)
 with (out/"native.log").open("w") as log:
-    subprocess.run([binary,"--realtime","--window","gm","--size","1600x1500","--fps","30","--scale","1","--script",script,"--at",str(t),
+    subprocess.run([binary,"--realtime","--window","gm","--size","1600x1700","--fps","30","--scale","1","--script",script,"--at",str(t),
                     "--tree-at",",".join(map(str,[npc_point,npc_prepared,npc_knowledge,loc_knowledge])),
                     "--snap",out/"saved.png","--tree",out/"saved.json"],env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
 rows=[json.loads(line) for line in wire.read_text().splitlines()]

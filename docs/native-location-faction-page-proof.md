@@ -131,3 +131,38 @@ Synthetic screenshots:
 No new durable Faction banner, focal persistence, relationship/card navigation
 schema, broader map-linked controls, full release, physical monitor or Windows/
 macOS qualification is claimed.
+
+## Selected regression follow-up (same immutable binary pair)
+
+The original selected report `/tmp/location-faction-page-regression/report.json`,
+SHA-256 `e126b8db3098cb8903543752529233997697bd00f1d27a416a096104b2005268`,
+is retained as a **completed six-pass/two-fail** run, not a whole-batch pass.
+Search (44.82s), relationships (116.73s), faction-membership (93.41s),
+dossier-art (22.31s), map-authoring (63.75s) and player-links (45.33s)
+passed. Dossiers-inventory (26.67s) reached a rejected Open with its explicit
+confirmation prompt still pending; the new page guard correctly displayed
+the accepted read-only owner beneath the modal, while the old verifier
+expected the local editing field to stay mounted. Artwork-knowledge
+(30.57s) reached the NPC Knowledge read, but the Mark known key was clipped
+at y=1449.25 by the 1449px drawn viewport bottom, before any Location/Faction
+artwork action.
+
+Two narrow verifier-only corrections were made after that batch completed:
+explicitly Cancel the still-pending rejected Open, then verify the exact
+retained local description `A calm harbor. revised`, canceled status, dirty
+indicator and independently unchanged saved owner/package; expand the
+artwork-knowledge GM runtime viewport from 1600×1500 to 1600×1700, keeping
+the same exact key-driven actions, raw readback and wire/allowlist assertions.
+
+The focused selected rerun
+`/tmp/location-faction-page-focused-rerun/report.json`, SHA-256
+`8af33320ec7d3f79060759471ab868dadfba76182321e3366ec8a5af9e74099e`,
+completed **2/2 PASS** (dossiers-inventory 62.22s; artwork-knowledge 113.38s)
+on the same immutable native/host pair. The dossier verifier confirms the
+failed-switch draft remained exactly available after canceling the prompt
+and the save/player inventory journey still passes. The artwork verifier
+confirms one whole NPC, one Location, one Faction, and one Item update for
+all seven distinct images, three explicit knowledge changes, one explicit
+Save, exact persisted readback and no public mutation or private projection.
+The original eight-case batch was not rerun as a whole. No native source or
+release-qualification change occurred in this verifier-only follow-up.

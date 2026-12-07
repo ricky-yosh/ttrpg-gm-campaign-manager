@@ -94,6 +94,10 @@ def capture(name, window, checkpoint, full, failed_switch=False):
         type_at(t+5.2, ".missing")
         tap(t+6.0, "open-campaign")
         tap(t+7.0, "pending-discard")
+        # A rejected Open deliberately keeps its confirmation prompt and makes
+        # the held dossier read-only underneath it. Explicitly Cancel the
+        # still-pending switch before inspecting the exact retained draft.
+        tap(t+8.7, "pending-cancel")
     if full:
         tap(t+5.0, "dossier-apply")  # Explicit owner Apply; Save remains separate.
         tap(t+6.0, "save-campaign")
@@ -148,8 +152,9 @@ _, loc, fac, inv, _, live = readback(*guard[:3])
 assert loc["location"] == guard[1] and fac["faction"] == guard[2] and inv["inventory"] == guard[3]
 assert live is None
 
-failed = capture("rejected-switch", "gm", 8.4, False, failed_switch=True)
-assert "revised" in visible(failed[4], "dossier-public-description")
+failed = capture("rejected-switch", "gm", 9.6, False, failed_switch=True)
+assert visible(failed[4], "dossier-public-description") == "A calm harbor. revised"
+assert "Canceled. Working changes retained." in visible(failed[4], "status")
 assert "UNSAVED CHANGES" in visible(failed[4], "dirty-indicator")
 _, loc, fac, inv, _, live = readback(*failed[:3])
 assert loc["location"] == failed[1] and fac["faction"] == failed[2] and inv["inventory"] == failed[3]
