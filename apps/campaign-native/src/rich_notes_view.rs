@@ -2,8 +2,8 @@
 //! The host owns record identity, revision checks, saving and scrolling.
 
 use crate::rich_note_structure::{
-    self as structure, Action, Guard, Mark, MarkGuard, MarkRange, NewBlock, Removal, SelectionInfo,
-    StructureHistory,
+    self as structure, Action, Guard, Mark, MarkGuard, MarkRange, NewBlock, RangeEndpoint,
+    RangeGuard, RangePlan, Removal, SelectionInfo, StructureHistory,
 };
 use crate::rich_notes::{
     BlockKind, DisplayWidth, ImageSource, NoteError, NoteNode, NotePath, PathStep,
@@ -59,6 +59,15 @@ enum Event {
     Toggle,
     OpenCopy,
     CloseCopy,
+    BeginRange(usize),
+    RangeParagraph {
+        side: RangeSide,
+        index: usize,
+    },
+    SetRangeCaret(RangeSide),
+    ReviewRange,
+    ConfirmRange,
+    DiscardRange,
     SelectBlock(NotePath),
     SelectLeaf(NotePath),
     Apply(Action),
@@ -125,6 +134,94 @@ struct CopyMode {
     authority: plain::Authority,
     projection: plain::Projection,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RangeSide {
+    Start,
+    End,
+}
+struct RangePicker {
+    index: usize,
+    edit: TextEdit,
+    chosen: Option<RangeEndpoint>,
+}
+impl RangePicker {
+    fn new(run: &plain::Run, index: usize) -> Result<Self, String> {
+        let literal = run
+            .paragraphs
+            .get(index)
+            .ok_or("Paragraph no longer available.")?;
+        let mut edit = TextEdit::new(literal);
+        edit.set_caret(0);
+        Ok(Self {
+            index,
+            edit,
+            chosen: None,
+        })
+    }
+    fn choose(&mut self, run: &plain::Run) -> Result<(), String> {
+        let expected = run
+            .paragraphs
+            .get(self.index)
+            .ok_or("Paragraph unavailable.")?;
+        let byte = self.edit.focus;
+        if &self.edit.text != expected
+            || self.edit.anchor != byte
+            || byte > expected.len()
+            || !expected.is_char_boundary(byte)
+            || self.edit.is_composing()
+        {
+            return Err(
+                "Choose one collapsed caret in the exact paragraph, then Set endpoint.".into(),
+            );
+        }
+        self.chosen = Some(RangeEndpoint {
+            root: run.start + self.index,
+            byte,
+        });
+        Ok(())
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RangeTicket {
+    work_nonce: u64,
+    ui: UiGuard,
+    scope: CopyScope,
+    guard: RangeGuard,
+}
+struct RangeWork {
+    scope: CopyScope,
+    nonce: u64,
+    baseline: [u8; 32],
+    run: Rc<plain::Run>,
+    start: RangePicker,
+    end: RangePicker,
+    active: bool,
+    pending: Option<RangeTicket>,
+    replacement: Option<String>,
+    normalized_crlf: bool,
+    review: Option<RangePlan>,
+}
+impl RangeWork {
+    fn picker_mut(&mut self, side: RangeSide) -> &mut RangePicker {
+        match side {
+            RangeSide::Start => &mut self.start,
+            RangeSide::End => &mut self.end,
+        }
+    }
+    fn endpoints(&self) -> Result<(RangeEndpoint, RangeEndpoint), String> {
+        Ok((
+            self.start
+                .chosen
+                .ok_or("Set the exact start caret first.")?,
+            self.end.chosen.ok_or("Set the exact end caret first.")?,
+        ))
+    }
+    fn invalidate(&mut self) {
+        self.active = false;
+        self.pending = None;
+        self.review = None;
+    }
+}
 pub(crate) struct RichNotesEditor {
     document: Arc<RichNoteDocument>, // accepted raw baseline, never a draft
     working: Arc<RichNoteDocument>,
@@ -146,6 +243,7 @@ pub(crate) struct RichNotesEditor {
     image_history_retained: bool,
     copy_scope: Option<CopyScope>,
     copy_mode: Option<CopyMode>,
+    range_work: Option<RangeWork>,
 }
 
 impl RichNotesEditor {
@@ -191,6 +289,7 @@ impl RichNotesEditor {
             image_history_retained: false,
             copy_scope: None,
             copy_mode: None,
+            range_work: None,
         }
     }
     pub(crate) fn new(document: RichNoteDocument) -> Self {
@@ -217,6 +316,7 @@ impl RichNotesEditor {
             image_history_retained: false,
             copy_scope: None,
             copy_mode: None,
+            range_work: None,
             stale_input: TextEdit::new("")
                 .with_input_budget(rune::InputBudget::chars(MAX_LEAF_CHARS)),
         }
@@ -262,6 +362,9 @@ impl RichNotesEditor {
     pub(crate) fn image_edit_pending(&self) -> bool {
         self.image_work.is_some()
     }
+    pub(crate) fn range_edit_pending(&self) -> bool {
+        self.range_work.is_some()
+    }
     pub(crate) fn image_removal_armed(&self) -> bool {
         matches!(&self.selection, Some(Selection::Block { info, armed: true, .. })
             if info.removal == Removal::ConfirmImage)
@@ -269,6 +372,7 @@ impl RichNotesEditor {
     pub(crate) fn is_dirty(&self) -> bool {
         self.working_changed
             || self.image_work.is_some()
+            || self.range_work.is_some()
             || self.detached_dirty()
             || self
                 .drafts
@@ -284,6 +388,9 @@ impl RichNotesEditor {
     pub(crate) fn candidate(&self) -> Result<RichNoteDocument, NoteError> {
         if self.image_work.is_some() {
             return Err(NoteError::ImageDraftPending);
+        }
+        if self.range_work.is_some() {
+            return Err(NoteError::RangeDraftPending);
         }
         self.image_document()
     }
@@ -519,7 +626,18 @@ impl RichNotesEditor {
         // Invalidate exact event guards even when copy was not opened.
         self.nonce = self.nonce.wrapping_add(1);
         self.close_copy_mode();
+        self.invalidate_range();
         true
+    }
+    fn invalidate_range(&mut self) {
+        if let Some(work) = &mut self.range_work {
+            work.invalidate();
+        }
+    }
+    fn discard_range(&mut self) {
+        if self.range_work.take().is_some() {
+            self.input_epoch = NEXT_EPOCH.fetch_add(1, Ordering::Relaxed);
+        }
     }
     fn close_copy_mode(&mut self) {
         if self.copy_mode.take().is_some() {
@@ -527,8 +645,11 @@ impl RichNotesEditor {
         }
     }
     fn revoke_copy_if_detached(&mut self) -> bool {
-        if self.copy_mode.is_some() && (self.detached_dirty() || self.has_composition()) {
+        if (self.copy_mode.is_some() || self.range_work.as_ref().is_some_and(|w| w.active))
+            && (self.detached_dirty() || self.has_composition())
+        {
             self.close_copy_mode();
+            self.invalidate_range();
             self.nonce = self.nonce.wrapping_add(1);
             true
         } else {
@@ -537,6 +658,7 @@ impl RichNotesEditor {
     }
     fn input_for(&mut self, epoch: u64, path: &NotePath) -> &mut TextEdit {
         if self.copy_mode.is_none()
+            && self.range_work.is_none()
             && epoch == self.input_epoch
             && let Some(&index) = self.indices.get(path)
         {
@@ -548,6 +670,243 @@ impl RichNotesEditor {
         // for this harmless borrow. Actual late text/composition is retained
         // and revokes the mode via change notification or the mounted poll.
         &mut self.stale_input
+    }
+    fn begin_range(&mut self, start: usize) -> Result<(), String> {
+        let scope = self
+            .copy_scope
+            .clone()
+            .filter(|s| s.authority.current())
+            .ok_or("Private note range scope unavailable.")?;
+        let mode = self
+            .copy_mode
+            .as_ref()
+            .filter(|m| m.authority.current())
+            .ok_or("Open the exact copy view first.")?;
+        let run = mode
+            .projection
+            .sections
+            .iter()
+            .find_map(|section| match section {
+                plain::Section::Run(run) if run.start == start && run.paragraphs.len() >= 2 => {
+                    Some(run.clone())
+                }
+                _ => None,
+            })
+            .ok_or("Choose an adjacent canonical paragraph run.")?;
+        let document = self.candidate().map_err(|e| e.to_string())?;
+        let baseline = self.history.range_identity(&document)?;
+        if !plain::project(&document)?
+            .iter()
+            .any(|s| matches!(s, plain::Section::Run(current) if current.as_ref() == run.as_ref()))
+        {
+            return Err("Private copy run changed; open it again.".into());
+        }
+        let start = RangePicker::new(&run, 0)?;
+        let end = RangePicker::new(&run, 1)?;
+        // Retire the selectable copy projection. Endpoints are now chosen in
+        // separate read-only caret fields, not inferred from copied text.
+        self.close_copy_mode();
+        self.range_work = Some(RangeWork {
+            scope,
+            nonce: NEXT_EPOCH.fetch_add(1, Ordering::Relaxed),
+            baseline,
+            run,
+            start,
+            end,
+            active: true,
+            pending: None,
+            replacement: None,
+            normalized_crlf: false,
+            review: None,
+        });
+        Ok(())
+    }
+    fn range_scope_current(&self, work: &RangeWork) -> bool {
+        work.active
+            && work.scope.authority.current()
+            && self.copy_scope.as_ref() == Some(&work.scope)
+            && self.image_scope.as_ref() == Some(&work.scope.owner)
+            && work.scope.owner.editor_epoch == self.epoch
+            && work.scope.owner.structure_epoch == self.history.epoch()
+            && !self.detached_dirty()
+            && !self.has_composition()
+    }
+    fn range_document(&self) -> Result<RichNoteDocument, String> {
+        let work = self
+            .range_work
+            .as_ref()
+            .filter(|w| self.range_scope_current(w))
+            .ok_or("Private range is no longer current; discard the retained preview.")?;
+        let doc = self.image_document().map_err(|e| e.to_string())?;
+        if self.history.range_identity(&doc)? != work.baseline {
+            return Err(
+                "Private note changed since opening the range; discard and start again.".into(),
+            );
+        }
+        Ok(doc)
+    }
+    fn range_picker_input(&mut self, g: UiGuard, side: RangeSide) -> &mut TextEdit {
+        let admitted = self.ui_guard() == g
+            && self
+                .range_work
+                .as_ref()
+                .is_some_and(|w| self.range_scope_current(w) && w.pending.is_none());
+        if admitted {
+            return &mut self
+                .range_work
+                .as_mut()
+                .expect("exact range")
+                .picker_mut(side)
+                .edit;
+        }
+        &mut self.stale_input
+    }
+    fn range_choose(&mut self, side: RangeSide) -> Result<(), String> {
+        self.range_document()?;
+        let work = self.range_work.as_mut().expect("range checked");
+        if work.pending.is_some() {
+            return Err("Wait for or discard the pending clipboard read.".into());
+        }
+        let run = work.run.clone();
+        work.picker_mut(side).choose(&run)?;
+        work.review = None;
+        Ok(())
+    }
+    fn range_paragraph(&mut self, side: RangeSide, index: usize) -> Result<(), String> {
+        self.range_document()?;
+        let work = self.range_work.as_mut().expect("range checked");
+        if work.pending.is_some() {
+            return Err("Wait for or discard the pending clipboard read.".into());
+        }
+        let picker = RangePicker::new(&work.run, index)?;
+        *work.picker_mut(side) = picker;
+        work.review = None;
+        Ok(())
+    }
+    fn start_range_paste(&mut self, g: UiGuard) -> Result<RangeTicket, String> {
+        if self.ui_guard() != g {
+            return Err("Private range control changed.".into());
+        }
+        let doc = self.range_document()?;
+        let work = self.range_work.as_ref().expect("range checked");
+        if work.pending.is_some() {
+            return Err("A clipboard read is already pending.".into());
+        }
+        let (start, end) = work.endpoints()?;
+        let guard = self.history.range_guard(&doc, start, end)?;
+        let work_nonce = work.nonce;
+        let scope = work.scope.clone();
+        self.nonce = self.nonce.wrapping_add(1);
+        let ticket = RangeTicket {
+            work_nonce,
+            ui: self.ui_guard(),
+            scope,
+            guard,
+        };
+        let work = self.range_work.as_mut().expect("range checked");
+        work.pending = Some(ticket.clone());
+        work.review = None;
+        self.error = None;
+        Ok(ticket)
+    }
+    fn cancel_range_paste(&mut self, ticket: RangeTicket) {
+        // A denied callback may reach a stale lens. Only the exact still
+        // pending request can be canceled; never retain its bytes or retry.
+        if let Some(work) = &mut self.range_work
+            && work.pending.as_ref() == Some(&ticket)
+            && work.nonce == ticket.work_nonce
+            && work.scope == ticket.scope
+        {
+            work.pending = None;
+            work.review = None;
+            self.nonce = self.nonce.wrapping_add(1);
+            self.error = Some(if work.replacement.is_some() {
+                "Clipboard read canceled; previous pasted text retained. Review it or explicitly paste again.".into()
+            } else {
+                "Clipboard read canceled; no text inserted. Explicitly paste again if still current.".into()
+            });
+        }
+    }
+    fn finish_range_paste(&mut self, ticket: RangeTicket, bytes: Option<Vec<u8>>) {
+        if self.ui_guard() != ticket.ui
+            || self.range_work.as_ref().is_none_or(|w| {
+                w.pending.as_ref() != Some(&ticket)
+                    || w.nonce != ticket.work_nonce
+                    || w.scope != ticket.scope
+            })
+        {
+            return;
+        }
+        let result = (|| {
+            let doc = self.range_document()?;
+            self.history.range_current(&doc, &ticket.guard)?;
+            let bytes = bytes.ok_or(
+                "Clipboard has no bounded UTF-8 plain-text payload; no fallback was read.",
+            )?;
+            structure::decode_range_clipboard(bytes)
+        })();
+        let work = self.range_work.as_mut().expect("exact pending ticket");
+        work.pending = None;
+        match result {
+            Ok((value, normalized_crlf)) => {
+                work.replacement = Some(value);
+                work.normalized_crlf = normalized_crlf;
+                self.error = None;
+            }
+            Err(error) => {
+                self.error = Some(if work.replacement.is_some() {
+                    format!(
+                        "{error} Previous pasted text retained; review it or explicitly paste again."
+                    )
+                } else {
+                    error
+                })
+            }
+        }
+        self.nonce = self.nonce.wrapping_add(1);
+    }
+    fn review_range(&mut self) -> Result<(), String> {
+        let doc = self.range_document()?;
+        let work = self.range_work.as_ref().expect("range checked");
+        if work.pending.is_some() {
+            return Err("Wait for or discard the pending clipboard read.".into());
+        }
+        let (start, end) = work.endpoints()?;
+        let guard = self.history.range_guard(&doc, start, end)?;
+        let replacement = work
+            .replacement
+            .as_deref()
+            .ok_or("Paste plain text first.")?;
+        let plan = self.history.review_range(&doc, guard, replacement)?;
+        self.range_work.as_mut().expect("range checked").review = Some(plan);
+        Ok(())
+    }
+    fn preview_range_candidate(&self, g: UiGuard) -> Result<serde_json::Value, String> {
+        if self.ui_guard() != g {
+            return Err("Private range review changed.".into());
+        }
+        let doc = self.range_document()?;
+        let work = self.range_work.as_ref().expect("range checked");
+        let plan = work
+            .review
+            .as_ref()
+            .filter(|_| work.pending.is_none())
+            .ok_or("Review the exact replacement before confirming.")?;
+        self.history.preview_range(&doc, plan)
+    }
+    fn confirm_range(&mut self) -> Result<(), String> {
+        let doc = self.range_document()?;
+        let work = self.range_work.as_ref().expect("range checked");
+        let plan = work
+            .review
+            .as_ref()
+            .filter(|_| work.pending.is_none())
+            .ok_or("Review the exact replacement before confirming.")?;
+        let change = self.history.apply_range(&doc, plan)?;
+        self.discard_range();
+        self.editing_structure = true;
+        self.install(change);
+        Ok(())
     }
     fn ui_guard(&self) -> UiGuard {
         UiGuard {
@@ -636,6 +995,15 @@ impl RichNotesEditor {
     }
     fn apply_event(&mut self, event: Event) -> Result<(), String> {
         match event {
+            Event::BeginRange(start) => return self.begin_range(start),
+            Event::RangeParagraph { side, index } => return self.range_paragraph(side, index),
+            Event::SetRangeCaret(side) => return self.range_choose(side),
+            Event::ReviewRange => return self.review_range(),
+            Event::ConfirmRange => return self.confirm_range(),
+            Event::DiscardRange => {
+                self.discard_range();
+                return Ok(());
+            }
             Event::OpenCopy => {
                 let scope = self
                     .copy_scope
@@ -668,8 +1036,8 @@ impl RichNotesEditor {
                 self.close_copy_mode();
                 return Ok(());
             }
-            _ if self.copy_mode.is_some() => {
-                return Err("Close the private copy view before editing this note.".into());
+            _ if self.copy_mode.is_some() || self.range_work.is_some() => {
+                return Err("Close the copy view or confirm/discard the pending range before editing this note.".into());
             }
             Event::DiscardImage => {
                 self.image_work = None;
@@ -864,6 +1232,12 @@ impl RichNotesEditor {
             Event::Toggle
             | Event::OpenCopy
             | Event::CloseCopy
+            | Event::BeginRange(_)
+            | Event::RangeParagraph { .. }
+            | Event::SetRangeCaret(_)
+            | Event::ReviewRange
+            | Event::ConfirmRange
+            | Event::DiscardRange
             | Event::DiscardDetached
             | Event::BrowseImage
             | Event::PrepareImage
@@ -981,6 +1355,9 @@ fn rich_notes_view_inner<S: 'static>(
         read_bytes: 0,
         render_private_images: true,
     };
+    if let Some(work) = &editor.range_work {
+        return renderer.range_view(work);
+    }
     if let Some(mode) = &editor.copy_mode {
         let mut body = col().w_full().min_w(0.).gap(8.)
             .key(format!("{prefix}-copy-mode-{}", mode.nonce))
@@ -1032,6 +1409,8 @@ fn rich_notes_view_inner<S: 'static>(
                                 .selectable(true),
                         );
                     }
+                    let run_start = run.start;
+                    let paragraph_count = run.paragraphs.len();
                     let run = run.clone();
                     let live = mode.projection.lease();
                     let authority = mode.authority.clone();
@@ -1047,6 +1426,14 @@ fn rich_notes_view_inner<S: 'static>(
                         })
                         .selection_copy_html(|_| None);
                     body = body.child(group);
+                    if paragraph_count >= 2 {
+                        body = body.child(renderer.button(
+                            &format!("range-open-{run_start}"),
+                            "Replace text across these paragraphs…",
+                            true,
+                            Event::BeginRange(run_start),
+                        ));
+                    }
                 }
             }
         }
@@ -1230,6 +1617,14 @@ pub(crate) fn retained_note_view(editor: &RichNotesEditor, prefix: &str) -> El {
             panel = panel.child(text(preedit).selectable(true).wrap());
         }
     }
+    if let Some(work) = &editor.range_work {
+        panel = panel.child(muted(
+            "Unapplied private range replacement · retained for explicit review or discard.",
+        ));
+        if let Some(value) = &work.replacement {
+            panel = panel.child(text(value).selectable(true).wrap());
+        }
+    }
     if editor.detached_dirty() {
         panel = panel.child(detached_view(editor, prefix));
     }
@@ -1258,7 +1653,10 @@ impl<S: 'static> Renderer<'_, S> {
                 !enabled
                     || lens.is_none()
                     || self.composing
-                        && !matches!(event, Event::DiscardDetached | Event::DiscardImage)
+                        && !matches!(
+                            event,
+                            Event::DiscardDetached | Event::DiscardImage | Event::DiscardRange
+                        )
                     || (self.editor.image_work.is_some()
                         && !matches!(
                             event,
@@ -1276,13 +1674,17 @@ impl<S: 'static> Renderer<'_, S> {
                 {
                     if matches!(
                         event,
-                        Event::ApplyImage | Event::Apply(Action::RemoveImage { .. })
+                        Event::ApplyImage
+                            | Event::Apply(Action::RemoveImage { .. })
+                            | Event::ConfirmRange
                     ) && let Some(check) = &preflight
                     {
                         // No mutation until both the exact local candidate
                         // and the compound owner budget have passed.
                         let candidate = if matches!(event, Event::ApplyImage) {
                             lens(s).preview_image_candidate(guard)
+                        } else if matches!(event, Event::ConfirmRange) {
+                            lens(s).preview_range_candidate(guard)
                         } else {
                             lens(s).preview_image_removal(guard)
                         };
@@ -1297,6 +1699,200 @@ impl<S: 'static> Renderer<'_, S> {
             })
             .build(&Kit::neutral(true))
             .key(format!("{}-{key}", self.prefix))
+    }
+    fn range_picker(&self, work: &RangeWork, side: RangeSide, current: bool) -> El {
+        let (name, key, picker) = match side {
+            RangeSide::Start => ("Start", "start", &work.start),
+            RangeSide::End => ("End", "end", &work.end),
+        };
+        let allowed = current && work.pending.is_none();
+        let guard = self.editor.ui_guard();
+        let lens = self.lens.as_ref().map(Rc::clone);
+        let admission = self.admission.as_ref().map(Rc::clone);
+        let mut panel = col()
+            .w_full()
+            .gap(4.)
+            .child(muted(format!(
+                "{name} paragraph {} · click to place a caret, then Set {name}",
+                work.run.start + picker.index + 1
+            )))
+            .child(
+                row()
+                    .gap(4.)
+                    .child(self.button(
+                        &format!("range-{key}-prev"),
+                        "Previous paragraph",
+                        allowed && picker.index > 0,
+                        Event::RangeParagraph {
+                            side,
+                            index: picker.index.saturating_sub(1),
+                        },
+                    ))
+                    .child(self.button(
+                        &format!("range-{key}-next"),
+                        "Next paragraph",
+                        allowed && picker.index + 1 < work.run.paragraphs.len(),
+                        Event::RangeParagraph {
+                            side,
+                            index: picker.index + 1,
+                        },
+                    )),
+            );
+        if let (Some(lens), Some(admission)) = (lens, admission) {
+            panel = panel.child(
+                text_input(&picker.edit, TextStyle::new(14., 400.))
+                    .w_full()
+                    .min_w(0.)
+                    .min_h(36.)
+                    .padding(5.)
+                    .border(1., tint("#52686e"))
+                    .fill(tint("#27343b"))
+                    .color(tint("#eee7da"))
+                    .read_only(true)
+                    .label(format!("Private {name} caret paragraph"))
+                    .key(format!(
+                        "{}-range-{key}-caret-{}-{}",
+                        self.prefix, work.nonce, picker.index
+                    ))
+                    .disabled(!allowed)
+                    .on_edit(move |s: &mut S| {
+                        let allowed = admission(s);
+                        let editor = lens(s);
+                        if allowed {
+                            editor.range_picker_input(guard, side)
+                        } else {
+                            &mut editor.stale_input
+                        }
+                    }),
+            );
+        }
+        panel = panel.child(self.button(
+            &format!("range-{key}-set"),
+            &format!("Set {name} caret"),
+            allowed,
+            Event::SetRangeCaret(side),
+        ));
+        let label = picker.chosen.map_or_else(
+            || format!("{name} not set"),
+            |p| {
+                format!(
+                    "{name} set: paragraph {} · UTF-8 byte {}",
+                    p.root + 1,
+                    p.byte
+                )
+            },
+        );
+        panel.child(muted(label).key(format!("{}-range-{key}-chosen", self.prefix)))
+    }
+    fn range_view(&self, work: &RangeWork) -> El {
+        let current = self.editor.range_scope_current(work);
+        let mut panel = col().w_full().min_w(0.).gap(8.)
+            .key(format!("{}-range-panel-{}", self.prefix, work.nonce))
+            .child(muted("Private replacement draft · explicit collapsed caret endpoints only. New text is unmarked; retained leaf marks and other raw blocks stay unchanged. Nothing changes until local Confirm."))
+            .child(self.button("range-discard", "Discard range draft", true, Event::DiscardRange));
+        if let Some(error) = &self.editor.error {
+            panel =
+                panel.child(muted(error.clone()).key(format!("{}-structure-error", self.prefix)));
+        }
+        if !current {
+            panel = panel.child(muted("Private range owner or mount changed. Copy retained replacement if needed, then discard; it cannot be applied."));
+        } else {
+            panel = panel
+                .child(self.range_picker(work, RangeSide::Start, current))
+                .child(self.range_picker(work, RangeSide::End, current));
+            let guard = self.editor.ui_guard();
+            let lens = self.lens.as_ref().map(Rc::clone);
+            let gate = self.admission.as_ref().map(Rc::clone);
+            let paste = Button::new("Paste plain text")
+                .variant(ButtonVariant::Ghost)
+                .disabled(work.pending.is_some() || work.endpoints().is_err() || lens.is_none())
+                .on_press_tx(move |s: &mut S, tx| {
+                    let (Some(lens), Some(gate)) = (&lens, &gate) else {
+                        return;
+                    };
+                    if !gate(s) {
+                        return;
+                    }
+                    match lens(s).start_range_paste(guard) {
+                        Ok(ticket) => {
+                            let lens = lens.clone();
+                            let gate = gate.clone();
+                            tx.read_clipboard_format::<S>(
+                                "text/plain;charset=utf-8",
+                                move |s, bytes, _| {
+                                    if gate(s) {
+                                        lens(s).finish_range_paste(ticket, bytes);
+                                    } else {
+                                        // Even a transient denial must consume the
+                                        // matching ticket; never accept these bytes.
+                                        lens(s).cancel_range_paste(ticket);
+                                    }
+                                },
+                            );
+                        }
+                        Err(error) => {
+                            lens(s).reject_image_candidate(guard, error);
+                        }
+                    }
+                })
+                .build(&Kit::neutral(true))
+                .key(format!("{}-range-paste", self.prefix));
+            panel = panel.child(paste);
+            if work.pending.is_some() {
+                panel = panel.child(
+                    muted("Waiting for explicit plain-text clipboard read…")
+                        .key(format!("{}-range-pending", self.prefix)),
+                );
+            }
+        }
+        if let Some(replacement) = &work.replacement {
+            if work.normalized_crlf {
+                panel = panel.child(muted("Clipboard transport CRLF pairs converted to LF paragraph breaks; review the resulting text.")
+                    .key(format!("{}-range-normalized", self.prefix)));
+            }
+            panel = panel
+                .child(muted("Pasted plain text · not inserted"))
+                .child(
+                    text(replacement)
+                        .selectable(true)
+                        .wrap()
+                        .key(format!("{}-range-replacement", self.prefix)),
+                );
+        }
+        if current {
+            panel = panel.child(self.button(
+                "range-review",
+                "Review replacement",
+                work.pending.is_none() && work.replacement.is_some() && work.endpoints().is_ok(),
+                Event::ReviewRange,
+            ));
+            if let Some(plan) = &work.review {
+                panel = panel
+                    .child(muted("Exact text to remove (including paragraph break)"))
+                    .child(
+                        text(plan.removed())
+                            .selectable(true)
+                            .wrap()
+                            .key(format!("{}-range-removed", self.prefix)),
+                    )
+                    .child(muted(
+                        "Resulting paragraph text; retained marks preserved, new text unmarked",
+                    ))
+                    .child(
+                        text(plan.result())
+                            .selectable(true)
+                            .wrap()
+                            .key(format!("{}-range-result", self.prefix)),
+                    )
+                    .child(self.button(
+                        "range-confirm",
+                        "Confirm local replacement",
+                        work.pending.is_none(),
+                        Event::ConfirmRange,
+                    ));
+            }
+        }
+        panel
     }
     fn path_suffix(&self, path: &NotePath) -> String {
         leaf_key("", path).trim_start_matches("-leaf-").to_owned()
@@ -2164,6 +2760,223 @@ mod tests {
             mount: (1, 2, 3),
         }
     }
+    #[test]
+    fn explicit_range_carets_preview_confirm_raw_history_and_ticket_cancellation() {
+        use rune::{Key, KeyEvent, Mods};
+        let raw = json!([
+            {"type":"p","children":[{"text":"left αX","bold":true},{"text":"START","italic":false}]},
+            {"type":"p","children":[{"text":"END β tail","underline":true},{"text":" kept","code":false}]},
+            {"type":"futureWidget","children":[{"text":"PRIVATE OPAQUE"}],"metadata":{"keep":[null,1]}}
+        ]);
+        let mut editor = RichNotesEditor::new(RichNoteDocument::from_value(raw.clone()).unwrap());
+        let scope = copy_scope_for(&editor);
+        editor.bind_images(Some(scope.owner.clone()));
+        editor.bind_copy(Some(scope.clone()));
+        let mut rt = Runtime::new(Fixture { editor }, view, (900., 800.), Env::new(true, 1.));
+        settle(&mut rt);
+        click(&mut rt, "notes-copy-open");
+        click(&mut rt, "notes-range-open-0");
+        assert!(matches!(
+            rt.state.editor.candidate(),
+            Err(NoteError::RangeDraftPending)
+        ));
+        let nonce = rt.state.editor.range_work.as_ref().unwrap().nonce;
+        let start_key = format!("notes-range-start-caret-{nonce}-0");
+        let end_key = format!("notes-range-end-caret-{nonce}-1");
+        rt.update(|_, tx| tx.focus_when_shown(start_key.clone(), true));
+        settle(&mut rt);
+        for _ in 0.."left α".chars().count() {
+            rt.key(KeyEvent {
+                key: Key::Right,
+                mods: Mods::default(),
+            });
+            settle(&mut rt);
+        }
+        assert_eq!(
+            rt.state
+                .editor
+                .range_work
+                .as_ref()
+                .unwrap()
+                .start
+                .edit
+                .focus,
+            "left α".len()
+        );
+        rt.ime(rune::Ime::Preedit("PRIVATE_IME".into(), None, Vec::new()));
+        settle(&mut rt);
+        assert!(
+            !rt.state
+                .editor
+                .range_work
+                .as_ref()
+                .unwrap()
+                .start
+                .edit
+                .is_composing()
+        );
+        assert_eq!(
+            rt.state.editor.range_work.as_ref().unwrap().start.edit.text,
+            "left αXSTART"
+        );
+
+        // A highlighted rather than collapsed caret is rejected.
+        rt.key(KeyEvent {
+            key: Key::Right,
+            mods: Mods {
+                shift: true,
+                ..Mods::default()
+            },
+        });
+        settle(&mut rt);
+        assert!(rt.state.editor.range_choose(RangeSide::Start).is_err());
+        rt.key(KeyEvent {
+            key: Key::Left,
+            mods: Mods::default(),
+        });
+        settle(&mut rt);
+        click(&mut rt, "notes-range-start-set");
+        assert_eq!(
+            rt.state.editor.range_work.as_ref().unwrap().start.chosen,
+            Some(RangeEndpoint {
+                root: 0,
+                byte: "left α".len()
+            })
+        );
+        rt.update(|_, tx| tx.focus_when_shown(end_key.clone(), true));
+        settle(&mut rt);
+        for _ in 0.."END β".chars().count() {
+            rt.key(KeyEvent {
+                key: Key::Right,
+                mods: Mods::default(),
+            });
+            settle(&mut rt);
+        }
+        click(&mut rt, "notes-range-end-set");
+        assert_eq!(
+            rt.state.editor.range_work.as_ref().unwrap().end.chosen,
+            Some(RangeEndpoint {
+                root: 1,
+                byte: "END β".len()
+            })
+        );
+        let guard = rt.state.editor.ui_guard();
+        let denied = rt.state.editor.start_range_paste(guard).unwrap();
+        rt.state.editor.cancel_range_paste(denied.clone());
+        assert!(
+            rt.state
+                .editor
+                .range_work
+                .as_ref()
+                .unwrap()
+                .pending
+                .is_none()
+        );
+        let fresh = rt
+            .state
+            .editor
+            .start_range_paste(rt.state.editor.ui_guard())
+            .unwrap();
+        rt.state
+            .editor
+            .finish_range_paste(denied, Some(b"NEVER".to_vec()));
+        assert_eq!(
+            rt.state
+                .editor
+                .range_work
+                .as_ref()
+                .unwrap()
+                .pending
+                .as_ref(),
+            Some(&fresh)
+        );
+        rt.state
+            .editor
+            .finish_range_paste(fresh, Some("NEW γ\nline".as_bytes().to_vec()));
+        let wrong = rt
+            .state
+            .editor
+            .start_range_paste(rt.state.editor.ui_guard())
+            .unwrap();
+        rt.state.editor.finish_range_paste(wrong, None);
+        assert!(
+            rt.state
+                .editor
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("Previous pasted text retained")
+        );
+        assert_eq!(
+            rt.state
+                .editor
+                .range_work
+                .as_ref()
+                .unwrap()
+                .replacement
+                .as_deref(),
+            Some("NEW γ\nline")
+        );
+        rt.state.editor.review_range().unwrap();
+        assert_eq!(rt.state.editor.materialized().unwrap().as_value(), &raw);
+        let confirmed = rt
+            .state
+            .editor
+            .preview_range_candidate(rt.state.editor.ui_guard())
+            .unwrap();
+        assert_eq!(
+            confirmed,
+            json!([
+                {"type":"p","children":[{"text":"left α","bold":true},{"text":"NEW γ"}]},
+                {"type":"p","children":[{"text":"line"},{"text":" tail","underline":true},{"text":" kept","code":false}]},
+                raw[2]
+            ])
+        );
+        rt.state.editor.confirm_range().unwrap();
+        assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &confirmed);
+        assert!(rt.state.editor.is_dirty());
+        rt.state.editor.apply_event(Event::Undo).unwrap();
+        assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &raw);
+        rt.state.editor.apply_event(Event::Redo).unwrap();
+        assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &confirmed);
+    }
+
+    #[test]
+    fn range_scope_change_retains_only_authorized_preview_and_retires_pending_bytes() {
+        let raw = json!([{"type":"p","children":[{"text":"first"}]}, {"type":"p","children":[{"text":"second"}]}]);
+        let mut editor = RichNotesEditor::new(RichNoteDocument::from_value(raw.clone()).unwrap());
+        let scope = copy_scope_for(&editor);
+        editor.bind_images(Some(scope.owner.clone()));
+        editor.bind_copy(Some(scope.clone()));
+        editor.apply_event(Event::OpenCopy).unwrap();
+        editor.begin_range(0).unwrap();
+        // Explicit default zero caret endpoints are valid choices.
+        editor.range_choose(RangeSide::Start).unwrap();
+        editor.range_work.as_mut().unwrap().end.edit.set_caret(3);
+        editor.range_choose(RangeSide::End).unwrap();
+        let ticket = editor.start_range_paste(editor.ui_guard()).unwrap();
+        editor.finish_range_paste(ticket, Some(b"RETAINED".to_vec()));
+        editor.review_range().unwrap();
+        let later = editor.start_range_paste(editor.ui_guard()).unwrap();
+        let mut moved = scope;
+        moved.mount.1 += 1;
+        editor.bind_copy(Some(moved));
+        let work = editor.range_work.as_ref().unwrap();
+        assert!(!work.active && work.pending.is_none() && work.review.is_none());
+        editor.finish_range_paste(later, Some(b"STALE".to_vec()));
+        assert_eq!(
+            editor.range_work.as_ref().unwrap().replacement.as_deref(),
+            Some("RETAINED")
+        );
+        assert!(editor.confirm_range().is_err());
+        assert!(matches!(
+            editor.candidate(),
+            Err(NoteError::RangeDraftPending)
+        ));
+        editor.discard_range();
+        assert_eq!(editor.candidate().unwrap().as_value(), &raw);
+    }
+
     #[test]
     fn real_rune_plain_copy_group_keyboard_and_exact_raw_late_input() {
         use rune::{Key, KeyEvent, Mods};

@@ -174,6 +174,77 @@ impl Guard {
     }
 }
 
+/// Explicit collapsed caret in one root paragraph's concatenated literal
+/// leaves. Never derived from a flattened multi-node selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RangeEndpoint {
+    pub root: usize,
+    pub byte: usize,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RangeGuard {
+    epoch: u64,
+    document: Fingerprint,
+    start: RangeEndpoint,
+    end: RangeEndpoint,
+    before: Arc<Vec<Value>>,
+    removed: String,
+}
+impl RangeGuard {
+    pub(crate) fn removed(&self) -> &str {
+        &self.removed
+    }
+}
+#[derive(Clone, Debug)]
+pub(crate) struct RangePlan {
+    guard: RangeGuard,
+    after: Arc<Vec<Value>>,
+    result: String,
+}
+impl RangePlan {
+    pub(crate) fn removed(&self) -> &str {
+        self.guard.removed()
+    }
+    pub(crate) fn result(&self) -> &str {
+        &self.result
+    }
+}
+const MAX_RANGE_PARAGRAPHS: usize = 128;
+const MAX_RANGE_BYTES: usize = 64 * 1024;
+const MAX_RANGE_LEAVES: usize = 1024;
+const MAX_RANGE_ROOTS: usize = 4096;
+const MAX_REPLACEMENT_BYTES: usize = 16 * 1024;
+const MAX_REPLACEMENT_PARAGRAPHS: usize = 32;
+
+pub(crate) fn validate_range_replacement(value: &str) -> Result<(), String> {
+    if value.is_empty()
+        || value.len() > MAX_REPLACEMENT_BYTES
+        || value.split('\n').count() > MAX_REPLACEMENT_PARAGRAPHS
+        || value
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+    {
+        return Err("Paste nonempty UTF-8 plain text, at most 16 KiB and 32 LF-separated paragraphs; no other control characters.".into());
+    }
+    Ok(())
+}
+/// Clipboard MIME text can use transport CRLF (GTK emits it even when
+/// its source is LF). Convert those pairs before review; bare CR and all
+/// other unsupported controls still fail the exact replacement validator.
+pub(crate) fn decode_range_clipboard(bytes: Vec<u8>) -> Result<(String, bool), String> {
+    if bytes.len() > MAX_REPLACEMENT_BYTES {
+        return Err("Clipboard exceeds the bounded 16 KiB plain-text payload.".into());
+    }
+    let text = String::from_utf8(bytes).map_err(|_| "Clipboard plain text is not valid UTF-8.")?;
+    let normalized = text.contains("\r\n");
+    let text = if normalized {
+        text.replace("\r\n", "\n")
+    } else {
+        text
+    };
+    validate_range_replacement(&text)?;
+    Ok((text, normalized))
+}
 #[derive(Debug)]
 pub(crate) struct Change {
     pub document: RichNoteDocument,
@@ -364,6 +435,122 @@ fn exact_element<'a>(value: &'a Value, kind: &str) -> Option<&'a Vec<Value>> {
 pub(crate) fn canonical_paragraph_leaves(value: &Value) -> Option<&[Value]> {
     let leaves = exact_element(value, "p")?;
     leaves.iter().all(simple_leaf).then_some(leaves.as_slice())
+}
+/// A narrow mutation subset of copyable paragraphs: every direct leaf
+/// is nonempty so boundary offsets cannot silently consume empty marked
+/// leaves. Refuse opaque metadata and preserve each surviving raw leaf.
+fn range_paragraph(value: &Value) -> Result<(&[Value], String), String> {
+    let leaves = canonical_paragraph_leaves(value)
+        .ok_or("Range crosses an unsupported or metadata-bearing paragraph.")?;
+    let mut text = String::new();
+    if leaves.len() > MAX_RANGE_LEAVES {
+        return Err("Range exceeds the bounded direct text leaf limit.".into());
+    }
+    for leaf in leaves {
+        let literal = leaf["text"].as_str().expect("canonical leaf");
+        if literal.is_empty()
+            || literal.len() > MAX_REPLACEMENT_BYTES.saturating_sub(text.len())
+            || literal
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+        {
+            return Err("Range contains empty marked leaves, unsupported controls or an oversized paragraph.".into());
+        }
+        text.push_str(literal);
+    }
+    if text.trim().is_empty() {
+        return Err("Whitespace-only paragraphs are barriers to replacement.".into());
+    }
+    Ok((leaves, text))
+}
+fn retained_prefix(leaves: &[Value], at: usize) -> Result<Vec<Value>, String> {
+    let mut out = Vec::new();
+    let mut remaining = at;
+    for leaf in leaves {
+        let literal = leaf["text"].as_str().expect("canonical leaf");
+        if remaining >= literal.len() {
+            out.push(leaf.clone());
+            remaining -= literal.len();
+        } else if remaining > 0 {
+            let prefix = literal
+                .get(..remaining)
+                .ok_or("Start caret is not a UTF-8 boundary.")?;
+            let mut kept = leaf.clone();
+            kept["text"] = json!(prefix);
+            out.push(kept);
+            remaining = 0;
+            break;
+        } else {
+            break;
+        }
+    }
+    if remaining != 0 {
+        return Err("Start caret is outside the paragraph.".into());
+    }
+    Ok(out)
+}
+fn retained_suffix(leaves: &[Value], at: usize) -> Result<Vec<Value>, String> {
+    let mut out = Vec::new();
+    let mut remaining = at;
+    for leaf in leaves {
+        let literal = leaf["text"].as_str().expect("canonical leaf");
+        if remaining >= literal.len() {
+            remaining -= literal.len();
+        } else if remaining > 0 {
+            let suffix = literal
+                .get(remaining..)
+                .ok_or("End caret is not a UTF-8 boundary.")?;
+            let mut kept = leaf.clone();
+            kept["text"] = json!(suffix);
+            out.push(kept);
+            remaining = 0;
+        } else {
+            out.push(leaf.clone());
+        }
+    }
+    if remaining != 0 {
+        return Err("End caret is outside the paragraph.".into());
+    }
+    Ok(out)
+}
+fn range_after(guard: &RangeGuard, replacement: &str) -> Result<Vec<Value>, String> {
+    validate_range_replacement(replacement)?;
+    let (first, _) = range_paragraph(guard.before.first().ok_or("Range unavailable.")?)?;
+    let (last, _) = range_paragraph(guard.before.last().ok_or("Range unavailable.")?)?;
+    let prefix = retained_prefix(first, guard.start.byte)?;
+    let suffix = retained_suffix(last, guard.end.byte)?;
+    let lines: Vec<_> = replacement.split('\n').collect();
+    let mut result = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let mut leaves = if i == 0 { prefix.clone() } else { Vec::new() };
+        if !line.is_empty() {
+            leaves.push(json!({"text":line}));
+        }
+        if i + 1 == lines.len() {
+            leaves.extend(suffix.iter().cloned());
+        }
+        if leaves.is_empty() {
+            // An explicit empty line is a canonical paragraph, never silently
+            // collapsed or interpreted as markup.
+            leaves.push(json!({"text":""}));
+        }
+        result.push(json!({"type":"p","children":leaves}));
+    }
+    Ok(result)
+}
+fn range_result_text(paragraphs: &[Value]) -> String {
+    paragraphs
+        .iter()
+        .map(|p| {
+            p["children"]
+                .as_array()
+                .expect("new canonical p")
+                .iter()
+                .map(|l| l["text"].as_str().expect("new canonical leaf"))
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 fn simple_item(value: &Value) -> bool {
     let Some(children) = exact_element(value, "li") else {
@@ -577,6 +764,11 @@ enum Patch {
         before: Arc<Value>,
         after: Arc<Value>,
     },
+    ReplaceRootRange {
+        index: usize,
+        before: Arc<Vec<Value>>,
+        after: Arc<Vec<Value>>,
+    },
     MarkLeaf {
         path: NotePath,
         before: Arc<Value>,
@@ -647,6 +839,29 @@ impl Patch {
                 *node = replacement.as_ref().clone();
                 Ok(Self::node_path(parent, *index))
             }
+            Self::ReplaceRootRange {
+                index,
+                before,
+                after,
+            } => {
+                let (expected, replacement) = if forward {
+                    (before, after)
+                } else {
+                    (after, before)
+                };
+                let nodes = siblings_mut(document, &[])?;
+                let end = index
+                    .checked_add(expected.len())
+                    .ok_or("Range exceeds root bounds.")?;
+                if expected.is_empty()
+                    || replacement.is_empty()
+                    || nodes.get(*index..end) != Some(expected.as_slice())
+                {
+                    return Err("Exact replacement paragraph range changed.".into());
+                }
+                nodes.splice(*index..end, replacement.iter().cloned());
+                Ok(NotePath::root(*index))
+            }
             Self::MarkLeaf {
                 path,
                 before,
@@ -679,7 +894,7 @@ impl Patch {
             | Self::Remove { parent, .. }
             | Self::Move { parent, .. }
             | Self::ReplaceBlock { parent, .. } => parent,
-            Self::MarkLeaf { .. } => &[],
+            Self::MarkLeaf { .. } | Self::ReplaceRootRange { .. } => &[],
         }
     }
     fn path_index(&self, index: usize) -> Option<usize> {
@@ -701,6 +916,19 @@ impl Patch {
                     Some(index + 1)
                 } else {
                     Some(index)
+                }
+            }
+            Self::ReplaceRootRange {
+                index: at,
+                before,
+                after,
+            } => {
+                if index < *at {
+                    Some(index)
+                } else if index < at + before.len() {
+                    None
+                } else {
+                    Some(index - before.len() + after.len())
                 }
             }
             Self::MarkLeaf { .. } | Self::ReplaceBlock { .. } => Some(index),
@@ -735,6 +963,15 @@ impl Patch {
         Ok(out)
     }
     fn retained_bytes(&self) -> Result<usize, String> {
+        if let Self::ReplaceRootRange { before, after, .. } = self {
+            let mut bytes = 128usize;
+            for node in before.iter().chain(after.iter()) {
+                bytes = bytes
+                    .checked_add(fingerprint(node)?.1)
+                    .ok_or("Range history budget exceeded.")?;
+            }
+            return Ok(bytes);
+        }
         if let Self::MarkLeaf {
             path,
             before,
@@ -1169,6 +1406,144 @@ impl StructureHistory {
             },
         )
     }
+    pub(crate) fn range_identity(&self, document: &RichNoteDocument) -> Result<[u8; 32], String> {
+        Ok(fingerprint(document.as_value())?.0)
+    }
+    pub(crate) fn range_guard(
+        &self,
+        document: &RichNoteDocument,
+        start: RangeEndpoint,
+        end: RangeEndpoint,
+    ) -> Result<RangeGuard, String> {
+        if start.root >= end.root || end.root - start.root >= MAX_RANGE_PARAGRAPHS {
+            return Err(
+                "Choose two ordered caret endpoints in different adjacent paragraphs.".into(),
+            );
+        }
+        let document_hash = fingerprint(document.as_value())?.0;
+        let roots = document
+            .as_value()
+            .as_array()
+            .ok_or("Private note unavailable.")?;
+        if roots.len() > MAX_RANGE_ROOTS {
+            return Err("Note exceeds replacement root bounds.".into());
+        }
+        let raw = roots
+            .get(start.root..=end.root)
+            .ok_or("Selected root paragraphs unavailable.")?;
+        let mut bytes = 0usize;
+        let mut leaf_count = 0usize;
+        let mut removed = String::new();
+        for (i, root) in raw.iter().enumerate() {
+            let (leaves, literal) = range_paragraph(root)?;
+            bytes = bytes
+                .checked_add(literal.len() + 1)
+                .ok_or("Range text budget exceeded.")?;
+            leaf_count = leaf_count
+                .checked_add(leaves.len())
+                .ok_or("Range leaf budget exceeded.")?;
+            if bytes > MAX_RANGE_BYTES || leaf_count > MAX_RANGE_LEAVES {
+                return Err("Selected range exceeds its bounded text/leaf limit.".into());
+            }
+            let piece = if i == 0 {
+                literal
+                    .get(start.byte..)
+                    .ok_or("Start caret is outside UTF-8 boundaries.")?
+            } else if i + 1 == raw.len() {
+                literal
+                    .get(..end.byte)
+                    .ok_or("End caret is outside UTF-8 boundaries.")?
+            } else {
+                literal.as_str()
+            };
+            if i > 0 {
+                removed.push('\n');
+            }
+            removed.push_str(piece);
+        }
+        Ok(RangeGuard {
+            epoch: self.epoch,
+            document: document_hash,
+            start,
+            end,
+            before: Arc::new(raw.to_vec()),
+            removed,
+        })
+    }
+    pub(crate) fn range_current(
+        &self,
+        document: &RichNoteDocument,
+        guard: &RangeGuard,
+    ) -> Result<(), String> {
+        if guard.epoch != self.epoch
+            || fingerprint(document.as_value())?.0 != guard.document
+            || document
+                .as_value()
+                .as_array()
+                .and_then(|r| r.get(guard.start.root..=guard.end.root))
+                != Some(guard.before.as_slice())
+        {
+            return Err("Private range changed; choose exact endpoints again.".into());
+        }
+        Ok(())
+    }
+    pub(crate) fn review_range(
+        &self,
+        document: &RichNoteDocument,
+        guard: RangeGuard,
+        replacement: &str,
+    ) -> Result<RangePlan, String> {
+        self.range_current(document, &guard)?;
+        let after = Arc::new(range_after(&guard, replacement)?);
+        let result = range_result_text(&after);
+        let plan = RangePlan {
+            guard,
+            after,
+            result,
+        };
+        self.preview_range(document, &plan)?;
+        Ok(plan)
+    }
+    fn range_patch(plan: &RangePlan) -> Patch {
+        Patch::ReplaceRootRange {
+            index: plan.guard.start.root,
+            before: plan.guard.before.clone(),
+            after: plan.after.clone(),
+        }
+    }
+    pub(crate) fn preview_range(
+        &self,
+        document: &RichNoteDocument,
+        plan: &RangePlan,
+    ) -> Result<Value, String> {
+        self.range_current(document, &plan.guard)?;
+        let mut candidate = document.as_value().clone();
+        Self::range_patch(plan).apply(&mut candidate, true)?;
+        fingerprint(&candidate)?;
+        let checked = RichNoteDocument::from_value(candidate).map_err(|e| e.to_string())?;
+        if checked
+            .as_value()
+            .as_array()
+            .is_none_or(|r| r.len() > MAX_RANGE_ROOTS)
+            || checked.text_leaves().len() > MAX_RANGE_LEAVES
+        {
+            return Err("Replacement exceeds native note root/leaf editing bounds.".into());
+        }
+        Ok(checked.into_value())
+    }
+    pub(crate) fn apply_range(
+        &mut self,
+        document: &RichNoteDocument,
+        plan: &RangePlan,
+    ) -> Result<Change, String> {
+        self.preview_range(document, plan)?;
+        self.commit_patch(
+            document,
+            plan.guard.document,
+            NotePath::root(plan.guard.start.root),
+            Self::range_patch(plan),
+        )
+    }
     fn commit_patch(
         &mut self,
         document: &RichNoteDocument,
@@ -1292,6 +1667,150 @@ impl StructureHistory {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn range_clipboard_normalizes_transport_crlf_only_and_rejects_invalid_bytes() {
+        assert_eq!(
+            decode_range_clipboard("α\r\nβ\nγ".as_bytes().to_vec()).unwrap(),
+            ("α\nβ\nγ".into(), true)
+        );
+        assert_eq!(
+            decode_range_clipboard("α\nβ\tγ".as_bytes().to_vec()).unwrap(),
+            ("α\nβ\tγ".into(), false)
+        );
+        for invalid in [
+            b"".to_vec(),
+            b"x\ry".to_vec(),
+            b"x\r\ny\rz".to_vec(),
+            b"x\0y".to_vec(),
+            vec![0xff],
+            vec![b'x'; 16 * 1024 + 1],
+        ] {
+            assert!(decode_range_clipboard(invalid).is_err());
+        }
+    }
+    #[test]
+    fn exact_root_range_preserves_marks_opaque_siblings_and_inverse() {
+        let raw = json!([
+            {"type":"futureWidget","children":[{"text":"OPAQUE BEFORE"}],"future":[null,7]},
+            {"type":"p","children":[{"text":"left αX","bold":true},{"text":"START","italic":false}]},
+            {"type":"p","children":[{"text":"MIDDLE","code":true}]},
+            {"type":"p","children":[{"text":"END β tail","underline":true},{"text":" kept","code":false}]},
+            {"type":"p","children":[{"text":"UNKNOWN AFTER","futureMark":{"keep":[1,null]}}]},
+            {"type":"img","url":"assets/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.webp","children":[{"text":""}],"caption":[{"text":"CAPTION","future":true}]}
+        ]);
+        let original = RichNoteDocument::from_value(raw.clone()).unwrap();
+        let mut history = StructureHistory::default();
+        let start = RangeEndpoint {
+            root: 1,
+            byte: "left α".len(),
+        };
+        let end = RangeEndpoint {
+            root: 3,
+            byte: "END β".len(),
+        };
+        let guard = history.range_guard(&original, start, end).unwrap();
+        assert_eq!(
+            guard.removed(),
+            "XSTART
+MIDDLE
+END β"
+        );
+        let plan = history
+            .review_range(
+                &original,
+                guard,
+                "NEW γ
+line",
+            )
+            .unwrap();
+        assert_eq!(
+            plan.result(),
+            "left αNEW γ
+line tail kept"
+        );
+        let expected = json!([
+            raw[0],
+            {"type":"p","children":[{"text":"left α","bold":true},{"text":"NEW γ"}]},
+            {"type":"p","children":[{"text":"line"},{"text":" tail","underline":true},{"text":" kept","code":false}]},
+            raw[4], raw[5]
+        ]);
+        assert_eq!(history.preview_range(&original, &plan).unwrap(), expected);
+        assert_eq!(original.as_value(), &raw);
+        let change = history.apply_range(&original, &plan).unwrap();
+        assert!(change.changed);
+        assert_eq!(change.document.as_value(), &expected);
+        assert!(history.apply_range(&change.document, &plan).is_err());
+        let mut diverse = change.document.as_value().clone();
+        diverse[1]["children"][0]["text"] = json!("divergent");
+        assert!(
+            history
+                .undo(&RichNoteDocument::from_value(diverse).unwrap())
+                .is_err()
+        );
+        let undone = history.undo(&change.document).unwrap();
+        assert_eq!(undone.document.as_value(), &raw);
+        let redone = history.redo(&undone.document).unwrap();
+        assert_eq!(redone.document.as_value(), &expected);
+    }
+
+    #[test]
+    fn explicit_boundary_range_preserves_both_leaves_and_rejects_ambiguities() {
+        let raw = json!([
+            {"type":"p","children":[{"text":"α","bold":false}]},
+            {"type":"p","children":[{"text":"β","italic":true}]},
+            {"type":"p","children":[{"text":"empty barrier"},{"text":"","bold":true}]},
+            {"type":"p","children":[{"text":"UNKNOWN","future":{"x":2}}]},
+            {"type":"p","children":[{"text":"other"}]}
+        ]);
+        let doc = RichNoteDocument::from_value(raw.clone()).unwrap();
+        let mut h = StructureHistory::default();
+        let start = RangeEndpoint {
+            root: 0,
+            byte: "α".len(),
+        };
+        let end = RangeEndpoint { root: 1, byte: 0 };
+        let g = h.range_guard(&doc, start, end).unwrap();
+        assert_eq!(g.removed(), "\n");
+        let plan = h.review_range(&doc, g, " + ").unwrap();
+        let changed = h.apply_range(&doc, &plan).unwrap();
+        assert_eq!(
+            changed.document.as_value(),
+            &json!([
+                {"type":"p","children":[{"text":"α","bold":false},{"text":" + "},{"text":"β","italic":true}]},
+                raw[2],raw[3],raw[4]
+            ])
+        );
+        let original = h.undo(&changed.document).unwrap();
+        assert_eq!(original.document.as_value(), &raw);
+        for (a, b) in [
+            (RangeEndpoint { root: 0, byte: 1 }, end),
+            (start, RangeEndpoint { root: 1, byte: 1 }),
+            (start, RangeEndpoint { root: 2, byte: 2 }),
+            (start, RangeEndpoint { root: 4, byte: 2 }),
+            (start, RangeEndpoint { root: 0, byte: 0 }),
+        ] {
+            assert!(h.range_guard(&original.document, a, b).is_err());
+        }
+        let g = h.range_guard(&original.document, start, end).unwrap();
+        for invalid in [
+            "",
+            "\r",
+            "\0",
+            &"x".repeat(16 * 1024 + 1),
+            &"x\n".repeat(33),
+        ] {
+            assert!(
+                h.review_range(&original.document, g.clone(), invalid)
+                    .is_err()
+            );
+        }
+        // Explicit empty newline-separated replacement paragraphs are not collapsed.
+        let plan = h.review_range(&original.document, g, "\n\n").unwrap();
+        assert_eq!(
+            h.preview_range(&original.document, &plan).unwrap()[1],
+            json!({"type":"p","children":[{"text":""}]})
+        );
+    }
     use super::*;
     use crate::rich_notes::TextPatch;
 

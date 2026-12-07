@@ -376,6 +376,12 @@ impl Editor {
             .filter_map(|b| b.notes.as_ref())
             .any(RichNotesEditor::image_edit_pending)
     }
+    fn range_edit_pending(&self) -> bool {
+        self.beats
+            .iter()
+            .filter_map(|b| b.notes.as_ref())
+            .any(RichNotesEditor::range_edit_pending)
+    }
     pub(crate) fn reservations(&self) -> &HashSet<String> {
         &self.reserved
     }
@@ -649,6 +655,9 @@ impl Editor {
         if self.image_edit_pending() {
             return Err("Insert or discard the selected beat image draft first.".into());
         }
+        if self.range_edit_pending() {
+            return Err("Confirm or discard the selected beat text range first.".into());
+        }
         if let Some(removal) = &self.removal {
             if event != Event::ConfirmRemove {
                 return Err("Confirm or cancel the exact pending beat removal.".into());
@@ -751,10 +760,12 @@ impl Editor {
         let editor = self
             .image_notes(id, guard.nonce)
             .ok_or("Selected beat changed.")?;
-        if !editor.image_edit_pending() && !editor.image_removal_armed() {
-            return Err("No prepared image draft or confirmed image removal for this beat.".into());
+        let image = editor.image_edit_pending() || editor.image_removal_armed();
+        if !image && !editor.range_edit_pending() {
+            return Err("No prepared image or reviewed text range for this beat.".into());
         }
-        if !editor.image_history_retained()
+        if image
+            && !editor.image_history_retained()
             && self
                 .beats
                 .iter()
@@ -968,8 +979,10 @@ pub(crate) fn editor_view<S: 'static, C: Copy + 'static>(
     let context = actions.context;
     let guard = editor.guard();
     let blocked = admission.actions_blocked;
-    let clean_input =
-        !editor.composing() && !editor.detached_dirty() && !editor.image_edit_pending();
+    let clean_input = !editor.composing()
+        && !editor.detached_dirty()
+        && !editor.image_edit_pending()
+        && !editor.range_edit_pending();
     let button = |suffix: &str, title: &str, event: Event, enabled: bool, primary: bool| {
         let g = guard.clone();
         let emit = actions.event;
@@ -990,6 +1003,11 @@ pub(crate) fn editor_view<S: 'static, C: Copy + 'static>(
     if editor.image_edit_pending() {
         panel = panel.child(muted(
             "Insert or discard the selected beat image draft before changing beats.",
+        ));
+    }
+    if editor.range_edit_pending() {
+        panel = panel.child(muted(
+            "Confirm or discard the selected beat text range before changing beats.",
         ));
     }
     if editor.detached_dirty() {

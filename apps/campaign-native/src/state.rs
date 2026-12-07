@@ -12128,6 +12128,7 @@ impl State {
                     .is_some_and(TextEdit::is_composing)
                 || self.npc_notes.has_composition()
                 || self.npc_notes.image_edit_pending()
+                || self.npc_notes.range_edit_pending()
                 || self.npc_notes.image_removal_armed()
                 || self.note_clipboard_pending.is_some()
                 || self.note_image_picker.is_some()
@@ -12138,7 +12139,7 @@ impl State {
                 || self.npc_reference_detached_dirty()
                 || self.npc_notes.detached_dirty()
             {
-                self.model.status = "Complete composition and apply or discard private note image input before opening NPC artwork.".into();
+                self.model.status = "Complete composition and apply or discard private note image/range input before opening NPC artwork.".into();
                 return;
             }
             self.npc_edit_scope.clone()
