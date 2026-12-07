@@ -133,7 +133,7 @@ Do not silently convert a brainstorm or prototype into an approved requirement.
   historical links, with separate explicitly confirmed permanent deletion. Readiness
   D3 directional ownership/availability and archive lifecycle core are implemented; native archive/search controls verified, wider relationship authoring remains.
 - **Recovery:** D4 and Turso gate; consistent backup/restore and crash policy
-  required. Owner approved bounded automatic snapshots and session-only Undo/Redo; accepted-working-state recovery is verified; local typed-buffer recovery and power-loss qualification remain open.
+  required. Owner approved bounded automatic snapshots and session-only Undo/Redo; accepted-working-state recovery and bounded private unapplied local review fields are verified; complete specialized draft rehydration and power-loss qualification remain open.
 - **Editor parity:** D5 is covered by the owner's current full-parity direction;
   editor technology and compatible native implementation still need a feasibility
   proof. D1 session persistence is already implemented. D6 now has explicit

@@ -26,3 +26,32 @@ specialized-discard.png. This candidate precedes final reviewed direct-link and
 map-confirm guards; it is not evidence that every specialized form has passed a
 physical journey. Dedicated map Locate/provenance and ambiguous action paths
 remain explicit rather than inferred by Save.
+
+## Final same-candidate rerun
+
+The same journey passed again on the fully reviewed development pair containing
+43e5d6f, including the final direct-link, map-confirm and rich-fragment guards:
+`/tmp/native-specialized-final-proof/report.json` SHA-256
+`9f95c49e91ec64ac44d33916dbfd0e364e5ae3a351c3e073dac8b869afb00102`;
+native `ff99e527cb4e0bb97eb914626d34148960b67b82cea1b96cab048740099b066a`,
+host `a14ca5654306eec0e6680e659ca8dcd4dd4e7d1c4be81f897d22d456104f428b`.
+The new capture waits for the exact enabled disposition prompt before taking
+its screenshot; fresh readback again contains the saved role and excludes the
+discarded one. No proxy or original campaign was used.
+
+## Direct accepted private link rerun
+
+The separate no-proxy `verify-direct-draft-navigation-x11.py` journey used
+an accepted NPC relationship to navigate from a dirty marked private note.
+Cancel retained the exact note; Save applied then separately saved and
+focused the exact existing linked NPC tab; a later Discard selected that
+same NPC without changing the saved note. Fresh CLI verified the full
+original source owner except the intended notes, the complete normalized
+campaign, unchanged other owner and public NPC card, stopped Presenter and
+null Live. The first attempt used the wrong AT-SPI selected enum; the final
+verifier uses actual tab-selected state 23 and the exact selected-NPC label.
+
+Evidence: `/tmp/native-direct-draft-final-proof3/report.json`, same immutable
+native/host pair above. Screenshots: direct-link-prompt.png,
+direct-link-saved.png and direct-link-discard.png. No physical player window
+or RPC-count claim in this no-proxy journey.
