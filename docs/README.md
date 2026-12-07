@@ -1,6 +1,6 @@
 # Campaign manager documentation
 
-Start with the [Native Rust migration checklist](rust-migration-checklist.md), then use the map below to trace product behavior back to its source and to a check. The legacy desktop remains a behavior reference until native Rune parity.
+Start with the [independent native requirements audit](native-requirements-audit.md) and [Native Rust migration checklist](rust-migration-checklist.md), then use the map below to trace product behavior back to its source and to a check. The legacy desktop remains a behavior reference until native Rune parity.
 
 ## Which source to use
 
@@ -9,7 +9,9 @@ Start with the [Native Rust migration checklist](rust-migration-checklist.md), t
 - **Architecture:** Use the [headless core plan](headless-core-plan.md) and [backend architecture](backend-architecture.md) for the Rust/Rune direction. The [Blood handoff](blood-rewrite-swarm.md) is historical. Carry forward confirmed behavior without assuming earlier tooling choices apply.
 - **Historical assessments and proposals:** Read the [Phase B results](headless-acceptance-map.md#phase-b-results) alongside the earlier acceptance baseline. The [readiness report](product-readiness/README.md), [workflow inventory](product-readiness/workflow-inventory.md), and [open decisions](product-readiness/decisions.md) provide context and known gaps. The [brainstorm](brainstorm-doc.md) and [maps and locations discussion brief](maps-locations-design-brief.md) contain ideas and proposals. Keep proposals, prototypes, and deferred features visible with their original status.
 
-## Requirements and acceptance evidence
+## Historical requirements map and reference evidence
+
+The table below preserves earlier gaps and reference implementation links. It is not a current status ledger; use the independent native audit and migration checklist for current implementation and verification status.
 
 | Area | Requirements and design | Reference evidence or gap |
 | --- | --- | --- |

@@ -2,25 +2,24 @@
 
 Working outline for the technical design. See [Brainstorm](brainstorm-doc.md) for feature ideas, [UI/UX](ui-ux.md) for interface decisions, [Campaign Data Model](data-model.md) for candidate objects and attributes, and [Maps and Exploration](maps.md) for the linked-map workflow.
 
-## Proposed architecture transition
+## Active native architecture
 
-The current reference implementations are the **React/Tauri desktop** and the **Rust headless core and CLI over JSON-RPC**. See [Headless development](headless-development.md) for the working contract and its limits. The [Rune plan](headless-core-plan.md) records architecture boundaries and migration gates for the native Rust target. The [Blood rewrite handoff](blood-rewrite-swarm.md) is historical and superseded.
+The active implementation is standalone Rust, not a Tauri shell or Blood runtime:
 
-The headless host uses **embedded Turso Database**, the Rust SQLite-compatible engine. The desktop uses a temporary `rusqlite` adapter, with shared types, validation, assets, history, and schema. The [storage and compatibility notes](headless-development.md#storage-and-compatibility) describe current schema support. Comprehensive backup and historic-package compatibility still need verification before a rewrite cutover.
+- `crates/campaign-core` owns campaign state, validation, transactions, revision checks, semantic history, workspace checkpoints and saved-only player projections, using embedded Turso and portable `.campaign` packages.
+- `crates/campaign-media` owns shared image preparation and bounded decoding.
+- `crates/campaign-cli` exposes the typed JSON-RPC host and general application CLI. The separate development diagnostics binary is default-off and must not ship.
+- `apps/campaign-native` is the pinned Rune GUI, which owns local editor buffers, input and rendering and uses the shared host contract. GPU and UI dependencies stay outside the headless workspace.
 
-The native GM workspace now has a separate typed Rust state model and v11
-checkpoint table, with its own revision, semantic actions, and lazy import
-of legacy Dockview layouts. See [Native GM workspace checkpoints](headless-development.md#native-gm-workspace-checkpoints).
-Native authoring and navigation preserve existing raw legacy layout rows and
-do not publish to the projector. Named layout Save and record Save remain
-distinct operations. Actual Rune layout rendering, additional windows,
-Presenter workspace integration, and drag/focus evidence are separate work.
+Explicit Save persists accepted campaign changes. Automatic private recovery snapshots preserve accepted working state and bounded unapplied review fields separately from Save; session-local history is not restored across process restart. The single-draft navigation guard offers Save, Discard or Cancel, not implicit publication. Workspace checkpoints and Presenter state remain distinct from campaign authoring.
 
-The persistence description below documents the desktop implementation, and the React/Tauri tooling and frontend state-ownership proposals retain their original scope. During migration, keep the existing app usable and preserve campaign compatibility.
+The preserved React/Tauri desktop is a behavioral and compatibility reference, not the target. The [Blood handoff](blood-rewrite-swarm.md) is superseded. Consult the [migration checklist](rust-migration-checklist.md) and [current independent verification audit](native-requirements-audit.md) for current evidence, limitations and release gates.
 
-See [Locations](locations.md), [Factions](factions.md), [Inventory](inventory.md), and [Maps](maps.md) for record editors and database migrations. See [Story threads](story-threads.md) for saved thread dossiers and contextual record links. See [Items](items.md) for the extensible catalog. See [Sessions](sessions.md#headless-persistence) for persistent game-session prep, beats, notes, recaps, and record links through the shared core and CLI. Saved map artwork and placements use the same campaign transaction and asset directory; map gestures have bounded frontend undo history for the current campaign.
+## Historical React/Tauri design and persistence reference
 
-## Current persistence prototype
+The sections below retain the historical prototype, proposals and technology-specific details for compatibility and behavioral comparison. They do not prescribe the current Rust/Rune architecture. Statements about missing features or autosave describe the historical reference unless explicitly linked to current native evidence.
+
+### Historical persistence prototype
 
 The first implementation uses a **`.campaign` package folder containing `campaign.sqlite` and an `assets/` folder**, following the SQLite storage decision below. The package extension makes one campaign easy to identify while keeping its files browsable. It saves the features that exist now: NPC identities and Plate note documents, imported note images, workspace tabs/splits, active tabs, sidebar state, note scroll positions, and bounded navigation history.
 

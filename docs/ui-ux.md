@@ -1,12 +1,11 @@
 # UI/UX
 
-Working notes for the GM workspace and the player-facing window. See [Brainstorm](brainstorm-doc.md) for the broader feature ideas and [Player Presentation](player-presentation.md) for the projected window's content and overlays.
+Product behavior requirements for the GM workspace and the player-facing window. See [Brainstorm](brainstorm-doc.md) for the broader feature ideas and [Player Presentation](player-presentation.md) for the projected window's content and overlays.
 
 The native Rust core now implements the single-window GM semantic workspace,
 including named arrangements, tabs/splits, view positions, navigation and
 independent persistence. See the [typed headless contract](headless-development.md#native-gm-workspace-checkpoints).
-The visual interactions and additional GM/Presenter windows described here
-remain target behavior until their native GUI acceptance checks pass.
+The visual interactions described here remain product requirements where approved; check the [native UX audit](audit-ux-workspace.md) for implementation and acceptance status. React, Dockview, Plate and webview-specific prescriptions refer to the historical reference; current delivery is native Rune.
 
 ## App shell
 

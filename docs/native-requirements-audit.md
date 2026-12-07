@@ -1,0 +1,76 @@
+# Independent native requirements audit
+
+**Scope:** `rust/native-migration`; approved product requirements in `docs/`,
+with the current Rust/Rune architecture and owner decisions taking precedence
+over historical React/Tauri/Blood technology prescriptions. This is a living
+evidence register, not a declaration of release readiness. Original campaign
+packages and the legacy application are preserved.
+
+## Status rules
+
+- **PASS:** exact requirement covered by a named source check and observed result
+  at an identified revision or binary pair. Historical PASS is explicitly labeled.
+- **FAIL:** missing implementation, failed acceptance or incomplete approved
+  behavior. A partial implementation does not constitute PASS for the whole row.
+- **DEFERRED:** approved deferral, or a proposal outside the approved scope.
+- **NOT-TESTABLE:** requires an unavailable platform, actual presentation host,
+  representative owner-provided backup, or other missing prerequisite.
+  This is not a pass.
+- Evidence is synthetic unless explicitly indicated; no testing the only original
+  campaign. Independent private X11 output is not physical projector proof.
+
+The detailed audits retain domain-specific wording; **Verified synthetic / Verified bounded slice / Implemented with exact evidence** means PASS only for that exact slice, **Partial / Open / missing / incomplete** maps to FAIL for the full approved requirement, and proposals and unavailable external gates map to DEFERRED and NOT-TESTABLE respectively. Historical results never imply a current combined pass.
+
+## Independent audit sections
+
+| Area | Requirements sources | Detailed evidence |
+|---|---|---|
+| Architecture, core, portable storage and recovery | backend architecture, core plan, data model, owner decisions | [Core/storage](audit-core-storage.md) |
+| Typed RPC, CLI, diagnostics, nonfunctional and distribution | core plan, headless acceptance, Linux distribution | [RPC and packaging](audit-rpc-packaging.md) |
+| Campaign records and GM preparation | NPC, factions, locations, items, inventory, sessions, threads | [Records](audit-records.md) |
+| Workspace, keyboard, rich notes, accessibility | UI/UX, visual notes, owner draft decision | [UX and workspace](audit-ux-workspace.md) |
+| Fictional tabletop atlas and visualization | map requirements, maps, image import | [Atlas](audit-atlas.md) |
+| Player-safe projection and privacy | player presentation, NPC design, owner publication decisions | [Projector](audit-projector.md) |
+
+## Phase-level matrix (whole requirement groups)
+
+| Group | Status | Why / acceptance gate |
+|---|---|---|
+| A1–A3 portable core and lifecycle | PASS — synthetic scope | Direct typed host/CLI, exact package ownership and historical synthetic schema compatibility; owner-original compatibility remains separate. |
+| A4–A7 recovery/history/RPC/CLI | FAIL — remaining parity | Exact A/B/C copy/review and separated history verified; complete local rehydration and full contract consumer coverage require follow-up. |
+| B1–B10 records, draft, images and notes | FAIL | Bounded owner editors and private projection verified; continuous editor parity and specific missing navigation/specialized surfaces remain. |
+| M1–M10 fictional atlas | FAIL | Core and native bounded visualization/storage verified; full native UX, exact performance coverage and current display regression remain. |
+| D1–D7 projection | FAIL — full acceptance | Independent synthetic Live/Next/Pause/Resume/Stop and temporary spotlight pass; remaining detailed display/UX and physical monitor gates. |
+| E1–E5 native workspace, shell, accessibility, packaging | FAIL | Native layout and interaction evidence exists; complete shell, editing and distribution acceptance remain. |
+| Physical Linux presentation host and representative owner backup | NOT-TESTABLE | No actual hardware or owner-provided backup present in this workspace. |
+| macOS/Windows initial release | DEFERRED | Owner chose Linux first. |
+| Puzzle runtime design | DEFERRED | Separate owner decision required; existing boundary does not authorize runtime implementation. |
+
+## Baseline and verification in progress
+
+The combined development pair from `43e5d6f` is immutable and was used for
+the final exact A/B/C recovery, direct-link and rich fragment proofs.
+Host SHA-256 `a14ca5654306eec0e6680e659ca8dcd4dd4e7d1c4be81f897d22d456104f428b`;
+native SHA-256 `ff99e527cb4e0bb97eb914626d34148960b67b82cea1b96cab048740099b066a`.
+The prior full official non-fixture suite completed **44/73 PASS, 29 FAIL**;
+the original failing evidence is retained under
+`/tmp/native-migration-official-broad` (three independently pinned shards).
+Five corrected cases then passed in a separate targeted run:
+dossiers-inventory, rich-structure, npc-reference, search, npc-identity-links.
+Fresh root verification in this audit: 310 all-feature tests (69 CLI journeys, 215 core, 21 media, 3 CLI, 2 diagnostics), formatting and strict Clippy PASS. Fresh native default and all-feature runs each passed 449 tests plus one existing ignored opt-in, nested formatting and strict all-feature Clippy PASS. The receipt audit of all 73 historical official cases found 217 recovery request/ack pairs, 98 full receipts, 119 redacted receipts, 76 retained files and zero audit failures; redacted receipts are explicitly not full digest evidence.
+
+The remaining 24 failing cases are being rerun against the same pinned pair
+using reviewed verifier corrections where available. A failure is not erased
+by changing a verifier: the original failure, reason, changed assertion and
+superseding exact evidence must remain traceable.
+
+## Distinct outstanding decisions and release gates
+
+Puzzle runtime design remains separately deferred. Do not infer permission for
+arbitrary plugins or a campaign DB integration. Release gates include physical
+Linux projector/monitor testing on the actual presentation host, representative
+owner package compatibility using backed-up copies only, current optimized
+release artifact qualification, third-party notices/redistribution, and
+installer/file association/update policy. Windows/macOS are later platforms.
+No push or PR until owner readiness.
+
