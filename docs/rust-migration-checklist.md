@@ -493,6 +493,8 @@ after verification; do not infer a pass from a test name or another checkout.
 
 | Current v30 focused record editor scroll/remount follow-up (E1/E2) | Full strict actual X11 session/thread/NPC offsets, exact history/tab/reopen/dock/mode restoration, real wheel reveal/Edit and retained dirty private note text/focus with no authoring write, explicit saved layout, complete raw workspace audit, exact content/held-player pixels and fresh independent CLI readback pass; [proof](native-record-editor-view-positions-proof.md). Historical failures preserved. |
 
+| Current v30 canonical faction workflow and acknowledgement status (B1/B3) | Exact successful status after verified canonical mutation only, harmless generation vs actual late-input reconciliation regression; nested 446 default/all-feature tests, strict Clippy/fmt, independent review. Full actual normal two-page membership/historical remove/directed structure, explicit Save and exact independent readback, held player AE=0, resumed/fresh public-only and all three adverse checks pass; [proof](native-faction-current-v30-proof.md). Historical failed attempts retained. |
+
 Standard checks from repo root:
 
 ```sh
