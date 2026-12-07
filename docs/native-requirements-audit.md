@@ -25,6 +25,7 @@ The detailed audits retain domain-specific wording; **Verified synthetic / Verif
 
 | Area | Requirements sources | Detailed evidence |
 |---|---|---|
+| Requirements authority and decisions | product readiness and feature documents | [Scope and precedence](audit-requirement-scope.md) |
 | Architecture, core, portable storage and recovery | backend architecture, core plan, data model, owner decisions | [Core/storage](audit-core-storage.md) |
 | Typed RPC, CLI, diagnostics, nonfunctional and distribution | core plan, headless acceptance, Linux distribution | [RPC and packaging](audit-rpc-packaging.md) |
 | Campaign records and GM preparation | NPC, factions, locations, items, inventory, sessions, threads | [Records](audit-records.md) |
@@ -37,7 +38,7 @@ The detailed audits retain domain-specific wording; **Verified synthetic / Verif
 | Group | Status | Why / acceptance gate |
 |---|---|---|
 | A1–A3 portable core and lifecycle | PASS — synthetic scope | Direct typed host/CLI, exact package ownership and historical synthetic schema compatibility; owner-original compatibility remains separate. |
-| A4–A7 recovery/history/RPC/CLI | FAIL — remaining parity | Exact A/B/C copy/review and separated history verified; complete local rehydration and full contract consumer coverage require follow-up. |
+| A4–A7 recovery/history/RPC/CLI | FAIL — remaining parity | Exact A/B/C copy/review and separated history verified; complete local rehydration and remaining draft/headless parity require follow-up; the actual 141-method schema consumer has now been updated and verified (351 successful replies). |
 | B1–B10 records, draft, images and notes | FAIL | Bounded owner editors and private projection verified; continuous editor parity and specific missing navigation/specialized surfaces remain. |
 | M1–M10 fictional atlas | FAIL | Core and native bounded visualization/storage verified; full native UX, exact performance coverage and current display regression remain. |
 | D1–D7 projection | FAIL — full acceptance | Independent synthetic Live/Next/Pause/Resume/Stop and temporary spotlight pass; remaining detailed display/UX and physical monitor gates. |
@@ -63,6 +64,14 @@ The remaining 24 failing cases are being rerun against the same pinned pair
 using reviewed verifier corrections where available. A failure is not erased
 by changing a verifier: the original failure, reason, changed assertion and
 superseding exact evidence must remain traceable.
+
+## Independent focused acceptance added by this audit
+
+- Current saved note-image spotlight: [actual X11 evidence](audit-projector.md) report SHA-256 `7ca7f03666c6e3500b344a7ad1f5584cb2e3c66acb3a8f86d27b8e154b1c6e6c`; Pause/Next, Resume, confirmed Clear, stopped restart and exact authoring/held pixels.
+- Private mention/link/backlink actual X11 proof: [projector audit](audit-projector.md), exact pinned development pair.
+- Typed contract consumer `e3dabcb`: 351 actual successful responses against all 141 advertised schemas; all local references and strict negative/receipt assertions preserved.
+- Current neutral fictional atlas proof: [atlas audit](audit-atlas.md), 80 successful paired receipts, five grid transitions with actual distinct pixels for Square and both Hex orientations, hidden and None artwork equality, exact artwork-pixel ruler, linked pin, one confirmed fog edit and preserved held player PNG.
+- [Regression case dispositions](native-regression-dispositions.md) preserve the original 73-case result and individually tracked reruns.
 
 ## Distinct outstanding decisions and release gates
 

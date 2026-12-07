@@ -4,6 +4,8 @@
 
 ## What is verified now
 
+The [independent requirements audit](native-requirements-audit.md) traces approved requirements and current gaps. The [73-case regression dispositions](native-regression-dispositions.md) preserve the actual original run and targeted reruns; do not infer complete parity from the focused evidence.
+
 The native replacement has a standalone Rust/Turso core, portable `.campaign` package, typed JSON-RPC and general CLI, default-off development diagnostics, shared bounded image preparation, and pinned Rune GUI. Archive-first record lifecycle preserves historical identities; permanent deletion is explicit and confirmed. Native dossiers and linked records, sessions/notes/visits, exact Location and atlas preparation/navigation, party inventory and typed Item fields, private/public separation, private rich-note preservation and bounded editor operations, named GM layouts/tabs/docking/history/position persistence, and independent Presenter/player Live/Next/Pause/Resume/Stop/checkpoint behavior have extensive exact synthetic CLI and actual private Linux X11 evidence. The detailed [requirements-to-tests checklist](rust-migration-checklist.md) is the source of truth for scope, not this summary.
 
 - The current root suite passes **310** all-feature tests including **69** public CLI journeys, root formatting and strict Clippy. The current native development candidate passes **449** tests in each default/all-feature configuration (one pre-existing ignored opt-in), plus both strict Clippy configurations, formatting and locked default build. Actual crash recovery, specialized faction and marked native clipboard proofs are recorded separately, and the current full broad regression is not yet qualified.

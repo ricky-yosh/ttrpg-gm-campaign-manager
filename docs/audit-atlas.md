@@ -77,5 +77,60 @@ for actual tested hashes and historical failures.
    combat adjudication, targeting, real-world movement or weapon behavior is
    prescribed by this audit.
 
-No source, campaign, fixture or verifier was modified and no test execution is
-represented by this audit; every referenced result is prior documented proof.
+## Focused actual acceptance on the pinned final Debug pair
+
+Separate local proof, not the official broad reruns; no tracked verifier or
+production source edits. A temporary script `/tmp/verify-neutral-atlas-final.py`
+(SHA-256 `a83164661fb469053946e454315894a90da6b55743c2f47d379f6a0b2667561d`)
+used a private Linux Xvfb/AT-SPI desktop and software Vulkan, separate actual
+GM and Player windows, and a newly seeded 400×300 monochrome paper-art fixture
+with one private Location/pin. No real map, character interaction or targeting
+feature was exercised. The final attempt isolated HOME, XDG_STATE_HOME, cache,
+config, data and runtime directories; a forwarding relay logged exact wire
+requests and genuine responses, without delay or reply injection.
+
+- Pinned host `/tmp/native-migration-final-pair/campaign` SHA-256
+  `a14ca5654306eec0e6680e659ca8dcd4dd4e7d1c4be81f897d22d456104f428b`;
+  native sibling SHA-256
+  `ff99e527cb4e0bb97eb914626d34148960b67b82cea1b96cab048740099b066a`;
+  hashes matched before/after. Evidence `/tmp/neutral-atlas-final-proof2`,
+  exit 0; wire SHA-256
+  `1e72206849afd12665758a273f5d00223dcda346b3f413b6abec7c4ffbf4da0c`.
+  80/80 paired successful replies, including six ordinary automatic recovery
+  checkpoints in the isolated private store, no extra authored Save.
+- Five explicit `map.configure` changes: initial None to visible Square,
+  visible Hex pointy, visible Hex flat, hidden Hex flat, then None. Accepted
+  revisions 2–6; snap preference enabled on the first change, remains enabled
+  when hiding the grid, disabled at the last change. Unchanged 64-artwork-pixel
+  visual size, zero offsets, exact accepted pin record preserved throughout.
+  Actual screenshot patch (342×252 within the artwork) differs from initial
+  plain art by 6,323 pixels for Square, 3,444 pointy Hex, 3,379 flat Hex;
+  pointy versus flat differ by 6,693 pixels. Hidden Hex and final None each
+  restore **zero** differing pixels in that patch. These observations verify
+  actual rendered grid mode/visibility, not a change to accepted placements.
+- Actual pointer-selected two artwork points yielded one read-only
+  `map.measure` reply, exactly 100 image pixels, revision still 6. No
+  physical calibration, pathfinding or gameplay interpretation attempted.
+  Actual selected-pin accessibility tree contains `Selected: PRIVATE_PAPER_NOTE
+  · private` and the exact `map-open-pin-location` action. No linked-location
+  navigation mutation or visibility authorization submitted in this probe.
+- Paused a separate Player window after explicit Stage/Play, canceled a
+  local fog brush, then explicitly confirmed one separate two-rectangle
+  artwork reveal, one Save and Stop. Independent fresh CLI readback proves
+  raw campaign equals baseline except intentional final grid, fog and update
+  time; retained private pin identical, stopped Live null, saved held
+  checkpoint exactly equal. Actual Player before/held PNG bytes identical,
+  SHA-256 `1085d8b2924298db694d484f64e6de79119f9a2ace28eb82729571383ba405a1`,
+  and player accessibility tree excludes private fixture pin/text.
+
+Initial local probe `/tmp/neutral-atlas-final-proof1` completed the visual and
+readback checks but logged five unsuccessful automatic recovery attempts;
+the reused older desktop helper did not isolate HOME/XDG_STATE_HOME and the
+relay did not record detailed error envelopes. Do not count it as an all-ACK
+pass. The separate isolated final attempt above both records error envelopes
+and verifies all successful replies plus actual artwork-pixel differences.
+No successful recovery write occurred in the initial probe. Both used newly
+generated synthetic packages, never an original user campaign. This verifies
+the focused neutral visualization slice on the pinned pair; it does **not**
+establish complete native ruler metrics, calibration validation, linked-map
+navigation, full atlas UX, performance or physical display/release parity.
