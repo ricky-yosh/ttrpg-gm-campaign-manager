@@ -1054,6 +1054,7 @@ pub struct CanvasDecorations<'a> {
     pub authoring_ghost: Option<Point>,
     pub display_armed: bool,
     pub display_shape: Option<Shape>,
+    pub private_decorative_shapes: Vec<Shape>,
     pub fog_overlay: Option<&'a Pixels>,
 }
 pub fn map_canvas_authoring_view<S: 'static>(
@@ -1077,6 +1078,7 @@ pub fn map_canvas_authoring_view<S: 'static>(
         authoring_ghost,
         display_armed,
         display_shape,
+        private_decorative_shapes,
         fog_overlay,
     } = decorations;
     let lens = Rc::new(lens);
@@ -1226,6 +1228,18 @@ pub fn map_canvas_authoring_view<S: 'static>(
                         geometry.viewport.width as f32,
                         geometry.viewport.height as f32,
                     ),
+            );
+        }
+        for (i, decoration) in private_decorative_shapes.into_iter().enumerate() {
+            view = view.child(
+                canvas(decoration)
+                    .key(format!("{key}-private-decorative-{i}"))
+                    .absolute(0., 0.)
+                    .size(
+                        geometry.viewport.width as f32,
+                        geometry.viewport.height as f32,
+                    )
+                    .inert(),
             );
         }
         view = view.child(

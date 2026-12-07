@@ -1372,7 +1372,11 @@ artwork/dimension replacement requires explicit removal first. Legacy snapshots
 preserve retained overlays on existing maps. Use native Save Copy to copy them.
 
 These are private fictional-map drawing aids only: no coverage/actor query,
-combat rules, or player projection. Native drawing handles remain unimplemented.
+combat rules, or player projection. The native [private decorative artwork
+outlines](native-private-decorative-outlines-proof.md) editor deliberately
+limits its UI to explicit generic image-pixel decorations and read-only
+preview, confirm/cancel, edit and confirmed removal. It does not add direct
+drawing handles, calibrated-unit editing, or player projection.
 
 ### Map fog, per-placement visibility and player-safe map publication
 

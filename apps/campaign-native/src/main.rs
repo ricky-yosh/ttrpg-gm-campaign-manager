@@ -18,6 +18,7 @@ mod item_catalog_view;
 mod item_editor;
 mod launch_candidate;
 mod location_faction;
+mod map_annotation_view;
 mod map_authoring;
 mod map_canvas;
 mod map_display_tools;

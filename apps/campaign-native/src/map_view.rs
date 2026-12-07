@@ -28,6 +28,9 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
     let marker_open = marker_view.is_some();
     let compound_view = state.compound_view_data();
     let compound_open = compound_view.is_some();
+    let decoration_directory = state.decoration_directory();
+    let decoration_view = state.decoration_view_data();
+    let decoration_open = decoration_directory.is_some();
     let mut pane = col()
         .w_full()
         .gap(6.0)
@@ -49,7 +52,7 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                         false,
                         State::toggle_map_authoring,
                     )
-                    .disabled(marker_open || compound_open),
+                    .disabled(marker_open || compound_open || decoration_open),
                 )
                 .child(
                     action_button(
@@ -63,7 +66,7 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                         false,
                         State::toggle_map_tools,
                     )
-                    .disabled(marker_open || compound_open),
+                    .disabled(marker_open || compound_open || decoration_open),
                 )
                 .child(
                     action_button(
@@ -81,7 +84,9 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                             State::load_markers
                         },
                     )
-                    .disabled(compound_open || state.blocked() || state.draft_dirty()),
+                    .disabled(
+                        compound_open || decoration_open || state.blocked() || state.draft_dirty(),
+                    ),
                 )
                 .child(
                     action_button(
@@ -92,9 +97,45 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                         State::load_compound,
                     )
                     .disabled(
-                        marker_open || compound_open || state.blocked() || state.draft_dirty(),
+                        marker_open
+                            || compound_open
+                            || decoration_open
+                            || state.blocked()
+                            || state.draft_dirty(),
                     ),
                 );
+            let scope = decoration_directory
+                .map(|a| a.scope().clone())
+                .or_else(|| state.decoration_load_scope());
+            let available = scope.is_some();
+            let header = header.child(
+                action_button(
+                    kit,
+                    "map-decorations",
+                    if decoration_open {
+                        "Close outlines"
+                    } else {
+                        "Private outlines"
+                    },
+                    false,
+                    move |s| {
+                        if let Some(captured) = scope.clone() {
+                            if decoration_open {
+                                s.close_decorations(captured);
+                            } else {
+                                s.load_decorations(captured);
+                            }
+                        }
+                    },
+                )
+                .disabled(
+                    !available
+                        || marker_open
+                        || compound_open
+                        || state.blocked()
+                        || state.draft_dirty(),
+                ),
+            );
             if camera_only { header.inert() } else { header }
         })
         .child(muted(format!(
@@ -123,7 +164,11 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                     Button::new("Confirm movement")
                         .variant(ButtonVariant::Contrast)
                         .disabled(
-                            compound_open || marker_open || camera_only || !map.canvas.can_commit(),
+                            compound_open
+                                || marker_open
+                                || decoration_open
+                                || camera_only
+                                || !map.canvas.can_commit(),
                         )
                         .on_press(|s: &mut State| s.report(Model::commit_map_move))
                         .build(kit)
@@ -131,7 +176,7 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                 )
                 .child(
                     action_button(kit, "map-cancel", "Cancel", false, State::cancel_map_move)
-                        .disabled(compound_open || marker_open || camera_only),
+                        .disabled(compound_open || marker_open || decoration_open || camera_only),
                 ),
         );
     if let Some(error) = &map.image_error {
@@ -169,7 +214,11 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
         let tab = map.tab_id;
         let layout = map.layout_id;
         let compound_guard = compound_view.and_then(|d| d.canvas_guard().cloned());
-        let placement_armed = compound_guard.is_some()
+        let decoration_guard = decoration_view.and_then(|d| d.canvas_guard().cloned());
+        let decoration_lens_guard = decoration_guard.clone();
+        let decoration_lens_scope = decoration_directory.map(|a| a.scope().clone());
+        let placement_armed = decoration_open
+            || compound_guard.is_some()
             || state.marker_armed()
             || state.map_editor.mode() != PlacementMode::Select;
         let marker_guard = marker_view.map(|(d, _, _)| d.guard());
@@ -198,6 +247,29 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                                 .and_then(|d| d.ghost_point())
                                 .or_else(|| state.marker_ghost())
                                 .or_else(|| state.map_editor.ghost().and_then(|g| g.point())),
+                            private_decorative_shapes: {
+                                use crate::map_annotation_view::{ColorChoice, draw_annotation};
+                                let mut shapes = Vec::new();
+                                if let Some(geometry) = map.canvas.geometry() {
+                                    if let Some(a) = decoration_directory {
+                                        for r in a.retained().iter().filter(|r| r.editable()) {
+                                            if let Some(g) = r.geometry() {
+                                                shapes.push(draw_annotation(
+                                                    g,
+                                                    geometry,
+                                                    ColorChoice::Mint,
+                                                ));
+                                            }
+                                        }
+                                    }
+                                    if let Some(d) = decoration_view
+                                        && let Some(g) = d.preview_geometry()
+                                    {
+                                        shapes.push(draw_annotation(g, geometry, d.color()));
+                                    }
+                                }
+                                shapes
+                            },
                             display_armed: state.show_map_tools,
                             display_shape: if display_needed {
                                 overlay.map(|o| o.shape)
@@ -211,8 +283,23 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                             },
                         },
                         (
-                            move |s: &mut State| s.map_canvas_lens(&lens_identity, tab, layout),
+                            move |s: &mut State| {
+                                s.map_canvas_lens(
+                                    &lens_identity,
+                                    tab,
+                                    layout,
+                                    decoration_lens_scope.as_ref(),
+                                    decoration_lens_guard.as_ref(),
+                                )
+                            },
                             move |s, event| {
+                                if s.decoration_canvas_event(
+                                    decoration_open,
+                                    decoration_guard.as_ref(),
+                                    &event,
+                                ) {
+                                    return;
+                                }
                                 if s.compound_canvas_event(
                                     compound_open,
                                     compound_guard.as_ref(),
@@ -250,6 +337,30 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
         if let Some(error) = grid_error {
             pane = pane.child(muted(error));
         }
+    }
+    if let Some(draft) = decoration_view {
+        return pane.child(crate::map_annotation_view::draft_view(
+            draft,
+            kit,
+            "artwork-outline",
+            crate::map_annotation_view::Admission {
+                actions_blocked: state.blocked(),
+                input_blocked: state.workspace_input_blocked(),
+            },
+            crate::map_annotation_view::ViewActions {
+                event: State::decoration_event,
+                input: State::decoration_input,
+            },
+        ));
+    }
+    if let Some(directory) = decoration_directory {
+        return pane.child(crate::map_annotation_view::directory_view(
+            directory,
+            kit,
+            "artwork-outlines",
+            state.blocked(),
+            State::start_decoration,
+        ));
     }
     if let Some(draft) = compound_view {
         return pane.child(crate::map_pin_location_view::composer_view(

@@ -65,6 +65,7 @@ CASES = {
     "creature-markers": Case("verify-creature-markers.py", group="atlas"),
     "creature-recovery": Case("verify-creature-recovery.py", group="atlas"),
     "compound-pin": Case("verify-compound-pin.py", group="atlas"),
+    "decorative-outlines": Case("verify-decorative-outlines-x11.py", "system-python", timeout=900, group="atlas"),
     "compound-pin-recovery": Case("verify-compound-pin.py", args=("--recovery",), group="atlas"),
     "map-authoring": Case("verify-map-authoring.py", group="atlas"),
     "image-jobs": Case("verify-image-jobs.py", timeout=900, group="atlas"),

@@ -4,6 +4,7 @@
 use crate::command_palette as palette;
 use crate::creature_catalog_view as creatures;
 use crate::host_reconciliation as reconciliation;
+use crate::map_annotation_view as decorations;
 use crate::map_pin_location_view as compound;
 use crate::npc_private_reference::{
     PrivateReferenceDraft, ReferenceEvent, ReferenceInput, ReferenceScope,
@@ -779,6 +780,12 @@ struct CreatureMount {
     map_id: Option<String>,
     map_mount_epoch: Option<u64>,
 }
+struct DecorationAck {
+    submission: decorations::Submission,
+    ack: decorations::Ack,
+    map: decorations::MapReply,
+    get: Option<decorations::GetReply>,
+}
 struct CompoundAck {
     submission: compound::Submission,
     ack: compound::Ack,
@@ -802,6 +809,9 @@ pub struct Model {
     creature_ack: Option<(creatures::CreatureSubmission, creatures::CreatureAck)>,
     marker_loaded: Option<(CreatureMount, creatures::Registry, creatures::AcceptedMap)>,
     marker_ack: Option<(creatures::MarkerSubmission, creatures::MarkerAck)>,
+    decorations_loaded: Option<(CreatureMount, decorations::AcceptedMap)>,
+    decorations_preview: Option<(decorations::PreviewTicket, decorations::PreviewReply)>,
+    decorations_ack: Option<Box<DecorationAck>>,
     compound_loaded: Option<(CreatureMount, compound::AcceptedMap)>,
     compound_ack: Option<Box<CompoundAck>>,
     pub(crate) lifecycle_panel: Option<LifecyclePanel>,
@@ -878,6 +888,9 @@ impl Model {
             creature_ack: None,
             marker_loaded: None,
             marker_ack: None,
+            decorations_loaded: None,
+            decorations_preview: None,
+            decorations_ack: None,
             compound_loaded: None,
             compound_ack: None,
             lifecycle_panel: None,
@@ -954,6 +967,9 @@ impl Model {
             creature_ack: None,
             marker_loaded: self.marker_loaded.clone(),
             marker_ack: None,
+            decorations_loaded: self.decorations_loaded.clone(),
+            decorations_preview: None,
+            decorations_ack: None,
             compound_loaded: self.compound_loaded.clone(),
             compound_ack: None,
             lifecycle_panel: self.lifecycle_panel.clone(),
@@ -1072,6 +1088,7 @@ impl Model {
             self.creature_loaded = None;
             self.marker_loaded = None;
             self.compound_loaded = None;
+            self.decorations_loaded = None;
             self.scene_directory = None;
         }
         if !same_campaign || reset_selection {
@@ -2640,6 +2657,245 @@ impl Model {
         })();
         if result.is_err() {
             self.host()?.require_reconcile(method);
+        }
+        result
+    }
+    fn read_decorations(
+        &mut self,
+        mount: &CreatureMount,
+        scope: &decorations::Scope,
+        dirty: bool,
+    ) -> Result<
+        (
+            CampaignState,
+            serde_json::Value,
+            decorations::AcceptedMap,
+            decorations::MapReply,
+        ),
+        String,
+    > {
+        if self.creature_mount().as_ref() != Some(mount)
+            || mount.map_id.as_deref() != Some(scope.map_id.as_str())
+            || mount.path != scope.package_path
+            || mount.campaign_id != scope.campaign_id
+            || mount.layout != scope.layout_id
+            || mount.tab != scope.tab_id
+            || mount.map_mount_epoch != Some(scope.map_mount_epoch)
+            || self
+                .workspace
+                .as_ref()
+                .is_none_or(|w| w.state.working.focused_pane != scope.pane_id)
+        {
+            return Err("Decoration atlas scope changed.".into());
+        }
+        let mut raw: serde_json::Value = self
+            .host()?
+            .call("campaign.inspect", serde_json::json!({}))?;
+        let snapshot: CampaignState =
+            serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?;
+        if snapshot.revision != scope.revision
+            || snapshot.path != scope.package_path
+            || snapshot.dirty != dirty
+            || snapshot
+                .campaign
+                .as_ref()
+                .is_none_or(|c| c.id != scope.campaign_id)
+        {
+            return Err("Decoration campaign inspection scope differs.".into());
+        }
+        let campaign = raw["campaign"].take();
+        let archives = campaign["recordLifecycle"]["archived"]
+            .as_array()
+            .ok_or("Missing retained archives.")?;
+        let mut known = HashSet::from([scope.campaign_id.clone()]);
+        let mut identities = |rows: &serde_json::Value| -> Result<(), String> {
+            for r in rows.as_array().ok_or("Missing identity list.")? {
+                known.insert(
+                    r["id"]
+                        .as_str()
+                        .ok_or("Missing exact retained identity.")?
+                        .to_owned(),
+                );
+            }
+            Ok(())
+        };
+        for key in [
+            "locations",
+            "maps",
+            "npcs",
+            "factions",
+            "items",
+            "itemFields",
+            "sessions",
+            "threads",
+            "creatureDefinitions",
+            "creatureInstances",
+        ] {
+            identities(&campaign[key])?;
+        }
+        identities(&campaign["inventory"]["entries"])?;
+        if let Some(scenes) = campaign.get("scenes") {
+            identities(scenes)?;
+        }
+        for map in campaign["maps"].as_array().ok_or("Missing atlas.")? {
+            for key in ["pins", "tokens", "templates"] {
+                identities(&map[key])?;
+            }
+        }
+        for session in campaign["sessions"].as_array().ok_or("Missing sessions.")? {
+            for key in ["beats", "visits"] {
+                if let Some(rows) = session.get(key) {
+                    identities(rows)?;
+                }
+            }
+        }
+        let map: decorations::MapReply = self
+            .host()?
+            .call("map.get", serde_json::json!({"mapId":scope.map_id}))?;
+        let inspected = campaign["maps"]
+            .as_array()
+            .and_then(|maps| {
+                maps.iter()
+                    .find(|m| m["id"].as_str() == Some(scope.map_id.as_str()))
+            })
+            .ok_or("Decoration map missing.")?;
+        if map.revision != scope.revision || &map.map != inspected {
+            return Err("Independent decorative artwork map readback differs.".into());
+        }
+        let list: decorations::ListReply = self
+            .host()?
+            .call("template.list", serde_json::json!({"mapId":scope.map_id}))?;
+        let active = !archives
+            .iter()
+            .any(|r| r["kind"] == "map" && r["id"] == scope.map_id);
+        let accepted =
+            decorations::AcceptedMap::new(scope.clone(), map.map.clone(), list, known, active)?;
+        Ok((snapshot, campaign, accepted, map))
+    }
+    fn load_decorations(
+        &mut self,
+        mount: CreatureMount,
+        scope: decorations::Scope,
+    ) -> Result<(), String> {
+        if self.revision != scope.revision {
+            return Err("Decorative artwork scope changed.".into());
+        }
+        let (_, _, accepted, _) = self.read_decorations(&mount, &scope, self.campaign_dirty)?;
+        if self
+            .active_map
+            .as_ref()
+            .is_none_or(|m| &m.raw_record != accepted.raw())
+        {
+            return Err("Decorative artwork source differs.".into());
+        }
+        self.decorations_loaded = Some((mount, accepted));
+        self.status = "Private decorative artwork outlines; no changes.".into();
+        Ok(())
+    }
+    fn preview_decoration(
+        &mut self,
+        mount: CreatureMount,
+        ticket: decorations::PreviewTicket,
+    ) -> Result<(), String> {
+        let (_, _, accepted, _) =
+            self.read_decorations(&mount, &ticket.guard().scope, self.campaign_dirty)?;
+        if self.revision != ticket.guard().scope.revision
+            || self
+                .decorations_loaded
+                .as_ref()
+                .is_none_or(|(m, a)| m != &mount || a != &accepted)
+            || self
+                .active_map
+                .as_ref()
+                .is_none_or(|m| &m.raw_record != accepted.raw())
+            || !ticket.validate_source(&accepted)
+        {
+            return Err("Decorative artwork preview source changed.".into());
+        }
+        let reply: decorations::PreviewReply =
+            self.host()?.call(ticket.method(), ticket.params())?;
+        self.decorations_preview = Some((ticket, reply));
+        self.status = "Review private decorative outline; nothing saved.".into();
+        Ok(())
+    }
+    fn apply_decoration(
+        &mut self,
+        mount: CreatureMount,
+        sub: decorations::Submission,
+    ) -> Result<(), String> {
+        let scope = &sub.guard().scope;
+        if self.revision != scope.revision {
+            return Err("Decoration map revision changed.".into());
+        }
+        let (_, mut before, accepted, _) =
+            self.read_decorations(&mount, scope, self.campaign_dirty)?;
+        if self
+            .decorations_loaded
+            .as_ref()
+            .is_none_or(|(m, a)| m != &mount || a != &accepted)
+            || self
+                .active_map
+                .as_ref()
+                .is_none_or(|m| &m.raw_record != accepted.raw())
+            || !sub.validate_source(&accepted)
+        {
+            return Err("Decorative artwork draft source changed.".into());
+        }
+        let ack = if sub.method() == "template.remove" {
+            decorations::Ack::Removed(self.host()?.call(sub.method(), sub.params())?)
+        } else {
+            decorations::Ack::Edited(self.host()?.call(sub.method(), sub.params())?)
+        };
+        let result = (|| {
+            if !sub.matches_ack(&ack) {
+                return Err("Decoration exact acknowledgement differs.".into());
+            }
+            let (raw_map, id) = sub.predicted_map(&ack)?;
+            let mut next_scope = scope.clone();
+            next_scope.revision = sub.expected_revision();
+            next_scope.mount_epoch = next_scope
+                .mount_epoch
+                .checked_add(1)
+                .ok_or("Decoration epoch exhausted.")?;
+            let dirty = self.campaign_dirty || next_scope.revision != scope.revision;
+            let (snapshot, after, next, map) = self.read_decorations(&mount, &next_scope, dirty)?;
+            let get = if matches!(ack, decorations::Ack::Edited(_)) {
+                Some(self.host()?.call(
+                    "template.get",
+                    serde_json::json!({"mapId":scope.map_id,"templateId":id}),
+                )?)
+            } else {
+                None
+            };
+            if !sub.matches_readback(&ack, &next, &map, get.as_ref()) {
+                return Err("Decoration independent readback differs.".into());
+            }
+            *before["maps"]
+                .as_array_mut()
+                .and_then(|ms| ms.iter_mut().find(|m| m["id"] == scope.map_id))
+                .ok_or("Missing accepted decoration owner.")? = raw_map.clone();
+            if next_scope.revision != scope.revision {
+                before["updatedAt"] = after["updatedAt"].clone();
+            }
+            if before != after {
+                return Err("Decoration whole-campaign transition differs.".into());
+            }
+            self.accept_snapshot(snapshot, false);
+            self.refresh_active_map_exact(Some(&raw_map))?;
+            self.refresh_maps()?;
+            self.decorations_loaded = Some((mount, next));
+            self.decorations_ack = Some(Box::new(DecorationAck {
+                submission: sub.clone(),
+                ack,
+                map,
+                get,
+            }));
+            self.external_draft_dirty = false;
+            self.status = "Private decorative outline change accepted. Save explicitly.".into();
+            Ok(())
+        })();
+        if result.is_err() {
+            self.host()?.require_reconcile(sub.method());
         }
         result
     }
@@ -5535,6 +5791,7 @@ impl Model {
                 candidate.creature_loaded = None;
                 candidate.marker_loaded = None;
                 candidate.compound_loaded = None;
+                candidate.decorations_loaded = None;
                 candidate.knowledge_snapshot = None;
                 candidate.player_link_snapshot = None;
                 candidate.active_map = None;
@@ -6417,6 +6674,11 @@ pub struct State {
     marker_host_generation: u64,
     marker_source: Option<creatures::Source>,
     marker_pending: Option<creatures::MarkerSubmission>,
+    decoration_draft: Option<decorations::Draft>,
+    decoration_pending: Option<decorations::Submission>,
+    decoration_preview_pending: Option<decorations::PreviewTicket>,
+    decoration_epoch: u64,
+    stale_decoration: [TextEdit; 3],
     compound_draft: Option<compound::Draft>,
     compound_pending: Option<compound::Submission>,
     compound_epoch: u64,
@@ -6728,6 +6990,11 @@ impl State {
             marker_host_generation: 0,
             marker_source: None,
             marker_pending: None,
+            decoration_draft: None,
+            decoration_pending: None,
+            decoration_preview_pending: None,
+            decoration_epoch: 0,
+            stale_decoration: std::array::from_fn(|_| TextEdit::new("")),
             compound_draft: None,
             compound_pending: None,
             compound_epoch: 0,
@@ -6872,7 +7139,8 @@ impl State {
             || self.stale_creature_input.is_composing()
     }
     fn other_creature_dirty(&self) -> bool {
-        self.compound_dirty()
+        self.decoration_dirty()
+            || self.compound_dirty()
             || !self.stale_creature_input.text.is_empty()
             || self.stale_creature_input.is_composing()
             || self.model.npc_draft_dirty()
@@ -7007,6 +7275,286 @@ impl State {
             Err(e) => self.model.status = e,
         }
     }
+    fn decoration_detached_dirty(&self) -> bool {
+        self.stale_decoration
+            .iter()
+            .any(|e| !e.text.is_empty() || e.is_composing())
+    }
+    fn decoration_dirty(&self) -> bool {
+        self.decoration_detached_dirty()
+            || self
+                .decoration_draft
+                .as_ref()
+                .is_some_and(decorations::Draft::is_dirty)
+    }
+    fn other_decoration_dirty(&self) -> bool {
+        self.compound_dirty()
+            || self.model.npc_draft_dirty()
+            || self.model.map_label_dirty()
+            || self.creature_dirty()
+            || self.marker_dirty()
+            || self.session_editor.capture_dirty()
+            || self.artwork_dirty()
+            || self.relationship_dirty()
+            || self.faction_dirty()
+            || self.public_card_dirty()
+            || self.session_places_dirty()
+            || self.other_record_editor_dirty()
+    }
+    pub(crate) fn decoration_directory(&self) -> Option<&decorations::AcceptedMap> {
+        let (mount, accepted) = self.model.decorations_loaded.as_ref()?;
+        let scope = accepted.scope();
+        (self.shell_mode == shell::Mode::Gm
+            && self.mode_generation == scope.mode_generation
+            && mount.map_mount_epoch == Some(scope.map_mount_epoch)
+            && self.model.creature_mount().as_ref() == Some(mount)
+            && scope.host_generation == self.generation
+            && scope.revision == self.model.revision
+            && self
+                .workspace
+                .as_ref()
+                .is_some_and(|w| w.state.working.focused_pane == scope.pane_id)
+            && self
+                .active_map
+                .as_ref()
+                .is_some_and(|m| &m.raw_record == accepted.raw()))
+        .then_some(accepted)
+    }
+    pub(crate) fn decoration_view_data(&self) -> Option<&decorations::Draft> {
+        let a = self.decoration_directory()?;
+        self.decoration_draft
+            .as_ref()
+            .filter(|d| d.accepted() == a && d.is_dirty())
+    }
+    /// Exact captured prospective header request, including actual map mount
+    /// and current GM shell generation. A stale header cannot open another map.
+    pub(crate) fn decoration_load_scope(&self) -> Option<decorations::Scope> {
+        if self.shell_mode != shell::Mode::Gm || self.decoration_directory().is_some() {
+            return None;
+        }
+        let mount = self.model.creature_mount().filter(|m| m.map_id.is_some())?;
+        let pane_id = self.workspace.as_ref()?.state.working.focused_pane;
+        Some(decorations::Scope {
+            host_generation: self.generation,
+            mode_generation: self.mode_generation,
+            package_path: mount.path.clone(),
+            campaign_id: mount.campaign_id.clone(),
+            revision: self.model.revision,
+            layout_id: mount.layout,
+            pane_id,
+            tab_id: mount.tab,
+            map_id: mount.map_id.clone()?,
+            map_mount_epoch: mount.map_mount_epoch?,
+            mount_epoch: self.decoration_epoch.checked_add(1)?,
+        })
+    }
+    pub(crate) fn load_decorations(&mut self, scope: decorations::Scope) {
+        if self.blocked()
+            || self.draft_dirty()
+            || self.map_label_dirty()
+            || self.marker_view_data().is_some()
+            || self.compound_view_data().is_some()
+            || self.decoration_load_scope().as_ref() != Some(&scope)
+        {
+            return;
+        }
+        let Some(mount) = self.model.creature_mount().filter(|m| m.map_id.is_some()) else {
+            return;
+        };
+        self.decoration_epoch = scope.mount_epoch;
+        self.show_map_tools = false;
+        self.show_map_authoring = false;
+        self.map_editor.cancel_placement();
+        self.cancel_display_pointer();
+        if let Some(map) = self.model.active_map.as_mut() {
+            map.canvas.cancel();
+        }
+        self.report(move |m| m.load_decorations(mount, scope));
+    }
+    pub(crate) fn close_decorations(&mut self, scope: decorations::Scope) {
+        if self.blocked()
+            || self.decoration_dirty()
+            || self
+                .decoration_directory()
+                .is_none_or(|a| a.scope() != &scope)
+        {
+            return;
+        }
+        self.decoration_draft = None;
+        self.model.decorations_loaded = None;
+    }
+    pub(crate) fn start_decoration(&mut self, scope: decorations::Scope, mode: decorations::Mode) {
+        if self.blocked() || self.draft_dirty() || self.map_label_dirty() {
+            return;
+        }
+        let Some(a) = self
+            .decoration_directory()
+            .filter(|a| a.scope() == &scope)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(instance) = self.decoration_epoch.checked_add(1) else {
+            return;
+        };
+        self.decoration_epoch = instance;
+        match decorations::Draft::new(a, mode, instance) {
+            Ok(d) => self.decoration_draft = Some(d),
+            Err(e) => self.model.status = e,
+        }
+    }
+    pub(crate) fn decoration_input(
+        &mut self,
+        guard: &decorations::Guard,
+        field: decorations::Field,
+    ) -> &mut TextEdit {
+        if !self.workspace_input_blocked()
+            && !self.other_decoration_dirty()
+            && !self.decoration_detached_dirty()
+            && self
+                .decoration_view_data()
+                .is_some_and(|d| d.guard() == *guard)
+        {
+            self.editor_generation = self.editor_generation.wrapping_add(1);
+            let (_, accepted) = self.model.decorations_loaded.as_ref().unwrap();
+            return self
+                .decoration_draft
+                .as_mut()
+                .unwrap()
+                .input(accepted, guard, field, true);
+        }
+        &mut self.stale_decoration[match field {
+            decorations::Field::Size => 0,
+            decorations::Field::Rotation => 1,
+            decorations::Field::Opening => 2,
+        }]
+    }
+    pub(crate) fn decoration_event(
+        &mut self,
+        guard: decorations::Guard,
+        event: decorations::Event,
+    ) {
+        if self.blocked()
+            || self.other_decoration_dirty()
+            || self.decoration_detached_dirty()
+            || !self
+                .decoration_view_data()
+                .is_some_and(|d| d.guard() == guard)
+        {
+            return;
+        }
+        let Some(map) = self.active_map.as_ref() else {
+            return;
+        };
+        let (mount, accepted) = self.model.decorations_loaded.as_ref().unwrap();
+        let mount = mount.clone();
+        let viewport = map.canvas.viewport();
+        let camera = map.canvas.camera();
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        match self
+            .decoration_draft
+            .as_mut()
+            .unwrap()
+            .event(accepted, &guard, event, viewport, camera, true)
+        {
+            Ok(decorations::Effect::None) => {}
+            Ok(decorations::Effect::Armed(_)) => {
+                self.model.status = "Choose a point on the fictional artwork.".into();
+            }
+            Ok(decorations::Effect::Cancelled) => {
+                self.decoration_draft = None;
+                self.model.status = "Private outline canceled; artwork unchanged.".into();
+            }
+            Ok(decorations::Effect::Preview(ticket)) => {
+                let sent = ticket.as_ref().clone();
+                match self.submit_inner(
+                    Box::new(move |m| m.preview_decoration(mount, sent)),
+                    false,
+                    false,
+                ) {
+                    Ok(()) => self.decoration_preview_pending = Some(*ticket),
+                    Err(e) => {
+                        let _ = self
+                            .decoration_draft
+                            .as_mut()
+                            .unwrap()
+                            .preview_rejected(&ticket);
+                        self.model.status = e;
+                    }
+                }
+            }
+            Ok(decorations::Effect::Submit(sub)) => {
+                let sent = sub.as_ref().clone();
+                match self.submit_inner(
+                    Box::new(move |m| m.apply_decoration(mount, sent)),
+                    false,
+                    false,
+                ) {
+                    Ok(()) => self.decoration_pending = Some(*sub),
+                    Err(e) => {
+                        let _ = self.decoration_draft.as_mut().unwrap().rejected(&sub);
+                        self.model.status = e;
+                    }
+                }
+            }
+            Err(e) => self.model.status = e,
+        }
+    }
+    pub(crate) fn decoration_canvas_event(
+        &mut self,
+        captured_open: bool,
+        captured: Option<&decorations::CanvasGuard>,
+        event: &CanvasEvent,
+    ) -> bool {
+        if matches!(event, CanvasEvent::CameraChanged(_)) {
+            return false;
+        }
+        if !captured_open {
+            return self.decoration_directory().is_some();
+        }
+        let Some(g) = captured else {
+            return true;
+        };
+        if self.blocked()
+            || self.other_decoration_dirty()
+            || self.decoration_detached_dirty()
+            || !self
+                .decoration_view_data()
+                .is_some_and(|d| d.guard() == *g.guard())
+        {
+            return true;
+        }
+        if let CanvasEvent::PlacementClicked(screen) = event {
+            let Some(map) = self.active_map.as_ref() else {
+                return true;
+            };
+            let viewport = map.canvas.viewport();
+            let camera = map.canvas.camera();
+            let Some(geometry) = map.canvas.geometry() else {
+                return true;
+            };
+            if !(0.0..=viewport.width).contains(&screen.x)
+                || !(0.0..=viewport.height).contains(&screen.y)
+            {
+                return true;
+            }
+            let point = geometry.screen_to_map(*screen);
+            let (_, accepted) = self.model.decorations_loaded.as_ref().unwrap();
+            match self
+                .decoration_draft
+                .as_mut()
+                .unwrap()
+                .stage_point(accepted, g, viewport, camera, point, true)
+            {
+                Ok(()) => {
+                    self.editor_generation = self.editor_generation.wrapping_add(1);
+                    self.model.status = "Artwork point selected; preview is read-only.".into();
+                }
+                Err(e) => self.model.status = e,
+            }
+        }
+        true
+    }
     fn compound_detached_dirty(&self) -> bool {
         !self.stale_compound_name.text.is_empty()
             || self.stale_compound_name.is_composing()
@@ -7021,7 +7569,8 @@ impl State {
                 .is_some_and(compound::Draft::is_dirty)
     }
     fn other_compound_dirty(&self) -> bool {
-        self.model.npc_draft_dirty()
+        self.decoration_dirty()
+            || self.model.npc_draft_dirty()
             || self.model.map_label_dirty()
             || self.creature_dirty()
             || self.marker_dirty()
@@ -7067,7 +7616,8 @@ impl State {
             .then_some(draft)
     }
     pub(crate) fn load_compound(&mut self) {
-        if self.blocked()
+        if self.decoration_directory().is_some()
+            || self.blocked()
             || self.draft_dirty()
             || self.map_label_dirty()
             || self.marker_view_data().is_some()
@@ -7290,6 +7840,40 @@ impl State {
     }
     pub(crate) fn retained_atlas_draft(&self) -> Vec<String> {
         let mut values = vec![];
+        if let Some(d) = self.decoration_draft.as_ref().filter(|d| {
+            d.is_dirty()
+                && (d.in_flight() || self.decoration_view_data().is_none() || d.detached_dirty())
+        }) {
+            let g = d.guard();
+            let (mode, kind, point) = d.retained_mode_point();
+            values.push(format!(
+                "Private decorative outline · map {} · revision {} · {mode:?} · {kind:?} · point {point:?}",
+                g.scope.map_id, g.scope.revision
+            ));
+            for (caption, value, composition) in d.retained() {
+                if !value.is_empty() {
+                    values.push(format!("{caption}: {value}"));
+                }
+                if let Some(c) = composition {
+                    values.push(format!("Uncommitted composition: {c}"));
+                }
+            }
+        }
+        for (name, input) in [
+            "Detached artwork size",
+            "Detached rotation",
+            "Detached opening",
+        ]
+        .into_iter()
+        .zip(&self.stale_decoration)
+        {
+            if !input.text.is_empty() {
+                values.push(format!("{name}: {}", input.text));
+            }
+            if let Some((c, _)) = input.preedit() {
+                values.push(format!("{name} composition: {c}"));
+            }
+        }
         if let Some(d) = self.compound_draft.as_ref().filter(|d| {
             d.is_dirty()
                 && (d.in_flight()
@@ -7398,7 +7982,11 @@ impl State {
         (self.marker_source_page, self.marker_page)
     }
     pub(crate) fn load_markers(&mut self) {
-        if self.blocked() || self.draft_dirty() || self.map_label_dirty() {
+        if self.decoration_directory().is_some()
+            || self.blocked()
+            || self.draft_dirty()
+            || self.map_label_dirty()
+        {
             return;
         }
         let Some(mount) = self.model.creature_mount().filter(|m| m.map_id.is_some()) else {
@@ -7989,6 +8577,8 @@ impl State {
         self.start_owned_worker(intent);
     }
     fn retire_submission_tickets(&mut self) {
+        self.decoration_pending = None;
+        self.decoration_preview_pending = None;
         self.compound_pending = None;
         self.marker_pending = None;
         self.creature_pending = None;
@@ -8189,7 +8779,8 @@ impl State {
         ]
     }
     fn record_editor_dirty(&self) -> bool {
-        self.compound_dirty()
+        self.decoration_dirty()
+            || self.compound_dirty()
             || self.marker_dirty()
             || self.creature_dirty()
             || self.artwork_dirty()
@@ -8317,7 +8908,8 @@ impl State {
         self.editor_generation = self.editor_generation.wrapping_add(1);
     }
     fn other_relationship_dirty(&self) -> bool {
-        self.compound_dirty()
+        self.decoration_dirty()
+            || self.compound_dirty()
             || self.creature_dirty()
             || self.marker_dirty()
             || self.other_record_editor_dirty()
@@ -9916,7 +10508,8 @@ impl State {
     }
 
     fn other_faction_dirty(&self) -> bool {
-        self.compound_dirty()
+        self.decoration_dirty()
+            || self.compound_dirty()
             || self.creature_dirty()
             || self.marker_dirty()
             || self.relationship_dirty()
@@ -10176,7 +10769,8 @@ impl State {
             })
     }
     fn other_card_draft_dirty(&self) -> bool {
-        self.compound_dirty()
+        self.decoration_dirty()
+            || self.compound_dirty()
             || self.creature_dirty()
             || self.marker_dirty()
             || self.relationship_dirty()
@@ -10354,7 +10948,8 @@ impl State {
             })
     }
     fn other_session_place_draft_dirty(&self) -> bool {
-        self.compound_dirty()
+        self.decoration_dirty()
+            || self.compound_dirty()
             || self.creature_dirty()
             || self.marker_dirty()
             || self.relationship_dirty()
@@ -10644,7 +11239,10 @@ impl State {
         &mut self.map_tools
     }
     pub fn toggle_map_tools(&mut self) {
-        if self.marker_view_data().is_some() || self.compound_view_data().is_some() {
+        if self.marker_view_data().is_some()
+            || self.compound_view_data().is_some()
+            || self.decoration_directory().is_some()
+        {
             return;
         }
         if self.blocked() {
@@ -10950,7 +11548,10 @@ impl State {
         self.model.status = "Placement canceled; accepted map unchanged.".into();
     }
     pub fn toggle_map_authoring(&mut self) {
-        if self.marker_view_data().is_some() || self.compound_view_data().is_some() {
+        if self.marker_view_data().is_some()
+            || self.compound_view_data().is_some()
+            || self.decoration_directory().is_some()
+        {
             return;
         }
         if self.map_tools.is_dirty() {
@@ -11108,8 +11709,19 @@ impl State {
         identity: &map_authoring::EditIdentity,
         tab: Id,
         layout: Id,
+        decoration_scope: Option<&decorations::Scope>,
+        decoration_guard: Option<&decorations::CanvasGuard>,
     ) -> &mut MapCanvas {
         if !self.blocked()
+            && self.shell_mode == shell::Mode::Gm
+            && self
+                .decoration_directory()
+                .map(decorations::AcceptedMap::scope)
+                == decoration_scope
+            && self
+                .decoration_view_data()
+                .and_then(decorations::Draft::canvas_guard)
+                == decoration_guard
             && !self.model.map_label_dirty()
             && self.map_editor.identity() == Some(identity)
             && self.model.revision == identity.expected_revision
@@ -11303,6 +11915,11 @@ impl State {
     }
 
     fn candidate_editor(&self) -> Result<Option<EditorSubmission>, String> {
+        if self.decoration_dirty() {
+            return Err(
+                "Confirm or cancel the private decorative outline before Save or switching.".into(),
+            );
+        }
         if self.compound_dirty() {
             return Err("Confirm or discard the compound new location and pin draft explicitly before Save or switching.".into());
         }
@@ -11511,6 +12128,11 @@ impl State {
         }
     }
     fn discard_all_editors(&mut self) {
+        self.decoration_draft = None;
+        self.decoration_pending = None;
+        self.decoration_preview_pending = None;
+        self.model.decorations_loaded = None;
+        self.stale_decoration = std::array::from_fn(|_| TextEdit::new(""));
         self.compound_draft = None;
         self.compound_pending = None;
         self.compound_mount = None;
@@ -13391,6 +14013,7 @@ impl State {
         self.cancel_docking();
         self.dock_measurements.clear();
         self.mode_generation = self.mode_generation.wrapping_add(1);
+        self.model.decorations_loaded = None;
         self.navigation_attempt = None;
         self.show_keyboard_help = false;
         self.model.status = "GM workspace mode changed locally; Presenter output unchanged.".into();
@@ -15565,6 +16188,8 @@ impl State {
         }
         let prior_faction_guard = self.faction_guard();
         let prior_faction_catalog = self.faction_panel_catalog.clone();
+        let decoration_ack = outcome.model.decorations_ack.take();
+        let decoration_preview = outcome.model.decorations_preview.take();
         let compound_ack = outcome.model.compound_ack.take();
         let marker_ack = outcome.model.marker_ack.take();
         let creature_ack = outcome.model.creature_ack.take();
@@ -15697,6 +16322,87 @@ impl State {
                     .and_then(|d| d.rejected(&pending))
             } else {
                 Err("Marker acknowledgement unavailable; do not retry.".into())
+            };
+            if let Err(error) = result {
+                self.reconcile_required = Some(error.clone());
+                self.model.status = error;
+                self.model.blank_player();
+                self.close_player_ui();
+            }
+        }
+        if let Some(ticket) = self.decoration_preview_pending.take() {
+            let result = (|| {
+                let accepted = self
+                    .decoration_directory()
+                    .cloned()
+                    .ok_or("Decoration preview mount unavailable.")?;
+                let d = self
+                    .decoration_draft
+                    .as_mut()
+                    .ok_or("Retained preview unavailable.")?;
+                if let Some((sent, reply)) = decoration_preview {
+                    if sent != ticket
+                        || self
+                            .stale_decoration
+                            .iter()
+                            .any(|e| !e.text.is_empty() || e.is_composing())
+                    {
+                        return Err("Decoration preview ticket changed.".into());
+                    }
+                    d.accept_preview(&accepted, &ticket, reply)
+                } else {
+                    d.preview_rejected(&ticket)
+                }
+            })();
+            if let Err(e) = result {
+                if let Some(d) = self.decoration_draft.as_mut() {
+                    let _ = d.preview_rejected(&ticket);
+                }
+                self.model.status = e;
+            }
+        }
+        if let Some(pending) = self.decoration_pending.take() {
+            let result = if let Some(result) = decoration_ack {
+                (|| {
+                    let (mount, next) = self
+                        .model
+                        .decorations_loaded
+                        .as_ref()
+                        .ok_or("Decoration readback missing.")?;
+                    if result.submission != pending
+                        || self.model.creature_mount().as_ref() != Some(mount)
+                        || next.scope().host_generation != self.generation
+                        || next.scope().mode_generation != self.mode_generation
+                        || self.shell_mode != shell::Mode::Gm
+                        || self.decoration_detached_dirty()
+                    {
+                        return Err("Decoration acknowledgement scope changed.".into());
+                    }
+                    self.decoration_draft
+                        .as_mut()
+                        .ok_or("Retained decoration draft missing.")?
+                        .accept(
+                            &pending,
+                            &result.ack,
+                            next.clone(),
+                            &result.map,
+                            result.get.as_ref(),
+                        )?;
+                    self.decoration_epoch = self.decoration_epoch.max(next.scope().mount_epoch);
+                    self.decoration_draft = None;
+                    Ok(())
+                })()
+            } else if outcome.error.is_some()
+                && outcome.uncertain.is_none()
+                && outcome.unavailable.is_none()
+                && outcome.unrecognized_ack.is_none()
+            {
+                self.decoration_draft
+                    .as_mut()
+                    .ok_or("Retained decoration draft missing.".into())
+                    .and_then(|d| d.rejected(&pending))
+            } else {
+                Err("Decoration acknowledgement unavailable; do not retry.".into())
             };
             if let Err(error) = result {
                 self.reconcile_required = Some(error.clone());
@@ -19256,6 +19962,63 @@ mod tests {
         assert!(ui.candidate_editor().is_err());
         ui.discard_external_draft();
         assert!(!ui.compound_dirty());
+    }
+
+    #[test]
+    fn decoration_scope_and_local_incarnation_never_reuse_stale_callbacks() {
+        use decorations::{AcceptedMap, Event, Field, Mode};
+        use serde_json::json;
+        let (model, _) = camera_model_fixture();
+        let mut ui = State::new();
+        ui.starting = false;
+        ui.model = model;
+        let scope = ui.decoration_load_scope().unwrap();
+        let mount = ui.model.creature_mount().unwrap();
+        let raw = json!({"id":scope.map_id,"width":4,"height":4,"templates":[]});
+        ui.model.active_map.as_mut().unwrap().raw_record = raw.clone();
+        let list = serde_json::from_value(
+            json!({"revision":scope.revision,"mapId":scope.map_id,"templates":[]}),
+        )
+        .unwrap();
+        let accepted = AcceptedMap::new(
+            scope.clone(),
+            raw,
+            list,
+            HashSet::from(["test-map".into(), "   ".into()]),
+            true,
+        )
+        .unwrap();
+        ui.decoration_epoch = scope.mount_epoch;
+        ui.model.decorations_loaded = Some((mount, accepted));
+        ui.start_decoration(scope.clone(), Mode::Create);
+        let old = ui.decoration_view_data().unwrap().guard();
+        ui.decoration_event(old.clone(), Event::Cancel);
+        ui.start_decoration(scope.clone(), Mode::Create);
+        let current = ui.decoration_view_data().unwrap().guard();
+        assert_ne!(current, old);
+        ui.decoration_event(old.clone(), Event::Cancel);
+        assert_eq!(ui.decoration_view_data().unwrap().guard(), current);
+        ui.decoration_input(&old, Field::Size)
+            .replace_text("Detached old input");
+        assert!(ui.draft_dirty() && ui.candidate_editor().is_err());
+        assert!(
+            ui.retained_atlas_draft()
+                .iter()
+                .any(|v| v.contains("Detached old input"))
+        );
+        // Simulate a stale GM surface during a shell remount. No directory,
+        // editable draft, prospective load, or late event can revive it.
+        ui.shell_mode = shell::Mode::Presenter;
+        ui.mode_generation += 1;
+        assert!(ui.decoration_directory().is_none() && ui.decoration_load_scope().is_none());
+        ui.decoration_event(current.clone(), Event::Cancel);
+        assert!(ui.decoration_dirty());
+        ui.shell_mode = shell::Mode::Gm;
+        ui.mode_generation += 1;
+        assert!(ui.decoration_directory().is_none());
+        assert_ne!(ui.decoration_load_scope().unwrap(), scope);
+        ui.discard_external_draft();
+        assert!(!ui.decoration_dirty());
     }
 
     #[cfg(unix)]
