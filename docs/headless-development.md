@@ -1536,7 +1536,55 @@ the intentional JSON Schema document representation) rather than an
 untyped application-record placeholder; generating its own output schema
 does not recursively invoke discovery.
 
-All 127 discovered methods now advertise their actual successful output
+### Local ordered state observation
+
+The existing single GM-controlled stdio connection now has two read-only
+methods, with no unsolicited frames or new transport:
+
+- `state.subscribe {}` returns a baseline `{cursor:{hostEpoch,sequence},state}`
+  at the current serialized request boundary. There is no server-side listener
+  registration: this is an opt-in pull cursor on the current host.
+- `state.events {hostEpoch,afterSequence,limit}` returns
+  `{baseline,oldestSequence,nextCursor,resnapshotRequired,events}`.
+  Use the exact canonical lowercase UUID epoch and sequence from the prior
+  cursor; limit is 1–128. Each ordered event is `{sequence,state}`. The
+  journal holds at most 256 entries with fixed-size scalar metadata; the
+  response is bounded by the page size. `oldestSequence` is null before
+  the first event. A valid empty page retains the requested cursor.
+  The baseline is the **latest** state, not necessarily the state of the
+  last event in a partial page; continue from `nextCursor` until caught up.
+
+The state vector is exactly `campaignRevision`, `workspaceRevision`,
+`presentationRevision`, `active`, `dirty`, and `saved` (an adopted package).
+A request that actually changes this vector appends one event after its
+accepted transition, even if a later acknowledgement fails, including
+JSON-RPC notification mutations, campaign switches, saves, and independent
+workspace or Presenter edits. Read-only calls, unchanged no-ops and rejected
+unchanged transitions do not append. Heartbeat elapsed time and external effects that do not alter the vector (asset import, Save Copy,
+recovery snapshot publication) are intentionally not semantic events; their
+existing typed receipts and status queries remain authoritative. This is not
+a durable operation/acknowledgement log or change-data feed. No campaign IDs,
+paths, record contents, names, or player frames are included. Both methods
+are GM-only; `presentation.live` remains the only live player projection.
+
+An expired, future or different-epoch cursor returns `resnapshotRequired:true`,
+empty events and a null next cursor; do not interpret it as successful replay.
+Pause admission of mutations, capture a fresh baseline, read the authoritative
+`campaign.inspect` and, if active, `workspace.status`, `history.status`,
+`presentation.status` snapshots, then obtain another baseline. Adopt the
+snapshots only when both cursors agree, otherwise repeat the read-only
+snapshot. Timers may naturally advance without a semantic cursor change.
+A host epoch is unique to an in-memory Session, not a package or durable
+identity. The stream cannot reattach after EOF. Following ambiguous failure,
+do not replay mutations. Close/reap the owned child, explicitly start a fresh
+host and open a saved package or restore a verified detached recovery draft;
+a new epoch requires a fresh snapshot. The old unsaved RAM cannot be recovered
+from a terminated child. The event API does not itself implement native
+restart/reopen, background operation cancellation or durable deduplication.
+
+### Complete successful result catalog
+
+All 129 discovered methods now advertise their actual successful output
 serialization schemas. Domain constraints and cross-field invariants
 remain enforced by the core, and structured error envelopes are separate.
 No database or result wire shape changes are introduced.
@@ -1873,8 +1921,10 @@ attach to the desktop app.
 7. NPC/location/faction/story-thread deletion is not implemented. Item and map
    deletion are implemented and undoable.
 8. General GM reference/backlink queries cover supported directional authored fields; archive-first lifecycle and explicitly confirmed permanent deletion now apply across supported record kinds; arbitrary rich-text mentions, reciprocal relationship authoring, and a player-safe relationship projection remain open.
-9. Subscriptions/event streams, operation cancellation, and
-   deduplication/operation IDs are not implemented.
+9. A bounded local pull subscription to semantic state changes is implemented;
+   native consumption, long-operation status/cancellation, and deliberate
+   recovery after a broken pipe remain open. Requests are never automatically
+   replayed; durable mutation retry/deduplication is not offered.
 10. Historical compatibility uses representative generated fixtures, not an
     exhaustive collection of every real campaign package.
 11. Turso Save Copy uses the tested `VACUUM INTO` committed-snapshot path, not

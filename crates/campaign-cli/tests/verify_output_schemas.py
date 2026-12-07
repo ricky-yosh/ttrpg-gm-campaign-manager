@@ -57,7 +57,7 @@ EXPECTED = {
     "template.preview", "template.list", "template.get", "template.create",
     "template.update", "template.remove", "map.snap", "map.measure",
     "token.create", "token.get", "token.list", "token.remove", "token.previewMove", "token.move",
-    "system.describe",
+    "system.describe", "state.subscribe", "state.events",
 }
 
 
@@ -158,6 +158,17 @@ def main():
         c = Client()
         try:
             c.discover()
+            baseline = c.call("state.subscribe")
+            epoch = baseline["cursor"]["hostEpoch"]
+            empty_events = c.call("state.events", hostEpoch=epoch, afterSequence=0, limit=1)
+            assert empty_events["events"] == [] and empty_events["oldestSequence"] is None
+            assert empty_events["nextCursor"] == baseline["cursor"]
+            malformed = copy.deepcopy(empty_events)
+            del malformed["oldestSequence"]
+            c.reject("state.events", malformed)
+            malformed = copy.deepcopy(baseline)
+            malformed["state"]["campaignName"] = "private"
+            c.reject("state.subscribe", malformed)
             empty_inspect = c.call("campaign.inspect")
             assert empty_inspect == {"revision": 0, "dirty": False, "path": None, "campaign": None}
             malformed = copy.deepcopy(empty_inspect)
@@ -178,6 +189,13 @@ def main():
 
             new = c.call("campaign.new", name="Output schema fixture", expectedRevision=0)
             rev = new["revision"]
+            page = c.call("state.events", hostEpoch=epoch, afterSequence=0, limit=1)
+            assert page["events"][0]["sequence"] == 1
+            malformed = copy.deepcopy(page)
+            malformed["events"][0]["campaign"] = {"private": "data"}
+            c.reject("state.events", malformed)
+            gap = c.call("state.events", hostEpoch=epoch, afterSequence=99, limit=1)
+            assert gap["resnapshotRequired"] and gap["nextCursor"] is None
             empty_workspace = c.call("workspace.status")
             assert empty_workspace["state"]["historyIndex"] is None
             assert empty_workspace["state"]["working"]["tree"]["activeTab"] is None

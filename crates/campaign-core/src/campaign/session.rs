@@ -1537,6 +1537,7 @@ pub struct Session {
     workspace_persisted: bool,
     storage: Option<storage::Storage>,
     history: CampaignHistory,
+    state_events: state_events::Journal,
     revision: u64,
     dirty: bool,
     clock: Box<dyn Clock>,
@@ -1562,6 +1563,7 @@ impl Session {
             workspace_persisted: false,
             storage: None,
             history: CampaignHistory::default(),
+            state_events: state_events::Journal::default(),
             revision: 0,
             dirty: false,
             clock,
@@ -1710,6 +1712,8 @@ impl Session {
         method!("token.create" => CreateToken, TokenResult);
         method!("token.move" => MoveToken, TokenMoveResult<'static>);
         method!("token.remove" => RemoveToken, TokenRemoveResult);
+        method!("state.subscribe" => Empty, state_events::Baseline);
+        method!("state.events" => state_events::EventsInput, state_events::EventPage);
         method!("history.status" => Empty, HistoryStatusResult);
         method!("history.undo" => HistoryInput, HistoryActionResult);
         method!("history.redo" => HistoryInput, HistoryActionResult);
@@ -1717,7 +1721,7 @@ impl Session {
             protocol_version: 1,
             transport: DiscoveryTransport::JsonRpcNdjson,
             queries: &[
-                "system.describe", "campaign.inspect", "recovery.inspect", "workspace.status", "asset.prepareImage", "npc.list", "npc.get", "presentation.npc",
+                "system.describe", "state.subscribe", "state.events", "campaign.inspect", "recovery.inspect", "workspace.status", "asset.prepareImage", "npc.list", "npc.get", "presentation.npc",
                 "location.list", "location.get", "presentation.location", "knowledge.list", "knowledge.get",
                 "faction.list", "faction.get", "faction.members", "presentation.faction",
                 "presentation.status", "presentation.live",
@@ -1754,6 +1758,7 @@ impl Session {
             output_schemas,
             limitations: &[
                 "One independent campaign session per host; no desktop attachment.",
+                "state.subscribe and state.events provide a bounded GM-only pull journal of semantic state changes within one host epoch. Explicitly resnapshot on a gap or new host. No unsolicited messages, durable event log, reconnect attachment or mutation retry.",
                 "Authoring changes require explicit save; GM workspace and Presenter checkpoints are independent. campaign.close requires stopped Presenter and explicit discard of dirty authoring, releases the package lock without saving/deleting, and keeps the host alive. EOF discards unsaved authoring work.",
                 "Edit history is one in-memory stream per campaign session, bounded to 100 entries and 16 MiB; it is not persisted.",
                 "campaign.inspect returns complete GM data and is not a player-safe endpoint.",
@@ -1966,9 +1971,26 @@ impl Session {
         Ok(true)
     }
 
+    fn revision_vector(&self) -> state_events::RevisionVector {
+        state_events::RevisionVector {
+            campaign_revision: self.revision,
+            workspace_revision: self.workspace_revision,
+            presentation_revision: self.presenter.revision,
+            active: self.campaign.is_some(),
+            dirty: self.dirty,
+            saved: self.storage.is_some(),
+        }
+    }
+
     pub async fn execute(&mut self, method: &str, params: Value) -> Result<Value, CoreError> {
         let action = method.to_owned();
-        self.dispatch(method, params).await.map_err(|mut error| {
+        let before = self.revision_vector();
+        let result = self.dispatch(method, params).await;
+        // Observe actual state even if a future post-commit response failure
+        // prevents a success acknowledgement. Rejected unchanged requests
+        // remain absent from the journal.
+        self.state_events.observe(before, self.revision_vector());
+        result.map_err(|mut error| {
             if error.action.is_none() {
                 error.action = Some(action);
             }
@@ -1981,6 +2003,18 @@ impl Session {
             "system.describe" => {
                 parse::<Empty>(params)?;
                 Ok(Self::discover())
+            }
+            "state.subscribe" => {
+                parse::<Empty>(params)?;
+                encode_output(self.state_events.baseline(self.revision_vector()))
+            }
+            "state.events" => {
+                let input = parse::<state_events::EventsInput>(params)?;
+                encode_output(
+                    self.state_events
+                        .events(input, self.revision_vector())
+                        .map_err(|error| CoreError::new("validation", error))?,
+                )
             }
             "campaign.inspect" => {
                 parse::<Empty>(params)?;
@@ -8212,6 +8246,8 @@ mod discovery_tests {
             "token.previewMove",
             "token.move",
             "system.describe",
+            "state.subscribe",
+            "state.events",
         ];
         assert_eq!(outputs.len(), expected.len());
         for method in expected {

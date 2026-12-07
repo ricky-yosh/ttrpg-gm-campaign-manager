@@ -28,6 +28,7 @@ mod scene;
 pub mod service;
 mod session;
 mod session_places;
+mod state_events;
 mod storage;
 mod thread_origin;
 mod validation;

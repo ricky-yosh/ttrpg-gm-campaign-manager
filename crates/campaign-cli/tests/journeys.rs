@@ -11382,3 +11382,141 @@ fn explicit_item_thread_public_cards_are_saved_only_and_revocation_cannot_reexpo
     assert_eq!(fresh.ok("presentation.live", json!({})), Value::Null);
     fresh.close();
 }
+
+#[test]
+fn local_state_events_are_ordered_bounded_gap_aware_and_payload_free() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("Private path canary.campaign");
+    let mut host = Client::new();
+    let initial = host.ok("state.subscribe", json!({}));
+    let epoch = initial["cursor"]["hostEpoch"].clone();
+    assert_eq!(initial["cursor"]["sequence"], 0);
+    assert_eq!(
+        initial["state"],
+        json!({"campaignRevision":0,"workspaceRevision":0,
+        "presentationRevision":0,"active":false,"dirty":false,"saved":false})
+    );
+    host.raw(r#"{"jsonrpc":"2.0","method":"campaign.new","params":{"name":"Private name canary","expectedRevision":0}}"#);
+    let created = host.ok("campaign.inspect", json!({}));
+    let cid = created["campaign"]["id"].clone();
+    // Queries and rejected mutations leave the event cursor unchanged.
+    assert!(host.request(
+        "npc.create",
+        json!({"name":"Rejected","expectedRevision":0})
+    )["error"]
+        .is_object());
+    let snapshot = host.ok("state.subscribe", json!({}));
+    assert_eq!(snapshot["cursor"]["sequence"], 1);
+    let workspace = host.ok("workspace.status", json!({}));
+    host.ok(
+        "workspace.apply",
+        json!({"campaignId":cid,"expectedWorkspaceRevision":workspace["workspaceRevision"],
+        "action":{"kind":"open","destination":{"kind":"directory","directory":"characters"}}}),
+    );
+    host.ok("campaign.save", json!({"path":path,"expectedRevision":1}));
+    let presenter = host.ok("presentation.status", json!({}));
+    let playing = host.ok(
+        "presentation.play",
+        json!({"campaignId":cid,
+        "expectedPresentationRevision":presenter["presentationRevision"]}),
+    );
+    let heartbeat = host.ok(
+        "presentation.heartbeat",
+        json!({"campaignId":cid,
+        "expectedPresentationRevision":playing["presentationRevision"]}),
+    );
+    assert_eq!(heartbeat["checkpointed"], false);
+    let first = host.ok(
+        "state.events",
+        json!({"hostEpoch":epoch,"afterSequence":0,"limit":2}),
+    );
+    assert_eq!(first["resnapshotRequired"], false);
+    assert_eq!(first["nextCursor"]["sequence"], 2);
+    assert_eq!(first["baseline"]["cursor"]["sequence"], 4);
+    assert_eq!(first["events"][0]["state"], snapshot["state"]);
+    let second = host.ok(
+        "state.events",
+        json!({"hostEpoch":epoch,"afterSequence":2,"limit":128}),
+    );
+    assert_eq!(second["events"][0]["state"]["saved"], true);
+    assert_eq!(second["events"][0]["state"]["dirty"], false);
+    assert_eq!(
+        second["events"][1]["state"]["presentationRevision"],
+        playing["presentationRevision"]
+    );
+    for page in [&first, &second] {
+        let wire = page.to_string();
+        for canary in [
+            "Private path canary",
+            "Private name canary",
+            cid.as_str().unwrap(),
+        ] {
+            assert!(!wire.contains(canary));
+        }
+    }
+    let future = host.ok(
+        "state.events",
+        json!({"hostEpoch":epoch,"afterSequence":99,"limit":128}),
+    );
+    assert_eq!(future["resnapshotRequired"], true);
+    assert_eq!(future["events"], json!([]));
+    assert!(future["nextCursor"].is_null());
+    for input in [
+        json!({"hostEpoch":epoch,"afterSequence":0,"limit":0}),
+        json!({"hostEpoch":"invalid","afterSequence":0,"limit":1}),
+        json!({"hostEpoch":epoch,"afterSequence":0,"limit":129}),
+    ] {
+        assert!(host.request("state.events", input)["error"].is_object());
+    }
+    let stopped = host.ok(
+        "presentation.stop",
+        json!({"campaignId":cid,
+        "expectedPresentationRevision":playing["presentationRevision"]}),
+    );
+    assert_eq!(stopped["status"], "stopped");
+    host.ok("campaign.close", json!({"expectedRevision":2}));
+    let closed = host.ok("state.subscribe", json!({}));
+    assert_eq!(closed["state"]["active"], false);
+    host.ok("campaign.close", json!({"expectedRevision":3}));
+    assert_eq!(host.ok("state.subscribe", json!({})), closed);
+    host.close();
+
+    let mut next_host = Client::new();
+    let gap = next_host.ok(
+        "state.events",
+        json!({"hostEpoch":epoch,"afterSequence":closed["cursor"]["sequence"],"limit":1}),
+    );
+    assert_eq!(gap["resnapshotRequired"], true);
+    assert_ne!(gap["baseline"]["cursor"]["hostEpoch"], epoch);
+    assert!(gap["nextCursor"].is_null());
+    assert_eq!(gap["baseline"]["state"]["active"], false);
+    let opened = next_host.ok("campaign.open", json!({"path":path,"expectedRevision":0}));
+    assert_eq!(opened["campaign"]["id"], cid);
+    assert_eq!(next_host.ok("presentation.live", json!({})), Value::Null);
+    next_host.ok("campaign.close", json!({"expectedRevision":1}));
+    let fresh = next_host.ok("state.subscribe", json!({}));
+    let epoch = fresh["cursor"]["hostEpoch"].clone();
+    for revision in 2..=258 {
+        next_host.ok(
+            "campaign.new",
+            json!({"name":"Overrun","expectedRevision":revision,"discardChanges":true}),
+        );
+    }
+    let gap = next_host.ok(
+        "state.events",
+        json!({"hostEpoch":epoch,"afterSequence":0,"limit":128}),
+    );
+    assert_eq!(gap["resnapshotRequired"], true);
+    assert_eq!(gap["oldestSequence"], 4);
+    assert_eq!(gap["baseline"]["cursor"]["sequence"], 259);
+    assert!(gap["nextCursor"].is_null());
+    let retained = next_host.ok(
+        "state.events",
+        json!({"hostEpoch":epoch,"afterSequence":3,"limit":128}),
+    );
+    assert_eq!(retained["resnapshotRequired"], false);
+    assert_eq!(retained["events"].as_array().unwrap().len(), 128);
+    assert_eq!(retained["events"][0]["sequence"], 4);
+    assert_eq!(retained["nextCursor"]["sequence"], 131);
+    next_host.close();
+}
