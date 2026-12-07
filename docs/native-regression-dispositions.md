@@ -14,9 +14,9 @@ The immutable development pair is recorded in [independent audit](native-require
 | docking | PASS | Current pinned-pair actual verifier passed. | — |
 | item-catalog | PASS | Current pinned-pair actual verifier passed. | — |
 | item-page | FAIL | Historical dirty-navigation expectation; explicit Cancel required before owner Apply. | PASS — `/tmp/native-audit-rerun-0/item-page` |
-| note-images | FAIL | Prepared image draft held by navigation prompt; exact local insertion not applied in original run. | Pending exact rerun |
+| note-images | FAIL | Prepared image draft held by navigation prompt; exact local insertion not applied in original run. | FAIL — `/tmp/native-audit-rerun-1/note-images` |
 | local-elapsed-edit | FAIL | Intentional exact local NPC Cancel during elapsed-only worker superseded old disabled-Cancel expectation; must prove no host action. | FAIL — `/tmp/native-audit-rerun-2/local-elapsed-edit` |
-| beat-images-recovery | FAIL | Private autoCheckpoint omitted from pre-recovery mutation allowlist. | Pending exact rerun |
+| beat-images-recovery | FAIL | Private autoCheckpoint omitted from pre-recovery mutation allowlist. | PASS — `/tmp/native-audit-rerun-0/beat-images-recovery` |
 | faction-membership | PASS | Current pinned-pair actual verifier passed. | — |
 | hierarchy-navigation | PASS | Current pinned-pair actual verifier passed. | — |
 | location-atlas-preparation | PASS | Current pinned-pair actual verifier passed. | — |
@@ -36,13 +36,13 @@ The immutable development pair is recorded in [independent audit](native-require
 | search-pagination | FAIL | New dirty-navigation prompt blocked dossier Cancel. | PASS — `/tmp/native-audit-rerun-0/search-pagination` |
 | story-directory | FAIL | Keyboard activation lost during passive checkpoint; no workspace mutation observed before failure. | PASS — `/tmp/native-audit-rerun-1/story-directory` |
 | inventory-page | FAIL | Dirty-navigation disposition needed before Apply. | PASS — `/tmp/native-audit-rerun-2/inventory-page` |
-| thread-page | FAIL | Dirty-navigation disposition needed before Apply. | Pending exact rerun |
-| capture-origin | FAIL | New draft prompt prevented later capture/Save actions. | Pending exact rerun |
-| session-places | FAIL | New prompt prevented subsequent form confirmation. | Pending exact rerun |
+| thread-page | FAIL | Dirty-navigation disposition needed before Apply. | PASS — `/tmp/native-audit-rerun-0/thread-page` |
+| capture-origin | FAIL | New draft prompt prevented later capture/Save actions. | PASS — `/tmp/native-audit-rerun-1/capture-origin` |
+| session-places | FAIL | New prompt prevented subsequent form confirmation. | PASS — `/tmp/native-audit-rerun-2/session-places` |
 | connected-sessions | PASS | Current pinned-pair actual verifier passed. | — |
-| session-beats-recovery | FAIL | Scheduled path did not reach expected confirmed recovery. | Pending exact rerun |
+| session-beats-recovery | FAIL | Scheduled path did not reach expected confirmed recovery. | PASS — `/tmp/native-audit-rerun-0/session-beats-recovery` |
 | beat-images | FAIL | Private autoCheckpoint omitted from historical allowlist; subsequent retrospective actual fresh reopen passed. | Retrospective PASS — preserved original edit, exact postconditions and fresh reopen (`/tmp/native-beat-retrospective.log`); complete new rerun pending. |
-| artwork-knowledge | FAIL | Scheduled Browse action not admitted; file dialog absent. | Pending exact rerun |
+| artwork-knowledge | FAIL | Scheduled Browse action not admitted; file dialog absent. | FAIL — `/tmp/native-audit-rerun-2/artwork-knowledge`; separate seven-slot actual X11 PASS using text paths, not native picker (see below). |
 | note-range-replace | PASS | Current pinned-pair actual verifier passed. | — |
 | creature-markers | PASS | Current pinned-pair actual verifier passed. | — |
 | creature-recovery | PASS | Current pinned-pair actual verifier passed. | — |
@@ -58,13 +58,13 @@ The immutable development pair is recorded in [independent audit](native-require
 | accessibility | PASS | Current pinned-pair actual verifier passed. | — |
 | dossiers-inventory | FAIL | Historical status expected blocked navigation rather than cancellation. | PASS — `/tmp/native-migration-corrected-1/dossiers-inventory` |
 | item-page-new | PASS | Current pinned-pair actual verifier passed. | — |
-| story-editors | FAIL | Historical status; first correction passed main owner updates but later extra-thread creation not dispatched. | Pending exact rerun |
+| story-editors | FAIL | Historical status; first correction passed main owner updates but later extra-thread creation not dispatched. | PASS — `/tmp/native-audit-rerun-1/story-editors` |
 | rich-structure | FAIL | Historical blocked-navigation status instead of explicit prompt/Cancel. | PASS — `/tmp/native-migration-corrected-1/rich-structure` |
 | npc-reference | FAIL | Private recovery method omitted from legacy mutation allowlist. | PASS — `/tmp/native-migration-corrected-1/npc-reference` |
 | npc-identity-links | FAIL | Validation/activation timing while passive checkpoint. | PASS — `/tmp/native-migration-corrected-1/npc-identity-links` |
 | deferred-gm-navigation | PASS | Current pinned-pair actual verifier passed. | — |
 | session-navigation | PASS | Current pinned-pair actual verifier passed. | — |
-| session-beats | FAIL | New disposition prompt blocked remaining editor actions. | Pending exact rerun |
+| session-beats | FAIL | New disposition prompt blocked remaining editor actions. | PASS — `/tmp/native-audit-rerun-2/session-beats` |
 | relationships | FAIL | Relationship control clipped by outdated fixed viewport. | Pending exact rerun |
 | dossier-art | PASS | Current pinned-pair actual verifier passed. | — |
 | npc-dossier-page | PASS | Current pinned-pair actual verifier passed. | — |
@@ -79,3 +79,7 @@ The immutable development pair is recorded in [independent audit](native-require
 | recovery | FAIL | Second deliberate immutable checkpoint rejection missing from trace. | Pending exact rerun |
 
 The historical failure rows must remain visible even when superseded. No mutation count, exact record equality, held pixel assertion or privacy check is discarded merely to achieve a passing test. A fresh whole suite on any changed application binary is another gate.
+
+### Separate artwork acceptance
+
+Independent readiness-driven X11 on the immutable baseline pair applied all seven distinct managed artwork slots, three knowledge classifications, exactly one owner update each for NPC, Location, Faction, Item, and one Save. Fresh independent reopen matched whole saved records; private canaries and GM-only artwork stayed out of public payloads. Evidence `/tmp/native-audit-artwork-seven-x11/wire.jsonl` (SHA-256 `2a392887a581581b7118c85176cd22b5c2bd3b334d16854fbb469a0e833fc524`), `saved.png` (`6c55658fa6daa9aaeff65ee93dbe98549f5c694f7da3fe3ee02c6c2dd0eb0fcc`). This alternate path used explicit file paths rather than the native picker; the original picker regression **remains FAIL**. Twenty-four passive recovery checkpoint rejection pairs were observed and are not counted as recovery acceptance.
