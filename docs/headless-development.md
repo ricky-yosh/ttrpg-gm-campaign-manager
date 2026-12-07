@@ -556,7 +556,7 @@ frames, overlays, playback commands or the timer. Mode toggle itself is local
 UI navigation and must not stage, start or stop. Native controls follow in
 a separate milestone. The new checkpoint member is omitted when empty;
 v24 packages read without migration and the first checkpoint mutation
-upgraded atomically to v25 when introduced (current writers upgrade to v28). Legacy ordinary saves preserve the checkpoint.
+upgraded atomically to v25 when introduced (current writers upgrade to v29). Legacy ordinary saves preserve the checkpoint.
 
 #### Explicit player links (v26)
 
@@ -1895,9 +1895,9 @@ remaining actual output DTOs are migrated.
 - Campaign packages are folders containing `campaign.sqlite` and `assets/`.
   Turso may leave a `campaign.sqlite-wal` sidecar; keep the entire package
   together. Use the verified Save Copy operation for an open campaign.
-- The Turso adapter reads database versions 1–28 and writes version 28. Missing
+- The Turso adapter reads database versions 1–29 and writes version 29. Missing
   collections default to empty; older packages upgrade on Save or explicit
-  workspace/presentation checkpoint mutation. Version 28 adds optional private GM faction banner and NPC banner/portrait normalized GM-only focal positions in the existing records; v27 readers reject v28. Version 27 adds optional independent private Presenter sidebar preferences in native workspace JSON, default omitted; v26 readers reject v27. Version 26 adds the player_link_reveals singleton and optional private held link evidence; v25 readers reject v26. Legacy authoritative saved permission is retained for surviving exact semantic edges and stale echoes cannot reauthorize them. Version 25 adds omitted-empty private Presenter navigation in checkpoint JSON; v24 readers reject the newer DB version. Version 24 adds separate explicit item/thread public cards and checkpoint frame variants. Version 23 adds canonical native faction affiliation ownership/classification and directed structure in existing JSON. Version 22 adds the typed Scenes workspace directory. Version 21 adds the scene_record table and explicit saved Scene cues. Version 20 adds default-empty private Presenter tabs and optional normalized Live/Next viewport in the existing checkpoint JSON. Version 19 adds typed Search/Archive directory and CreatureDefinition workspace destinations without changing existing destination meanings or record tables. Version 18 adds optional typed session/beat origin references in existing story_thread JSON. Version 17 adds default-empty independent layer composition within the existing presentation checkpoint JSON; Version 16 adds the lifecycle singleton; Version 15 adds the campaign-level party_knowledge table (NPC/faction IDs); existing location classifications are preserved. Version 14 adds default-empty retained geometric overlays in existing map_record JSON. Version 13 adds ordered session visits
+  workspace/presentation checkpoint mutation. Version 29 adds the typed private rich-note mention node and computed record.references/backlinks; v28 readers reject v29. Version 28 adds optional private GM faction banner and NPC banner/portrait normalized GM-only focal positions in the existing records; v27 readers reject v28. Version 27 adds optional independent private Presenter sidebar preferences in native workspace JSON, default omitted; v26 readers reject v27. Version 26 adds the player_link_reveals singleton and optional private held link evidence; v25 readers reject v26. Legacy authoritative saved permission is retained for surviving exact semantic edges and stale echoes cannot reauthorize them. Version 25 adds omitted-empty private Presenter navigation in checkpoint JSON; v24 readers reject the newer DB version. Version 24 adds separate explicit item/thread public cards and checkpoint frame variants. Version 23 adds canonical native faction affiliation ownership/classification and directed structure in existing JSON. Version 22 adds the typed Scenes workspace directory. Version 21 adds the scene_record table and explicit saved Scene cues. Version 20 adds default-empty private Presenter tabs and optional normalized Live/Next viewport in the existing checkpoint JSON. Version 19 adds typed Search/Archive directory and CreatureDefinition workspace destinations without changing existing destination meanings or record tables. Version 18 adds optional typed session/beat origin references in existing story_thread JSON. Version 17 adds default-empty independent layer composition within the existing presentation checkpoint JSON; Version 16 adds the lifecycle singleton; Version 15 adds the campaign-level party_knowledge table (NPC/faction IDs); existing location classifications are preserved. Version 14 adds default-empty retained geometric overlays in existing map_record JSON. Version 13 adds ordered session visits
   and optional planned beat places in existing `session_record` JSON; earlier rows
   default to empty visits/absent plans. Legacy snapshots preserve complete persisted
   native sessions, including omitted records. Version 12 adds map visibility as
@@ -2168,7 +2168,7 @@ attach to the desktop app.
   composite pin provenance, historical location preservation after relink/removal,
   GM-only plan/visit backlinks, old update compatibility and legacy snapshot
   retention, movement/knowledge/Presenter isolation, saved reopen and verified copy;
-- v1–v28 database reads, v28 writes, v5/v6/v7/v8/v9/v10/v11/v12/v13/v14/v15/v16/v17/v18/v19/v20/v21/v22/v23/v24/v25/v26/v27 upgrades, a complex legacy package
+- v1–v29 database reads, v29 writes, v5/v6/v7/v8/v9/v10/v11/v12/v13/v14/v15/v16/v17/v18/v19/v20/v21/v22/v23/v24/v25/v26/v27/v28 upgrades, a complex legacy package
   round trip through both adapters after moving the package, FK enforcement,
   transaction rollback, asset hashing/verification, and future-version rejection;
 - JSON-RPC parse/request/method/parameter errors, notifications, CLI exit status,
@@ -2226,3 +2226,24 @@ For each next capability: write a public-contract journey, implement the smalles
 vertical slice, test rejection without unintended state/history changes, verify
 save/reopen in a fresh process, run regressions, and update this ledger and the
 acceptance map. Do not bypass the core with raw database edits.
+
+## Private record mentions (v29)
+
+A known rich-note container may hold a node
+`{"type":"campaign-record-mention-v1","target":{"kind":"faction","id":"exact-id"},"children":[{"text":"historical label"}]}`.
+The target is an exact kind-qualified record identity; the bounded label is
+only the historical fallback. Existing arbitrary Plate URLs and opaque
+future nodes are not interpreted. New occurrences require an active target;
+existing exact historical occurrences may be retained or removed but not
+duplicated or relabeled after archiving/deletion. No player field receives
+mentions. Normal note owner updates, Undo/Redo, explicit Save, archive and
+reopen retain the raw note.
+
+`record.references` and `record.backlinks` compute one `noteMention` edge
+per exact source document and target (including separate beat context).
+Pass optional `noteMentionsOnly:true` to filter before pagination. The edge
+reports the exact source and target, current names/lifecycle and
+`context:{kind:"noteMention",field,beatId}`. No reciprocal persisted list
+or index exists. The legacy writer rejects saving packages with recognized
+mentions to prevent older editor data loss; unknown opaque nodes remain
+unchanged. Use native Save or verified Save Copy.

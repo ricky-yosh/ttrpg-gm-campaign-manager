@@ -100,4 +100,4 @@ CREATE TABLE IF NOT EXISTS player_link_reveals (
     campaign_id TEXT PRIMARY KEY NOT NULL REFERENCES campaign(id) ON DELETE CASCADE,
     reveals_json TEXT NOT NULL
 );
-PRAGMA user_version = 28;
+PRAGMA user_version = 29;

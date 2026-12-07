@@ -1559,24 +1559,79 @@ struct ConnectionEdge {
 
 impl ConnectionPage {
     pub(crate) fn validate(&self, scope: &RecordScope, incoming: bool) -> Result<(), String> {
+        self.validate_at(scope, incoming, 0, false)
+    }
+    pub(crate) fn validate_note_backlinks(
+        &self,
+        scope: &RecordScope,
+        offset: usize,
+    ) -> Result<(), String> {
+        self.validate_at(scope, true, offset, true)
+    }
+    fn validate_at(
+        &self,
+        scope: &RecordScope,
+        incoming: bool,
+        offset: usize,
+        only_mentions: bool,
+    ) -> Result<(), String> {
         if self.revision != scope.revision
             || self.record.target()?.as_ref() != Some(&scope.target)
-            || self.offset != 0
+            || self.offset != offset
             || self.limit != 20
             || self.edges.len() > self.limit
-            || self.edges.len() > self.total
-            || self.next_offset != (self.edges.len() < self.total).then_some(self.edges.len())
+            || self.offset.saturating_add(self.edges.len()) > self.total
+            || self.next_offset
+                != (offset.saturating_add(self.edges.len()) < self.total)
+                    .then_some(offset.saturating_add(self.edges.len()))
             || self.next_offset == Some(0)
         {
             return Err("Stale or invalid historical relationship page.".into());
         }
+        let mut seen = std::collections::HashSet::new();
         for edge in &self.edges {
+            if only_mentions {
+                let context = edge
+                    .context
+                    .as_ref()
+                    .ok_or("Missing exact mention document context.")?;
+                let field = context["field"].as_str().ok_or("Missing note field.")?;
+                let beat = context.get("beatId").ok_or("Missing exact beat context.")?;
+                let valid = match edge.source.kind {
+                    LifecycleKind::Npc => field == "notes" && beat.is_null(),
+                    LifecycleKind::Thread => {
+                        matches!(field, "currentSituation" | "gmPossibilities") && beat.is_null()
+                    }
+                    LifecycleKind::Session => {
+                        if field == "beatNotes" {
+                            beat.as_str().is_some_and(|s| !s.is_empty())
+                        } else {
+                            matches!(field, "whereLeftOff" | "prep" | "happened" | "summary")
+                                && beat.is_null()
+                        }
+                    }
+                    _ => false,
+                };
+                if context.as_object().is_none_or(|o| o.len() != 3)
+                    || context["kind"].as_str() != Some("noteMention")
+                    || !valid
+                    || !seen.insert((
+                        edge.source.kind,
+                        edge.source.id.as_str(),
+                        field,
+                        beat.as_str(),
+                    ))
+                {
+                    return Err("Malformed or duplicate private note backlink context.".into());
+                }
+            }
             edge.source.status()?;
             edge.target.status()?;
             if (if incoming { &edge.target } else { &edge.source })
                 .target()?
                 .as_ref()
                 != Some(&scope.target)
+                || (only_mentions && edge.relation != "noteMention")
                 || edge.relation.is_empty()
                 || edge.relation.len() > 64
                 || edge
@@ -1593,6 +1648,27 @@ impl ConnectionPage {
             }
         }
         Ok(())
+    }
+    pub(crate) fn note_backlink_rows(
+        &self,
+    ) -> impl Iterator<Item = (&HistoricalEndpoint, &str, Option<&str>)> {
+        self.edges.iter().filter_map(|edge| {
+            let context = edge.context.as_ref()?;
+            if edge.relation != "noteMention" || context["kind"].as_str() != Some("noteMention") {
+                return None;
+            }
+            Some((
+                &edge.source,
+                context["field"].as_str()?,
+                context["beatId"].as_str(),
+            ))
+        })
+    }
+    pub(crate) fn total(&self) -> usize {
+        self.total
+    }
+    pub(crate) fn next_offset(&self) -> Option<usize> {
+        self.next_offset
     }
 }
 

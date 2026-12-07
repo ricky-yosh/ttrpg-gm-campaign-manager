@@ -5,10 +5,7 @@
 
 use crate::{
     rich_notes::RichNoteDocument,
-    rich_notes_view::{
-        OwnerActions, RichNotesEditor, accepted_document_view, rich_notes_read_view,
-        rich_notes_view,
-    },
+    rich_notes_view::{OwnerActions, RichNotesEditor, accepted_document_view, rich_notes_view},
     thread_origin_view::{OriginCatalog, OriginDraft, OriginInspection, OriginScope, origin_view},
 };
 use rune::{El, InputBudget, TextEdit, col, color::hex, row, text, text_input, tok::type_};
@@ -777,6 +774,7 @@ fn bounded(s: &str) -> String {
         s.to_owned()
     }
 }
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn thread_read_view<S: 'static>(
     editor: &ThreadEditor,
     index: &ThreadLinkIndex,
@@ -785,6 +783,7 @@ pub(crate) fn thread_read_view<S: 'static>(
     editable: bool,
     wide: bool,
     edit: impl Fn(&mut S) + 'static,
+    mention_navigation: impl Fn(&str) -> Option<crate::rich_notes_view::MentionNavigation<S>>,
 ) -> El {
     let Some(d) = &editor.draft else {
         return muted("Open a story thread.");
@@ -839,7 +838,14 @@ pub(crate) fn thread_read_view<S: 'static>(
                 &format!("{prefix}-read-{key}"),
             )
         } else {
-            rich_notes_read_view(n, &format!("{prefix}-read-{key}"))
+            crate::rich_notes_view::rich_notes_read_with_navigation(
+                n,
+                &format!("{prefix}-read-{key}"),
+                mention_navigation(match section {
+                    NoteSection::Current => "currentSituation",
+                    NoteSection::Possibilities => "gmPossibilities",
+                }),
+            )
         };
         longer = longer.child(title(label)).child(view);
     }

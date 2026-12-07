@@ -619,7 +619,12 @@ fn safe_block(value: &Value, container: Container) -> bool {
             };
             match kind {
                 "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote" => {
-                    exact_element(value, kind).is_some_and(|leaves| leaves.iter().all(simple_leaf))
+                    exact_element(value, kind).is_some_and(|leaves| {
+                        leaves.iter().all(simple_leaf)
+                            || (kind == "p"
+                                && leaves.len() == 1
+                                && crate::note_mentions::parse(&leaves[0]).is_some())
+                    })
                 }
                 "ul" | "ol" => {
                     exact_element(value, kind).is_some_and(|items| items.iter().all(simple_item))
@@ -1335,6 +1340,31 @@ impl StructureHistory {
             }
         };
         self.commit_patch(document, guard.document, guard.path.clone(), patch)
+    }
+    pub(crate) fn append_mention(
+        &mut self,
+        document: &RichNoteDocument,
+        block: Value,
+    ) -> Result<Change, String> {
+        let children = exact_element(&block, "p").ok_or("Invalid mention paragraph.")?;
+        if children.len() != 1 || crate::note_mentions::parse(&children[0]).is_none() {
+            return Err("Invalid private mention paragraph.".into());
+        }
+        let index = document
+            .as_value()
+            .as_array()
+            .ok_or("Invalid note document.")?
+            .len();
+        self.commit_patch(
+            document,
+            fingerprint(document.as_value())?.0,
+            NotePath::root(index.saturating_sub(1)),
+            Patch::Insert {
+                parent: vec![],
+                index,
+                node: Arc::new(block),
+            },
+        )
     }
     /// Integrate the reviewed exact image transformation into the same single
     /// structural history. Verify replay equality before touching history.

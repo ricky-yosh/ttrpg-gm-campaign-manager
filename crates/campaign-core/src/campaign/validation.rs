@@ -91,6 +91,7 @@ impl Campaign {
         self.player_link_reveals.validate(self)?;
         scene::validate_library(&self.scenes)?;
         public_card::validate_campaign(self)?;
+        note_mentions::validate(self)?;
         self.party_knowledge
             .validate(self)
             .map_err(|e| e.to_string())?;

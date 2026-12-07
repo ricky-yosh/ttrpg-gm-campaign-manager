@@ -1241,6 +1241,9 @@ fn pane_content(state: &State, kit: &Kit, pane_id: Id, active: Option<&Tab>, foc
             if let Some(connected) = connected_sessions_panel(state, kit) {
                 view = view.child(connected);
             }
+            if let Some(mentions) = state.note_mentions_panel(kit) {
+                view = view.child(mentions);
+            }
             view = view.child(content);
             if let Some(record) = state.read_only_record.as_ref().filter(|r| r.scope == scope) {
                 view = view.child(crate::record_lifecycle_view::read_only_record_view(record));
@@ -2411,7 +2414,7 @@ fn pane_record_content(
                         col().w_full().gap(4.)
                             .child(action_button(kit,"session-places-open","Planned places / recorded visits",false,State::toggle_session_places)
                                 .disabled(state.draft_dirty()||state.blocked()||state.session_places_catalog.is_none()))
-                            .child(session_read_view(&state.session_editor,kit,"session",State::session_lens,State::capture_session_note,State::edit_session_mode,State::discard_capture)).child(session_nav_cards(state,kit))
+                            .child(session_read_view(&state.session_editor,kit,"session",State::session_lens,State::capture_session_note,State::edit_session_mode,State::discard_capture,|field|state.mention_navigation(field))).child(session_nav_cards(state,kit))
                     }
                 }else{
                     public_card_record_panel(state,kit,||{
@@ -2421,7 +2424,7 @@ fn pane_record_content(
                                 crate::thread_editor::ThreadAdmission{commit_allowed:!state.blocked(),input_allowed:!state.workspace_input_blocked(),wide:state.npc_wide_dossier(pane_id)})
                         }else{
                             let scope=state.thread_page_scope();let edit=scope.clone();
-                            crate::thread_editor::thread_read_view(&state.thread_editor,&state.thread_index(),kit,"thread",scope.is_some()&&state.local_edit_entry_allowed(),state.npc_wide_dossier(pane_id),move |s: &mut State|if let Some(scope)=edit.as_ref(){s.begin_thread_edit(scope)})
+                            crate::thread_editor::thread_read_view(&state.thread_editor,&state.thread_index(),kit,"thread",scope.is_some()&&state.local_edit_entry_allowed(),state.npc_wide_dossier(pane_id),move |s: &mut State|if let Some(scope)=edit.as_ref(){s.begin_thread_edit(scope)},|field|state.mention_navigation(field))
                         }
                     })
                 });

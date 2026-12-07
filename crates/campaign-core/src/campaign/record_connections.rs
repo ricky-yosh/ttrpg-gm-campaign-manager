@@ -1,7 +1,7 @@
 //! Lightweight, GM-only inspection of existing directional record references.
 //!
 //! This is a projection over authored fields, not a canonical relationship
-//! store. No reciprocal links, inferred discoveries, rich-text mentions,
+//! store. No reciprocal links, inferred discoveries, duplicate stored backlinks,
 //! workspace history, or deletion/archive rules are created by a query.
 //! Clients must compare the revision across pages and restart on a change;
 //! pagination is not a snapshot lock. Display names/labels may be truncated
@@ -78,6 +78,8 @@ pub(super) struct BacklinkQuery {
     offset: usize,
     #[serde(default = "default_page_size")]
     limit: usize,
+    #[serde(default)]
+    note_mentions_only: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -89,6 +91,8 @@ pub(super) struct ReferenceQuery {
     offset: usize,
     #[serde(default = "default_page_size")]
     limit: usize,
+    #[serde(default)]
+    note_mentions_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -131,6 +135,7 @@ enum Relation {
     MapPinDestination,
     MapToken,
     CreatureInstanceDefinition,
+    NoteMention,
 }
 
 /// Stable nested context. A pin reference targets the owning map; pinAvailable
@@ -144,6 +149,10 @@ enum Relation {
     deny_unknown_fields
 )]
 enum Context {
+    NoteMention {
+        field: String,
+        beat_id: Option<String>,
+    },
     MapPin {
         map_id: String,
         pin_id: String,
@@ -336,6 +345,7 @@ struct Collector<'a, 'c> {
     remaining_bytes: usize,
     page_full: bool,
     oversized_edge: bool,
+    note_mentions_only: bool,
 }
 
 impl Collector<'_, '_> {
@@ -347,6 +357,9 @@ impl Collector<'_, '_> {
         label: Option<&str>,
         context: impl FnOnce() -> Option<Context>,
     ) {
+        if self.note_mentions_only && relation != Relation::NoteMention {
+            return;
+        }
         let compared = match self.direction {
             Direction::Incoming => target,
             Direction::Outgoing => source,
@@ -658,6 +671,27 @@ fn collect(campaign: &Campaign, out: &mut Collector<'_, '_>) {
             || None,
         );
     }
+    // A backlink is computed once per exact note document and target, not
+    // persisted independently or duplicated for repeated mentions.
+    let _ = super::note_mentions::documents(campaign, |owner, nodes| {
+        let mut seen = HashSet::new();
+        super::note_mentions::walk(nodes, |mention| {
+            if seen.insert((mention.kind, mention.id)) {
+                out.add(
+                    Endpoint::new(owner.kind, owner.id),
+                    Endpoint::new(mention.kind, mention.id),
+                    NoteMention,
+                    Some(mention.label),
+                    || {
+                        Some(Context::NoteMention {
+                            field: owner.field.into(),
+                            beat_id: owner.beat.map(str::to_owned),
+                        })
+                    },
+                );
+            }
+        })
+    });
 }
 
 fn page(
@@ -667,6 +701,7 @@ fn page(
     direction: Direction,
     offset: usize,
     limit: usize,
+    note_mentions_only: bool,
 ) -> Result<ConnectionPage, String> {
     // Stable IDs are exact. Existing legacy IDs (including surrounding
     // whitespace) must never be normalized into a different record identity.
@@ -696,6 +731,7 @@ fn page(
         remaining_bytes,
         page_full: false,
         oversized_edge: false,
+        note_mentions_only,
     };
     collect(campaign, &mut collector);
     if collector.oversized_edge {
@@ -727,6 +763,7 @@ pub(super) fn backlinks(
         Direction::Incoming,
         query.offset,
         query.limit,
+        query.note_mentions_only,
     )
 }
 
@@ -742,6 +779,7 @@ pub(super) fn references(
         Direction::Outgoing,
         query.offset,
         query.limit,
+        query.note_mentions_only,
     )
 }
 
@@ -1078,6 +1116,7 @@ mod tests {
             &campaign,
             42,
             BacklinkQuery {
+                note_mentions_only: false,
                 kind: RecordKind::Location,
                 target_id: "shared".into(),
                 offset: usize::MAX,
@@ -1135,6 +1174,7 @@ mod tests {
                 &campaign,
                 42,
                 BacklinkQuery {
+                    note_mentions_only: false,
                     kind: RecordKind::Npc,
                     target_id: "shared".into(),
                     offset: 0,
@@ -1147,6 +1187,7 @@ mod tests {
             &campaign,
             42,
             ReferenceQuery {
+                note_mentions_only: false,
                 kind: RecordKind::Npc,
                 source_id: "".into(),
                 offset: 0,

@@ -32,6 +32,7 @@ mod map_view;
 mod maps;
 mod note_image_authoring;
 mod note_image_rendering;
+mod note_mentions;
 mod note_plain_copy;
 mod npc_identity_links;
 mod npc_private_reference;
@@ -1147,7 +1148,11 @@ fn editor(state: &State, kit: &Kit, pane_id: workspace::Id, controls: El) -> El 
             State::note_structure_allowed,
         )
     } else {
-        rich_notes_view::rich_notes_read_view(&state.npc_notes, "npc-notes")
+        rich_notes_view::rich_notes_read_with_navigation(
+            &state.npc_notes,
+            "npc-notes",
+            state.mention_navigation("notes"),
+        )
     };
     let notes = col()
         .key("gm-rich-notes")

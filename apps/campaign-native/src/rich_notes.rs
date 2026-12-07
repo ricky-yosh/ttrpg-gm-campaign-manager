@@ -161,6 +161,7 @@ pub(crate) enum BlockKind<'document> {
         width: Option<DisplayWidth>,
     },
     Link,
+    Mention(crate::note_mentions::Mention<'document>),
     Image {
         source: ImageSource<'document>,
         width: Option<DisplayWidth>,
@@ -171,7 +172,7 @@ pub(crate) enum BlockKind<'document> {
 
 impl BlockKind<'_> {
     fn follows_children(&self) -> bool {
-        !matches!(self, Self::Image { .. } | Self::Divider)
+        !matches!(self, Self::Image { .. } | Self::Divider | Self::Mention(_))
     }
 }
 
@@ -389,6 +390,7 @@ fn block_kind(node: &Value) -> Option<BlockKind<'_>> {
             width: DisplayWidth::from_value(node.get("width")),
         },
         "a" => BlockKind::Link,
+        crate::note_mentions::TYPE => BlockKind::Mention(crate::note_mentions::parse(node)?),
         "img" => BlockKind::Image {
             source: ImageSource::from_url(node.get("url").and_then(Value::as_str)),
             width: DisplayWidth::from_value(node.get("width")),

@@ -937,6 +937,17 @@ impl RichNotesEditor {
             nonce: self.nonce,
         }
     }
+    pub(crate) fn append_mention(
+        &mut self,
+        target: &crate::record_lifecycle_view::RecordTarget,
+        label: &str,
+    ) -> Result<(), String> {
+        let doc = self.candidate().map_err(|e| e.to_string())?;
+        let block = crate::note_mentions::block(target, label)?;
+        let change = self.history.append_mention(&doc, block)?;
+        self.install(change);
+        Ok(())
+    }
     fn install(&mut self, change: structure::Change) {
         debug_assert_eq!(change.epoch, self.history.epoch());
         if change.changed {
@@ -1328,6 +1339,12 @@ pub(crate) struct OwnerActions<S> {
     pub discard: fn(&mut S),
     pub note_admission: fn(&S) -> bool,
 }
+type MentionOpen<S> = Rc<dyn Fn(&mut S, crate::record_lifecycle_view::RecordTarget)>;
+pub(crate) struct MentionNavigation<S> {
+    pub targets:
+        std::collections::HashMap<crate::record_lifecycle_view::RecordTarget, (String, bool)>,
+    pub open: MentionOpen<S>,
+}
 type Lens<S> = Rc<dyn for<'a> Fn(&'a mut S) -> &'a mut RichNotesEditor>;
 type Admission<S> = Rc<dyn Fn(&S) -> bool>;
 type ImagePreflight<S> = Rc<dyn Fn(&mut S, &serde_json::Value) -> Result<(), String>>;
@@ -1373,6 +1390,7 @@ fn rich_notes_view_inner<S: 'static>(
         lens: Some(Rc::new(lens)),
         admission: Some(Rc::new(admission)),
         image_preflight,
+        mention_navigation: None,
         composing: editor.has_composition(),
         remaining: MAX_NODES,
         read_bytes: 0,
@@ -1587,8 +1605,24 @@ fn detached_view(editor: &RichNotesEditor, prefix: &str) -> El {
     panel
 }
 /// Read-only GM note projection, with opaque/image placeholders.
-pub(crate) fn rich_notes_read_view(editor: &RichNotesEditor, prefix: &str) -> El {
-    read_document_view(editor, &editor.working, prefix, true)
+pub(crate) fn rich_notes_read_with_navigation<S: 'static>(
+    editor: &RichNotesEditor,
+    prefix: &str,
+    navigation: Option<MentionNavigation<S>>,
+) -> El {
+    let mut renderer = Renderer::<S> {
+        editor,
+        prefix,
+        lens: None,
+        admission: None,
+        image_preflight: None,
+        mention_navigation: navigation,
+        composing: false,
+        remaining: MAX_NODES,
+        read_bytes: 512 * 1024,
+        render_private_images: true,
+    };
+    renderer.stack(&editor.working.nodes(), Style::default())
 }
 /// Immutable accepted document projection: no editor mount, callbacks, or cache.
 pub(crate) fn accepted_document_view(doc: &Arc<RichNoteDocument>, prefix: &str) -> El {
@@ -1607,6 +1641,7 @@ fn read_document_view(
         lens: None,
         admission: None,
         image_preflight: None,
+        mention_navigation: None,
         composing: false,
         remaining: MAX_NODES,
         read_bytes: 512 * 1024,
@@ -1659,6 +1694,7 @@ struct Renderer<'a, S> {
     lens: Option<Lens<S>>,
     admission: Option<Admission<S>>,
     image_preflight: Option<ImagePreflight<S>>,
+    mention_navigation: Option<MentionNavigation<S>>,
     composing: bool,
     remaining: usize,
     read_bytes: usize,
@@ -2372,6 +2408,26 @@ impl<S: 'static> Renderer<'_, S> {
                     BlockKind::Paragraph | BlockKind::ListItem | BlockKind::ListItemContent => {
                         self.stack(children, style)
                     }
+                    BlockKind::Mention(mention) => {
+                        let key =
+                            format!("{}-mention-{}", self.prefix, self.path_suffix(&block.path));
+                        if let Some(nav) = &self.mention_navigation
+                            && let Ok(target) = mention.target()
+                            && let Some((name, enabled)) = nav.targets.get(&target)
+                        {
+                            let open = Rc::clone(&nav.open);
+                            return Button::new(format!("@{name} · {}", mention.kind.label()))
+                                .variant(ButtonVariant::Ghost)
+                                .disabled(!enabled)
+                                .on_press(move |s: &mut S| open(s, target.clone()))
+                                .build(&Kit::neutral(true))
+                                .key(key);
+                        }
+                        text(format!("@{} · {}", mention.label, mention.kind.label()))
+                            .key(key)
+                            .color(tint("#9dd9ed"))
+                            .wrap()
+                    }
                     BlockKind::Heading(level) => self.stack(
                         children,
                         Style {
@@ -2673,6 +2729,30 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         settle(rt);
+    }
+    #[test]
+    fn private_mention_append_keeps_unknown_nodes_and_label_read_only() {
+        use crate::record_lifecycle_view::{LifecycleKind, RecordTarget};
+        let original = json!([{"type":"p","children":[{"text":"Private note"}]},{"type":"futureWidget","children":[{"text":"Opaque"}],"unknown":{"keep":true}}]);
+        let mut editor =
+            RichNotesEditor::new(RichNoteDocument::from_value(original.clone()).unwrap());
+        let target = RecordTarget::new(LifecycleKind::Faction, "same-id").unwrap();
+        editor.append_mention(&target, "Exact label").unwrap();
+        assert!(editor.is_dirty());
+        let candidate = editor.candidate().unwrap();
+        assert_eq!(
+            &candidate.as_value().as_array().unwrap()[..2],
+            original.as_array().unwrap()
+        );
+        let links = crate::note_mentions::collect(candidate.as_value());
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].target().unwrap(), target);
+        assert!(
+            candidate
+                .text_leaves()
+                .iter()
+                .all(|leaf| leaf.text != "Exact label")
+        );
     }
     #[test]
     fn actual_rune_structure_and_partial_mark_clipboard_ime() {

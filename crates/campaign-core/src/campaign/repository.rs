@@ -11,6 +11,9 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
     // A reference UI can omit native-only fields or carry an older copy of
     // visibility while editing placement links. Validate its ordinary record
     // shape first, then reconcile protected fields with the locked package.
+    if note_mentions::has_mentions(&campaign)? {
+        return Err("Use the native app to author or save private record mentions.".into());
+    }
     let supplied_visibility: Vec<_> = campaign
         .maps
         .iter_mut()
@@ -138,6 +141,7 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
     fs::create_dir_all(folder).map_err(|e| e.to_string())?;
     let _lock = super::storage::lock_package(folder)?;
     reject_legacy_archived_write(folder, &campaign.id)?;
+    reject_legacy_mention_write(folder, &campaign.id)?;
     reconcile_legacy_creature_catalog(folder, &mut campaign, supplied_creature_catalog)?;
     reconcile_legacy_scenes(folder, &mut campaign, supplied_scenes)?;
     reconcile_legacy_map_native_state(
@@ -243,6 +247,28 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
 /// even when the reference UI echoes stale native values on later autosaves.
 /// Prune only objects the legacy UI actually removes/relinks; reject unsafe
 /// artwork changes and new-package nondefault visibility (use Save Copy).
+fn reject_legacy_mention_write(folder: &Path, campaign_id: &str) -> Result<(), String> {
+    let path = folder.join("campaign.sqlite");
+    if !path.is_file() {
+        return Ok(());
+    }
+    let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| e.to_string())?;
+    for (table,sql) in [
+        ("npc_notes","SELECT n.document_json FROM npc_notes n JOIN npc ON n.npc_id=npc.id WHERE npc.campaign_id=?1"),
+        ("story_thread","SELECT record_json FROM story_thread WHERE campaign_id=?1"),
+        ("session_record","SELECT record_json FROM session_record WHERE campaign_id=?1"),
+    ]{
+        if !table_exists(&connection,table)?{continue;}
+        let mut statement=connection.prepare(sql).map_err(|e|e.to_string())?;
+        let rows=statement.query_map([campaign_id],|row|row.get::<_,String>(0)).map_err(|e|e.to_string())?;
+        for row in rows{
+            let value:Value=serde_json::from_str(&row.map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+            if note_mentions::legacy_record_mentions(table,value)?{return Err("This package contains native private record mentions; save in the native app to preserve them.".into());}
+        }
+    }
+    Ok(())
+}
 fn reconcile_legacy_map_native_state(
     folder: &Path,
     campaign: &mut Campaign,
@@ -258,7 +284,7 @@ fn reconcile_legacy_map_native_state(
         let version: i32 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(|error| error.to_string())?;
-        if version > 28 {
+        if version > 29 {
             return Err(format!(
                 "Campaign database version {version} is newer than this app supports."
             ));
@@ -1201,7 +1227,7 @@ pub(super) fn read_campaign(folder: &Path) -> Result<Campaign, String> {
     let version: i32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(|e| e.to_string())?;
-    if !(1..=28).contains(&version) {
+    if !(1..=29).contains(&version) {
         return Err(format!("Unsupported campaign database version {version}."));
     }
     let mut statement = connection.prepare("SELECT id,name,schema_version,created_at,updated_at,section,sidebar_width,sidebar_open FROM campaign").map_err(|e| e.to_string())?;
@@ -1469,6 +1495,7 @@ pub(super) fn read_campaign(folder: &Path) -> Result<Campaign, String> {
         section,
         sidebar: Sidebar { width, open },
     };
+    note_mentions::validate_version(i64::from(version), &campaign)?;
     campaign.validate()?;
     scene::hydrate_library(&mut campaign.scenes, folder)?;
     for item in &mut campaign.items {

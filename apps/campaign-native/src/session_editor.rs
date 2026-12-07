@@ -5,7 +5,7 @@
 
 use crate::{
     rich_notes::RichNoteDocument,
-    rich_notes_view::{OwnerActions, RichNotesEditor, rich_notes_read_view, rich_notes_view},
+    rich_notes_view::{OwnerActions, RichNotesEditor, rich_notes_view},
     session_beats_view as beats,
 };
 use rune::{El, InputBudget, TextEdit, TextStyle, col, color::hex, row, text, text_input};
@@ -924,6 +924,7 @@ fn read_excerpt(value: &str) -> String {
     }
     text
 }
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn session_read_view<S: 'static>(
     editor: &SessionEditor,
     kit: &Kit,
@@ -932,6 +933,7 @@ pub(crate) fn session_read_view<S: 'static>(
     capture: fn(&mut S),
     edit: fn(&mut S),
     discard: fn(&mut S),
+    mention_navigation: impl Fn(&str) -> Option<crate::rich_notes_view::MentionNavigation<S>>,
 ) -> El {
     let Some(d) = &editor.draft else {
         return muted("Select a game session.");
@@ -956,10 +958,13 @@ pub(crate) fn session_read_view<S: 'static>(
             .child(button(kit,format!("{prefix}-capture-submit"),"Capture private note",true,valid,move|s|{if lens(s).matches(epoch){capture(s);}}))
             .child(button(kit,format!("{prefix}-capture-discard"),"Discard capture",false,editor.capture_dirty(),move|s|{if lens(s).matches(epoch){discard(s);}})));
     for (i, (key, label)) in NOTE_KEYS.into_iter().zip(NOTE_LABELS).enumerate() {
-        panel = panel.child(heading(label)).child(rich_notes_read_view(
-            &d.notes[i],
-            &format!("{prefix}-read-{key}"),
-        ));
+        panel = panel.child(heading(label)).child(
+            crate::rich_notes_view::rich_notes_read_with_navigation(
+                &d.notes[i],
+                &format!("{prefix}-read-{key}"),
+                mention_navigation(key),
+            ),
+        );
     }
     let accepted_beats = d.original["beats"].as_array().expect("accepted beats");
     panel = panel.child(heading(format!("Planned beats ({})", accepted_beats.len())));
@@ -1398,6 +1403,7 @@ PRIVATE_CAPTURE_CANARY"}]}));
                     s.editor.set_editing(true).unwrap();
                 },
                 |s| s.editor.discard_capture(),
+                |_| None,
             )
         }
         let mut rt = Runtime::new(

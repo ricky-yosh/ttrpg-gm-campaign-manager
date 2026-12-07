@@ -5315,7 +5315,7 @@ fn verified_save_copy_preserves_committed_campaign_and_checkpoint_without_touchi
             "revision":revision,
             "copyPath":destination.canonicalize().unwrap(),
             "assetCount":2,
-            "databaseVersion":28
+            "databaseVersion":29
         })
     );
     assert_eq!(client.ok("campaign.inspect", json!({})), state);
@@ -6057,7 +6057,7 @@ fn player_map_fog_visibility_and_frozen_checkpoint_are_private_and_persistent() 
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev}),
         );
-        assert_eq!(result["databaseVersion"], 28);
+        assert_eq!(result["databaseVersion"], 29);
         // Shared original PNG plus frozen partial and fully concealed WebPs.
         assert_eq!(result["assetCount"], 3);
         copy
@@ -6716,7 +6716,7 @@ fn session_places_are_explicit_ordered_historical_and_persistent() {
                 "campaign.saveCopy",
                 json!({"path":copy,"expectedRevision":rev})
             )["databaseVersion"],
-            28
+            29
         );
         copy
     };
@@ -6914,7 +6914,7 @@ fn private_geometric_overlays_are_previewable_retained_and_not_projected() {
                 "campaign.saveCopy",
                 json!({"path":dest,"expectedRevision":rev})
             )["databaseVersion"],
-            28
+            29
         );
         dest
     };
@@ -7145,7 +7145,7 @@ fn persistent_knowledge_directories_are_saved_only_and_never_reexpose_revocation
                 "campaign.saveCopy",
                 json!({"path":dest,"expectedRevision":rev})
             )["databaseVersion"],
-            28
+            29
         );
         dest
     };
@@ -7654,7 +7654,7 @@ fn archive_first_lifecycle_preserves_history_and_requires_confirmed_permanent_de
                 "campaign.saveCopy",
                 json!({"path":copy,"expectedRevision":rev})
             )["databaseVersion"],
-            28
+            29
         );
         copy
     };
@@ -7998,7 +7998,7 @@ fn presenter_layers_are_saved_only_frozen_and_private_with_archive_copy_and_rest
         "campaign.saveCopy",
         json!({"path":copy_path,"expectedRevision":rev}),
     );
-    assert_eq!(copy["databaseVersion"], 28);
+    assert_eq!(copy["databaseVersion"], 29);
     assert_eq!(
         copy["assetCount"], 2,
         "checkpoint-only portrait and authored private portrait must be copied"
@@ -8633,7 +8633,7 @@ fn thread_origin_preserves_exact_session_beat_history_and_dossier_atomicity() {
                 "campaign.saveCopy",
                 json!({"path":dest,"expectedRevision":rev})
             )["databaseVersion"],
-            28
+            29
         );
         dest
     };
@@ -8903,7 +8903,7 @@ fn search_archive_and_creature_definition_workspace_destinations_are_exact_and_i
                 "campaign.saveCopy",
                 json!({"path":copy,"expectedRevision":rev})
             )["databaseVersion"],
-            28
+            29
         );
         copy
     };
@@ -9549,7 +9549,7 @@ fn presenter_tabs_viewports_are_saved_only_independent_and_frozen_with_exact_res
         "campaign.saveCopy",
         json!({"path":copy_path,"expectedRevision":rev}),
     );
-    assert_eq!(copy["databaseVersion"], 28);
+    assert_eq!(copy["databaseVersion"], 29);
     let resumed = presenter_action(&mut client, "presentation.resume");
     assert_eq!(resumed["live"]["viewport"], changed_scroll);
     assert_eq!(resumed["live"]["base"]["kind"], "inventory");
@@ -9778,7 +9778,7 @@ fn explicitly_authored_scene_cues_are_saved_only_portable_and_archive_safe() {
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev})
         )["databaseVersion"],
-        28
+        29
     );
     let resumed = presenter_action(&mut client, "presentation.resume");
     assert_eq!(resumed["live"], next);
@@ -10595,7 +10595,7 @@ fn scenes_workspace_directory_and_record_persist_independently_of_campaign_and_p
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev})
         )["databaseVersion"],
-        28
+        29
     );
     let expected = reopened["state"].clone();
     client.close();
@@ -10948,7 +10948,7 @@ fn canonical_faction_membership_structure_and_history_are_private_and_portable()
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev})
         )["databaseVersion"],
-        28
+        29
     );
     client.close();
     for package in [path, copy] {
@@ -11249,7 +11249,7 @@ fn explicit_item_thread_public_cards_are_saved_only_and_revocation_cannot_reexpo
             "campaign.saveCopy",
             json!({"path":held_copy,"expectedRevision":rev})
         )["databaseVersion"],
-        28
+        29
     );
     let mut restored_held = Client::new();
     restored_held.ok(
@@ -11390,7 +11390,7 @@ fn explicit_item_thread_public_cards_are_saved_only_and_revocation_cannot_reexpo
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev})
         )["databaseVersion"],
-        28
+        29
     );
     client.close();
     for package in [path, copy] {
@@ -11890,7 +11890,7 @@ fn presenter_navigation_uses_saved_eligible_destinations_and_latest_viewports() 
         "campaign.saveCopy",
         json!({"path":copy_path,"expectedRevision":rev}),
     );
-    assert_eq!(saved_copy["databaseVersion"], 28);
+    assert_eq!(saved_copy["databaseVersion"], 29);
     // New resets frames, not workspace/history; Stop does not navigate.
     presenter_action(&mut host, "presentation.new");
     let after_new = nav(&mut host);
@@ -12400,7 +12400,7 @@ fn compound_new_location_pin_is_atomic_exact_private_and_portable() {
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev})
         )["databaseVersion"],
-        28
+        29
     );
     host.close();
 
@@ -13076,7 +13076,7 @@ fn explicitly_revealed_player_links_are_saved_exact_and_never_resurrected() {
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev})
         )["databaseVersion"],
-        28
+        29
     );
     host.close();
     for package in [path, copy] {
@@ -13542,7 +13542,7 @@ fn gm_session_atlas_player_links_workspace_and_recovery_integrate_in_one_campaig
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev})
         )["databaseVersion"],
-        28
+        29
     );
     let checkpoint = host.ok(
         "recovery.checkpoint",
@@ -13725,7 +13725,7 @@ fn presenter_sidebar_is_private_independent_workspace_checkpoint_and_v26_compati
     assert_eq!(host.ok("campaign.inspect", json!({})), reopened);
     assert_eq!(host.ok("presentation.live", json!({})), Value::Null);
     host.close();
-    assert_eq!(db_version(), 28);
+    assert_eq!(db_version(), 29);
     let mut host = Client::new();
     let reopened = host.ok("campaign.open", json!({"path":path,"expectedRevision":0}));
     assert_eq!(host.ok("workspace.status", json!({}))["state"], expected);
@@ -13852,7 +13852,7 @@ fn presenter_sidebar_is_private_independent_workspace_checkpoint_and_v26_compati
                 "campaign.saveCopy",
                 json!({"path":copy,"expectedRevision":revision(&draft)})
             )["databaseVersion"],
-            28
+            29
         );
         copy
     };
@@ -14090,7 +14090,7 @@ fn private_dossier_artwork_metadata_is_portable_and_never_changes_player_crop() 
         "campaign.saveCopy",
         json!({"path":copy,"expectedRevision":revision(&saved)}),
     );
-    assert_eq!(report["databaseVersion"], 28);
+    assert_eq!(report["databaseVersion"], 29);
     host.close();
     for path in [source, copy] {
         let mut fresh = Client::new();
@@ -14132,4 +14132,181 @@ fn private_dossier_artwork_metadata_is_portable_and_never_changes_player_crop() 
             p["gmPortraitFocal"]
         );
     }
+}
+
+#[test]
+fn private_rich_note_mentions_compute_exact_backlinks_without_public_projection() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("rich-mentions.campaign");
+    let mut c = Client::new();
+    let created = c.ok(
+        "campaign.new",
+        json!({"name":"Mentions","expectedRevision":0}),
+    );
+    let owner = c.ok(
+        "npc.create",
+        json!({"name":"Owner","expectedRevision":revision(&created)}),
+    );
+    let target = c.ok(
+        "faction.create",
+        json!({"name":"Guild","expectedRevision":revision(&owner)}),
+    );
+    let same = c.ok(
+        "faction.create",
+        json!({"name":"Guild","expectedRevision":revision(&target)}),
+    );
+    let owner_id = owner["npc"]["id"].clone();
+    let target_id = target["faction"]["id"].clone();
+    let same_id = same["faction"]["id"].clone();
+    let marker = json!({"type":"campaign-record-mention-v1","target":{"kind":"faction","id":target_id},"children":[{"text":"Private historical label"}]});
+    let notes = json!([{"type":"p","children":[{"text":"Private note"},marker,marker,
+        {"type":"a","url":"https://example.invalid/","children":[{"text":"external"}]}]},
+        {"type":"futureWidget","children":[marker],"other":{"keep":true}}]);
+    let edited = c.ok(
+        "npc.update",
+        json!({"npcId":owner_id,"notes":notes,"expectedRevision":revision(&same)}),
+    );
+    let reference = c.ok(
+        "record.references",
+        json!({"kind":"npc","sourceId":owner_id}),
+    );
+    assert_eq!(reference["total"], 1);
+    assert_eq!(reference["edges"][0]["relation"], "noteMention");
+    assert_eq!(reference["edges"][0]["target"]["id"], target_id);
+    assert_eq!(
+        reference["edges"][0]["context"],
+        json!({"kind":"noteMention","field":"notes","beatId":null})
+    );
+    let backlink = |c: &mut Client, id: &Value| {
+        c.ok("record.backlinks", json!({"kind":"faction","targetId":id}))
+    };
+    assert_eq!(backlink(&mut c, &target_id)["total"], 1);
+    assert_eq!(backlink(&mut c, &same_id)["total"], 0);
+    let public = c.ok("presentation.npc", json!({"npcId":owner_id}));
+    assert!(!public.to_string().contains("Private historical label"));
+    let mut invalid = notes.clone();
+    invalid[0]["children"][1]["target"]["id"] = json!("forged");
+    assert_eq!(
+        error_code(&c.request(
+            "npc.update",
+            json!({"npcId":owner_id,"notes":invalid,"expectedRevision":revision(&edited)})
+        )),
+        "validation"
+    );
+    let mut f = target["faction"].clone();
+    f["name"] = json!("Renamed guild");
+    let renamed = c.ok(
+        "faction.update",
+        json!({"faction":f,"expectedRevision":revision(&edited)}),
+    );
+    assert_eq!(
+        c.ok(
+            "record.references",
+            json!({"kind":"npc","sourceId":owner_id})
+        )["edges"][0]["target"]["name"],
+        "Renamed guild"
+    );
+    let archived = c.ok(
+        "record.archive",
+        json!({"target":{"kind":"faction","id":target_id},"expectedRevision":revision(&renamed)}),
+    );
+    assert_eq!(backlink(&mut c, &target_id)["total"], 1);
+    assert_eq!(
+        c.ok(
+            "record.references",
+            json!({"kind":"npc","sourceId":owner_id})
+        )["edges"][0]["target"]["archived"],
+        true
+    );
+    let mut extra = notes.clone();
+    extra[0]["children"]
+        .as_array_mut()
+        .unwrap()
+        .push(marker.clone());
+    assert_eq!(
+        error_code(&c.request(
+            "npc.update",
+            json!({"npcId":owner_id,"notes":extra,"expectedRevision":revision(&archived)})
+        )),
+        "validation"
+    );
+    let saved = c.ok(
+        "campaign.save",
+        json!({"path":path,"expectedRevision":revision(&archived)}),
+    );
+    c.close();
+    let mut fresh = Client::new();
+    let reopened = fresh.ok("campaign.open", json!({"path":path,"expectedRevision":0}));
+    assert_eq!(reopened["campaign"]["npcs"][0]["notes"], notes);
+    assert_eq!(backlink(&mut fresh, &target_id)["total"], 1);
+    assert_eq!(
+        fresh.ok("presentation.npc", json!({"npcId":owner_id})),
+        public
+    );
+    assert!(!saved["dirty"].as_bool().unwrap());
+}
+
+#[test]
+fn private_note_mentions_distinguish_document_and_beat_context_and_history() {
+    let mut host = Client::new();
+    let new = host.ok(
+        "campaign.new",
+        json!({"name":"Private note contexts","expectedRevision":0}),
+    );
+    let faction = host.ok(
+        "faction.create",
+        json!({"name":"Guild","expectedRevision":revision(&new)}),
+    );
+    let id = faction["faction"]["id"].clone();
+    let mention = json!([{"type":"p","children":[{"type":"campaign-record-mention-v1","target":{"kind":"faction","id":id},"children":[{"text":"Private guild"}]}]}]);
+    let thread = host.ok(
+        "thread.create",
+        json!({"title":"Story","expectedRevision":revision(&faction)}),
+    );
+    let mut story = thread["thread"].clone();
+    story["gmPossibilities"] = mention.clone();
+    let story = host.ok(
+        "thread.update",
+        json!({"thread":story,"expectedRevision":revision(&thread)}),
+    );
+    let session=host.ok("session.create",json!({"title":"Game","prep":mention,"beats":[{"id":"beat-1","title":"Beat","status":"planned","notes":mention}],"links":[{"kind":"faction","targetId":id,"label":"Other link"}],"expectedRevision":revision(&story)}));
+    let query = json!({"kind":"faction","targetId":id,"noteMentionsOnly":true});
+    let page = host.ok("record.backlinks", query.clone());
+    assert_eq!(page["total"], 3);
+    assert_eq!(
+        page["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["context"].clone())
+            .collect::<Vec<_>>(),
+        vec![
+            json!({"kind":"noteMention","field":"gmPossibilities","beatId":null}),
+            json!({"kind":"noteMention","field":"prep","beatId":null}),
+            json!({"kind":"noteMention","field":"beatNotes","beatId":"beat-1"})
+        ]
+    );
+    let target = json!({"kind":"faction","id":id});
+    let removed=host.ok("record.deletePermanent",json!({"target":target,"expectedRevision":revision(&session),"confirmation":{"target":target,"confirmed":true}}));
+    let missing = host.ok("record.backlinks", query.clone());
+    assert_eq!(missing["total"], 3);
+    assert_eq!(missing["record"]["available"], false);
+    let restored = host.ok(
+        "history.undo",
+        json!({"expectedRevision":revision(&removed)}),
+    );
+    assert_eq!(
+        host.ok("record.backlinks", query.clone())["record"]["available"],
+        true
+    );
+    let undone = host.ok(
+        "history.undo",
+        json!({"expectedRevision":revision(&restored)}),
+    );
+    assert_eq!(host.ok("record.backlinks", query.clone())["total"], 1);
+    host.ok(
+        "history.redo",
+        json!({"expectedRevision":revision(&undone)}),
+    );
+    assert_eq!(host.ok("record.backlinks", query)["total"], 3);
 }

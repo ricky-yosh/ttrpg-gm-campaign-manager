@@ -1263,6 +1263,7 @@ pub struct Model {
     pub(crate) lifecycle_panel: Option<LifecyclePanel>,
     pub(crate) archive_directory: Option<LifecycleDirectory>,
     pub(crate) read_only_record: Option<ReadOnlyRecord>,
+    note_backlinks: Option<(RecordScope, ConnectionPage)>,
     comparison_result: Option<crate::visible_records::Cache>,
     pub(crate) scene_directory: Option<scene_editor::Directory>,
     scene_verified: Option<scene_editor::Accepted>,
@@ -1349,6 +1350,7 @@ impl Model {
             lifecycle_panel: None,
             archive_directory: None,
             read_only_record: None,
+            note_backlinks: None,
             comparison_result: None,
             scene_directory: None,
             scene_verified: None,
@@ -1435,6 +1437,7 @@ impl Model {
             lifecycle_panel: self.lifecycle_panel.clone(),
             archive_directory: self.archive_directory.clone(),
             read_only_record: self.read_only_record.clone(),
+            note_backlinks: self.note_backlinks.clone(),
             comparison_result: None,
             scene_directory: self.scene_directory.clone(),
             scene_verified: self.scene_verified.clone(),
@@ -8593,6 +8596,11 @@ pub struct State {
     file_picker: FilePicker,
     pub(crate) recovery_view: RecoveryView,
     pub(crate) show_recovery: bool,
+    show_note_mentions: bool,
+    mention_panel_epoch: u64,
+    note_mention_search: TextEdit,
+    stale_mention_search: TextEdit,
+    mention_owner: Option<note_media::Owner>,
     auto_recovery_key: Option<(u64, String, u64)>,
     auto_recovery_pending: Option<crate::host_worker::Ticket>,
     auto_recovery_due: Option<Instant>,
@@ -9237,6 +9245,11 @@ impl State {
             file_picker: FilePicker::default(),
             recovery_view: RecoveryView::default(),
             show_recovery: false,
+            show_note_mentions: false,
+            mention_panel_epoch: 0,
+            note_mention_search: TextEdit::new("").with_input_budget(rune::InputBudget::chars(512)),
+            stale_mention_search: TextEdit::new(""),
+            mention_owner: None,
             auto_recovery_key: None,
             auto_recovery_pending: None,
             auto_recovery_due: None,
@@ -12849,6 +12862,337 @@ impl State {
                 Some(editor.image_scope(scope))
             })
             .collect()
+    }
+    pub(crate) fn mention_navigation(
+        &self,
+        field: &str,
+    ) -> Option<crate::rich_notes_view::MentionNavigation<State>> {
+        let scope = self
+            .current_note_scopes()
+            .into_iter()
+            .find(|s| s.owner.field() == field)?;
+        let doc = self.note_editors(&scope.owner)?.document();
+        let mentions = crate::note_mentions::collect(doc.as_value());
+        if mentions.is_empty() {
+            return None;
+        }
+        let campaign = self.campaign.as_ref()?;
+        let catalog = crate::note_mentions::names(campaign);
+        let mut targets = HashMap::new();
+        for m in mentions {
+            let target = m.target().ok()?;
+            let name = catalog
+                .iter()
+                .find(|(t, _)| t == &target)
+                .map_or(m.label, |(_, n)| *n);
+            let active = campaign.contains_record(&target)
+                && !campaign.is_archived(target.kind.wire(), &target.id);
+            targets.insert(
+                target,
+                (
+                    format!("{name}{}", if active { "" } else { " · historical" }),
+                    active && !self.blocked() && !self.draft_dirty(),
+                ),
+            );
+        }
+        Some(crate::rich_notes_view::MentionNavigation {
+            targets,
+            open: std::rc::Rc::new(move |s: &mut State, target| {
+                s.open_private_mention(&scope, &target)
+            }),
+        })
+    }
+    fn show_note_mention_panel(&mut self, scope: &RecordScope) {
+        if self.shell_mode == shell::Mode::Gm
+            && self.focused_record_scope().as_ref() == Some(scope)
+            && !self.blocked()
+        {
+            self.show_note_mentions = !self.show_note_mentions;
+            self.mention_panel_epoch = self.mention_panel_epoch.wrapping_add(1);
+            self.note_mention_search =
+                TextEdit::new("").with_input_budget(rune::InputBudget::chars(512));
+            self.mention_owner = None;
+        }
+    }
+    fn mention_search_lens(&mut self, scope: &RecordScope, epoch: u64) -> &mut TextEdit {
+        if self.show_note_mentions
+            && self.mention_panel_epoch == epoch
+            && self.shell_mode == shell::Mode::Gm
+            && self.focused_record_scope().as_ref() == Some(scope)
+        {
+            &mut self.note_mention_search
+        } else {
+            &mut self.stale_mention_search
+        }
+    }
+    fn choose_mention_owner(&mut self, scope: &note_media::Scope, epoch: u64) {
+        if self.show_note_mentions
+            && self.mention_panel_epoch == epoch
+            && self.note_structure_allowed()
+            && self.current_note_scopes().contains(scope)
+        {
+            self.mention_owner = Some(scope.owner.clone());
+            self.mention_panel_epoch = self.mention_panel_epoch.wrapping_add(1);
+        }
+    }
+    fn append_private_mention(
+        &mut self,
+        scope: &note_media::Scope,
+        target: &RecordTarget,
+        epoch: u64,
+    ) {
+        if !self.show_note_mentions
+            || self.mention_panel_epoch != epoch
+            || self.blocked()
+            || !self.note_structure_allowed()
+            || !self.current_note_scopes().contains(scope)
+        {
+            return;
+        }
+        let Some(label) = self.campaign.as_ref().and_then(|campaign| {
+            if campaign.is_archived(target.kind.wire(), &target.id) {
+                return None;
+            }
+            crate::note_mentions::names(campaign)
+                .into_iter()
+                .find(|(t, _)| t == target)
+                .map(|(_, name)| name.to_owned())
+        }) else {
+            return;
+        };
+        let Some(editor) = self.note_editors_mut(&scope.owner) else {
+            return;
+        };
+        match editor.append_mention(target, &label) {
+            Ok(()) => {
+                self.editor_generation = self.editor_generation.wrapping_add(1);
+                self.model.status =
+                    "Private mention staged in the note. Apply the owner page, then Save.".into();
+            }
+            Err(e) => self.model.status = e,
+        }
+    }
+    fn open_private_mention(&mut self, scope: &note_media::Scope, target: &RecordTarget) {
+        if self.blocked() || self.draft_dirty() || !self.current_note_scopes().contains(scope) {
+            return;
+        }
+        let exists = self.note_editors(&scope.owner).is_some_and(|editor| {
+            crate::note_mentions::collect(editor.document().as_value())
+                .iter()
+                .any(|m| m.kind == target.kind && m.id == target.id)
+        });
+        if exists {
+            self.open_mention_target(target);
+        }
+    }
+    fn open_mention_target(&mut self, target: &RecordTarget) {
+        if self.blocked() || self.draft_dirty() || self.shell_mode != shell::Mode::Gm {
+            return;
+        }
+        let Some(c) = self.campaign.as_ref().filter(|c| {
+            c.contains_record(target) && !c.is_archived(target.kind.wire(), &target.id)
+        }) else {
+            return;
+        };
+        let context = SearchContext::new(&c.id, self.revision).expect("accepted campaign");
+        let target = target.clone();
+        self.report(move |m| m.open_record_target(context, target, RecordStatus::Active));
+    }
+    fn load_note_backlinks(&mut self, scope: RecordScope, offset: usize) {
+        if self.blocked()
+            || self.draft_dirty()
+            || self.shell_mode != shell::Mode::Gm
+            || self.focused_record_scope().as_ref() != Some(&scope)
+        {
+            return;
+        }
+        self.report(move|m|{
+            if m.focused_record_scope().as_ref()!=Some(&scope){return Err("Record changed before backlink lookup.".into());}
+            let page:ConnectionPage=m.host()?.call("record.backlinks",serde_json::json!({"kind":scope.target.kind,"targetId":scope.target.id,"offset":offset,"limit":20,"noteMentionsOnly":true}))?;
+            page.validate_note_backlinks(&scope,offset)?;
+            m.note_backlinks=Some((scope,page));
+            m.status="Computed private note backlinks loaded.".into();
+            Ok(())
+        });
+    }
+    pub(crate) fn note_mentions_panel(&self, kit: &rune_kit::Kit) -> Option<rune::El> {
+        use crate::{action_button, enabled_action_button, muted, note_mentions};
+        if self.shell_mode != shell::Mode::Gm
+            || self.show_recovery
+            || self.show_keyboard_help
+            || self.palette.is_some()
+            || self.settings.is_some()
+        {
+            return None;
+        }
+        let scope = self.focused_record_scope()?;
+        let epoch = self.mention_panel_epoch;
+        let account = scope.clone();
+        let enabled = !self.blocked();
+        let mut panel = rune::col()
+            .key("private-note-mentions")
+            .gap(5.)
+            .padding(6.)
+            .child(enabled_action_button(
+                kit,
+                "note-mentions-toggle",
+                if self.show_note_mentions {
+                    "Hide private mentions"
+                } else {
+                    "Private note mentions / backlinks…"
+                },
+                false,
+                enabled,
+                move |s| s.show_note_mention_panel(&account),
+            ));
+        if !self.show_note_mentions {
+            return Some(panel);
+        }
+        let c = self.campaign.as_ref()?;
+        let scopes = self.current_note_scopes();
+        let catalog = note_mentions::names(c);
+        let nav_enabled = enabled && !self.draft_dirty();
+        for (index, notes) in scopes.iter().enumerate() {
+            let Some(editor) = self.note_editors(&notes.owner) else {
+                continue;
+            };
+            let mentions = note_mentions::collect(editor.document().as_value());
+            if mentions.is_empty() {
+                continue;
+            }
+            panel = panel.child(muted(format!(
+                "{} · accepted private mentions",
+                notes.owner.field()
+            )));
+            for (i, m) in mentions.into_iter().enumerate() {
+                let Ok(target) = m.target() else {
+                    continue;
+                };
+                let name = catalog
+                    .iter()
+                    .find(|(t, _)| t == &target)
+                    .map(|(_, n)| *n)
+                    .unwrap_or(m.label);
+                let active =
+                    c.contains_record(&target) && !c.is_archived(target.kind.wire(), &target.id);
+                let owner = notes.clone();
+                panel = panel.child(enabled_action_button(
+                    kit,
+                    &format!("note-mention-open-{index}-{i}"),
+                    &format!(
+                        "@{name} · {}{}",
+                        target.kind.label(),
+                        if active {
+                            ""
+                        } else {
+                            " · historical/unavailable"
+                        }
+                    ),
+                    false,
+                    nav_enabled && active,
+                    move |s| s.open_private_mention(&owner, &target),
+                ));
+            }
+        }
+        if self.note_structure_allowed() && !scopes.is_empty() {
+            let active = scopes
+                .iter()
+                .find(|s| self.mention_owner.as_ref() == Some(&s.owner))
+                .unwrap_or(&scopes[0]);
+            let mut fields = rune::row().gap(4.).flex_wrap();
+            for (i, owner) in scopes.iter().enumerate() {
+                let selected = owner.owner == active.owner;
+                let owner = owner.clone();
+                fields = fields.child(action_button(
+                    kit,
+                    &format!("mention-owner-{i}"),
+                    owner.owner.field(),
+                    selected,
+                    move |s| s.choose_mention_owner(&owner, epoch),
+                ));
+            }
+            let input_scope = scope.clone();
+            panel=panel.child(muted("Append an exact private mention to the selected note document. No player publication.")).child(fields)
+                .child(rune::text_input(&self.note_mention_search,rune::tok::type_::BODY).key("mention-search").label("Find exact record to mention").single_line().w_full().on_edit(move|s:&mut State|s.mention_search_lens(&input_scope,epoch)));
+            let q = self.note_mention_search.text.to_lowercase();
+            for (i, (target, name)) in catalog
+                .iter()
+                .filter(|(t, n)| {
+                    !c.is_archived(t.kind.wire(), &t.id)
+                        && (q.is_empty()
+                            || n.to_lowercase().contains(&q)
+                            || t.id.to_lowercase().contains(&q))
+                })
+                .take(20)
+                .enumerate()
+            {
+                let target = target.clone();
+                let owner = active.clone();
+                panel = panel.child(enabled_action_button(
+                    kit,
+                    &format!("mention-add-{i}"),
+                    &format!("Add @{name} · {} · {}", target.kind.label(), target.id),
+                    false,
+                    enabled,
+                    move |s| s.append_private_mention(&owner, &target, epoch),
+                ));
+            }
+        }
+        let backlink_scope = scope.clone();
+        panel = panel.child(enabled_action_button(
+            kit,
+            "note-backlinks-load",
+            "Find computed private backlinks",
+            false,
+            nav_enabled,
+            move |s| s.load_note_backlinks(backlink_scope.clone(), 0),
+        ));
+        if let Some((owner, page)) = self
+            .model
+            .note_backlinks
+            .as_ref()
+            .filter(|(o, _)| o == &scope)
+        {
+            panel = panel.child(muted(format!(
+                "Private note backlinks · {} total",
+                page.total()
+            )));
+            for (i, (source, field, beat)) in page.note_backlink_rows().enumerate() {
+                let Ok(Some(target)) = source.target() else {
+                    continue;
+                };
+                let active = !source.archived;
+                let guard = owner.clone();
+                panel = panel.child(enabled_action_button(
+                    kit,
+                    &format!("note-backlink-{i}"),
+                    &format!(
+                        "{} · {field}{}",
+                        source.name.as_deref().unwrap_or("Unavailable"),
+                        beat.map_or(String::new(), |b| format!(" · beat {b}"))
+                    ),
+                    false,
+                    nav_enabled && active,
+                    move |s| {
+                        if s.focused_record_scope().as_ref() == Some(&guard) {
+                            s.open_mention_target(&target);
+                        }
+                    },
+                ));
+            }
+            if let Some(offset) = page.next_offset() {
+                let guard = scope.clone();
+                panel = panel.child(enabled_action_button(
+                    kit,
+                    "note-backlinks-next",
+                    "More backlinks",
+                    false,
+                    nav_enabled,
+                    move |s| s.load_note_backlinks(guard.clone(), offset),
+                ));
+            }
+        }
+        Some(panel)
     }
     fn refresh_note_bindings(&mut self, scopes: &[note_media::Scope]) -> bool {
         use note_media::Owner;
@@ -22987,6 +23331,10 @@ impl State {
         if !same_campaign || prior_path != self.model.active_path {
             self.recovery_view.clear();
             self.show_recovery = false;
+            self.show_note_mentions = false;
+            self.mention_owner = None;
+            self.note_mention_search =
+                TextEdit::new("").with_input_budget(rune::InputBudget::chars(512));
         }
         if let Some((request, path, summary)) = recovery_ack {
             let checkpoint = request.method() == "recovery.checkpoint";

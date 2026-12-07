@@ -2072,6 +2072,8 @@ impl Session {
         if changes.is_empty() {
             return Ok(false);
         }
+        note_mentions::validate_new(&current, &next)
+            .map_err(|error| CoreError::new("validation", error))?;
         next.validate()
             .map_err(|error| CoreError::new("validation", error))?;
         let recorded = self
@@ -3332,6 +3334,10 @@ impl Session {
                     require_active_faction_target(&current, &link.target_id)?;
                 }
             }
+        }
+        if let Some(notes) = &input.notes {
+            note_mentions::validate_new_document(&current, &npc.notes, notes)
+                .map_err(|error| CoreError::new("validation", error))?;
         }
         let change = service::UpdateNpc {
             npc_id: input.npc_id,
