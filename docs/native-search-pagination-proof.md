@@ -90,3 +90,22 @@ pagination, keyboard, archive, and held privacy behavior.
 No full-text note/body search, command-palette pagination or archived
 palette expansion, wider shortcut changes, physical display, other OS case,
 or release claim is included.
+
+## Selected exact pinned regression batch
+
+Completed clean checkout `06df9d204a0fae696142663a27e3cc06e33d4a19`, exact
+immutable native/host SHA pair above, all 75 recorded verifier hashes,
+existing software Vulkan ICD. Runner exit 0 **6/6 PASS**:
+
+- command-palette 146.52s
+- records 121.94s
+- search 45.05s
+- search-pagination 48.59s
+- deferred-gm-navigation 93.62s
+- hierarchy-navigation 64.23s
+
+Report `/tmp/search-pagination-selected/report.json`, SHA-256
+`d7270f1fcf63642c99785585446b16bcbc0c9733aa1944f27688d2077bde1e14`.
+Independent review approved exact selected script hashes and report provenance.
+No verifier modifications or automatic retries during the runner. This
+selected batch is not an entire release-suite claim.
