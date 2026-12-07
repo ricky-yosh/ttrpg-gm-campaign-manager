@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::HashSet,
+    path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -92,9 +93,12 @@ impl FieldText {
         }
     }
     fn dirty(&self) -> bool {
-        self.editable && self.original != self.edit.text
+        self.editable && (self.original != self.edit.text || self.edit.is_composing())
     }
     fn changed(&self) -> Result<Option<&str>, String> {
+        if self.edit.is_composing() {
+            return Err("Finish item text composition before applying.".into());
+        }
         if !self.dirty() {
             return Ok(None);
         }
@@ -168,6 +172,9 @@ impl Property {
         })
     }
     fn dirty(&self) -> bool {
+        if self.text.edit.is_composing() {
+            return true;
+        }
         if self.set != self.original.as_ref().is_some_and(|v| !v.is_null()) {
             return true;
         }
@@ -238,6 +245,9 @@ impl Property {
         Ok(Some(value))
     }
     fn set_value(&mut self, enabled: bool) {
+        if self.text.edit.is_composing() {
+            return;
+        }
         if self.definition.kind == FieldKind::Text && !self.text.editable {
             return;
         }
@@ -285,7 +295,11 @@ impl Default for Builder {
 }
 impl Builder {
     fn dirty(&self) -> bool {
-        !self.label.text.is_empty() || !self.options.text.is_empty() || self.kind != FieldKind::Text
+        self.label.is_composing()
+            || self.options.is_composing()
+            || !self.label.text.is_empty()
+            || !self.options.text.is_empty()
+            || self.kind != FieldKind::Text
     }
 }
 
@@ -373,7 +387,18 @@ impl Draft {
             || self.builder.dirty()
             || self.properties.iter().any(|p| p.staged || p.dirty())
     }
+    fn has_composition(&self) -> bool {
+        self.name.edit.is_composing()
+            || self.description.edit.is_composing()
+            || self.gm_notes.edit.is_composing()
+            || self.builder.label.is_composing()
+            || self.builder.options.is_composing()
+            || self.properties.iter().any(|p| p.text.edit.is_composing())
+    }
     fn candidate(&self) -> Result<ItemSubmission, String> {
+        if self.has_composition() {
+            return Err("Finish item text composition before applying.".into());
+        }
         if self.builder.dirty() {
             return Err("Stage or clear the unfinished field definition first.".into());
         }
@@ -423,10 +448,15 @@ impl Draft {
             expected_revision: self.revision,
             item,
             new_fields,
+            original: self.original.clone(),
             accepted_fields: self.accepted_fields.clone(),
+            scope: None,
         })
     }
     fn stage(&mut self) -> Result<(), String> {
+        if self.has_composition() {
+            return Err("Finish item text composition before staging a definition.".into());
+        }
         if self.properties.len() >= MAX_FIELDS {
             return Err("Field display limit reached; existing definitions are retained.".into());
         }
@@ -481,6 +511,17 @@ impl Draft {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PageScope {
+    pub host_generation: u64,
+    pub mode_generation: u64,
+    pub path: Option<PathBuf>,
+    pub campaign_id: String,
+    pub revision: u64,
+    pub id: String,
+    pub mount: (u32, u32, u32),
+    pub editor_epoch: u64,
+}
 #[derive(Debug, Clone)]
 pub(crate) struct ItemSubmission {
     ack_revision: u64,
@@ -489,7 +530,9 @@ pub(crate) struct ItemSubmission {
     expected_revision: u64,
     item: Value,
     new_fields: Vec<Definition>,
-    accepted_fields: Value,
+    pub(crate) original: Value,
+    pub(crate) accepted_fields: Value,
+    pub(crate) scope: Option<PageScope>,
 }
 impl ItemSubmission {
     pub(crate) fn campaign_id(&self) -> &str {
@@ -500,6 +543,25 @@ impl ItemSubmission {
     }
     pub(crate) fn item(&self) -> &Value {
         &self.item
+    }
+    pub(crate) fn expected_fields(&self) -> Option<Value> {
+        let mut expected = self.accepted_fields.clone();
+        expected.as_array_mut()?.extend(
+            self.new_fields
+                .iter()
+                .map(|f| serde_json::to_value(f).expect("typed field")),
+        );
+        Some(expected)
+    }
+    pub(crate) fn matches_receipt(
+        &self,
+        revision: u64,
+        item: &Value,
+        fields: Option<&Value>,
+    ) -> bool {
+        let mut expected = self.item.clone();
+        expected["name"] = json!(expected["name"].as_str().expect("accepted name").trim());
+        expected == *item && self.matches_fields(revision, fields)
     }
     pub(crate) fn matches_fields(&self, revision: u64, fields: Option<&Value>) -> bool {
         if revision != self.ack_revision {
@@ -529,7 +591,7 @@ impl Default for ItemEditor {
     fn default() -> Self {
         Self {
             draft: None,
-            stale_input: TextEdit::new(""),
+            stale_input: TextEdit::new("").with_input_budget(InputBudget::chars(MAX_CHARS)),
         }
     }
 }
@@ -560,7 +622,73 @@ impl ItemEditor {
             .map(|d| (d.campaign_id.as_str(), d.id.as_str()))
     }
     pub(crate) fn is_dirty(&self) -> bool {
-        self.draft.as_ref().is_some_and(Draft::dirty)
+        self.draft.as_ref().is_some_and(Draft::dirty) || self.detached_dirty()
+    }
+    pub(crate) fn epoch(&self) -> Option<u64> {
+        self.draft.as_ref().map(|d| d.epoch)
+    }
+    pub(crate) fn rotate_epoch(&mut self) {
+        if let Some(d) = self.draft.as_mut() {
+            d.epoch = NEXT_EPOCH.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    pub(crate) fn detached_dirty(&self) -> bool {
+        !self.stale_input.text.is_empty() || self.stale_input.is_composing()
+    }
+    pub(crate) fn retained_fields(&self) -> Vec<(String, String, Option<String>)> {
+        let mut rows = Vec::new();
+        let push = |rows: &mut Vec<_>, label: String, field: &TextEdit| {
+            rows.push((
+                label,
+                field.text.clone(),
+                field.preedit().map(|(s, _)| s.to_owned()),
+            ))
+        };
+        if let Some(d) = self.draft.as_ref().filter(|d| d.dirty()) {
+            for (label, field) in [
+                ("Item name", &d.name),
+                ("Description", &d.description),
+                ("Private GM notes", &d.gm_notes),
+            ] {
+                if field.dirty() {
+                    push(&mut rows, label.into(), &field.edit)
+                }
+            }
+            if d.builder.dirty() {
+                push(&mut rows, "New field label".into(), &d.builder.label);
+                push(&mut rows, "New field choices".into(), &d.builder.options);
+                rows.push(("New field kind".into(), d.builder.kind.label().into(), None));
+            }
+            for p in &d.properties {
+                if p.dirty() || p.staged {
+                    let label = format!("{} ({})", p.definition.label, p.definition.id);
+                    if p.staged {
+                        rows.push((
+                            format!("Staged definition · {label}"),
+                            serde_json::to_string(&p.definition).unwrap_or_default(),
+                            None,
+                        ));
+                    }
+                    if !p.set {
+                        rows.push((label, "Unset".into(), None));
+                    } else {
+                        match p.definition.kind {
+                            FieldKind::Text | FieldKind::Number => {
+                                push(&mut rows, label, &p.text.edit)
+                            }
+                            FieldKind::Checkbox => rows.push((label, p.checkbox.to_string(), None)),
+                            FieldKind::Choice => {
+                                rows.push((label, p.choice.clone().unwrap_or_default(), None))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if self.detached_dirty() {
+            push(&mut rows, "Detached item input".into(), &self.stale_input)
+        }
+        rows
     }
     pub(crate) fn candidate(
         &self,
@@ -568,6 +696,9 @@ impl ItemEditor {
         revision: u64,
     ) -> Result<ItemSubmission, String> {
         let d = self.draft.as_ref().ok_or("No focused item.")?;
+        if self.detached_dirty() {
+            return Err("Review detached item input before applying.".into());
+        }
         if d.campaign_id != campaign_id || d.revision != revision {
             return Err(
                 "Item revision or campaign no longer matches; reconcile before applying.".into(),
@@ -587,7 +718,10 @@ impl ItemEditor {
     ) -> Result<(), String> {
         let d = self.draft.as_ref().ok_or("No focused item.")?;
         let current = d.candidate()?;
-        if d.epoch != submission.epoch
+        if self.detached_dirty()
+            || d.original != submission.original
+            || d.accepted_fields != submission.accepted_fields
+            || d.epoch != submission.epoch
             || d.campaign_id != submission.campaign_id
             || d.campaign_id != campaign_id
             || d.revision != submission.expected_revision
@@ -636,7 +770,7 @@ impl ItemEditor {
         item_fields: Value,
     ) -> Result<(), String> {
         let d = self.draft.as_ref().ok_or("No focused item.")?;
-        if d.dirty()
+        if self.is_dirty()
             || d.campaign_id != campaign_id
             || revision < d.revision
             || item.get("id").and_then(Value::as_str) != Some(&d.id)
@@ -652,6 +786,7 @@ impl ItemEditor {
         Ok(())
     }
     pub(crate) fn discard(&mut self) {
+        self.stale_input = TextEdit::new("").with_input_budget(InputBudget::chars(MAX_CHARS));
         if let Some(d) = &self.draft {
             self.draft = Some(
                 Draft::new(
@@ -807,13 +942,155 @@ fn text_field<S: 'static>(
             muted("Existing text retained unchanged (editing limit).")
         })
 }
+fn read_text(s: &str) -> String {
+    let mut end = s.len().min(MAX_CHARS * 4);
+    while !s.is_char_boundary(end) {
+        end -= 1
+    }
+    if end < s.len() {
+        format!("{}… (accepted text retained)", &s[..end])
+    } else {
+        s.to_owned()
+    }
+}
+/// Accepted read mode deliberately uses only the original fields, never the
+/// candidate or staged field definitions. Explicitly set zero, false and
+/// empty text survive; absent/null are separately labeled as unset.
+pub(crate) fn item_read_view<S: 'static>(
+    editor: &ItemEditor,
+    kit: &Kit,
+    prefix: &str,
+    editable: bool,
+    edit: impl Fn(&mut S) + 'static,
+    undo: impl Fn(&mut S) + 'static,
+    redo: impl Fn(&mut S) + 'static,
+) -> El {
+    let Some(d) = &editor.draft else {
+        return muted("Open a catalog item.");
+    };
+    let mut pane = col()
+        .key(format!("{prefix}-read"))
+        .w_full()
+        .min_w(0.)
+        .padding(10.)
+        .gap(9.)
+        .child(heading(read_text(&d.name.original)))
+        .child(muted(
+            "Read-only GM catalog item. Catalog records never award inventory items.",
+        ))
+        .child(
+            row()
+                .gap(6.)
+                .flex_wrap()
+                .child(button(
+                    kit,
+                    format!("{prefix}-edit"),
+                    "Edit item",
+                    true,
+                    editable,
+                    edit,
+                ))
+                .child(button(
+                    kit,
+                    format!("{prefix}-undo"),
+                    "Undo campaign edit",
+                    false,
+                    editable,
+                    undo,
+                ))
+                .child(button(
+                    kit,
+                    format!("{prefix}-redo"),
+                    "Redo campaign edit",
+                    false,
+                    editable,
+                    redo,
+                )),
+        );
+    for (key, label, field) in [
+        ("description", "Description", &d.description),
+        ("gm-notes", "Private GM notes", &d.gm_notes),
+    ] {
+        if !field.original.is_empty() {
+            pane = pane.child(heading(label)).child(
+                text(read_text(&field.original))
+                    .key(format!("{prefix}-read-{key}"))
+                    .wrap()
+                    .selectable(true),
+            );
+        }
+    }
+    let mut fields = col().w_full().min_w(0.).gap(5.);
+    let mut count = 0;
+    for p in d.properties.iter().filter(|p| !p.staged).take(MAX_FIELDS) {
+        let value = match &p.original {
+            None | Some(Value::Null) => "Unset".into(),
+            Some(v) => match p.definition.kind {
+                FieldKind::Checkbox => {
+                    if v.as_bool() == Some(true) {
+                        "Yes".into()
+                    } else {
+                        "No".into()
+                    }
+                }
+                FieldKind::Choice => p
+                    .definition
+                    .options
+                    .iter()
+                    .find(|o| v.as_str() == Some(&o.id))
+                    .map_or_else(|| "Unavailable choice".into(), |o| read_text(&o.label)),
+                FieldKind::Text => v
+                    .as_str()
+                    .map(|s| {
+                        if s.is_empty() {
+                            "Set (empty text)".into()
+                        } else {
+                            read_text(s)
+                        }
+                    })
+                    .unwrap_or_default(),
+                FieldKind::Number => v.to_string(),
+            },
+        };
+        fields = fields.child(
+            col()
+                .key(format!("{prefix}-read-field-{}", p.slot))
+                .w_full()
+                .min_w(0.)
+                .gap(2.)
+                .child(muted(format!(
+                    "{} · {}",
+                    read_text(&p.definition.label),
+                    p.definition.kind.label()
+                )))
+                .child(
+                    text(value)
+                        .key(format!("{prefix}-read-field-{}-value", p.slot))
+                        .selectable(true)
+                        .wrap(),
+                ),
+        );
+        count += 1;
+    }
+    if count > 0 {
+        pane = pane.child(heading("Custom fields")).child(fields);
+    }
+    if d.properties.iter().filter(|p| !p.staged).count() > MAX_FIELDS {
+        pane = pane.child(muted(
+            "Additional accepted fields retained unchanged (display limit).",
+        ));
+    }
+    pane
+}
+
 pub(crate) fn item_view<S: 'static>(
     editor: &ItemEditor,
     kit: &Kit,
     prefix: &str,
     lens: fn(&mut S) -> &mut ItemEditor,
-    apply: fn(&mut S),
-    discard: fn(&mut S),
+    apply: impl Fn(&mut S) + 'static,
+    discard: impl Fn(&mut S) + 'static,
+    commit_allowed: bool,
 ) -> El {
     let Some(d) = &editor.draft else {
         return muted("Select a catalog item.");
@@ -838,7 +1115,7 @@ pub(crate) fn item_view<S: 'static>(
                     format!("{prefix}-apply"),
                     "Apply changes",
                     true,
-                    d.dirty() && !d.builder.dirty(),
+                    commit_allowed && !d.builder.dirty() && !d.has_composition(),
                     move |s: &mut S| {
                         if lens(s).matches(epoch) {
                             apply(s);
@@ -848,9 +1125,9 @@ pub(crate) fn item_view<S: 'static>(
                 .child(button(
                     kit,
                     format!("{prefix}-discard"),
-                    "Discard draft",
+                    "Cancel",
                     false,
-                    d.dirty(),
+                    commit_allowed,
                     move |s: &mut S| {
                         if lens(s).matches(epoch) {
                             discard(s);
@@ -1034,6 +1311,7 @@ pub(crate) fn item_view<S: 'static>(
             move |s: &mut S| {
                 if let Some(d) = &mut lens(s).draft
                     && d.epoch == epoch
+                    && !d.has_composition()
                 {
                     d.builder.kind = kind;
                 }
@@ -1150,6 +1428,10 @@ mod tests {
             .unwrap();
         assert!(!e.is_dirty());
         e.property_input(epoch, "missing").text = "999".into();
+        assert!(e.detached_dirty());
+        assert!(e.candidate("campaign", 8).is_err());
+        assert_eq!(e.retained_fields().last().unwrap().1, "999");
+        e.discard();
         assert_eq!(e.candidate("campaign", 8).unwrap().item(), &expected);
     }
 
@@ -1281,6 +1563,7 @@ mod tests {
             |s: &mut Fixture| &mut s.editor,
             |_| {},
             |s| s.editor.discard(),
+            true,
         )
     }
     fn settle(rt: &mut Runtime<Fixture>) {

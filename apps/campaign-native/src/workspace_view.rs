@@ -725,15 +725,8 @@ pub fn recovery_editor(state: &State, kit: &Kit) -> El {
         )
     } else if state.dossier.is_dirty() || state.retained_dossier_fields().next().is_some() {
         col().w_full().gap(6.).child(muted("Retained dossier draft; copy or discard explicitly. Never retry an uncertain acknowledgement."))
-    } else if state.item_editor.is_dirty() {
-        item_view(
-            &state.item_editor,
-            kit,
-            "retained-item",
-            State::item_lens,
-            State::apply_external_draft,
-            State::discard_external_draft,
-        )
+    } else if !state.retained_item_fields().is_empty() {
+        col().w_full().gap(6.).child(muted("Retained item draft; copy or discard explicitly. Never retry an uncertain acknowledgement."))
     } else if !state.retained_inventory_fields().is_empty() {
         col().w_full().gap(6.).child(muted("Retained inventory draft; copy or discard explicitly. Never retry an uncertain acknowledgement."))
     } else if let Some(description) = state.retained_npc_description() {
@@ -750,6 +743,16 @@ pub fn recovery_editor(state: &State, kit: &Kit) -> El {
         muted("The retained draft could not be mounted. Explicit refresh or discard is required.")
     };
     let mut recovered = content;
+    for (label, value, preedit) in state.retained_item_fields() {
+        recovered = recovered
+            .child(muted(label))
+            .child(text(value).selectable(true).wrap());
+        if let Some(preedit) = preedit {
+            recovered = recovered
+                .child(muted("Uncommitted item composition"))
+                .child(text(preedit).selectable(true).wrap());
+        }
+    }
     for (label, value, preedit) in state.retained_inventory_fields() {
         recovered = recovered
             .child(muted(label))
@@ -1074,7 +1077,8 @@ fn pane_content(state: &State, kit: &Kit, pane_id: Id, active: Option<&Tab>, foc
                     || state.draft_dirty()
                     || state.map_label_dirty()
                     || state.npc_editing()
-                    || state.dossier_editing(),
+                    || state.dossier_editing()
+                    || state.item_editing(),
                 State::lifecycle_event,
             );
             let read_only = !panel.may_edit(&scope);
@@ -1315,7 +1319,7 @@ fn artwork_knowledge_panel(
                         || if slot.kind() == crate::artwork_editor::Kind::Npc {
                             !state.npc_editing()
                         } else if slot.kind() == crate::artwork_editor::Kind::Item {
-                            state.draft_dirty()
+                            state.draft_dirty() || state.item_editing()
                         } else {
                             !state.dossier_editing()
                         },
@@ -1348,7 +1352,12 @@ fn artwork_knowledge_panel(
             .child(
                 Button::new("Read party knowledge")
                     .variant(ButtonVariant::Ghost)
-                    .disabled(state.blocked() || state.draft_dirty() || state.dossier_editing())
+                    .disabled(
+                        state.blocked()
+                            || state.draft_dirty()
+                            || state.dossier_editing()
+                            || state.item_editing(),
+                    )
                     .on_press(State::refresh_knowledge)
                     .build(kit)
                     .key("knowledge-refresh"),
@@ -1360,7 +1369,8 @@ fn artwork_knowledge_panel(
                 state.blocked()
                     || state.draft_dirty()
                     || state.npc_editing()
-                    || state.dossier_editing(),
+                    || state.dossier_editing()
+                    || state.item_editing(),
                 State::apply_knowledge,
             ));
     }
@@ -1369,7 +1379,12 @@ fn artwork_knowledge_panel(
             .child(
                 Button::new("Read player-link permissions")
                     .variant(ButtonVariant::Ghost)
-                    .disabled(state.blocked() || state.draft_dirty() || state.dossier_editing())
+                    .disabled(
+                        state.blocked()
+                            || state.draft_dirty()
+                            || state.dossier_editing()
+                            || state.item_editing(),
+                    )
                     .on_press(State::refresh_player_links)
                     .build(kit)
                     .key("player-link-refresh"),
@@ -1381,7 +1396,8 @@ fn artwork_knowledge_panel(
                 state.blocked()
                     || state.draft_dirty()
                     || state.npc_editing()
-                    || state.dossier_editing(),
+                    || state.dossier_editing()
+                    || state.item_editing(),
                 State::apply_player_link,
                 State::set_player_link_page,
             ));
@@ -1433,7 +1449,10 @@ fn public_card_record_panel(state: &State, kit: &Kit, regular: impl FnOnce() -> 
                     State::toggle_public_card,
                 )
                 .disabled(
-                    state.blocked() || state.draft_dirty() || state.public_card_editor.is_none(),
+                    state.blocked()
+                        || state.draft_dirty()
+                        || state.item_editing()
+                        || state.public_card_editor.is_none(),
                 ),
             )
             .child(regular())
@@ -1952,7 +1971,17 @@ fn pane_record_content(
         }
         Destination::Record {record_kind:RecordKind::Item,..} => {
             if focused && state.editor_ready(&tab.destination) {
-                artwork_knowledge_panel(state,kit,true,||public_card_record_panel(state,kit,||item_view(&state.item_editor,kit,"item",State::item_lens,State::apply_external_draft,State::discard_external_draft)))
+                artwork_knowledge_panel(state,kit,true,||public_card_record_panel(state,kit,||{
+                    let scope=state.item_page_scope();
+                    if state.item_editing(){
+                        let apply=scope.clone();let cancel=scope.clone();
+                        item_view(&state.item_editor,kit,"item",State::item_lens,move|s: &mut State|if let Some(scope)=apply.as_ref(){s.apply_item_edit(scope)},move|s: &mut State|if let Some(scope)=cancel.as_ref(){s.cancel_item_edit(scope)},!state.blocked())
+                    }else{
+                        let edit=scope.clone();let undo=scope.clone();let redo=scope.clone();
+                        crate::item_editor::item_read_view(&state.item_editor,kit,"item",scope.is_some()&&!state.blocked()&&!state.draft_dirty(),
+                            move|s: &mut State|if let Some(scope)=edit.as_ref(){s.begin_item_edit(scope)},move|s: &mut State|if let Some(scope)=undo.as_ref(){s.item_history(scope,false)},move|s: &mut State|if let Some(scope)=redo.as_ref(){s.item_history(scope,true)})
+                    }
+                }))
             }else{
                 col().w_full().padding(16.).gap(12.).child(heading(&title(state,&tab.destination)))
                     .child(if state.editor_archived(&tab.destination){muted("Archived item (read only). Restore it explicitly before editing.")}else if focused{muted("Accepted item unavailable; reopen or refresh explicitly.")}else{button(kit,&format!("focus-pane-{pane_id}"),"Focus to edit",true,true,Action::Focus{tab_id:tab.id})})

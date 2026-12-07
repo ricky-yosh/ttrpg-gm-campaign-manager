@@ -28,7 +28,7 @@ use crate::{
     file_picker::{self, FilePicker, Purpose},
     host_worker::{Event, Guard, SubmitError, Worker},
     inventory_editor::{InventoryEditor, InventorySubmission, PageScope as InventoryPageScope},
-    item_editor::{ItemEditor, ItemSubmission},
+    item_editor::{ItemEditor, ItemSubmission, PageScope as ItemPageScope},
     location_faction::{
         DossierEditor, DossierIndex, DossierKind, DossierSubmission, NpcSummary,
         PageScope as DossierPageScope,
@@ -724,6 +724,17 @@ impl EditorSubmission {
                 && response.item_fields.is_none()
                 && s.matches_receipt(response.revision, &response.record);
         }
+        if let Self::Item(s) = self {
+            return self.campaign_id() == response.campaign_id
+                && self.target().is_ok_and(|t| t == response.target)
+                && response.origin_inspection.is_none()
+                && response.places_inspection.is_none()
+                && s.matches_receipt(
+                    response.revision,
+                    &response.record,
+                    response.item_fields.as_ref(),
+                );
+        }
         if let Self::Inventory(s) = self {
             return self.campaign_id() == response.campaign_id
                 && response.target == EditorTarget::Inventory
@@ -1201,7 +1212,7 @@ struct CompoundAck {
     location: compound::LocationReply,
 }
 use crate::{presenter_navigation as nav, shell_shortcuts as shell, workspace_docking as docking};
-
+type ItemCreateReceipt = (String, u64, Option<PathBuf>, (Id, Id, Id));
 pub struct Model {
     host: Option<Client>,
     host_baseline_ack: Option<reconciliation::Baseline>,
@@ -1212,6 +1223,7 @@ pub struct Model {
     // Rune editors and TextEdit controls remain on State.
     external_draft_dirty: bool,
     editor_record: Option<AcceptedEditor>,
+    item_created: Option<ItemCreateReceipt>,
     connected_cache: Option<Arc<connected::Cache>>,
     pub item_catalog: Option<crate::client::ItemCatalog>,
     creature_loaded: Option<(CreatureMount, creatures::Registry)>,
@@ -1292,6 +1304,7 @@ impl Model {
             campaign_dirty: false,
             external_draft_dirty: false,
             editor_record: None,
+            item_created: None,
             connected_cache: None,
             item_catalog: None,
             creature_loaded: None,
@@ -1372,6 +1385,7 @@ impl Model {
             campaign_dirty: self.campaign_dirty,
             external_draft_dirty: self.external_draft_dirty,
             editor_record: self.editor_record.clone(),
+            item_created: None,
             connected_cache: self.connected_cache.clone(),
             item_catalog: self.item_catalog.clone(),
             creature_loaded: self.creature_loaded.clone(),
@@ -5293,7 +5307,113 @@ impl Model {
                 self.host()?.edit_session_place(s)?
             }
             EditorSubmission::Thread(s) => self.host()?.update_thread(s)?,
-            EditorSubmission::Item(s) => self.host()?.update_item(s)?,
+            EditorSubmission::Item(s) => {
+                let scope = s.scope.as_ref().ok_or("Item page owner scope missing.")?;
+                let id = scope.id.as_str();
+                let mount = self.workspace.as_ref().and_then(|w| {
+                    Some((
+                        w.state.active_layout,
+                        w.state.working.focused_pane,
+                        w.focused_tab()?.id,
+                    ))
+                });
+                if scope.path != self.active_path
+                    || mount != Some(scope.mount)
+                    || scope.campaign_id != campaign_id
+                    || scope.revision != self.revision
+                    || s.item()["id"].as_str() != Some(id)
+                    || self.campaign.as_ref().is_none_or(|c| target.is_archived(c))
+                    || self.editor_record.as_ref().is_none_or(|r| {
+                        r.target != target
+                            || r.campaign_id != campaign_id
+                            || r.revision != self.revision
+                            || r.record != s.original
+                            || r.item_fields.as_ref() != Some(&s.accepted_fields)
+                    })
+                {
+                    return Err(
+                        "Item update requires exact active accepted page and field definitions."
+                            .into(),
+                    );
+                }
+                let before: serde_json::Value = self
+                    .host()?
+                    .call("campaign.inspect", serde_json::json!({}))?;
+                let snap: CampaignState =
+                    serde_json::from_value(before.clone()).map_err(|e| e.to_string())?;
+                let exact = before["campaign"]["items"].as_array().is_some_and(|v| {
+                    v.iter()
+                        .filter(|r| r["id"].as_str() == Some(id))
+                        .eq(std::iter::once(&s.original))
+                });
+                if snap.revision != self.revision
+                    || snap.path != self.active_path
+                    || snap.dirty != self.campaign_dirty
+                    || !exact
+                    || before["campaign"]["itemFields"] != s.accepted_fields
+                    || snap
+                        .campaign
+                        .as_ref()
+                        .is_none_or(|c| c.id != campaign_id || target.is_archived(c))
+                {
+                    return Err("Item source and field definition readback differ.".into());
+                }
+                let result = self.host()?.update_item(s)?;
+                let proof = (|| -> Result<CampaignState, String> {
+                    if !s.matches_receipt(
+                        result.revision,
+                        &result.record,
+                        result.item_fields.as_ref(),
+                    ) {
+                        return Err("Unexpected compound item acknowledgement.".into());
+                    }
+                    let check = self.host()?.item(id)?;
+                    if check.revision != result.revision
+                        || check.record != result.record
+                        // item.get deliberately returns only the owner; the
+                        // independent whole-campaign receipt below checks the
+                        // exact field array. Compare optional fields if sent.
+                        || check.item_fields.as_ref().is_some_and(|fields| Some(fields) != result.item_fields.as_ref())
+                    {
+                        return Err("Independent compound item readback differs.".into());
+                    }
+                    let after: serde_json::Value = self
+                        .host()?
+                        .call("campaign.inspect", serde_json::json!({}))?;
+                    let post: CampaignState =
+                        serde_json::from_value(after.clone()).map_err(|e| e.to_string())?;
+                    let mut expected = before["campaign"].clone();
+                    let row = expected["items"]
+                        .as_array_mut()
+                        .and_then(|v| v.iter_mut().find(|r| r["id"].as_str() == Some(id)))
+                        .ok_or("Missing item source.")?;
+                    *row = result.record.clone();
+                    expected["itemFields"] = s
+                        .expected_fields()
+                        .ok_or("Missing expected field definitions.")?;
+                    if result.revision != self.revision && expected.get("updatedAt").is_some() {
+                        expected["updatedAt"] = after["campaign"]["updatedAt"].clone();
+                    }
+                    if post.revision != result.revision
+                        || post.path != self.active_path
+                        || post.dirty != (self.campaign_dirty || result.revision != self.revision)
+                        || expected != after["campaign"]
+                    {
+                        return Err("Whole campaign and field definition readback differs after item update.".into());
+                    }
+                    Ok(post)
+                })();
+                match proof {
+                    Ok(post) => verified_owner_snapshot = Some(post),
+                    Err(error) => {
+                        self.host()?.require_reconcile("item.update");
+                        return Err(format!(
+                            "Item update acknowledged; {error} Reconcile without retry."
+                        ));
+                    }
+                }
+                result
+            }
             EditorSubmission::Dossier(s) => {
                 let scope = s.scope.as_ref().ok_or("Dossier owner scope missing.")?;
                 let id = scope.id.as_str();
@@ -5799,7 +5919,40 @@ impl Model {
             let scope = self
                 .catalog_scope(workspace.state.working.focused_pane, tab.id)
                 .ok_or("Catalog tab changed")?;
-            self.open_catalog_item(scope, id)?;
+            self.open_catalog_item(scope, id.clone())?;
+            let record = self
+                .editor_record
+                .as_ref()
+                .filter(|r| {
+                    r.revision == response.revision
+                        && r.campaign_id == campaign_id
+                        && r.target == (EditorTarget::Item { id: id.clone() })
+                        && r.record == response.record
+                        && r.item_fields
+                            .as_ref()
+                            .is_some_and(serde_json::Value::is_array)
+                        && response
+                            .item_fields
+                            .as_ref()
+                            .is_none_or(|fields| Some(fields) == r.item_fields.as_ref())
+                })
+                .ok_or("Created item opened but exact accepted owner differs.")?;
+            let w = self.workspace.as_ref().ok_or("Missing item workspace.")?;
+            if w.focused_tab()
+                .and_then(|t| t.destination.record_target())
+                .is_some_and(|t| t.kind == LifecycleKind::Item && t.id == id)
+            {
+                self.item_created = Some((
+                    id,
+                    record.revision,
+                    self.active_path.clone(),
+                    (
+                        w.state.active_layout,
+                        w.state.working.focused_pane,
+                        w.focused_tab().unwrap().id,
+                    ),
+                ));
+            }
             self.status = "Item created in the working campaign. Save to persist.".into();
             return Ok(());
         }
@@ -8046,6 +8199,7 @@ pub struct State {
     pending_scene_prepare: Option<scene_editor::PrepareTicket>,
     pub thread_editor: ThreadEditor,
     pub item_editor: ItemEditor,
+    item_edit_scope: Option<ItemPageScope>,
     pub new_item_name: TextEdit,
     pub catalog_filter: TextEdit,
     filter_scope: Option<CatalogScope>,
@@ -8681,6 +8835,7 @@ impl State {
             pending_scene_prepare: None,
             thread_editor: ThreadEditor::default(),
             item_editor: ItemEditor::default(),
+            item_edit_scope: None,
             new_item_name: TextEdit::new(""),
             catalog_filter: TextEdit::new(""),
             filter_scope: None,
@@ -9909,7 +10064,8 @@ impl State {
             || self.draft_dirty()
             || self.model.map_label_dirty()
             || self.npc_editing()
-            || self.dossier_editing();
+            || self.dossier_editing()
+            || self.item_editing();
         let Some(panel) = self.model.lifecycle_panel.as_mut() else {
             return;
         };
@@ -11112,6 +11268,16 @@ impl State {
                         .push((format!("{label} (uncommitted composition)"), preedit));
                 }
             }
+            for (label, value, preedit) in self.retained_item_fields() {
+                self.retired_host_texts.push((label.clone(), value));
+                if let Some(preedit) = preedit {
+                    self.retired_host_texts
+                        .push((format!("{label} (uncommitted composition)"), preedit));
+                }
+            }
+            self.item_editor.discard();
+            self.stale_item_editor.discard();
+            self.item_edit_scope = None;
             self.inventory_editor.discard();
             self.stale_inventory.discard();
             self.inventory_edit_scope = None;
@@ -11505,6 +11671,7 @@ impl State {
             || self.scene_editor.is_dirty()
             || self.thread_editor.is_dirty()
             || self.item_editor.is_dirty()
+            || self.stale_item_editor.detached_dirty()
             || self.map_editor.is_dirty()
             || self.map_tools.is_dirty()
             || self.map_create.is_dirty()
@@ -12757,7 +12924,11 @@ impl State {
             }
             None
         } else {
-            if self.draft_dirty() || self.npc_editing() || self.dossier_editing() {
+            if self.draft_dirty()
+                || self.npc_editing()
+                || self.dossier_editing()
+                || self.item_editing()
+            {
                 return;
             }
             None
@@ -13083,6 +13254,7 @@ impl State {
         self.blocked()
             || self.draft_dirty()
             || self.dossier_editing()
+            || self.item_editing()
             || self.show_relationships
             || self.show_faction_panel
             || self.artwork_editor.guard().is_some()
@@ -13150,7 +13322,11 @@ impl State {
             .filter(|k| k.scope == s)
     }
     pub(crate) fn refresh_knowledge(&mut self) {
-        if self.blocked() || self.show_relationships || self.draft_dirty() || self.dossier_editing()
+        if self.blocked()
+            || self.show_relationships
+            || self.draft_dirty()
+            || self.dossier_editing()
+            || self.item_editing()
         {
             return;
         }
@@ -13164,6 +13340,7 @@ impl State {
             || self.draft_dirty()
             || self.npc_editing()
             || self.dossier_editing()
+            || self.item_editing()
         {
             return;
         }
@@ -13756,7 +13933,7 @@ impl State {
         if !self.scroll_mode_change_ready() {
             return;
         }
-        if self.blocked() || self.show_relationships || self.draft_dirty() {
+        if self.blocked() || self.show_relationships || self.draft_dirty() || self.item_editing() {
             return;
         }
         let Some(record) = self.loaded_editor.clone() else {
@@ -14187,12 +14364,142 @@ impl State {
             self.model.status = e;
         }
     }
-    pub fn item_lens(&mut self) -> &mut ItemEditor {
-        if self.show_public_card {
-            return &mut self.stale_item_editor;
+    fn item_scope_for_record(&self, r: &AcceptedEditor) -> Option<ItemPageScope> {
+        let EditorTarget::Item { id } = &r.target else {
+            return None;
+        };
+        if self.item_editor.identity() != Some((r.campaign_id.as_str(), id.as_str())) {
+            return None;
+        }
+        let w = self.workspace.as_ref()?;
+        Some(ItemPageScope {
+            host_generation: self.generation,
+            mode_generation: self.mode_generation,
+            path: self.active_path.clone(),
+            campaign_id: r.campaign_id.clone(),
+            revision: r.revision,
+            id: id.clone(),
+            mount: (
+                w.state.active_layout,
+                w.state.working.focused_pane,
+                w.focused_tab()?.id,
+            ),
+            editor_epoch: self.item_editor.epoch()?,
+        })
+    }
+    pub(crate) fn item_page_scope(&self) -> Option<ItemPageScope> {
+        if self.shell_mode != shell::Mode::Gm
+            || self.failed
+            || self.stop_requested
+            || self.reconciling
+            || self.reconcile_required.is_some()
+            || self.editor_conflict.is_some()
+            || self.recovery_draft.is_some()
+            || self.show_recovery
+            || self.show_keyboard_help
+            || self.palette.is_some()
+            || self.settings.is_some()
+            || self.model.pending.is_some()
+            || self.model.pending_workspace.is_some()
+            || self.show_public_card
+            || self.show_relationships
+            || self.artwork_editor.guard().is_some()
+            || !self.focused_record_scope().is_some_and(|scope| {
+                self.lifecycle_panel
+                    .as_ref()
+                    .is_some_and(|p| p.may_edit(&scope))
+            })
+        {
+            return None;
+        }
+        let r = self.loaded_editor.as_ref()?;
+        if self.model.editor_record.as_ref() != Some(r)
+            || self.model.focused_editor_target().as_ref() != Some(&r.target)
+            || r.revision != self.revision
+            || self
+                .campaign
+                .as_ref()
+                .is_none_or(|c| c.id != r.campaign_id || r.target.is_archived(c))
+        {
+            return None;
+        }
+        self.item_scope_for_record(r)
+    }
+    pub(crate) fn item_editing(&self) -> bool {
+        self.item_edit_scope
+            .as_ref()
+            .is_some_and(|scope| self.item_page_scope().as_ref() == Some(scope))
+    }
+    fn revoke_item_callbacks(&mut self) {
+        let current = self
+            .loaded_editor
+            .as_ref()
+            .and_then(|r| self.item_scope_for_record(r));
+        if current.is_none() {
+            return;
+        }
+        let editing = current.as_ref() == self.item_edit_scope.as_ref();
+        self.item_editor.rotate_epoch();
+        if editing {
+            self.item_edit_scope = self
+                .loaded_editor
+                .as_ref()
+                .and_then(|r| self.item_scope_for_record(r));
         }
         self.editor_generation = self.editor_generation.wrapping_add(1);
-        &mut self.item_editor
+    }
+    pub(crate) fn begin_item_edit(&mut self, expected: &ItemPageScope) {
+        if !self.scroll_mode_change_ready() {
+            return;
+        }
+        if !self.blocked()
+            && !self.draft_dirty()
+            && !self.item_editing()
+            && self.item_page_scope().as_ref() == Some(expected)
+        {
+            self.item_editor.discard();
+            self.item_edit_scope = self.item_page_scope();
+            self.editor_generation = self.editor_generation.wrapping_add(1);
+        }
+    }
+    pub(crate) fn apply_item_edit(&mut self, expected: &ItemPageScope) {
+        if !self.scroll_mode_change_ready() {
+            return;
+        }
+        if !self.blocked() && self.item_editing() && self.item_edit_scope.as_ref() == Some(expected)
+        {
+            if self.draft_dirty() {
+                self.apply_external_draft()
+            } else {
+                self.discard_external_draft()
+            }
+        }
+    }
+    pub(crate) fn cancel_item_edit(&mut self, expected: &ItemPageScope) {
+        if !self.scroll_mode_change_ready() {
+            return;
+        }
+        if !self.blocked() && self.item_editing() && self.item_edit_scope.as_ref() == Some(expected)
+        {
+            self.discard_external_draft()
+        }
+    }
+    pub(crate) fn item_history(&mut self, expected: &ItemPageScope, redo: bool) {
+        if !self.blocked()
+            && !self.draft_dirty()
+            && !self.item_editing()
+            && self.item_page_scope().as_ref() == Some(expected)
+        {
+            self.step_map_history(redo)
+        }
+    }
+    pub fn item_lens(&mut self) -> &mut ItemEditor {
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        if self.item_editing() && !self.workspace_input_blocked() {
+            &mut self.item_editor
+        } else {
+            &mut self.stale_item_editor
+        }
     }
     pub fn thread_lens(&mut self) -> &mut ThreadEditor {
         self.editor_generation = self.editor_generation.wrapping_add(1);
@@ -15428,6 +15735,9 @@ impl State {
         &self,
         confirm_inventory_save: bool,
     ) -> Result<Option<EditorSubmission>, String> {
+        if self.item_editor.detached_dirty() || self.stale_item_editor.detached_dirty() {
+            return Err("Review or discard detached item input before applying.".into());
+        }
         if self.inventory_editor.detached_dirty() || self.stale_inventory.detached_dirty() {
             return Err("Review or discard detached inventory input before applying.".into());
         }
@@ -15618,9 +15928,13 @@ impl State {
                 self.session_editor.candidate(campaign_id, self.revision)?,
             )))
         } else if self.item_editor.is_dirty() {
-            Ok(Some(EditorSubmission::Item(
-                self.item_editor.candidate(campaign_id, self.revision)?,
-            )))
+            let scope = self
+                .item_page_scope()
+                .filter(|scope| self.item_edit_scope.as_ref() == Some(scope))
+                .ok_or("Item edit owner changed; reconcile or discard.")?;
+            let mut candidate = self.item_editor.candidate(campaign_id, self.revision)?;
+            candidate.scope = Some(scope);
+            Ok(Some(EditorSubmission::Item(candidate)))
         } else {
             Ok(Some(EditorSubmission::Thread(
                 self.thread_editor.candidate(campaign_id, self.revision)?,
@@ -15642,7 +15956,10 @@ impl State {
         }
     }
     pub fn save_with_draft(&mut self) {
-        if self.dossier.is_dirty() || !self.npc_artwork_slots.is_empty() {
+        if self.dossier.is_dirty()
+            || self.item_editor.is_dirty()
+            || !self.npc_artwork_slots.is_empty()
+        {
             self.model.status = "Apply or cancel the whole dossier draft before Save.".into();
             return;
         }
@@ -15747,6 +16064,8 @@ impl State {
         self.pending_scene_prepare = None;
         self.thread_editor.discard();
         self.item_editor.discard();
+        self.stale_item_editor.discard();
+        self.item_edit_scope = None;
         self.cancel_display_pointer();
         self.map_tools.discard();
         let _ = self.map_tools.clear();
@@ -15939,13 +16258,38 @@ impl State {
                 self.thread_editor
                     .accept(s, &campaign_id, revision, record)?
             }
-            EditorSubmission::Item(s) => self.item_editor.accept(
-                s,
-                &campaign_id,
-                revision,
-                record,
-                item_fields.ok_or("Missing field definition acknowledgement")?,
-            )?,
+            EditorSubmission::Item(s) => {
+                let scope = s
+                    .scope
+                    .as_ref()
+                    .ok_or("Item acknowledgement lost page scope.")?;
+                if self.stale_item_editor.detached_dirty()
+                    || self.item_editor.detached_dirty()
+                    || self.item_edit_scope.as_ref() != Some(scope)
+                    || scope.host_generation != self.generation
+                    || scope.mode_generation != self.mode_generation
+                    || scope.path.as_ref() != prior_path
+                    || self.item_editor.epoch() != Some(scope.editor_epoch)
+                    || prior_inventory_mount != Some(scope.mount)
+                    || self.loaded_editor.as_ref().is_none_or(|r| {
+                        r.target != ack.accepted.target
+                            || r.campaign_id != scope.campaign_id
+                            || r.revision != scope.revision
+                            || r.record != s.original
+                            || r.item_fields.as_ref() != Some(&s.accepted_fields)
+                    })
+                {
+                    return Err("Item acknowledgement no longer matches local owner; reconcile retained input.".into());
+                }
+                self.item_editor.accept(
+                    s,
+                    &campaign_id,
+                    revision,
+                    record,
+                    item_fields.ok_or("Missing field definition acknowledgement")?,
+                )?;
+                self.item_edit_scope = None;
+            }
             EditorSubmission::Dossier(s) => {
                 let scope = s
                     .scope
@@ -16054,6 +16398,16 @@ impl State {
             self.discard_all_editors();
         }
         if self.draft_dirty() {
+            if self.item_editor.is_dirty()
+                && (self.item_edit_scope.is_none()
+                    || accepted
+                        .as_ref()
+                        .and_then(|r| self.item_scope_for_record(r))
+                        .as_ref()
+                        != self.item_edit_scope.as_ref())
+            {
+                return Err("Item draft owner changed; preserve or discard explicitly.".into());
+            }
             if self.npc_name_draft.as_ref().is_some_and(|draft| {
                 draft.dirty()
                     && accepted
@@ -16113,9 +16467,21 @@ impl State {
                 self.inventory_edit_scope = None;
                 self.inventory_editor.discard();
             }
+            if let Some(scope) = self.item_edit_scope.as_ref()
+                && self
+                    .loaded_editor
+                    .as_ref()
+                    .and_then(|r| self.item_scope_for_record(r))
+                    .as_ref()
+                    != Some(scope)
+            {
+                self.item_edit_scope = None;
+                self.item_editor.discard();
+            }
             self.mount_session_beats();
             return Ok(());
         }
+        self.item_edit_scope = None;
         self.inventory_edit_scope = None;
         self.dossier_edit_scope = None;
         self.dossier_artwork_subeditor = None;
@@ -17851,6 +18217,8 @@ impl State {
         self.npc_edit_scope = None;
         self.dossier_edit_scope = None;
         self.inventory_edit_scope = None;
+        self.item_edit_scope = None;
+        self.item_editor.discard();
         self.inventory_editor.discard();
         self.dossier.discard();
         self.npc_epoch = self.npc_epoch.wrapping_add(1);
@@ -18083,6 +18451,7 @@ impl State {
         let Some(scope) = self.palette_scope() else {
             return;
         };
+        self.revoke_item_callbacks();
         self.invalidate_directory_scroll_mount();
         self.palette_epoch = self.palette_epoch.wrapping_add(1);
         self.palette = Some(palette::Palette::new(scope, self.palette_epoch, kind));
@@ -18534,6 +18903,7 @@ impl State {
         else {
             return;
         };
+        self.revoke_item_callbacks();
         self.invalidate_directory_scroll_mount();
         self.settings_epoch = self.settings_epoch.wrapping_add(1);
         self.settings = Some((
@@ -18578,6 +18948,7 @@ impl State {
     }
     pub(crate) fn toggle_recovery_surface(&mut self) {
         if !self.show_recovery {
+            self.revoke_item_callbacks();
             self.note_copy_epoch.revoke();
         }
         self.show_recovery = !self.show_recovery;
@@ -18585,6 +18956,7 @@ impl State {
     pub(crate) fn toggle_keyboard_help(&mut self) {
         if self.show_keyboard_help || self.shell_mode_allowed() {
             if !self.show_keyboard_help {
+                self.revoke_item_callbacks();
                 self.note_copy_epoch.revoke();
             }
             self.show_keyboard_help = !self.show_keyboard_help;
@@ -19554,7 +19926,9 @@ impl State {
             return;
         }
         if matches!(decision, Decision::Save)
-            && (self.dossier.is_dirty() || !self.npc_artwork_slots.is_empty())
+            && (self.dossier.is_dirty()
+                || self.item_editor.is_dirty()
+                || !self.npc_artwork_slots.is_empty())
         {
             self.model.status =
                 "Cancel this prompt and apply or cancel the whole dossier draft before Save."
@@ -19574,6 +19948,7 @@ impl State {
             return;
         }
         if matches!(decision, Decision::Cancel) {
+            self.revoke_item_callbacks();
             self.model.pending = None;
             self.deferred_exit = None;
             self.deferred_confirm = None;
@@ -20402,6 +20777,7 @@ impl State {
         let artwork_prepared = outcome.model.artwork_prepared.take();
         let card_ack = outcome.model.card_ack.take();
         let ack = outcome.model.editor_ack.take();
+        let item_created = outcome.model.item_created.take();
         let measure_ack = outcome.model.map_measure_ack.take();
         let map_created = outcome.model.map_created.take();
         let scene_ack = outcome.model.scene_ack.take();
@@ -21173,6 +21549,20 @@ impl State {
             self.editor_conflict = Some(error.clone());
             self.model.status = error;
         }
+        if let Some((id, revision, path, mount)) = item_created
+            && matches
+            && outcome.error.is_none()
+            && outcome.uncertain.is_none()
+            && outcome.unavailable.is_none()
+            && outcome.unrecognized_ack.is_none()
+            && let Some(scope) = self.item_page_scope()
+            && scope.id == id
+            && scope.revision == revision
+            && scope.path == path
+            && scope.mount == mount
+        {
+            self.begin_item_edit(&scope);
+        }
         if let Some((request, result)) = measure_ack
             && (!same_campaign
                 || !self.show_map_tools
@@ -21364,6 +21754,26 @@ impl State {
         }
         true
     }
+    fn detect_late_item(&mut self) -> bool {
+        if !(self.item_editor.detached_dirty() || self.stale_item_editor.detached_dirty())
+            || self.editor_conflict.is_some()
+        {
+            return false;
+        }
+        self.editor_conflict =
+            Some("Late item input belongs to an older page. Copy or discard explicitly.".into());
+        if !self.failed && !self.stop_requested && self.reconcile_required.is_none() {
+            self.model.status = "Retained detached item input; no automatic write.".into();
+        }
+        true
+    }
+    pub(crate) fn retained_item_fields(&self) -> Vec<(String, String, Option<String>)> {
+        self.item_editor
+            .retained_fields()
+            .into_iter()
+            .chain(self.stale_item_editor.retained_fields())
+            .collect()
+    }
     fn detect_late_inventory(&mut self) -> bool {
         if !(self.inventory_editor.detached_dirty() || self.stale_inventory.detached_dirty())
             || self.editor_conflict.is_some()
@@ -21483,6 +21893,9 @@ impl State {
             changed = true;
         }
         if self.reveal_late_gm_draft() {
+            changed = true;
+        }
+        if self.detect_late_item() {
             changed = true;
         }
         if self.detect_late_inventory() {
@@ -23064,11 +23477,19 @@ mod tests {
         model
             .create_story(RecordKind::Item, "Lantern".into())
             .unwrap();
+        model.refresh_record_controls().unwrap();
         let original = model.editor_record.clone().unwrap();
         let mut ui = State::new();
         ui.starting = false;
         ui.model = model;
         ui.sync_editors(false).unwrap();
+        let scope = ui.item_page_scope().expect("accepted item scope");
+        ui.begin_item_edit(&scope);
+        let old = ui.item_page_scope().unwrap();
+        ui.revoke_item_callbacks();
+        assert!(ui.item_editing() && ui.item_page_scope().as_ref() != Some(&old));
+        ui.cancel_item_edit(&old);
+        assert!(ui.item_editing());
         fn view(s: &State, _: &mut rune::Cx<State>) -> rune::El {
             crate::item_editor::item_view(
                 &s.item_editor,
@@ -23077,9 +23498,26 @@ mod tests {
                 State::item_lens,
                 State::apply_external_draft,
                 State::discard_external_draft,
+                !s.blocked(),
             )
         }
         let mut rt = rune::Runtime::new(ui, view, (850., 1050.), rune::Env::new(true, 1.));
+        settle_inventory(&mut rt);
+        let (x, y) = rt.find("item-description").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle_inventory(&mut rt);
+        rt.ime(rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+        settle_inventory(&mut rt);
+        assert!(rt.state.draft_dirty() && rt.state.candidate_editor().is_err());
+        assert!(
+            rt.state
+                .retained_item_fields()
+                .iter()
+                .any(|(_, _, p)| p.as_deref() == Some("未確定"))
+        );
+        rt.ime(rune::Ime::Commit("確定".into()));
         settle_inventory(&mut rt);
         type_npc(&mut rt, "item-new-label", "Charged");
         fn tap(rt: &mut rune::Runtime<State>, key: &str) {
@@ -23092,6 +23530,17 @@ mod tests {
         tap(&mut rt, "item-new-kind-checkbox");
         tap(&mut rt, "item-stage");
         tap(&mut rt, "item-field-0-set");
+        let before = rt.state.revision;
+        rt.state.save_with_draft();
+        assert!(rt.state.status.contains("whole dossier draft before Save"));
+        assert_eq!(rt.state.revision, before);
+        rt.state.model.pending = Some(PendingAction::Close);
+        rt.state.confirm_pending(Decision::Save);
+        assert!(rt.state.status.contains("Cancel this prompt"));
+        assert_eq!(rt.state.revision, before);
+        assert!(rt.state.model.pending.is_some() && rt.state.item_editor.is_dirty());
+        rt.state.confirm_pending(Decision::Cancel);
+        assert!(rt.state.item_editing() && rt.state.item_editor.is_dirty());
         let submission = rt.state.candidate_editor().unwrap().unwrap();
         let EditorSubmission::Item(item) = &submission else {
             panic!("item candidate")
@@ -23106,8 +23555,10 @@ mod tests {
         assert!(!submission.matches_ack(&fake));
         ui.model.apply_editor(submission).unwrap();
         let ack = ui.model.editor_ack.take().unwrap();
-        ui.accept_editor_ack(ack, "", None, None).unwrap();
-        assert!(!ui.item_editor.is_dirty());
+        let scope = ui.item_edit_scope.clone().unwrap();
+        ui.accept_editor_ack(ack, "", scope.path.as_ref(), Some(scope.mount))
+            .unwrap();
+        assert!(!ui.item_editor.is_dirty() && !ui.item_editing());
         let rev = ui.revision;
         let _: serde_json::Value = ui.model.host().unwrap().history_step_for_test(false, rev);
         let restored = ui
