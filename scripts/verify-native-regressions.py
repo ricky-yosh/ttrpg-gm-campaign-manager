@@ -49,6 +49,7 @@ CASES = {
     "story-editors": Case("verify-story-editors.py"),
     "rich-structure": Case("verify-rich-structure.py"),
     "note-images": Case("verify-note-images.py", timeout=900),
+    "npc-reference": Case("verify-npc-private-reference.py", timeout=900),
     "capture-origin": Case("verify-quick-capture-origin.py"),
     "session-places": Case("verify-session-places.py"),
     "session-beats": Case("verify-session-beats.py", timeout=900),
