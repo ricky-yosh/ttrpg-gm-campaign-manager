@@ -1580,11 +1580,75 @@ do not replay mutations. Close/reap the owned child, explicitly start a fresh
 host and open a saved package or restore a verified detached recovery draft;
 a new epoch requires a fresh snapshot. The old unsaved RAM cannot be recovered
 from a terminated child. The event API does not itself implement native
-restart/reopen, background operation cancellation or durable deduplication.
+restart/reopen or durable deduplication.
+
+### Pure image preparation jobs
+
+The existing synchronous `asset.prepareImage {base64}` still works without a
+campaign and writes nothing. An explicitly requested asynchronous alternative
+allows status/cancellation while the *pure preparation* worker is running:
+
+- `operation.start {kind:"prepareImage",base64}` accepts compact base64 input
+  (encoded length no greater than 13,981,016 bytes, decoded image limits and
+  raster validation unchanged). Returns
+  `{operation:{hostEpoch,operationId},state:{status:"running"}}` once a
+  dedicated CPU worker thread is created. Running means accepted for work,
+  not that an image has been validated or installed. There is no queue, and
+  only this operation kind is supported. Start requires a response-bearing
+  JSON-RPC request so the caller receives its identity; an absent-id
+  notification is ignored (no response, no execution).
+- `operation.status {hostEpoch,operationId}` observes the exact retained job.
+  The state object is one of `{status:"running"}`,
+  `{status:"cancelRequested"}`, `{status:"canceled"}`,
+  `{status:"succeeded"}`, `{status:"failed",message}`,
+  or `{status:"taken"}`. Error text is bounded. Status does not return
+  the image bytes. The host epoch is the local state-subscription epoch;
+  operationId is a unique UUID, unrelated to JSON-RPC request IDs.
+- `operation.cancel {hostEpoch,operationId}` logically discards the result.
+  While the codec still runs, reports `cancelRequested`; it cannot interrupt
+  non-cooperative codec code and **does not** release the slot early.
+  A subsequent poll can report `canceled` only after the worker has exited.
+  If a finished success is still retained, cancellation discards it immediately.
+  If failure has already been observed, or the result taken, cancel returns the
+  unchanged terminal state. Subsequent status/cancel is safe for the same
+  retained identity, but not a durable retry protocol.
+- `operation.takeResult {hostEpoch,operationId}` succeeds only from
+  `succeeded` and returns `{operation,image:{dataUrl,width,height}}`.
+  It consumes the result and leaves a `taken` receipt. Absent-id notification
+  takes are ignored (no execution), rather than silently losing the result.
+  No second take or take of running, canceled, failed or unknown jobs is permitted.
+
+An active worker (including cancellation requested) or unconsumed success
+occupies the single slot; another start returns `operation_busy`. A next start
+may replace the most recent canceled, failed or taken receipt, after which its
+old identity is not retained. No job/receipt survives process termination.
+Synchronous preparation returns busy while the explicit async worker runs
+rather than waiting on the shared media conversion lock. Otherwise its
+existing behavior and wire are unchanged. All RPCs are still serialized; a
+separate long synchronous call can delay a subsequent status or cancel
+request. Other image-heavy synchronous operations (including map redaction
+and saved-scene validation) share the media conversion lock and may wait
+until this worker actually exits, even after logical cancellation. The worker
+has no campaign/Session/DB access; no job operation changes authoring/workspace/Presenter revisions, emits semantic journal
+events, saves assets or publishes a player frame. A client must explicitly
+use the returned prepared data in a later independent authoring action.
+
+The async API does **not** offer cancellation of Save, Save Copy, recovery
+checkpoint, publication or other persisted mutations. They remain synchronous
+with typed completion/error receipts. Cancel before send is a client-local
+action; after send, wait for the real acknowledgement. A deadline or lost
+acknowledgement is uncertain, not rollback. Legitimately large committed map
+projection/save requests may require explicit, bounded method-specific native
+transport deadlines (the current 30s default can be exceeded by slow debug
+large-atlas projection plus response delay); this job API does not change
+those deadlines. No mutation, job start or one-time take is automatically
+replayed; reconcile through authoritative read-only state or explicitly
+request new pure preparation after a dead host is deliberately replaced.
+Native job controls remain a separate integration milestone.
 
 ### Complete successful result catalog
 
-All 129 discovered methods now advertise their actual successful output
+All 133 discovered methods now advertise their actual successful output
 serialization schemas. Domain constraints and cross-field invariants
 remain enforced by the core, and structured error envelopes are separate.
 No database or result wire shape changes are introduced.
@@ -1921,10 +1985,11 @@ attach to the desktop app.
 7. NPC/location/faction/story-thread deletion is not implemented. Item and map
    deletion are implemented and undoable.
 8. General GM reference/backlink queries cover supported directional authored fields; archive-first lifecycle and explicitly confirmed permanent deletion now apply across supported record kinds; arbitrary rich-text mentions, reciprocal relationship authoring, and a player-safe relationship projection remain open.
-9. A bounded local pull subscription to semantic state changes is implemented;
-   native consumption, long-operation status/cancellation, and deliberate
-   recovery after a broken pipe remain open. Requests are never automatically
-   replayed; durable mutation retry/deduplication is not offered.
+9. A bounded local pull subscription and a single cancellable pure image
+   preparation job are implemented headlessly. Native consumption/job controls
+   and deliberate recovery after a broken pipe remain open. Persisted writes
+   cannot be canceled once sent. Requests are never automatically replayed;
+   durable mutation retry/deduplication is not offered.
 10. Historical compatibility uses representative generated fixtures, not an
     exhaustive collection of every real campaign package.
 11. Turso Save Copy uses the tested `VACUUM INTO` committed-snapshot path, not

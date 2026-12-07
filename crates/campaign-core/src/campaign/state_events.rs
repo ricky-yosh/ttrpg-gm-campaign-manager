@@ -101,6 +101,10 @@ impl Journal {
         });
     }
 
+    pub fn epoch(&self) -> &str {
+        &self.epoch
+    }
+
     fn cursor(&self, sequence: u64) -> Cursor {
         Cursor {
             host_epoch: self.epoch.clone(),

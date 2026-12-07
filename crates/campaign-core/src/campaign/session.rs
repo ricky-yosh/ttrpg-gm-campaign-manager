@@ -1,5 +1,6 @@
 //! Single-writer in-memory application session. No transport or UI imports.
 use super::history::{CampaignHistory, HistoryStatus, RecordChange, RecordKind, RecordTarget};
+use super::image_operations::PreparedImageResult;
 use super::items;
 use super::map_geometry::{self, image_point, GridCell, Measurement, MeasurementMetric};
 use super::map_templates::{MapTemplate, TemplateOrigin, TemplateShape, MAX_TEMPLATES_PER_MAP};
@@ -55,6 +56,29 @@ impl CoreError {
             actual_revision: Some(actual),
             published_path: None,
         }
+    }
+}
+
+fn image_operation_error(error: image_operations::Error) -> CoreError {
+    use image_operations::Error::*;
+    match error {
+        Invalid => CoreError::new(
+            "validation",
+            "Invalid operation identity or image input size.",
+        ),
+        Busy => CoreError::new(
+            "operation_busy",
+            "An image operation is running or has an unconsumed result.",
+        ),
+        Unknown => CoreError::new(
+            "operation_not_found",
+            "Operation is not retained in this host.",
+        ),
+        NotReady => CoreError::new("operation_not_ready", "Operation has no available result."),
+        Unavailable => CoreError::new(
+            "operation_unavailable",
+            "Could not start the image preparation worker.",
+        ),
     }
 }
 
@@ -709,14 +733,6 @@ struct HeartbeatResult<'a> {
     presentation_revision: u64,
     checkpointed: bool,
     elapsed_ms: u64,
-}
-
-#[derive(Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct PreparedImageResult {
-    data_url: String,
-    width: u32,
-    height: u32,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -1538,6 +1554,7 @@ pub struct Session {
     storage: Option<storage::Storage>,
     history: CampaignHistory,
     state_events: state_events::Journal,
+    image_operations: image_operations::Operations,
     revision: u64,
     dirty: bool,
     clock: Box<dyn Clock>,
@@ -1564,6 +1581,7 @@ impl Session {
             storage: None,
             history: CampaignHistory::default(),
             state_events: state_events::Journal::default(),
+            image_operations: image_operations::Operations::default(),
             revision: 0,
             dirty: false,
             clock,
@@ -1712,6 +1730,10 @@ impl Session {
         method!("token.create" => CreateToken, TokenResult);
         method!("token.move" => MoveToken, TokenMoveResult<'static>);
         method!("token.remove" => RemoveToken, TokenRemoveResult);
+        method!("operation.start" => image_operations::StartInput, image_operations::Snapshot);
+        method!("operation.status" => image_operations::Identity, image_operations::Snapshot);
+        method!("operation.cancel" => image_operations::Identity, image_operations::Snapshot);
+        method!("operation.takeResult" => image_operations::Identity, image_operations::TakenResult);
         method!("state.subscribe" => Empty, state_events::Baseline);
         method!("state.events" => state_events::EventsInput, state_events::EventPage);
         method!("history.status" => Empty, HistoryStatusResult);
@@ -1721,7 +1743,7 @@ impl Session {
             protocol_version: 1,
             transport: DiscoveryTransport::JsonRpcNdjson,
             queries: &[
-                "system.describe", "state.subscribe", "state.events", "campaign.inspect", "recovery.inspect", "workspace.status", "asset.prepareImage", "npc.list", "npc.get", "presentation.npc",
+                "system.describe", "operation.status", "state.subscribe", "state.events", "campaign.inspect", "recovery.inspect", "workspace.status", "asset.prepareImage", "npc.list", "npc.get", "presentation.npc",
                 "location.list", "location.get", "presentation.location", "knowledge.list", "knowledge.get",
                 "faction.list", "faction.get", "faction.members", "presentation.faction",
                 "presentation.status", "presentation.live",
@@ -1737,7 +1759,7 @@ impl Session {
                 "history.status"
             ],
             mutations: &[
-                "campaign.new", "campaign.open", "campaign.close", "campaign.save", "campaign.saveCopy", "recovery.checkpoint", "recovery.restore", "workspace.apply", "asset.import",
+                "operation.start", "operation.cancel", "operation.takeResult", "campaign.new", "campaign.open", "campaign.close", "campaign.save", "campaign.saveCopy", "recovery.checkpoint", "recovery.restore", "workspace.apply", "asset.import",
                 "presentation.stage", "presentation.layers.apply", "presentation.tabs.apply", "presentation.play", "presentation.pause",
                 "presentation.resume", "presentation.discard", "presentation.stop", "presentation.new", "presentation.heartbeat",
                 "npc.create", "npc.update", "npc.undo", "npc.redo",
@@ -1758,6 +1780,7 @@ impl Session {
             output_schemas,
             limitations: &[
                 "One independent campaign session per host; no desktop attachment.",
+                "operation.start/status/cancel/takeResult manage one ephemeral pure image preparation worker/result per host. Start and takeResult require a response-bearing request. Cancellation discards the result, not a codec interrupt; no campaign or filesystem effects, no automatic retries or cancellation of persisted writes.",
                 "state.subscribe and state.events provide a bounded GM-only pull journal of semantic state changes within one host epoch. Explicitly resnapshot on a gap or new host. No unsolicited messages, durable event log, reconnect attachment or mutation retry.",
                 "Authoring changes require explicit save; GM workspace and Presenter checkpoints are independent. campaign.close requires stopped Presenter and explicit discard of dirty authoring, releases the package lock without saving/deleting, and keeps the host alive. EOF discards unsaved authoring work.",
                 "Edit history is one in-memory stream per campaign session, bounded to 100 entries and 16 MiB; it is not persisted.",
@@ -2109,8 +2132,31 @@ impl Session {
             }
             "recovery.restore" => self.recovery_restore(parse::<RecoveryRestoreInput>(params)?),
             "asset.import" => self.asset_import(parse::<AssetImport>(params)?),
+            "operation.start" => encode_output(
+                self.image_operations
+                    .start(self.state_events.epoch(), parse(params)?)
+                    .map_err(image_operation_error)?,
+            ),
+            "operation.status" => encode_output(
+                self.image_operations
+                    .status(parse(params)?)
+                    .map_err(image_operation_error)?,
+            ),
+            "operation.cancel" => encode_output(
+                self.image_operations
+                    .cancel(parse(params)?)
+                    .map_err(image_operation_error)?,
+            ),
+            "operation.takeResult" => encode_output(
+                self.image_operations
+                    .take(parse(params)?)
+                    .map_err(image_operation_error)?,
+            ),
             "asset.prepareImage" => {
                 let input = parse::<PrepareImage>(params)?;
+                if self.image_operations.worker_running() {
+                    return Err(image_operation_error(image_operations::Error::Busy));
+                }
                 let prepared = campaign_media::prepare_image_base64(&input.base64)
                     .map_err(|error| CoreError::new("validation", error))?;
                 encode_output(PreparedImageResult {
@@ -8248,6 +8294,10 @@ mod discovery_tests {
             "system.describe",
             "state.subscribe",
             "state.events",
+            "operation.start",
+            "operation.status",
+            "operation.cancel",
+            "operation.takeResult",
         ];
         assert_eq!(outputs.len(), expected.len());
         for method in expected {

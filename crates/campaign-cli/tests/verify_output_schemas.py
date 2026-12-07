@@ -13,6 +13,7 @@ from pathlib import Path
 import subprocess
 import sqlite3
 import tempfile
+import time
 
 from jsonschema import Draft202012Validator, ValidationError
 from referencing import Registry
@@ -58,6 +59,7 @@ EXPECTED = {
     "template.update", "template.remove", "map.snap", "map.measure",
     "token.create", "token.get", "token.list", "token.remove", "token.previewMove", "token.move",
     "system.describe", "state.subscribe", "state.events",
+    "operation.start", "operation.status", "operation.cancel", "operation.takeResult",
 }
 
 
@@ -186,6 +188,37 @@ def main():
             c.reject("history.status", malformed)
             image = c.call("asset.prepareImage", base64=PNG)
             assert (image["width"], image["height"]) == (3, 2)
+            def terminal(operation):
+                deadline = time.monotonic() + 10
+                while True:
+                    status = c.call("operation.status", **operation)
+                    if status["state"]["status"] not in ("running", "cancelRequested"):
+                        return status
+                    assert time.monotonic() < deadline
+                    time.sleep(0.01)
+            started = c.call("operation.start", kind="prepareImage", base64=PNG)
+            operation = started["operation"]
+            assert started["state"] == {"status": "running"}
+            assert operation["hostEpoch"] == epoch
+            assert terminal(operation)["state"] == {"status": "succeeded"}
+            result = c.call("operation.takeResult", **operation)
+            assert result == {"operation": operation, "image": image}
+            malformed = copy.deepcopy(result)
+            malformed["image"]["path"] = "/private"
+            c.reject("operation.takeResult", malformed)
+            malformed = copy.deepcopy(started)
+            malformed["state"]["message"] = "not a running field"
+            c.reject("operation.start", malformed)
+            pending = c.call("operation.start", kind="prepareImage", base64=PNG)["operation"]
+            c.call("operation.cancel", **pending)
+            assert terminal(pending)["state"] == {"status": "canceled"}
+            failed = c.call("operation.start", kind="prepareImage", base64="invalid")["operation"]
+            failure = terminal(failed)
+            assert failure["state"]["status"] == "failed"
+            malformed = copy.deepcopy(failure)
+            del malformed["state"]["message"]
+            c.reject("operation.status", malformed)
+            assert c.call("state.subscribe") == baseline
 
             new = c.call("campaign.new", name="Output schema fixture", expectedRevision=0)
             rev = new["revision"]

@@ -6,6 +6,7 @@ mod assets;
 mod backup;
 mod faction_relationships;
 pub mod history;
+mod image_operations;
 mod items;
 mod map_geometry;
 mod map_templates;

@@ -11520,3 +11520,171 @@ fn local_state_events_are_ordered_bounded_gap_aware_and_payload_free() {
     assert_eq!(retained["nextCursor"]["sequence"], 131);
     next_host.close();
 }
+
+#[test]
+fn image_prepare_jobs_are_ephemeral_bounded_and_never_commit() {
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAEUlEQVR4nGP4z1D/H4YZkDkAwLMO74j5T2kAAAAASUVORK5CYII=";
+    fn wait(host: &mut Client, id: &Value) -> Value {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let status = host.ok("operation.status", id.clone());
+            assert_eq!(status["operation"], *id);
+            if !matches!(
+                status["state"]["status"].as_str().unwrap(),
+                "running" | "cancelRequested"
+            ) {
+                return status;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "image worker deadline"
+            );
+            std::thread::yield_now();
+        }
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("pure.campaign");
+    let mut host = Client::new();
+    let baseline = host.ok("state.subscribe", json!({}));
+    let image = host.ok("asset.prepareImage", json!({"base64":PNG}));
+    assert_eq!(image["width"], 3);
+    assert_eq!(image["height"], 2);
+    // Starting as an absent-id notification must not orphan the only slot.
+    host.raw(&json!({"jsonrpc":"2.0","method":"operation.start","params":{"kind":"prepareImage","base64":PNG}}).to_string());
+    let first = host.ok(
+        "operation.start",
+        json!({"kind":"prepareImage","base64":PNG}),
+    );
+    let id = first["operation"].clone();
+    assert_eq!(id["hostEpoch"], baseline["cursor"]["hostEpoch"]);
+    assert_eq!(first["state"], json!({"status":"running"}));
+    assert_eq!(wait(&mut host, &id)["state"], json!({"status":"succeeded"}));
+    assert_eq!(
+        host.request(
+            "operation.start",
+            json!({"kind":"prepareImage","base64":PNG})
+        )["error"]["data"]["code"],
+        "operation_busy"
+    );
+    // Absent-id take must not silently consume the only result.
+    host.raw(&json!({"jsonrpc":"2.0","method":"operation.takeResult","params":id}).to_string());
+    let result = host.ok("operation.takeResult", id.clone());
+    assert_eq!(result, json!({"operation":id,"image":image}));
+    assert_eq!(
+        host.request("operation.takeResult", id.clone())["error"]["data"]["code"],
+        "operation_not_ready"
+    );
+    assert_eq!(
+        host.ok("operation.status", id.clone())["state"],
+        json!({"status":"taken"})
+    );
+    assert_eq!(host.ok("state.subscribe", json!({})), baseline);
+
+    // Scope is host-local and pure, regardless of a campaign being open.
+    host.ok(
+        "campaign.new",
+        json!({"name":"Pure preparation","expectedRevision":0}),
+    );
+    host.ok("campaign.save", json!({"path":path,"expectedRevision":1}));
+    let before = host.ok("campaign.inspect", json!({}));
+    let history = host.ok("history.status", json!({}));
+    let workspace = host.ok("workspace.status", json!({}));
+    let presenter = host.ok("presentation.status", json!({}));
+    let state = host.ok("state.subscribe", json!({}));
+    let assets_before = std::fs::read_dir(path.join("assets")).unwrap().count();
+
+    let second = host.ok(
+        "operation.start",
+        json!({"kind":"prepareImage","base64":PNG}),
+    )["operation"]
+        .clone();
+    assert_ne!(second, id);
+    assert_eq!(
+        host.request("operation.status", id.clone())["error"]["data"]["code"],
+        "operation_not_found"
+    );
+    // Cancel is valid both before and after the codec finishes; no result is exposed.
+    let canceled = host.ok("operation.cancel", second.clone());
+    assert!(matches!(
+        canceled["state"]["status"].as_str(),
+        Some("cancelRequested" | "canceled")
+    ));
+    assert_eq!(
+        wait(&mut host, &second)["state"],
+        json!({"status":"canceled"})
+    );
+    assert_eq!(
+        host.ok("operation.cancel", second.clone())["state"],
+        json!({"status":"canceled"})
+    );
+    assert_eq!(
+        host.request("operation.takeResult", second)["error"]["data"]["code"],
+        "operation_not_ready"
+    );
+
+    for params in [
+        json!({"kind":"save","base64":PNG}),
+        json!({"kind":"prepareImage","base64":PNG,"path":path}),
+        json!({"kind":"prepareImage","base64":""}),
+    ] {
+        assert!(host.request("operation.start", params)["error"].is_object());
+    }
+    let failed = host.ok(
+        "operation.start",
+        json!({"kind":"prepareImage","base64":"invalid"}),
+    )["operation"]
+        .clone();
+    let failure = wait(&mut host, &failed);
+    assert_eq!(failure["state"]["status"], "failed");
+    assert!(failure["state"]["message"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty() && s.len() <= 512));
+    assert_eq!(
+        host.request("operation.takeResult", failed.clone())["error"]["data"]["code"],
+        "operation_not_ready"
+    );
+    assert_eq!(host.ok("operation.cancel", failed.clone()), failure);
+    let mut wrong = failed.clone();
+    wrong["hostEpoch"] = json!("00000000-0000-0000-0000-000000000000");
+    assert_eq!(
+        host.request("operation.status", wrong)["error"]["data"]["code"],
+        "operation_not_found"
+    );
+    assert_eq!(
+        host.request(
+            "operation.status",
+            json!({"hostEpoch":"bad","operationId":"bad"})
+        )["error"]["data"]["code"],
+        "validation"
+    );
+    assert_eq!(host.ok("campaign.inspect", json!({})), before);
+    assert_eq!(host.ok("history.status", json!({})), history);
+    assert_eq!(host.ok("workspace.status", json!({})), workspace);
+    assert_eq!(host.ok("presentation.status", json!({})), presenter);
+    assert_eq!(host.ok("state.subscribe", json!({})), state);
+    assert_eq!(host.ok("presentation.live", json!({})), Value::Null);
+    assert_eq!(
+        std::fs::read_dir(path.join("assets")).unwrap().count(),
+        assets_before
+    );
+    let retired = host.ok(
+        "operation.start",
+        json!({"kind":"prepareImage","base64":PNG}),
+    )["operation"]
+        .clone();
+    // EOF discards the ephemeral worker/result; package remains untouched.
+    host.close();
+    let mut fresh = Client::new();
+    assert_eq!(
+        fresh.request("operation.status", retired)["error"]["data"]["code"],
+        "operation_not_found"
+    );
+    let reopened = fresh.ok("campaign.open", json!({"path":path,"expectedRevision":0}));
+    assert_eq!(reopened["campaign"], before["campaign"]);
+    assert_eq!(fresh.ok("presentation.live", json!({})), Value::Null);
+    assert_eq!(
+        std::fs::read_dir(path.join("assets")).unwrap().count(),
+        assets_before
+    );
+    fresh.close();
+}
