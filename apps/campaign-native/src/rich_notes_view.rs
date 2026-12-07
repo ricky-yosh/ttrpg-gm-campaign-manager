@@ -104,6 +104,7 @@ pub(crate) struct RichNotesEditor {
     image_scope: Option<media::Scope>,
     image_cache: Option<Arc<raster::PrivateNoteImages>>,
     image_work: Option<ImageWork>,
+    image_history_retained: bool,
 }
 
 impl RichNotesEditor {
@@ -146,6 +147,7 @@ impl RichNotesEditor {
             image_scope: None,
             image_cache: None,
             image_work: None,
+            image_history_retained: false,
             stale_input: TextEdit::new("")
                 .with_input_budget(rune::InputBudget::chars(MAX_LEAF_CHARS)),
         }
@@ -184,6 +186,12 @@ impl RichNotesEditor {
                 .image_work
                 .as_ref()
                 .is_some_and(|w| w.path.is_composing())
+    }
+    pub(crate) fn image_history_retained(&self) -> bool {
+        self.image_history_retained
+    }
+    pub(crate) fn image_edit_pending(&self) -> bool {
+        self.image_work.is_some()
     }
     pub(crate) fn is_dirty(&self) -> bool {
         self.working_changed
@@ -423,6 +431,31 @@ impl RichNotesEditor {
         let result = self.apply_event(event);
         self.error = result.err();
     }
+    /// Compute the exact prepared image candidate without modifying this note
+    /// or its history; a compound owner may impose an aggregate preflight.
+    fn preview_image_candidate(&self, guard: UiGuard) -> Result<serde_json::Value, String> {
+        if self.ui_guard() != guard {
+            return Err("Private note selection changed.".into());
+        }
+        let doc = self.image_document().map_err(|e| e.to_string())?;
+        let scope = self
+            .image_scope
+            .as_ref()
+            .ok_or("Private note editor unavailable.")?;
+        let work = self
+            .image_work
+            .as_ref()
+            .ok_or("Select an image operation.")?;
+        if work.prepared_path.as_deref() != Some(work.path.text.as_str()) {
+            return Err("Prepare the current exact filename first.".into());
+        }
+        work.draft.candidate(scope, &doc)
+    }
+    fn reject_image_candidate(&mut self, guard: UiGuard, error: String) {
+        if self.ui_guard() == guard {
+            self.error = Some(error);
+        }
+    }
     fn apply_event(&mut self, event: Event) -> Result<(), String> {
         match event {
             Event::DiscardImage => {
@@ -457,6 +490,7 @@ impl RichNotesEditor {
                 }
                 let change = self.history.apply_image(&doc, scope, &work.draft)?;
                 self.image_work = None;
+                self.image_history_retained |= change.changed;
                 self.install(change);
                 return Ok(());
             }
@@ -664,6 +698,7 @@ pub(crate) struct OwnerActions<S> {
 }
 type Lens<S> = Rc<dyn for<'a> Fn(&'a mut S) -> &'a mut RichNotesEditor>;
 type Admission<S> = Rc<dyn Fn(&S) -> bool>;
+type ImagePreflight<S> = Rc<dyn Fn(&mut S, &serde_json::Value) -> Result<(), String>>;
 
 /// GM-only per-field rich note editor with explicit local structural controls.
 /// Structural actions are never host actions; the owner Apply boundary
@@ -674,11 +709,38 @@ pub(crate) fn rich_notes_view<S: 'static>(
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut RichNotesEditor + 'static,
     admission: impl Fn(&S) -> bool + 'static,
 ) -> El {
+    rich_notes_view_inner(editor, prefix, lens, admission, None)
+}
+/// Additional aggregate owner preflight for a prepared local image, before
+/// its single structural history entry is installed.
+pub(crate) fn rich_notes_view_guarded_image<S: 'static>(
+    editor: &RichNotesEditor,
+    prefix: &str,
+    lens: impl for<'a> Fn(&'a mut S) -> &'a mut RichNotesEditor + 'static,
+    admission: impl Fn(&S) -> bool + 'static,
+    image_preflight: impl Fn(&mut S, &serde_json::Value) -> Result<(), String> + 'static,
+) -> El {
+    rich_notes_view_inner(
+        editor,
+        prefix,
+        lens,
+        admission,
+        Some(Rc::new(image_preflight)),
+    )
+}
+fn rich_notes_view_inner<S: 'static>(
+    editor: &RichNotesEditor,
+    prefix: &str,
+    lens: impl for<'a> Fn(&'a mut S) -> &'a mut RichNotesEditor + 'static,
+    admission: impl Fn(&S) -> bool + 'static,
+    image_preflight: Option<ImagePreflight<S>>,
+) -> El {
     let mut renderer = Renderer {
         editor,
         prefix,
         lens: Some(Rc::new(lens)),
         admission: Some(Rc::new(admission)),
+        image_preflight,
         composing: editor.has_composition(),
         remaining: MAX_NODES,
         read_bytes: 0,
@@ -811,6 +873,7 @@ fn read_document_view(
         prefix,
         lens: None,
         admission: None,
+        image_preflight: None,
         composing: false,
         remaining: MAX_NODES,
         read_bytes: 512 * 1024,
@@ -854,6 +917,7 @@ struct Renderer<'a, S> {
     prefix: &'a str,
     lens: Option<Lens<S>>,
     admission: Option<Admission<S>>,
+    image_preflight: Option<ImagePreflight<S>>,
     composing: bool,
     remaining: usize,
     read_bytes: usize,
@@ -864,6 +928,7 @@ impl<S: 'static> Renderer<'_, S> {
         let guard = self.editor.ui_guard();
         let lens = self.lens.as_ref().map(Rc::clone);
         let admission = self.admission.as_ref().map(Rc::clone);
+        let preflight = self.image_preflight.as_ref().map(Rc::clone);
         Button::new(label)
             .variant(ButtonVariant::Ghost)
             .disabled(
@@ -885,6 +950,19 @@ impl<S: 'static> Renderer<'_, S> {
                 if let (Some(gate), Some(lens)) = (&admission, &lens)
                     && gate(s)
                 {
+                    if matches!(event, Event::ApplyImage)
+                        && let Some(check) = &preflight
+                    {
+                        // No mutation until both the exact local candidate
+                        // and the compound owner budget have passed.
+                        let result = lens(s)
+                            .preview_image_candidate(guard)
+                            .and_then(|candidate| check(s, &candidate));
+                        if let Err(error) = result {
+                            lens(s).reject_image_candidate(guard, error);
+                            return;
+                        }
+                    }
                     lens(s).event(guard, event.clone());
                 }
             })

@@ -4,8 +4,9 @@
 //! submits one explicit session.update. No automatic save or publication.
 
 use crate::{
+    note_image_authoring as media,
     rich_notes::RichNoteDocument,
-    rich_notes_view::{RichNotesEditor, retained_note_view, rich_notes_view},
+    rich_notes_view::{RichNotesEditor, retained_note_view, rich_notes_view_guarded_image},
     thread_origin_view::OriginRef,
 };
 use rune::{El, InputBudget, TextEdit, TextStyle, col, color::hex, row, text, text_input};
@@ -20,6 +21,10 @@ use std::{
 
 const MAX_BEATS: usize = 4096;
 const MAX_MOUNTED: usize = 128;
+// Each image-editing note has an existing bounded 24 MiB structural history.
+// Do not silently clear those histories merely because another beat is selected.
+const MAX_IMAGE_HISTORY_NOTES: usize = 4;
+const MAX_SESSION_JSON_BYTES: usize = 16 * 1024 * 1024 - 1024;
 const MAX_TITLE: usize = 16 * 1024;
 const MAX_IDS: usize = 128 * 1024;
 const MAX_ID_BYTES: usize = 4096;
@@ -324,6 +329,53 @@ impl Editor {
             nonce: self.nonce,
         }
     }
+    /// Only the currently mounted, exact selected beat can own private image
+    /// work. The selection nonce also distinguishes leaving/reselecting it.
+    pub(crate) fn image_selection(&self) -> Option<(&str, u64)> {
+        if self.removal.is_some() {
+            return None;
+        }
+        let id = self.selected.as_deref()?;
+        self.beats[self.index(id).ok()?].notes.as_ref()?;
+        Some((id, self.nonce))
+    }
+    pub(crate) fn image_notes(&self, id: &str, nonce: u64) -> Option<&RichNotesEditor> {
+        if self.image_selection() != Some((id, nonce)) {
+            return None;
+        }
+        self.beats[self.index(id).ok()?].notes.as_ref()
+    }
+    pub(crate) fn image_notes_mut(&mut self, id: &str, nonce: u64) -> Option<&mut RichNotesEditor> {
+        if self.image_selection() != Some((id, nonce)) {
+            return None;
+        }
+        let i = self.index(id).ok()?;
+        self.beats[i].notes.as_mut()
+    }
+    pub(crate) fn bind_images(&mut self, scope: Option<media::Scope>) -> bool {
+        let selected = self
+            .image_selection()
+            .map(|(id, epoch)| (id.to_owned(), epoch));
+        let mut changed = false;
+        for beat in &mut self.beats {
+            if let Some(notes) = &mut beat.notes {
+                let scope = scope.as_ref().filter(|s| {
+                    matches!(&s.owner, media::Owner::SessionBeat { record_id, beat_id, selection_epoch }
+                        if record_id == &self.scope.session_id
+                            && beat_id == &beat.id
+                            && selected.as_ref().is_some_and(|(id, epoch)| id == beat_id && epoch == selection_epoch))
+                }).cloned();
+                changed |= notes.bind_images(scope);
+            }
+        }
+        changed
+    }
+    fn image_edit_pending(&self) -> bool {
+        self.beats
+            .iter()
+            .filter_map(|b| b.notes.as_ref())
+            .any(RichNotesEditor::image_edit_pending)
+    }
     pub(crate) fn reservations(&self) -> &HashSet<String> {
         &self.reserved
     }
@@ -463,6 +515,9 @@ impl Editor {
             .nonce
             .checked_add(1)
             .ok_or("Beat draft generation exhausted.")?;
+        // A selection/mount generation changes immediately, not on the next
+        // worker poll; no previous private raster remains bound in between.
+        self.bind_images(None);
         Ok(())
     }
     fn index(&self, id: &str) -> Result<usize, String> {
@@ -472,6 +527,9 @@ impl Editor {
             .ok_or_else(|| "Beat no longer available.".into())
     }
     fn raw_beat(&self, b: &Beat) -> Result<Value, String> {
+        self.raw_beat_override(b, None)
+    }
+    fn raw_beat_override(&self, b: &Beat, notes: Option<&Value>) -> Result<Value, String> {
         if b.composing() {
             return Err("Finish beat input composition before applying.".into());
         }
@@ -488,7 +546,9 @@ impl Editor {
         if b.status != b.original_status {
             raw["status"] = json!(b.status.wire());
         }
-        if let Some(n) = &b.notes
+        if let Some(notes) = notes {
+            raw["notes"] = notes.clone();
+        } else if let Some(n) = &b.notes
             && n.is_dirty()
         {
             raw["notes"] = n.candidate().map_err(|e| e.to_string())?.into_value();
@@ -586,6 +646,9 @@ impl Editor {
         if self.detached_dirty() || self.composing() {
             return Err("Finish beat composition or resolve detached input first.".into());
         }
+        if self.image_edit_pending() {
+            return Err("Insert or discard the selected beat image draft first.".into());
+        }
         if let Some(removal) = &self.removal {
             if event != Event::ConfirmRemove {
                 return Err("Confirm or cancel the exact pending beat removal.".into());
@@ -677,7 +740,43 @@ impl Editor {
     /// The owner merges this array into its other existing metadata/note
     /// candidate. The original beats and accepted record ID must still match;
     /// visits, plans, links, thread origins are not reconstructed here.
+    pub(crate) fn image_preflight(
+        &self,
+        guard: &Guard,
+        id: &str,
+        notes: &Value,
+        base: &Value,
+    ) -> Result<(), String> {
+        self.validate(&self.scope, guard)?;
+        let editor = self
+            .image_notes(id, guard.nonce)
+            .ok_or("Selected beat changed.")?;
+        if !editor.image_edit_pending() {
+            return Err("No prepared image draft for this beat.".into());
+        }
+        if !editor.image_history_retained()
+            && self
+                .beats
+                .iter()
+                .filter_map(|b| b.notes.as_ref())
+                .filter(|n| n.image_history_retained())
+                .count()
+                >= MAX_IMAGE_HISTORY_NOTES
+        {
+            return Err("Four beat image histories are already retained. Apply or discard the whole session before editing images in another beat.".into());
+        }
+        let candidate = self.merge_override(&self.scope, base, Some((id, notes)))?;
+        check_session_budget(&candidate)
+    }
     pub(crate) fn merge(&self, current: &Scope, base: &Value) -> Result<Value, String> {
+        self.merge_override(current, base, None)
+    }
+    fn merge_override(
+        &self,
+        current: &Scope,
+        base: &Value,
+        notes: Option<(&str, &Value)>,
+    ) -> Result<Value, String> {
         if current != &self.scope
             || base["id"].as_str() != Some(self.scope.session_id.as_str())
             || base["beats"] != self.original["beats"]
@@ -695,7 +794,12 @@ impl Editor {
         result["beats"] = Value::Array(
             self.beats
                 .iter()
-                .map(|b| self.raw_beat(b))
+                .map(|b| {
+                    self.raw_beat_override(
+                        b,
+                        notes.filter(|(id, _)| *id == b.id).map(|(_, value)| value),
+                    )
+                })
                 .collect::<Result<Vec<_>, _>>()?,
         );
         Ok(result)
@@ -742,6 +846,26 @@ impl Editor {
         *self = replacement;
         Ok(())
     }
+}
+
+/// Count the exact proposed owner serialization without allocating a second
+/// unbounded wire buffer. Leave a conservative 1KiB for the JSON-RPC envelope.
+pub(crate) fn check_session_budget(session: &Value) -> Result<(), String> {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_add(bytes.len())
+                .filter(|n| *n <= MAX_SESSION_JSON_BYTES)
+                .ok_or_else(|| std::io::Error::other("Session exceeds local size budget."))?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    serde_json::to_writer(Count(0), session).map_err(|_| "Whole-session draft exceeds the 16 MiB RPC budget (including envelope reserve). Keep the existing draft or discard the pending image.".into())
 }
 
 /// Core normalizes session title/date and each retained/new beat title only.
@@ -821,6 +945,7 @@ pub(crate) struct ViewActions<S, C> {
     pub title: for<'a> fn(C, &'a mut S, &Guard, &str) -> &'a mut TextEdit,
     pub notes: for<'a> fn(C, &'a mut S, &Guard, &str) -> &'a mut RichNotesEditor,
     pub note_admission: fn(&S) -> bool,
+    pub image_preflight: fn(C, &mut S, &Guard, &str, &Value) -> Result<(), String>,
 }
 fn tint(s: &str) -> rune::Color {
     hex(s).expect("static color")
@@ -843,7 +968,8 @@ pub(crate) fn editor_view<S: 'static, C: Copy + 'static>(
     let context = actions.context;
     let guard = editor.guard();
     let blocked = admission.actions_blocked;
-    let clean_input = !editor.composing() && !editor.detached_dirty();
+    let clean_input =
+        !editor.composing() && !editor.detached_dirty() && !editor.image_edit_pending();
     let button = |suffix: &str, title: &str, event: Event, enabled: bool, primary: bool| {
         let g = guard.clone();
         let emit = actions.event;
@@ -861,6 +987,11 @@ pub(crate) fn editor_view<S: 'static, C: Copy + 'static>(
     let mut panel=col().w_full().min_w(0.).gap(7.).padding(8.).border(1.,tint("#52686e")).radius(5.)
       .child(text(format!("Ordered private beats ({})",editor.beats.len())).font(TextStyle::new(16.,600.)))
       .child(muted("Add, edit, move or explicitly remove a beat in the local session draft. Apply the whole session once. Recorded visits and historical thread origins are never rewritten."));
+    if editor.image_edit_pending() {
+        panel = panel.child(muted(
+            "Insert or discard the selected beat image draft before changing beats.",
+        ));
+    }
     if editor.detached_dirty() {
         panel = panel.child(muted(
             "Detached late private beat input · copy or discard explicitly.",
@@ -1090,11 +1221,15 @@ pub(crate) fn editor_view<S: 'static, C: Copy + 'static>(
         let g = guard.clone();
         let id = beat.id.clone();
         let lens = actions.notes;
-        let note_ui = rich_notes_view(
+        let preflight = actions.image_preflight;
+        let image_guard = g.clone();
+        let image_id = id.clone();
+        let note_ui = rich_notes_view_guarded_image(
             note,
             &format!("{prefix}-notes"),
             move |s: &mut S| lens(context, s, &g, &id),
             actions.note_admission,
+            move |s: &mut S, notes| preflight(context, s, &image_guard, &image_id, notes),
         );
         detail = detail.child(if admission.input_blocked {
             note_ui.inert()
@@ -1334,6 +1469,9 @@ mod tests {
                     s.editor.notes_input(&scope, g, id, true)
                 },
                 note_admission: |_| true,
+                image_preflight: |(), s, g, id, notes| {
+                    s.editor.image_preflight(g, id, notes, s.editor.original())
+                },
             },
         )
     }
@@ -1351,6 +1489,267 @@ mod tests {
         rt.pointer_up(x, y);
         settle(rt);
     }
+    #[test]
+    fn selected_beat_image_aggregate_owner_and_history_budget_refuse_without_discard() {
+        use base64::Engine as _;
+        let s = scope();
+        let mut original = fixture();
+        for i in 0..4 {
+            original["beats"].as_array_mut().unwrap().push(json!({
+                "id":format!(" extra {i} "), "title":"Extra", "status":"planned",
+                "notes":blank_value(), "place":null
+            }));
+        }
+        let mut rt = Runtime::new(
+            Fixture {
+                editor: Editor::new(s.clone(), original.clone(), origins(s), HashSet::new())
+                    .unwrap(),
+                blocked: false,
+                error: None,
+            },
+            view,
+            (1200., 2100.),
+            Env::new(true, 1.),
+        );
+        settle(&mut rt);
+        let png = base64::engine::general_purpose::STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAFklEQVR4nGOQS9nyH4T/MzCAMQPpAgBxxCGZy1uojAAAAABJRU5ErkJggg==").unwrap();
+        let prepared = media::PreparedImage::prepare_bytes(&png).unwrap();
+        for i in 0..=MAX_IMAGE_HISTORY_NOTES {
+            tap(&mut rt, &format!("beats-row-{i}"));
+            let (id, nonce) = rt.state.editor.image_selection().unwrap();
+            let id = id.to_owned();
+            let scope = rt
+                .state
+                .editor
+                .image_notes(&id, nonce)
+                .unwrap()
+                .image_scope(media::Scope {
+                    host_generation: 2,
+                    campaign_id: "campaign".into(),
+                    path: Some("/tmp/synthetic.campaign".into()),
+                    revision: 9,
+                    owner: media::Owner::SessionBeat {
+                        record_id: "session".into(),
+                        beat_id: id.clone(),
+                        selection_epoch: nonce,
+                    },
+                    editor_epoch: 0,
+                    structure_epoch: 0,
+                });
+            rt.state.editor.bind_images(Some(scope));
+            rt.invalidate();
+            settle(&mut rt);
+            tap(&mut rt, "beats-notes-structure-toggle");
+            tap(&mut rt, "beats-notes-select-block-0");
+            tap(&mut rt, "beats-notes-image-after-0");
+            tap(&mut rt, "beats-notes-image-path");
+            rt.paste("/tmp/synthetic.png");
+            settle(&mut rt);
+            let n = rt.state.editor.image_notes_mut(&id, nonce).unwrap();
+            let ticket = n.start_image_prepare().unwrap();
+            n.complete_image_prepare(&ticket, Ok(prepared.clone()))
+                .unwrap();
+            // Measure the exact owner candidate with the selected note override,
+            // not merely the edited field or the prepared image bytes.
+            if i == 0 {
+                let mut over = original.clone();
+                over["summary"] =
+                    json!([{"type":"p","children":[{"text":"x".repeat(MAX_SESSION_JSON_BYTES)}]}]);
+                let err = rt
+                    .state
+                    .editor
+                    .image_preflight(
+                        &rt.state.editor.guard(),
+                        &id,
+                        &json!([{"type":"p","children":[{"text":"candidate"}]}]),
+                        &over,
+                    )
+                    .unwrap_err();
+                assert!(err.contains("16 MiB"));
+                assert!(
+                    rt.state
+                        .editor
+                        .image_notes(&id, nonce)
+                        .unwrap()
+                        .image_edit_pending()
+                );
+            }
+            rt.invalidate();
+            settle(&mut rt);
+            tap(&mut rt, "beats-notes-image-apply");
+            if i == MAX_IMAGE_HISTORY_NOTES {
+                assert!(
+                    rt.state
+                        .editor
+                        .image_notes(&id, nonce)
+                        .unwrap()
+                        .image_edit_pending()
+                );
+                assert!(
+                    rt.state
+                        .editor
+                        .merge(rt.state.editor.scope(), &original)
+                        .is_err()
+                );
+                tap(&mut rt, "beats-notes-image-discard");
+                assert!(
+                    !rt.state
+                        .editor
+                        .image_notes(&id, nonce)
+                        .unwrap()
+                        .image_history_retained()
+                );
+            } else {
+                assert!(
+                    rt.state
+                        .editor
+                        .image_notes(&id, nonce)
+                        .unwrap()
+                        .image_history_retained()
+                );
+                // Even an undone, currently clean image note retains its redo
+                // history; do not silently clear it when selecting another beat.
+                tap(&mut rt, "beats-notes-structure-undo");
+                assert!(
+                    rt.state
+                        .editor
+                        .image_notes(&id, nonce)
+                        .unwrap()
+                        .image_history_retained()
+                );
+            }
+        }
+        assert_eq!(
+            rt.state
+                .editor
+                .merge(rt.state.editor.scope(), &original)
+                .unwrap(),
+            original
+        );
+        assert_eq!(
+            rt.state
+                .editor
+                .beats
+                .iter()
+                .filter_map(|b| b.notes.as_ref())
+                .filter(|n| n.image_history_retained())
+                .count(),
+            MAX_IMAGE_HISTORY_NOTES
+        );
+    }
+
+    #[test]
+    fn selected_beat_image_draft_history_and_selection_are_exact() {
+        use base64::Engine as _;
+        let mut rt = Runtime::new(
+            Fixture {
+                editor: editor(),
+                blocked: false,
+                error: None,
+            },
+            view,
+            (1200., 1900.),
+            Env::new(true, 1.),
+        );
+        settle(&mut rt);
+        tap(&mut rt, "beats-row-0");
+        let (id, nonce) = rt.state.editor.image_selection().unwrap();
+        assert_eq!(id, OLD);
+        assert!(rt.state.editor.image_notes(" remove ", nonce).is_none());
+        let scope = rt
+            .state
+            .editor
+            .image_notes(OLD, nonce)
+            .unwrap()
+            .image_scope(media::Scope {
+                host_generation: 2,
+                campaign_id: "campaign".into(),
+                path: Some("/tmp/synthetic.campaign".into()),
+                revision: 9,
+                owner: media::Owner::SessionBeat {
+                    record_id: "session".into(),
+                    beat_id: OLD.into(),
+                    selection_epoch: nonce,
+                },
+                editor_epoch: 0,
+                structure_epoch: 0,
+            });
+        assert!(rt.state.editor.bind_images(Some(scope)));
+        rt.invalidate();
+        settle(&mut rt);
+        tap(&mut rt, "beats-notes-structure-toggle");
+        tap(&mut rt, "beats-notes-select-block-0");
+        tap(&mut rt, "beats-notes-image-after-0");
+        tap(&mut rt, "beats-notes-image-path");
+        rt.paste("/tmp/synthetic.png");
+        settle(&mut rt);
+        assert!(rt.state.editor.is_dirty());
+        assert!(
+            rt.state
+                .editor
+                .merge(rt.state.editor.scope(), &fixture())
+                .is_err()
+        );
+        assert!(event(&mut rt.state.editor, Event::Select(" remove ".into())).is_err());
+        assert!(event(&mut rt.state.editor, Event::ReviewRemove(OLD.into())).is_err());
+        assert_eq!(rt.state.editor.image_selection(), Some((OLD, nonce)));
+        let note = rt.state.editor.image_notes_mut(OLD, nonce).unwrap();
+        let ticket = note.start_image_prepare().unwrap();
+        let png = base64::engine::general_purpose::STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAFklEQVR4nGOQS9nyH4T/MzCAMQPpAgBxxCGZy1uojAAAAABJRU5ErkJggg==").unwrap();
+        note.complete_image_prepare(
+            &ticket,
+            Ok(media::PreparedImage::prepare_bytes(&png).unwrap()),
+        )
+        .unwrap();
+        rt.invalidate();
+        settle(&mut rt);
+        tap(&mut rt, "beats-notes-image-apply");
+        let changed = rt
+            .state
+            .editor
+            .merge(rt.state.editor.scope(), &fixture())
+            .unwrap();
+        assert_eq!(changed["beats"][0]["notes"][1]["type"], "img");
+        assert_eq!(
+            changed["beats"][0]["notes"][0],
+            fixture()["beats"][0]["notes"][0]
+        );
+        assert_eq!(
+            changed["beats"][0]["notes"][2],
+            fixture()["beats"][0]["notes"][1]
+        );
+        assert_eq!(changed["beats"][1], fixture()["beats"][1]);
+        tap(&mut rt, "beats-notes-structure-undo");
+        assert_eq!(
+            rt.state
+                .editor
+                .merge(rt.state.editor.scope(), &fixture())
+                .unwrap(),
+            fixture()
+        );
+        tap(&mut rt, "beats-notes-structure-redo");
+        assert_eq!(
+            rt.state
+                .editor
+                .merge(rt.state.editor.scope(), &fixture())
+                .unwrap(),
+            changed
+        );
+        select(&mut rt.state.editor, " remove ");
+        assert!(rt.state.editor.image_notes(OLD, nonce).is_none());
+        rt.state.editor.bind_images(None);
+        select(&mut rt.state.editor, OLD);
+        assert!(rt.state.editor.image_notes(OLD, nonce).is_none());
+        assert!(rt.state.editor.image_notes_mut(OLD, nonce).is_none());
+        assert_eq!(
+            rt.state
+                .editor
+                .merge(rt.state.editor.scope(), &fixture())
+                .unwrap(),
+            changed
+        );
+    }
+
     #[test]
     fn actual_rune_new_beat_structural_note_and_ime_existing_note() {
         let mut rt = Runtime::new(

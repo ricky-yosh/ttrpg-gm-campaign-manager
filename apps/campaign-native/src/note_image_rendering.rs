@@ -25,7 +25,9 @@ use std::{
     sync::Arc,
 };
 
-const MAX_FIELDS: usize = 4;
+// Four top-level session documents and at most one selected beat. Aggregate
+// raster, slot and encoded-byte budgets remain unchanged.
+const MAX_FIELDS: usize = 5;
 const MAX_SLOTS: usize = 32;
 const MAX_ENCODED_BYTES: usize = 24 * 1024 * 1024;
 const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
@@ -101,6 +103,9 @@ fn same_owner(a: &Scope, b: &Scope) -> bool {
         && match (&a.owner, &b.owner) {
             (Owner::Npc { record_id: a }, Owner::Npc { record_id: b })
             | (Owner::Session { record_id: a, .. }, Owner::Session { record_id: b, .. })
+            | (Owner::Session { record_id: a, .. }, Owner::SessionBeat { record_id: b, .. })
+            | (Owner::SessionBeat { record_id: a, .. }, Owner::Session { record_id: b, .. })
+            | (Owner::SessionBeat { record_id: a, .. }, Owner::SessionBeat { record_id: b, .. })
             | (Owner::Thread { record_id: a, .. }, Owner::Thread { record_id: b, .. }) => a == b,
             _ => false,
         }
@@ -630,6 +635,68 @@ mod tests {
         assert!(decode(&big, 3_999_999).is_err());
         assert_eq!(decode(&big, 4_000_000).unwrap().size(), (2000, 2000));
     }
+    #[test]
+    fn selected_beat_private_cache_shares_session_budget_but_not_identity() {
+        let url = data(ImageFormat::Png, 3, 3, [1, 2, 3, 255]);
+        let image = doc(json!([image_node(&url)]));
+        let mut beat = scope();
+        beat.owner = Owner::SessionBeat {
+            record_id: "session".into(),
+            beat_id: " exact ".into(),
+            selection_epoch: 2,
+        };
+        let mut requests = vec![];
+        for field in [
+            SessionField::WhereLeftOff,
+            SessionField::Prep,
+            SessionField::Happened,
+            SessionField::Summary,
+        ] {
+            let mut session = beat.clone();
+            session.owner = Owner::Session {
+                record_id: "session".into(),
+                field,
+            };
+            requests.push(Request::new(session, Arc::clone(&image)));
+        }
+        requests.push(Request::new(beat.clone(), Arc::clone(&image)));
+        let cache = PrivateNoteImages::prepare(requests).unwrap();
+        let get = |scope: &Scope| {
+            cache
+                .get(scope, &NotePath::root(0), ImageSource::EmbeddedRaster(&url))
+                .is_some()
+        };
+        assert!(get(&beat));
+        for owner in [
+            Owner::SessionBeat {
+                record_id: "session".into(),
+                beat_id: "exact".into(),
+                selection_epoch: 2,
+            },
+            Owner::SessionBeat {
+                record_id: "other".into(),
+                beat_id: " exact ".into(),
+                selection_epoch: 2,
+            },
+            Owner::SessionBeat {
+                record_id: "session".into(),
+                beat_id: " exact ".into(),
+                selection_epoch: 3,
+            },
+        ] {
+            let mut stale = beat.clone();
+            stale.owner = owner;
+            assert!(!get(&stale));
+            assert!(
+                PrivateNoteImages::prepare(vec![
+                    Request::new(beat.clone(), Arc::clone(&image)),
+                    Request::new(stale, Arc::clone(&image))
+                ])
+                .is_err()
+            );
+        }
+    }
+
     #[test]
     fn malformed_riff_and_other_decoders_fail_closed() {
         let png = data(ImageFormat::Png, 2, 3, [1, 2, 3, 255]);

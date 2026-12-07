@@ -6232,7 +6232,7 @@ impl Model {
 type Operation = Box<dyn FnOnce(&mut Model) -> Result<(), String> + Send>;
 enum NoteMediaPending {
     Render(Vec<note_media::Scope>),
-    Prepare(note_media::PrepareTicket),
+    Prepare(Box<note_media::PrepareTicket>),
 }
 enum NoteMediaResult {
     Render(Result<note_raster::PrivateNoteImages, String>),
@@ -8503,6 +8503,32 @@ impl State {
                         && self.session_editor.identity()
                             == Some((r.campaign_id.as_str(), id.as_str()))
                 }
+                (
+                    Owner::SessionBeat {
+                        record_id,
+                        beat_id,
+                        selection_epoch,
+                    },
+                    EditorTarget::Session { id },
+                ) => {
+                    record_id == id
+                        && self.session_editor.identity()
+                            == Some((r.campaign_id.as_str(), id.as_str()))
+                        && self.session_editor.beat_image_selection()
+                            == Some((beat_id.as_str(), *selection_epoch))
+                        && self.session_editor.beat_scope().is_some_and(|scope| {
+                            scope.host_generation == self.generation
+                                && scope.package_path == self.model.active_path
+                                && scope.revision == self.model.revision
+                                && scope.campaign_id == r.campaign_id
+                                && scope.session_id == *id
+                                && self.model.workspace.as_ref().and_then(|w| {
+                                    w.focused_tab().map(|t| {
+                                        (w.state.active_layout, w.state.working.focused_pane, t.id)
+                                    })
+                                }) == Some(scope.mount)
+                        })
+                }
                 (Owner::Thread { record_id, .. }, EditorTarget::Thread { id }) => {
                     record_id == id
                         && self.thread_editor.identity()
@@ -8524,6 +8550,13 @@ impl State {
                 SessionField::Happened => 2,
                 SessionField::Summary => 3,
             }),
+            Owner::SessionBeat {
+                beat_id,
+                selection_epoch,
+                ..
+            } => self
+                .session_editor
+                .beat_image_notes(beat_id, *selection_epoch),
             Owner::Thread { field, .. } => self.thread_editor.image_notes(match field {
                 ThreadField::CurrentSituation => 0,
                 ThreadField::GmPossibilities => 1,
@@ -8543,6 +8576,13 @@ impl State {
                 SessionField::Happened => 2,
                 SessionField::Summary => 3,
             }),
+            Owner::SessionBeat {
+                beat_id,
+                selection_epoch,
+                ..
+            } => self
+                .session_editor
+                .beat_image_notes_mut(beat_id, *selection_epoch),
             Owner::Thread { field, .. } => self.thread_editor.image_notes_mut(match field {
                 ThreadField::CurrentSituation => 0,
                 ThreadField::GmPossibilities => 1,
@@ -8555,7 +8595,13 @@ impl State {
             || self.failed
             || self.reconcile_required.is_some()
             || self.editor_conflict.is_some()
+            || self.recovery_draft.is_some()
             || self.stop_requested
+            || self.palette.is_some()
+            || self.show_keyboard_help
+            || self.show_recovery
+            || self.pending.is_some()
+            || self.pending_workspace.is_some()
             || self.show_public_card
             || self.show_session_places
             || self.show_faction_panel
@@ -8575,33 +8621,41 @@ impl State {
         else {
             return vec![];
         };
-        let owners = match &record.target {
-            EditorTarget::Npc { id } => vec![Owner::Npc {
-                record_id: id.clone(),
-            }],
-            EditorTarget::Session { id } => [
-                SessionField::WhereLeftOff,
-                SessionField::Prep,
-                SessionField::Happened,
-                SessionField::Summary,
-            ]
-            .into_iter()
-            .map(|field| Owner::Session {
-                record_id: id.clone(),
-                field,
-            })
-            .collect(),
-            EditorTarget::Thread { id } => {
-                [ThreadField::CurrentSituation, ThreadField::GmPossibilities]
-                    .into_iter()
-                    .map(|field| Owner::Thread {
+        let owners =
+            match &record.target {
+                EditorTarget::Npc { id } => vec![Owner::Npc {
+                    record_id: id.clone(),
+                }],
+                EditorTarget::Session { id } => [
+                    SessionField::WhereLeftOff,
+                    SessionField::Prep,
+                    SessionField::Happened,
+                    SessionField::Summary,
+                ]
+                .into_iter()
+                .map(|field| Owner::Session {
+                    record_id: id.clone(),
+                    field,
+                })
+                .chain(self.session_editor.beat_image_selection().map(
+                    |(beat_id, selection_epoch)| Owner::SessionBeat {
                         record_id: id.clone(),
-                        field,
-                    })
-                    .collect()
-            }
-            _ => vec![],
-        };
+                        beat_id: beat_id.to_owned(),
+                        selection_epoch,
+                    },
+                ))
+                .collect(),
+                EditorTarget::Thread { id } => {
+                    [ThreadField::CurrentSituation, ThreadField::GmPossibilities]
+                        .into_iter()
+                        .map(|field| Owner::Thread {
+                            record_id: id.clone(),
+                            field,
+                        })
+                        .collect()
+                }
+                _ => vec![],
+            };
         owners
             .into_iter()
             .filter_map(|owner| {
@@ -8644,6 +8698,11 @@ impl State {
                 changed |= editor.bind_images(scope);
             }
         }
+        let beat_scope = scopes
+            .iter()
+            .find(|s| matches!(s.owner, Owner::SessionBeat { .. }))
+            .cloned();
+        changed |= self.session_editor.bind_beat_images(beat_scope);
         for (i, field) in [
             note_media::ThreadField::CurrentSituation,
             note_media::ThreadField::GmPossibilities,
@@ -8745,7 +8804,7 @@ impl State {
                         let ticket = editor.start_image_prepare()?;
                         let path = PathBuf::from(ticket.path());
                         let result = self.note_media_task(
-                            NoteMediaPending::Prepare(ticket.clone()),
+                            NoteMediaPending::Prepare(Box::new(ticket.clone())),
                             Box::new(move |m| {
                                 let prepared = file_picker::read_image_for_prepare_literal(&path)
                                     .and_then(|bytes| {
@@ -8867,6 +8926,11 @@ impl State {
     }
     pub(crate) fn note_structure_allowed(&self) -> bool {
         self.shell_mode == shell::Mode::Gm
+            && self.palette.is_none()
+            && !self.show_keyboard_help
+            && !self.show_recovery
+            && self.pending.is_none()
+            && self.pending_workspace.is_none()
             && !self.workspace_input_blocked()
             && self.loaded_editor.as_ref().is_some_and(|record| {
                 self.model.editor_record.as_ref() == Some(record)
@@ -18049,6 +18113,29 @@ mod tests {
         assert!(ui.note_editors(&other).is_none());
         assert!(ui.note_editors_mut(&other).is_none());
         assert!(ui.refresh_note_bindings(&scopes));
+        // Modal surfaces hide the focused owner; queued note image actions
+        // and old field callbacks must not remain admitted beneath them.
+        ui.show_keyboard_help = true;
+        assert!(ui.current_note_scopes().is_empty());
+        assert!(!ui.note_structure_allowed());
+        ui.show_keyboard_help = false;
+        ui.show_recovery = true;
+        assert!(ui.current_note_scopes().is_empty());
+        assert!(!ui.note_structure_allowed());
+        ui.show_recovery = false;
+        let palette_scope = ui.palette_scope().unwrap();
+        ui.palette = Some(palette::Palette::new(
+            palette_scope,
+            1,
+            palette::Kind::Search,
+        ));
+        assert!(ui.current_note_scopes().is_empty());
+        assert!(!ui.note_structure_allowed());
+        ui.palette = None;
+        ui.model.pending = Some(PendingAction::Close);
+        assert!(ui.current_note_scopes().is_empty());
+        assert!(!ui.note_structure_allowed());
+        ui.model.pending = None;
         ui.shell_mode = shell::Mode::Presenter;
         assert!(ui.current_note_scopes().is_empty());
         assert!(!ui.note_structure_allowed());

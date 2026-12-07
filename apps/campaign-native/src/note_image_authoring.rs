@@ -52,6 +52,11 @@ pub(crate) enum Owner {
         record_id: String,
         field: SessionField,
     },
+    SessionBeat {
+        record_id: String,
+        beat_id: String,
+        selection_epoch: u64,
+    },
     Thread {
         record_id: String,
         field: ThreadField,
@@ -62,6 +67,7 @@ impl Owner {
         match self {
             Self::Npc { record_id }
             | Self::Session { record_id, .. }
+            | Self::SessionBeat { record_id, .. }
             | Self::Thread { record_id, .. } => record_id,
         }
     }
@@ -74,6 +80,7 @@ impl Owner {
                 SessionField::Happened => "happened",
                 SessionField::Summary => "summary",
             },
+            Self::SessionBeat { .. } => "beatNotes",
             Self::Thread { field, .. } => match field {
                 ThreadField::CurrentSituation => "currentSituation",
                 ThreadField::GmPossibilities => "gmPossibilities",

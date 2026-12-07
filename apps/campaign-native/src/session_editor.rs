@@ -150,7 +150,7 @@ impl Draft {
             || self.notes.iter().any(RichNotesEditor::is_dirty)
             || self.beats.as_ref().is_some_and(beats::Editor::is_dirty)
     }
-    fn candidate(&self) -> Result<SessionSubmission, String> {
+    fn candidate_base(&self) -> Result<Value, String> {
         let mut session = self.original.clone();
         if let Some(title) = self.title.changed()? {
             if title.trim().is_empty() {
@@ -178,6 +178,10 @@ impl Draft {
                 session[key] = editor.candidate().map_err(|e| e.to_string())?.into_value();
             }
         }
+        Ok(session)
+    }
+    fn candidate(&self) -> Result<SessionSubmission, String> {
+        let mut session = self.candidate_base()?;
         let beat_submission = self
             .beats
             .as_ref()
@@ -186,6 +190,7 @@ impl Draft {
         if let Some(b) = &beat_submission {
             session = b.proposed().clone();
         }
+        beats::check_session_budget(&session)?;
         let mut expected = session.clone();
         beats::normalize(&mut expected)?;
         let accepted_revision = self
@@ -633,6 +638,64 @@ impl SessionEditor {
     pub(crate) fn image_notes_mut(&mut self, index: usize) -> Option<&mut RichNotesEditor> {
         self.draft.as_mut()?.notes.get_mut(index)
     }
+    pub(crate) fn beat_image_selection(&self) -> Option<(&str, u64)> {
+        if !self.editing {
+            return None;
+        }
+        self.draft.as_ref()?.beats.as_ref()?.image_selection()
+    }
+    pub(crate) fn beat_image_notes(&self, id: &str, nonce: u64) -> Option<&RichNotesEditor> {
+        if !self.editing {
+            return None;
+        }
+        self.draft.as_ref()?.beats.as_ref()?.image_notes(id, nonce)
+    }
+    pub(crate) fn beat_image_notes_mut(
+        &mut self,
+        id: &str,
+        nonce: u64,
+    ) -> Option<&mut RichNotesEditor> {
+        if !self.editing {
+            return None;
+        }
+        self.draft
+            .as_mut()?
+            .beats
+            .as_mut()?
+            .image_notes_mut(id, nonce)
+    }
+    pub(crate) fn beat_image_preflight(
+        &self,
+        guard: &beats::Guard,
+        id: &str,
+        notes: &Value,
+        allowed: bool,
+    ) -> Result<(), String> {
+        if !allowed
+            || !self.editing
+            || self.capture_dirty()
+            || self.detached_notes().next().is_some()
+            || self.stale_beat_title_dirty()
+        {
+            return Err("Resolve private session input before applying the beat image.".into());
+        }
+        let draft = self.draft.as_ref().ok_or("Session editor unavailable.")?;
+        let base = draft.candidate_base()?;
+        draft
+            .beats
+            .as_ref()
+            .ok_or("Beat editor unavailable.")?
+            .image_preflight(guard, id, notes, &base)
+    }
+    pub(crate) fn bind_beat_images(
+        &mut self,
+        scope: Option<crate::note_image_authoring::Scope>,
+    ) -> bool {
+        self.draft
+            .as_mut()
+            .and_then(|d| d.beats.as_mut())
+            .is_some_and(|b| b.bind_images(scope))
+    }
     fn notes(&mut self, epoch: u64, index: usize) -> &mut RichNotesEditor {
         if let Some(d) = &mut self.draft
             && d.epoch == epoch
@@ -1062,6 +1125,10 @@ pub(crate) fn session_view<S: 'static>(
                     lens(s).beat_notes_input(g, id, allowed)
                 },
                 note_admission,
+                image_preflight: |(lens, note_admission), s: &mut S, g, id, notes| {
+                    let allowed = note_admission(s);
+                    lens(s).beat_image_preflight(g, id, notes, allowed)
+                },
             },
         ));
     } else {
