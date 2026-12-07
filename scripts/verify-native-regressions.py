@@ -43,6 +43,7 @@ CASES = {
     "docking": Case("verify-docking-x11.py", "system-python", group="shell"),
     "accessibility": Case("verify-accessibility-x11.py", "system-python", group="shell"),
     "records": Case("verify-record-lifecycle.py"),
+    "search": Case("verify-search.py"),
     "dossiers-inventory": Case("verify-dossiers-inventory.py"),
     "item-catalog": Case("verify-item-catalog.py"),
     "story-editors": Case("verify-story-editors.py"),
