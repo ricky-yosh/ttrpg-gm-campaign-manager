@@ -14,6 +14,7 @@ use std::{path::PathBuf, sync::Arc};
 const MAX_PANES: usize = 8;
 const MAX_NOTE_BYTES: usize = 512 * 1024;
 const MAX_MAP_PIXELS: u64 = 1_000_000;
+const MAX_RECEIPT_BYTES: usize = 32 * 1024 * 1024;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Scope {
     generation: u64,
@@ -32,12 +33,18 @@ fn kind(kind: RecordKind) -> Option<(&'static str, &'static str, &'static str, &
         RecordKind::Npc => Some(("npc.get", "npcId", "npc", "npcs")),
         RecordKind::Session => Some(("session.get", "sessionId", "session", "sessions")),
         RecordKind::Map => Some(("map.get", "mapId", "map", "maps")),
+        RecordKind::Location => Some(("location.get", "locationId", "location", "locations")),
+        RecordKind::Faction => Some(("faction.get", "factionId", "faction", "factions")),
+        RecordKind::Thread => Some(("thread.get", "threadId", "thread", "threads")),
+        RecordKind::Item => Some(("item.get", "itemId", "item", "items")),
+        RecordKind::Scene => Some(("scene.get", "sceneId", "scene", "scenes")),
         _ => None,
     }
 }
 
 pub(crate) fn supported(destination: &Destination) -> bool {
-    matches!(destination, Destination::Record {record_kind,..} if kind(*record_kind).is_some())
+    matches!(destination, Destination::Inventory {})
+        || matches!(destination, Destination::Record {record_kind,..} if kind(*record_kind).is_some())
 }
 
 pub(crate) fn scopes(
@@ -60,17 +67,20 @@ pub(crate) fn scopes(
         .filter(|p| *p != w.state.working.focused_pane)
         .filter_map(|pane| {
             let tab = w.state.working.tree.active_tab(pane)?;
-            let Destination::Record {
-                record_kind,
-                record_id,
-            } = &tab.destination
-            else {
-                return None;
+            let archived = match &tab.destination {
+                Destination::Record {
+                    record_kind,
+                    record_id,
+                } => {
+                    let (_, _, wire, _) = kind(*record_kind)?;
+                    if !c.contains_record(&tab.destination.record_target()?) {
+                        return None;
+                    }
+                    c.is_archived(wire, record_id)
+                }
+                Destination::Inventory {} => false,
+                _ => return None,
             };
-            let (_, _, wire, _) = kind(*record_kind)?;
-            if !c.contains_record(&tab.destination.record_target()?) {
-                return None;
-            }
             Some(Scope {
                 generation,
                 path: path.clone(),
@@ -80,7 +90,7 @@ pub(crate) fn scopes(
                 pane,
                 tab: tab.id,
                 destination: tab.destination.clone(),
-                archived: c.is_archived(wire, record_id),
+                archived,
             })
         })
         .take(MAX_PANES)
@@ -126,23 +136,53 @@ fn note(v: &Value) -> Option<Arc<RichNoteDocument>> {
     Some(Arc::new(RichNoteDocument::from_value(v).ok()?))
 }
 
+fn fields(metadata: &mut Vec<(String, String)>, value: &Value, keys: &[(&str, &str)]) {
+    for (key, label) in keys {
+        let content = excerpt(&value[*key]);
+        if !content.is_empty() {
+            metadata.push(((*label).into(), content));
+        }
+    }
+}
+fn public_card(metadata: &mut Vec<(String, String)>, value: &Value) {
+    if let Ok(card) =
+        serde_json::from_value::<crate::public_card_editor::Card>(value["publicCard"].clone())
+    {
+        metadata.push((
+            "Public card (GM reference only)".into(),
+            if card.revealed {
+                "Revealed"
+            } else {
+                "Not revealed"
+            }
+            .into(),
+        ));
+        fields(
+            metadata,
+            &value["publicCard"],
+            &[("title", "Card title"), ("description", "Card description")],
+        );
+    }
+}
+
 impl Record {
     fn new(scope: Scope, value: &Value) -> Result<Self, String> {
-        let Destination::Record { record_kind, .. } = scope.destination else {
-            return Err("Not a record.".into());
-        };
         let mut metadata = vec![];
         let mut notes = vec![];
         let mut image = None;
-        let title = excerpt(
-            &value[if record_kind == RecordKind::Session {
-                "title"
-            } else {
-                "name"
-            }],
-        );
+        let record_kind = match scope.destination {
+            Destination::Record { record_kind, .. } => Some(record_kind),
+            Destination::Inventory {} => None,
+            _ => return Err("Not a comparison destination.".into()),
+        };
+        let title = match record_kind {
+            Some(RecordKind::Session | RecordKind::Thread) => excerpt(&value["title"]),
+            Some(RecordKind::Scene) => excerpt(&value["gmName"]),
+            Some(_) => excerpt(&value["name"]),
+            None => "Party inventory".into(),
+        };
         match record_kind {
-            RecordKind::Npc => {
+            Some(RecordKind::Npc) => {
                 let reference = &value["presentation"]["gmReference"];
                 for (key, label) in [
                     ("background", "Background"),
@@ -171,7 +211,7 @@ impl Record {
                 ));
                 notes.push(("Private notes", note(&value["notes"])));
             }
-            RecordKind::Session => {
+            Some(RecordKind::Session) => {
                 metadata.push((
                     "Session".into(),
                     format!(
@@ -203,7 +243,7 @@ impl Record {
                     }
                 }
             }
-            RecordKind::Map => {
+            Some(RecordKind::Map) => {
                 let map: crate::maps::MapRecord =
                     serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
                 metadata.push((
@@ -224,6 +264,117 @@ impl Record {
                 }
                 for pin in map.pins.iter().take(20) {
                     metadata.push(("Pin".into(), pin.label.chars().take(256).collect()));
+                }
+            }
+            Some(RecordKind::Location) => {
+                fields(
+                    &mut metadata,
+                    value,
+                    &[
+                        ("locationType", "Location type"),
+                        ("gmNotes", "Private GM notes"),
+                        (
+                            "publicDescription",
+                            "Public description (GM reference only)",
+                        ),
+                    ],
+                );
+                fields(
+                    &mut metadata,
+                    &value["gmReference"],
+                    &[
+                        ("atmosphere", "Atmosphere"),
+                        ("background", "Background"),
+                        ("currentSituation", "Current situation"),
+                        ("secrets", "Secrets"),
+                    ],
+                );
+                if let Some(tags) = value["tags"].as_array() {
+                    for tag in tags.iter().take(20) {
+                        metadata.push(("Tag".into(), excerpt(tag)));
+                    }
+                }
+            }
+            Some(RecordKind::Faction) => fields(
+                &mut metadata,
+                value,
+                &[
+                    ("gmNotes", "Private GM notes"),
+                    ("description", "Public description (GM reference only)"),
+                ],
+            ),
+            Some(RecordKind::Thread) => {
+                fields(
+                    &mut metadata,
+                    value,
+                    &[
+                        ("status", "Status"),
+                        ("origin", "Private origin"),
+                        ("sourceLabel", "Source"),
+                        ("playerReminder", "Player reminder (GM reference only)"),
+                    ],
+                );
+                notes.push(("Current situation", note(&value["currentSituation"])));
+                notes.push(("GM possibilities", note(&value["gmPossibilities"])));
+                public_card(&mut metadata, value);
+            }
+            Some(RecordKind::Item) => {
+                fields(
+                    &mut metadata,
+                    value,
+                    &[
+                        ("description", "Description"),
+                        ("gmNotes", "Private GM notes"),
+                    ],
+                );
+                public_card(&mut metadata, value);
+            }
+            Some(RecordKind::Scene) => {
+                fields(
+                    &mut metadata,
+                    value,
+                    &[("publicTitle", "Public title (GM reference only)")],
+                );
+                metadata.push((
+                    "Artwork dimensions".into(),
+                    format!("{} × {}", value["width"], value["height"]),
+                ));
+                metadata.push((
+                    "Artwork".into(),
+                    "Focus the scene for verified artwork preview.".into(),
+                ));
+            }
+            None => {
+                metadata.push((
+                    "Gold".into(),
+                    value["gold"]
+                        .as_u64()
+                        .ok_or("Invalid inventory gold.")?
+                        .to_string(),
+                ));
+                let entries = value["entries"]
+                    .as_array()
+                    .ok_or("Invalid inventory entries.")?;
+                metadata.push((
+                    "Entries".into(),
+                    format!("{} total · showing up to 20", entries.len()),
+                ));
+                for entry in entries.iter().take(20) {
+                    metadata.push((
+                        "Entry".into(),
+                        format!(
+                            "{} · quantity {}",
+                            excerpt(&entry["name"]),
+                            entry["quantity"]
+                                .as_u64()
+                                .ok_or("Invalid inventory quantity.")?
+                        ),
+                    ));
+                    fields(
+                        &mut metadata,
+                        entry,
+                        &[("note", "Public note (GM reference only)")],
+                    );
                 }
             }
             _ => return Err("Unsupported comparison record.".into()),
@@ -305,23 +456,45 @@ impl Cache {
             return Ok(());
         }
         let mut receipts = Vec::new();
+        let mut receipt_bytes = 0usize;
         for scope in &wanted {
-            let Destination::Record {
-                record_kind,
-                record_id,
-            } = &scope.destination
-            else {
-                continue;
+            let (method, params, key, registry, id) = match &scope.destination {
+                Destination::Record {
+                    record_kind,
+                    record_id,
+                } => {
+                    let (method, param, key, registry) =
+                        kind(*record_kind).ok_or("Unsupported comparison destination.")?;
+                    (
+                        method,
+                        json!({(param):record_id}),
+                        key,
+                        registry,
+                        Some(record_id.as_str()),
+                    )
+                }
+                Destination::Inventory {} => {
+                    ("inventory.get", json!({}), "inventory", "inventory", None)
+                }
+                _ => return Err("Unsupported comparison destination.".into()),
             };
-            let (method, param, key, registry) =
-                kind(*record_kind).ok_or("Unsupported comparison destination.")?;
-            let result: Value = client.call(method, json!({(param):record_id}))?;
+            let mut result: Value = client.call(method, params)?;
             if result["revision"].as_u64() != Some(scope.revision)
-                || result[key]["id"].as_str() != Some(record_id)
+                || id.is_some_and(|id| result[key]["id"].as_str() != Some(id))
+                || !result[key].is_object()
             {
                 return Err("Comparison record identity or revision mismatch.".into());
             }
-            receipts.push((scope.clone(), registry, result[key].clone()));
+            let record = result[key].take();
+            receipt_bytes = receipt_bytes.saturating_add(
+                serde_json::to_vec(&record)
+                    .map_err(|e| e.to_string())?
+                    .len(),
+            );
+            if receipt_bytes > MAX_RECEIPT_BYTES {
+                return Err("Accepted comparison records exceed total receipt size limit.".into());
+            }
+            receipts.push((scope.clone(), registry, record));
         }
         // Independently verify the entire returned private record against the
         // same-revision canonical working campaign and reread the workspace.
@@ -342,9 +515,13 @@ impl Cache {
             return Err("Comparison scope changed during readback.".into());
         }
         for (scope, registry, record) in receipts {
-            let accepted = raw["campaign"][registry]
-                .as_array()
-                .and_then(|records| records.iter().find(|r| r["id"] == record["id"]));
+            let accepted = if matches!(scope.destination, Destination::Inventory {}) {
+                raw["campaign"].get(registry)
+            } else {
+                raw["campaign"][registry]
+                    .as_array()
+                    .and_then(|records| records.iter().find(|r| r["id"] == record["id"]))
+            };
             if accepted != Some(&record) {
                 return Err("Comparison record differs from independent campaign readback.".into());
             }
@@ -464,6 +641,83 @@ mod tests {
         assert!(cache.needs_refresh(std::slice::from_ref(&stale)));
         assert!(cache.view(&stale).is_none());
     }
+    #[test]
+    fn additional_comparisons_have_explicit_fields_and_no_arbitrary_data() {
+        let w = workspace(10, 21);
+        let c = campaign();
+        let scope = scopes(1, &None, Some(&c), 1, Some(&w)).pop().unwrap();
+        let doc = json!([{"type":"p","children":[{"text":"PRIVATE THREAD"}]}]);
+        let cases = [
+            (
+                Destination::Record {
+                    record_kind: RecordKind::Location,
+                    record_id: "a".into(),
+                },
+                json!({"name":"Same name","gmNotes":"PRIVATE LOCATION","publicDescription":"Public place","gmReference":{"secrets":"Secret"},"image":{"url":"UNSAFE URL"}}),
+                "PRIVATE LOCATION",
+            ),
+            (
+                Destination::Record {
+                    record_kind: RecordKind::Faction,
+                    record_id: "a".into(),
+                },
+                json!({"name":"Same name","gmNotes":"PRIVATE FACTION","description":"Public faction"}),
+                "PRIVATE FACTION",
+            ),
+            (
+                Destination::Record {
+                    record_kind: RecordKind::Thread,
+                    record_id: "a".into(),
+                },
+                json!({"title":"Same name","origin":"PRIVATE ORIGIN","currentSituation":doc,"gmPossibilities":doc}),
+                "PRIVATE ORIGIN",
+            ),
+            (
+                Destination::Record {
+                    record_kind: RecordKind::Item,
+                    record_id: "a".into(),
+                },
+                json!({"name":"Same name","gmNotes":"PRIVATE ITEM","values":{"unverified":"UNSAFE URL"}}),
+                "PRIVATE ITEM",
+            ),
+            (
+                Destination::Inventory {},
+                json!({"gold":24,"entries":[{"id":"a","name":"Entry","quantity":2,"note":"PUBLIC ENTRY"}]}),
+                "PUBLIC ENTRY",
+            ),
+            (
+                Destination::Record {
+                    record_kind: RecordKind::Scene,
+                    record_id: "a".into(),
+                },
+                json!({"gmName":"Same name","publicTitle":"PUBLIC SCENE","width":100,"height":100,"image":{"url":"UNSAFE URL"}}),
+                "PUBLIC SCENE",
+            ),
+        ];
+        for (destination, value, expected) in cases {
+            assert!(supported(&destination));
+            let record = Record::new(
+                Scope {
+                    destination,
+                    ..scope.clone()
+                },
+                &value,
+            )
+            .unwrap();
+            assert!(record.metadata.iter().any(|(_, value)| value == expected));
+            assert!(
+                !record
+                    .metadata
+                    .iter()
+                    .any(|(_, value)| value.contains("UNSAFE URL"))
+            );
+            assert!(record.image.is_none());
+            if expected == "PRIVATE ORIGIN" {
+                assert_eq!(record.notes[0].1.as_ref().unwrap().as_value(), &doc);
+            }
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn exact_record_and_workspace_readback_fail_closed_without_automatic_retry() {

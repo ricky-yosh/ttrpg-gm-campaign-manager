@@ -96,3 +96,71 @@ artifact review performed. No original/user campaign was accessed.
 - [Exact same-name duplicate promoted](../apps/campaign-native/evidence/visible-records-duplicate.png)
 - [Moved/resized and saved layout](../apps/campaign-native/evidence/visible-records-moved-resized.png)
 - [Unchanged held public-only player](../apps/campaign-native/evidence/visible-records-held-player.png)
+
+
+## Additional accepted dossier, story and inventory comparisons
+
+The same private worker now supports Location, Faction, Story thread,
+Item, Scene metadata and Party inventory as active nonfocused destinations.
+It retains an exact raw same-revision independent campaign and workspace
+readback, including the whole inventory object rather than a synthetic record
+ID. Record identity, host generation, campaign ID/path/revision, working layout,
+pane, tab, destination and archived state remain part of the immutable scope.
+The aggregate raw comparison receipt limit is 32 MiB and at most eight panes;
+existing bounded rich-note and map preview limits are unchanged. A failure
+does not adopt partial private content or retry due to local input.
+
+Only explicit safe metadata and recognized rich notes appear in these
+GM-only panels. Location private notes/reference and public description,
+faction private notes/public description, thread private origin/current
+situation/possibilities and explicit public card, item description/private
+notes and explicit public card, scene title/dimensions, and inventory gold
+and up to 20 named entries/public notes are bounded read-only views. Raw
+artwork URLs, arbitrary item properties and unverified scene images are not
+rendered; focus the scene for its normal verified artwork workflow. Archived
+records retain their comparison identity but are labeled archived. Comparison
+panels cannot mount editable drafts or stage public frames.
+
+Actual synthetic Rune/X11 acceptance:
+[verify-visible-dossiers-x11.py](../apps/campaign-native/scripts/verify-visible-dossiers-x11.py)
+passed at `/tmp/native-visible-dossiers-1796631068`. The report SHA-256 is
+`a303e027b39d35b3a0ac57aef7f265d78d5ee653c6efa550119e793c7ea31b63`;
+native binary `3febaa8061432749f256c6198d340ca9e3f96a37a0d399fd4d7855b5a0ca4237`,
+independently retained v27 host
+`cecef426f63ee0fadd20c1624c5f6cd2c031d0561dea1ca50b196b68cd3dc6bf`.
+
+- Four actual panes show an active NPC, accepted session, private Location
+  note and reference secret, and accepted rich Story thread note. The
+  same-name inactive Location sibling is not read or displayed.
+- After explicit Session focus, the synthetic host relay holds a real
+  location.get request while actual keyboard input enters private local
+  Quick Capture. After release the exact local draft survives; Location
+  and thread canaries are visible simultaneously. Dirty promotion is
+  unavailable and attempted navigation cannot submit a request or reread.
+- Explicit discard permits promotion by exact Location tab identity, then
+  switching to its same-name sibling and returning to Session. The hidden
+  canary changes accordingly. Four independently checked three-record
+  comparison batches match same-revision raw canonical records and exact
+  visible background destinations. All 75 acknowledgements succeeded;
+  five workspace actions (four focus, one confirmed layout save); no
+  record mutation or campaign Save.
+- A separate actual public NPC preview remains paused, before/after
+  PNGs byte-identical (SHA-256
+  `b675dcdadde3a132101913c269201df71806bae8c6c8de42b977b71204852f72`,
+  pixel absolute error zero). Private notes, secrets, thread canaries,
+  package path and record IDs are absent from player accessibility.
+  Independent fresh CLI confirms unchanged complete campaign and history,
+  exact saved workspace and retained stopped/null player checkpoint.
+- Native default and all-feature 364 passing tests each, one opt-in ignored;
+  strict all-target Clippy in both configurations, fmt and locked default build
+  passed. Independent source and actual artifact review approved. The fixed
+  regression runner registered this new case and its four unit tests passed. Remaining
+  comparison variants are covered by allowlisted summary unit tests;
+  actual X11 proof specifically exercises Location/Story thread,
+  not all new types. Headless root compact fmt, 299 all-feature tests
+  (64 public CLI journeys), and strict Clippy passed separately. This is not physical-display or release qualification.
+
+[Initial comparison](../apps/campaign-native/evidence/visible-dossiers-initial.png) ·
+[Dirty Session alongside accepted private comparisons](../apps/campaign-native/evidence/visible-dossiers-dirty-session.png) ·
+[Exact duplicate Location promoted](../apps/campaign-native/evidence/visible-dossiers-duplicate.png) ·
+[Unchanged held public player](../apps/campaign-native/evidence/visible-dossiers-held-player.png).
