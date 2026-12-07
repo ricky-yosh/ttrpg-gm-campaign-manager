@@ -36,6 +36,30 @@ were required.
   checkout/target and identify the actual built/embedded/system-library/asset
   set before selecting notices or fulfilling obligations.
 
+### Post-session-beat inventory comparison
+
+The repeated locked Linux inventory after native session-beat integration
+(`88a1141`) has local report SHA-256
+`429497abf3982fa06c7670ecfa10799d5846542aa1a5fad3d19d2941e12daeae`
+(`/tmp/campaign-linux-license-inventory-post-beats.json`).
+Independent JSON comparison with the expanded report above confirms the
+same 479 exact name/version identities and metadata entries: removing the
+new `sourceProvenance.packagedVcsDirty` field from each repeated entry
+makes the complete JSON objects equal. The missing root-candidate count
+remains 34; the MPL-2.0 declaration count remains 15. The current root lock
+hash remains unchanged; the post-beat native lock SHA-256 is
+`6d0c2d3a2b5b815920dc2fff1d14bdb61978d3935fb1700f476572f100934714`.
+
+Six packages declare publisher-reported `packagedVcsDirty: true`:
+`codespan-reporting 0.13.1`, `data-url 0.3.2`, `http 1.5.0`,
+`percent-encoding 2.3.2`, `spellbook 0.4.2`, and `weezl 0.1.12`.
+The other 473 entries have null, not affirmative evidence of a clean tree.
+The pinned repository revisions therefore are provenance hints, not proof
+that the exact packaged source equals the upstream checkout. This repeat
+covers candidate metadata only: exact archived/extracted source review and
+actual shipped-component/notice obligations remain release gates, not
+legal clearance or a current shipped-set determination.
+
 ## Result
 
 | Classification | Count | Status |
