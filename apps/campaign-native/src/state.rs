@@ -724,6 +724,8 @@ struct CompoundAck {
     map: compound::MapReply,
     location: compound::LocationReply,
 }
+use crate::{presenter_navigation as nav, shell_shortcuts as shell};
+
 pub struct Model {
     host: Option<Client>,
     pub campaign: Option<CampaignOverview>,
@@ -748,6 +750,7 @@ pub struct Model {
     scene_prepared: Option<(scene_editor::PrepareTicket, scene_editor::PreparedImage)>,
     scene_ack: Option<scene_editor::VerifiedAck>,
     saved_scene_sources: Option<(String, Vec<crate::client::SceneRegistryEntry>)>,
+    saved_map_sources: Option<(String, Vec<(String, String)>)>,
     search_ack: Option<(SearchCommand, SearchPage)>,
     recovery_ack: Option<(RecoveryRequest, PathBuf, RecoverySummary)>,
     artwork_ack: Option<artwork::Ack>,
@@ -770,6 +773,7 @@ pub struct Model {
     pub save_path: TextEdit,
     pub npc_name: TextEdit,
     pub presenter: Option<PresenterStatus>,
+    presenter_navigation: Option<nav::Snapshot>,
     pub preview_mode: PreviewMode,
     pub presenter_live_map: Option<PublicMapRaster>,
     pub presenter_next_map: Option<PublicMapRaster>,
@@ -818,6 +822,7 @@ impl Model {
             scene_prepared: None,
             scene_ack: None,
             saved_scene_sources: None,
+            saved_map_sources: None,
             search_ack: None,
             recovery_ack: None,
             artwork_ack: None,
@@ -840,6 +845,7 @@ impl Model {
             save_path: TextEdit::new(""),
             npc_name: TextEdit::new(""),
             presenter: None,
+            presenter_navigation: None,
             preview_mode: PreviewMode::Live,
             presenter_live_map: None,
             presenter_next_map: None,
@@ -888,6 +894,7 @@ impl Model {
             scene_prepared: None,
             scene_ack: None,
             saved_scene_sources: self.saved_scene_sources.clone(),
+            saved_map_sources: self.saved_map_sources.clone(),
             search_ack: None,
             recovery_ack: None,
             artwork_ack: None,
@@ -910,6 +917,7 @@ impl Model {
             save_path: self.save_path.clone(),
             npc_name: self.npc_name.clone(),
             presenter: self.presenter.clone(),
+            presenter_navigation: self.presenter_navigation.clone(),
             preview_mode: self.preview_mode,
             presenter_live_map: self.presenter_live_map.clone(),
             presenter_next_map: self.presenter_next_map.clone(),
@@ -996,6 +1004,7 @@ impl Model {
         if !same_campaign || reset_selection {
             self.saved_sources = None;
             self.saved_scene_sources = None;
+            self.saved_map_sources = None;
             self.scene_verified = None;
         }
         if !snapshot.dirty
@@ -1067,6 +1076,15 @@ impl Model {
             }
             self.saved_sources =
                 SavedSourceCatalog::from_acknowledged_snapshot(&campaign.id, true, false, entries);
+            self.saved_map_sources = Some((
+                campaign.id.clone(),
+                campaign
+                    .maps
+                    .iter()
+                    .filter(|m| !campaign.is_archived("map", &m.id))
+                    .map(|m| (m.id.clone(), m.name.clone()))
+                    .collect(),
+            ));
             self.saved_scene_sources = Some((
                 campaign.id.clone(),
                 campaign
@@ -1896,6 +1914,7 @@ impl Model {
         self.campaign_dirty = true;
         self.saved_sources = None;
         self.saved_scene_sources = None;
+        self.saved_map_sources = None;
         self.lifecycle_panel = Some(panel);
         // The mutation was accepted even if follow-up queries fail. Block stale
         // editor/staging until the authoritative campaign has been reconciled.
@@ -4236,6 +4255,10 @@ impl Model {
                 )
             })
     }
+    pub(crate) fn saved_map_sources(&self) -> Option<&[(String, String)]> {
+        let (campaign_id, entries) = self.saved_map_sources.as_ref()?;
+        (self.campaign.as_ref()?.id == *campaign_id).then_some(entries.as_slice())
+    }
     pub(crate) fn saved_scene_sources(&self) -> Option<&[crate::client::SceneRegistryEntry]> {
         let (campaign_id, entries) = self.saved_scene_sources.as_ref()?;
         (self.campaign.as_ref()?.id == *campaign_id).then_some(entries.as_slice())
@@ -5261,7 +5284,7 @@ impl Model {
         Ok(())
     }
 
-    pub fn stage_selected(&mut self) -> Result<(), String> {
+    fn selected_stage_selection(&self) -> Result<StageSelection, String> {
         if let Some(tab) = self.workspace.as_ref().and_then(|w| w.focused_tab()) {
             match &tab.destination {
                 Destination::Record { .. }
@@ -5300,7 +5323,7 @@ impl Model {
         }
 
         if let Some(target) = self.focused_editor_target() {
-            return self.stage(match target {
+            return Ok(match target {
                 EditorTarget::Map { id } => StageSelection::Map { map_id: id },
                 EditorTarget::Scene { id } => StageSelection::Scene { scene_id: id },
                 EditorTarget::Npc { id } => StageSelection::Npc { npc_id: id },
@@ -5323,7 +5346,7 @@ impl Model {
             });
         }
         if let Some(map) = &self.active_map {
-            return self.stage(StageSelection::Map {
+            return Ok(StageSelection::Map {
                 map_id: map.record.id.clone(),
             });
         }
@@ -5333,10 +5356,17 @@ impl Model {
             .ok_or("Select an NPC first.")?
             .id
             .clone();
-        self.stage(StageSelection::Npc { npc_id: id })
+        Ok(StageSelection::Npc { npc_id: id })
     }
 
-    pub fn stage(&mut self, selection: StageSelection) -> Result<(), String> {
+    fn validate_stage_selection(&self, selection: &StageSelection) -> Result<(), String> {
+        if let StageSelection::Map { map_id } = selection
+            && !self
+                .saved_map_sources()
+                .is_some_and(|maps| maps.iter().any(|(id, _)| id == map_id))
+        {
+            return Err("Select an active saved map; Save or refresh first.".into());
+        }
         let identity = match &selection {
             StageSelection::Npc { npc_id } => Some(("npc", npc_id)),
             StageSelection::Location { location_id } => Some(("location", location_id)),
@@ -5404,6 +5434,14 @@ impl Model {
         {
             return Err("Select an active saved record; save changes or refresh the saved source catalog first.".into());
         }
+        Ok(())
+    }
+    pub fn stage_selected(&mut self) -> Result<(), String> {
+        let selection = self.selected_stage_selection()?;
+        self.stage(selection)
+    }
+    pub fn stage(&mut self, selection: StageSelection) -> Result<(), String> {
+        self.validate_stage_selection(&selection)?;
         let status = self.presenter_operation(|host, status| host.stage(status, selection))?;
         self.adopt_presenter(status, false)
             .map_err(|error| format!("Stage accepted; output refresh incomplete: {error}"))?;
@@ -5418,24 +5456,20 @@ impl Model {
         {
             return Err("Presenter tab action is stale.".into());
         }
-        if let crate::presenter_tabs::Action::Open { selection } = &request.action {
-            let card = match selection {
-                StageSelection::Item { item_id } => Some(cards::Target {
-                    kind: cards::Kind::Item,
-                    id: item_id.clone(),
-                }),
-                StageSelection::Thread { thread_id } => Some(cards::Target {
-                    kind: cards::Kind::Thread,
-                    id: thread_id.clone(),
-                }),
-                _ => None,
-            };
-            if card
-                .as_ref()
-                .is_some_and(|target| self.saved_card_title(target).is_none())
-            {
-                return Err("Configure, reveal and Save this public card before staging.".into());
+        match &request.action {
+            crate::presenter_tabs::Action::Open { selection } => {
+                self.validate_stage_selection(selection)?
             }
+            crate::presenter_tabs::Action::Activate { tab_id } => {
+                let selection = &self
+                    .presenter
+                    .as_ref()
+                    .and_then(|p| p.tabs.tabs.iter().find(|tab| tab.id == *tab_id))
+                    .ok_or("Presenter tab unavailable.")?
+                    .selection;
+                self.validate_stage_selection(selection)?;
+            }
+            _ => {}
         }
         let status = self.host()?.apply_tabs(&request)?;
         let prior = self.presenter.as_ref().ok_or("Presenter unavailable.")?;
@@ -5452,6 +5486,81 @@ impl Model {
         Ok(())
     }
 
+    fn nav_scope_matches(&self, scope: &nav::Scope) -> bool {
+        self.active_path.as_ref() == Some(&scope.package_path)
+            && self.revision == scope.campaign_revision
+            && self
+                .campaign
+                .as_ref()
+                .is_some_and(|c| c.id == scope.campaign_id)
+            && self.presenter.as_ref().is_some_and(|p| {
+                p.campaign_id == scope.campaign_id
+                    && p.presentation_revision == scope.presentation_revision
+            })
+    }
+    fn read_navigation(&mut self) -> Result<nav::Navigation, String> {
+        let raw = self
+            .host()?
+            .call::<_, serde_json::Value>(nav::Navigation::METHOD, serde_json::json!({}))?;
+        nav::Navigation::decode(raw)
+    }
+    fn refresh_navigation(&mut self, scope: nav::Scope) -> Result<(), String> {
+        self.presenter_navigation = None;
+        if !self.nav_scope_matches(&scope) {
+            return Err("Presenter navigation scope changed.".into());
+        }
+        let navigation = self.read_navigation()?;
+        let status = self.presenter.as_ref().ok_or("Presenter unavailable.")?;
+        self.presenter_navigation = Some(nav::Snapshot::accept(scope, status, navigation)?);
+        Ok(())
+    }
+    fn navigate_presenter(&mut self, submission: nav::Submission) -> Result<(), String> {
+        let scope = submission.scope().clone();
+        if !self.nav_scope_matches(&scope) {
+            return Err("Presenter navigation scope changed.".into());
+        }
+        let prior = self.host()?.presenter_status()?;
+        let before = self.read_navigation()?;
+        if !submission.matches_before(&scope, &prior, &before) {
+            return Err("Presenter navigation changed; refresh explicitly.".into());
+        }
+        let status = self
+            .host()?
+            .call::<_, PresenterStatus>(nav::Submission::METHOD, submission.params())?;
+        let mut next = scope.clone();
+        next.presentation_revision = status.presentation_revision;
+        let verified = (|| {
+            let after = self.read_navigation()?;
+            submission.verify(&prior, next, &status, after, |selection| {
+                Some(self.validate_stage_selection(selection).is_ok())
+            })
+        })();
+        let snapshot = match verified {
+            Ok(snapshot) => snapshot,
+            Err(e) => {
+                // Keep accepted control metadata for Stop; never publish a
+                // status whose semantic acknowledgement/readback failed.
+                self.presenter = Some(status);
+                self.presenter_navigation = None;
+                self.presenter_live_map = None;
+                self.presenter_next_map = None;
+                self.presenter_live_images = PublicCardImages::default();
+                self.presenter_next_images = PublicCardImages::default();
+                self.host()?.require_reconcile(nav::Submission::METHOD);
+                self.hint_deadline = None;
+                self.blank_player();
+                return Err(e);
+            }
+        };
+        if let Err(e) = self.adopt_presenter(status, false) {
+            self.host()?.require_reconcile(nav::Submission::METHOD);
+            self.blank_player();
+            return Err(e);
+        }
+        self.presenter_navigation = Some(snapshot);
+        self.status = "Presenter history changed; held Live remains independent.".into();
+        Ok(())
+    }
     pub fn present(&mut self, action: PresenterAction) -> Result<(), String> {
         if matches!(action, PresenterAction::Stop) {
             return self.stop_presenter();
@@ -5747,8 +5856,18 @@ struct DisplayPointer {
     kind: DisplayPointerKind,
 }
 
+#[derive(Clone)]
+pub(crate) struct StageIntent {
+    scope: nav::Scope,
+    selection: StageSelection,
+    focused_only: bool,
+}
 pub struct State {
     model: Model,
+    pub(crate) shell_mode: shell::Mode,
+    mode_generation: u64,
+    pub(crate) show_keyboard_help: bool,
+    navigation_attempt: Option<nav::Scope>,
     file_picker: FilePicker,
     pub(crate) recovery_view: RecoveryView,
     pub(crate) show_recovery: bool,
@@ -5885,6 +6004,10 @@ impl State {
     pub fn new() -> Self {
         Self {
             model: Model::empty(),
+            shell_mode: shell::Mode::Gm,
+            mode_generation: 1,
+            show_keyboard_help: false,
+            navigation_attempt: None,
             file_picker: FilePicker::default(),
             recovery_view: RecoveryView::default(),
             show_recovery: false,
@@ -10376,8 +10499,412 @@ impl State {
             self.model.status = error;
         }
     }
+    pub(crate) fn presenter_ready(&self) -> bool {
+        self.active_path.is_some()
+            && self.campaign.is_some()
+            && self.model.layer_guard().is_some()
+            && !self.blocked()
+    }
+    pub(crate) fn presenter_action_enabled(&self, action: PresenterAction) -> bool {
+        match action {
+            PresenterAction::Stop => {
+                self.active_path.is_some()
+                    || self.output_ticket.is_some()
+                    || self.projector_start.is_some()
+                    || self.player_window.is_some()
+                    || self.stop_requested
+                    || self.reconcile_required.is_some()
+            }
+            PresenterAction::New => {
+                self.active_path.is_some() && self.campaign.is_some() && !self.blocked()
+            }
+            PresenterAction::Play => self.presenter_ready(),
+            PresenterAction::Pause => {
+                self.presenter_ready()
+                    && self
+                        .presenter
+                        .as_ref()
+                        .is_some_and(|s| s.status == Playback::Live)
+            }
+            PresenterAction::Resume => {
+                self.presenter_ready()
+                    && self
+                        .presenter
+                        .as_ref()
+                        .is_some_and(|s| s.status == Playback::Paused)
+            }
+            PresenterAction::Discard => {
+                self.presenter_ready()
+                    && self.presenter.as_ref().is_some_and(|s| s.checkpoint_paused)
+            }
+        }
+    }
+    pub(crate) fn source_enabled(&self, selection: &StageSelection) -> bool {
+        self.presenter_ready()
+            && !(self.shell_mode == shell::Mode::Presenter && self.draft_dirty())
+            && self.model.validate_stage_selection(selection).is_ok()
+    }
+    pub(crate) fn stage_enabled(&self) -> bool {
+        !self.public_card_dirty()
+            && self.presenter_ready()
+            && self
+                .model
+                .selected_stage_selection()
+                .is_ok_and(|s| self.model.validate_stage_selection(&s).is_ok())
+    }
+    pub(crate) fn stage_current_intent(&self) -> Option<StageIntent> {
+        if !self.stage_enabled() || self.shell_mode != shell::Mode::Gm {
+            return None;
+        }
+        Some(StageIntent {
+            scope: self.nav_scope()?,
+            selection: self.model.selected_stage_selection().ok()?,
+            focused_only: true,
+        })
+    }
+    pub(crate) fn stage_intent(&self, selection: StageSelection) -> Option<StageIntent> {
+        if !self.source_enabled(&selection) {
+            return None;
+        }
+        Some(StageIntent {
+            scope: self.nav_scope()?,
+            selection,
+            focused_only: false,
+        })
+    }
+    pub(crate) fn apply_stage_intent(&mut self, intent: StageIntent) {
+        if self.nav_scope().as_ref() != Some(&intent.scope)
+            || !self.source_enabled(&intent.selection)
+            || (intent.focused_only
+                && (!self.stage_enabled()
+                    || self.shell_mode != shell::Mode::Gm
+                    || self.model.selected_stage_selection().ok().as_ref()
+                        != Some(&intent.selection)))
+        {
+            return;
+        }
+        if intent.focused_only {
+            self.report(Model::stage_selected)
+        } else {
+            self.report(move |m| m.stage(intent.selection));
+        }
+    }
+    pub(crate) fn shell_epoch(&self) -> u64 {
+        self.mode_generation
+    }
+    pub(crate) fn submit_tabs_guarded(
+        &mut self,
+        epoch: u64,
+        request: crate::presenter_tabs::Request,
+    ) {
+        if epoch == self.mode_generation {
+            self.submit_tabs(request);
+        }
+    }
+    pub(crate) fn shell_mode_allowed(&self) -> bool {
+        !self.blocked()
+            && !self.draft_dirty()
+            && !self.show_recovery
+            && self.pending.is_none()
+            && self.pending_workspace.is_none()
+            && self.display_pointer.is_none()
+            && self
+                .active_map
+                .as_ref()
+                .is_none_or(|map| !map.canvas.gesture_active())
+    }
+    pub(crate) fn toggle_shell_mode(&mut self) {
+        if !self.shell_mode_allowed() {
+            return;
+        }
+        self.shell_mode = match self.shell_mode {
+            shell::Mode::Gm => shell::Mode::Presenter,
+            shell::Mode::Presenter => shell::Mode::Gm,
+        };
+        self.mode_generation = self.mode_generation.wrapping_add(1);
+        self.navigation_attempt = None;
+        self.show_keyboard_help = false;
+        self.model.status = "GM workspace mode changed locally; Presenter output unchanged.".into();
+    }
+    pub(crate) fn set_shell_mode(&mut self, mode: shell::Mode, tx: &mut Tx) {
+        if self.shell_mode != mode && self.shell_mode_allowed() {
+            self.toggle_shell_mode();
+            tx.focus_when_shown(
+                match mode {
+                    shell::Mode::Gm => "shell-mode-gm",
+                    shell::Mode::Presenter => "shell-mode-presenter",
+                },
+                tx.by_keys(),
+            );
+        }
+    }
+    fn nav_scope(&self) -> Option<nav::Scope> {
+        let p = self.presenter.as_ref()?;
+        let c = self.campaign.as_ref()?;
+        if p.campaign_id != c.id {
+            return None;
+        }
+        Some(nav::Scope {
+            host_generation: self.generation,
+            mode_generation: self.mode_generation,
+            package_path: self.active_path.clone()?,
+            campaign_id: c.id.clone(),
+            campaign_revision: self.revision,
+            presentation_revision: p.presentation_revision,
+        })
+    }
+    pub(crate) fn current_navigation(&self) -> Option<&nav::Snapshot> {
+        let scope = self.nav_scope()?;
+        self.model
+            .presenter_navigation
+            .as_ref()
+            .filter(|s| s.matches(&scope, self.presenter.as_ref().expect("current status")))
+    }
+    pub(crate) fn nav_admission(&self) -> nav::Admission {
+        nav::Admission {
+            presenter_mode: self.shell_mode == shell::Mode::Presenter,
+            blocked: !self.presenter_ready(),
+            dirty: self.draft_dirty()
+                || self.pending.is_some()
+                || self.pending_workspace.is_some()
+                || self.show_recovery,
+        }
+    }
+    pub(crate) fn refresh_nav(&mut self) {
+        if !self.nav_admission().allowed() {
+            return;
+        }
+        let Some(scope) = self.nav_scope() else {
+            return;
+        };
+        self.navigation_attempt = Some(scope.clone());
+        if let Err(e) =
+            self.submit_inner(Box::new(move |m| m.refresh_navigation(scope)), false, false)
+        {
+            self.model.status = e;
+        }
+    }
+    pub(crate) fn nav_event(&mut self, event: nav::Event) {
+        let Some(scope) = self.nav_scope() else {
+            return;
+        };
+        let Some(snapshot) = self.current_navigation() else {
+            return;
+        };
+        match snapshot.candidate(
+            &scope,
+            self.presenter.as_ref().expect("current status"),
+            &event,
+            self.nav_admission(),
+        ) {
+            Ok(submission) => {
+                if let Err(e) = self.submit_inner(
+                    Box::new(move |m| m.navigate_presenter(submission)),
+                    false,
+                    false,
+                ) {
+                    self.model.status = e;
+                }
+            }
+            Err(e) => self.model.status = e,
+        }
+    }
+    fn nav_action(&mut self, action: nav::Action) {
+        if let Some(snapshot) = self.current_navigation() {
+            let event = snapshot.event(action);
+            self.nav_event(event);
+        }
+    }
+    pub(crate) fn set_preview_composition(&mut self, composition: bool, epoch: u64, tx: &mut Tx) {
+        if epoch != self.mode_generation
+            || self.shell_mode != shell::Mode::Presenter
+            || !self.presenter_ready()
+        {
+            return;
+        }
+        if self.show_layer_controls != composition {
+            self.show_layer_controls = composition;
+            tx.focus_when_shown(
+                if composition {
+                    "presenter-compose-mode"
+                } else {
+                    "presenter-preview-mode"
+                },
+                tx.by_keys(),
+            );
+        }
+    }
+    pub(crate) fn set_preview_selection(&mut self, preview: PreviewMode, epoch: u64, tx: &mut Tx) {
+        if epoch != self.mode_generation
+            || self.shell_mode != shell::Mode::Presenter
+            || !self.presenter_ready()
+        {
+            return;
+        }
+        if self.preview_mode != preview {
+            self.preview_mode = preview;
+            tx.focus_when_shown(
+                if preview == PreviewMode::Live {
+                    "preview-live"
+                } else {
+                    "preview-next"
+                },
+                tx.by_keys(),
+            );
+        }
+    }
+    pub(crate) fn shell_features() -> shell::Capabilities {
+        shell::Capabilities {
+            gm_tabs: true,
+            gm_navigation: true,
+            presenter_tabs: true,
+            presenter_reopen: true,
+            presenter_navigation: true,
+            mode_toggle: true,
+            help: true,
+            ..Default::default()
+        }
+    }
+    pub(crate) fn toggle_keyboard_help(&mut self) {
+        if self.show_keyboard_help || self.shell_mode_allowed() {
+            self.show_keyboard_help = !self.show_keyboard_help;
+        }
+    }
+    pub(crate) fn shell_key(&mut self, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
+        let gm = self.shell_mode == shell::Mode::Gm;
+        let context = shell::Context {
+            mode: self.shell_mode,
+            surface: if self.show_keyboard_help {
+                shell::Surface::Help
+            } else if self.pending.is_some()
+                || self.pending_workspace.is_some()
+                || self.show_recovery
+                || self.dialog_pending()
+            {
+                shell::Surface::OtherModal
+            } else {
+                shell::Surface::None
+            },
+            features: Self::shell_features(),
+            available: shell::Available {
+                focused_tab: if gm {
+                    self.workspace
+                        .as_ref()
+                        .and_then(|w| w.focused_tab())
+                        .is_some()
+                } else {
+                    self.presenter
+                        .as_ref()
+                        .is_some_and(|p| p.tabs.active_tab_id.is_some())
+                },
+                reopen: if gm {
+                    self.workspace.is_some()
+                } else {
+                    self.current_navigation()
+                        .is_some_and(|n| n.navigation.can_reopen)
+                },
+                back: if gm {
+                    self.workspace.as_ref().is_some_and(|w| w.can_go_back)
+                } else {
+                    self.current_navigation()
+                        .is_some_and(|n| n.navigation.can_go_back)
+                },
+                forward: if gm {
+                    self.workspace.as_ref().is_some_and(|w| w.can_go_forward)
+                } else {
+                    self.current_navigation()
+                        .is_some_and(|n| n.navigation.can_go_forward)
+                },
+                ..Default::default()
+            },
+            campaign_ready: self.campaign.is_some(),
+            dirty: self.draft_dirty(),
+            blocked: self.blocked(),
+            dragging: self.display_pointer.is_some(),
+            text_focused: false,
+            composing: false,
+            repeat: tx.key_repeat(),
+            alt_graph: tx.key_modifier_state().alt_graph(),
+        };
+        let route = if self.show_keyboard_help {
+            shell::route_surface(event, context)
+        } else {
+            shell::route_tx(event, tx, context)
+        };
+        let shell::Route::Dispatch(action) = route else {
+            return route == shell::Route::Suppressed;
+        };
+        use shell::Action as A;
+        match action {
+            A::ToggleMode => {
+                let mode = if gm {
+                    shell::Mode::Presenter
+                } else {
+                    shell::Mode::Gm
+                };
+                self.set_shell_mode(mode, tx);
+            }
+            A::Help => {
+                self.toggle_keyboard_help();
+                tx.focus_when_shown("keyboard-help-close", true);
+            }
+            A::CloseSurface => {
+                self.show_keyboard_help = false;
+                tx.focus_when_shown("keyboard-help-open", true);
+            }
+            A::CloseGmTab => {
+                if let Some(id) = self
+                    .workspace
+                    .as_ref()
+                    .and_then(|w| w.focused_tab())
+                    .map(|t| t.id)
+                {
+                    self.report(move |m| m.workspace_action(WorkspaceAction::Close { tab_id: id }));
+                }
+            }
+            A::ReopenGmTab => {
+                self.report(|m| m.workspace_action(WorkspaceAction::Reopen { disposition: None }))
+            }
+            A::GmBack | A::GmForward => {
+                let direction = if action == A::GmBack {
+                    crate::workspace::Direction::Back
+                } else {
+                    crate::workspace::Direction::Forward
+                };
+                self.report(move |m| {
+                    m.workspace_action(WorkspaceAction::Navigate {
+                        direction,
+                        disposition: None,
+                    })
+                });
+            }
+            A::ClosePresenterTab => {
+                if let Some(p) = self.presenter.as_ref()
+                    && let Some(id) = p.tabs.active_tab_id
+                {
+                    self.submit_tabs(crate::presenter_tabs::Request {
+                        campaign_id: p.campaign_id.clone(),
+                        expected_presentation_revision: p.presentation_revision,
+                        action: crate::presenter_tabs::Action::Close { tab_id: id },
+                    });
+                }
+            }
+            A::ReopenPresenterTab => self.nav_action(nav::Action::Reopen { tab_id: None }),
+            A::PresenterBack => self.nav_action(nav::Action::Navigate {
+                direction: nav::Direction::Back,
+            }),
+            A::PresenterForward => self.nav_action(nav::Action::Navigate {
+                direction: nav::Direction::Forward,
+            }),
+            _ => {}
+        }
+        true
+    }
     pub(crate) fn submit_tabs(&mut self, request: crate::presenter_tabs::Request) {
-        if self.blocked() {
+        if !self.presenter_ready()
+            || self.shell_mode != shell::Mode::Presenter
+            || self.draft_dirty()
+        {
             return;
         }
         self.report(move |model| model.apply_tabs(request));
@@ -10875,10 +11402,12 @@ impl State {
 
     pub fn present(&mut self, action: PresenterAction) {
         if matches!(action, PresenterAction::Stop) {
-            self.request_stop();
+            if self.presenter_action_enabled(action) {
+                self.request_stop();
+            }
             return;
         }
-        if self.blocked() {
+        if !self.presenter_action_enabled(action) {
             return;
         }
         if !matches!(action, PresenterAction::Play) || self.output_ticket.is_some() {
@@ -11538,6 +12067,7 @@ impl State {
         self.model.blank_player();
         self.model.saved_sources = None;
         self.model.saved_scene_sources = None;
+        self.model.saved_map_sources = None;
         self.model.hint_deadline = None;
         if self.model.npc_draft_dirty() {
             self.recovery_draft = Some(self.model.description.text.clone());
@@ -12368,6 +12898,7 @@ impl State {
             self.reconcile_required = Some("Unexpected record mutation acknowledgement".into());
             self.model.saved_sources = None;
             self.model.saved_scene_sources = None;
+            self.model.saved_map_sources = None;
             self.model.hint_deadline = None;
             self.model.blank_player();
             self.close_player_ui();
@@ -12443,6 +12974,7 @@ impl State {
             self.reconcile_required = Some(method.clone());
             self.model.saved_sources = None;
             self.model.saved_scene_sources = None;
+            self.model.saved_map_sources = None;
             self.model.hint_deadline = None;
             self.model.close_player();
             self.close_player_ui();
@@ -12545,9 +13077,24 @@ impl State {
         }
         true
     }
+    fn reveal_late_gm_draft(&mut self) -> bool {
+        if self.shell_mode != shell::Mode::Presenter
+            || (!self.draft_dirty() && self.editor_conflict.is_none())
+        {
+            return false;
+        }
+        self.shell_mode = shell::Mode::Gm;
+        self.mode_generation = self.mode_generation.wrapping_add(1);
+        self.navigation_attempt = None;
+        self.model.status = "Returned to GM to retain late private editor input.".into();
+        true
+    }
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         self.model.workspace_clock = now;
         let mut changed = self.check_projector(tx);
+        if self.reveal_late_gm_draft() {
+            changed = true;
+        }
         if self.detect_late_artwork() {
             changed = true;
         }
@@ -12708,6 +13255,15 @@ impl State {
                     tx.wake_after(remaining.max(Duration::from_millis(1)));
                 }
             }
+        }
+        if self.nav_admission().allowed()
+            && self.current_navigation().is_none()
+            && self
+                .nav_scope()
+                .is_some_and(|scope| self.navigation_attempt.as_ref() != Some(&scope))
+        {
+            self.refresh_nav();
+            return true;
         }
         // Active, independently validated output may checkpoint time even
         // during a local draft conflict or native file picker. This compact
@@ -13990,6 +14546,53 @@ mod tests {
         });
         ui.sync_editors(false).unwrap();
         ui
+    }
+    #[test]
+    fn shell_modes_readiness_and_late_private_draft_stay_local() {
+        use serde_json::json;
+        let mut empty = State::new();
+        empty.starting = false;
+        for a in [
+            PresenterAction::Play,
+            PresenterAction::Pause,
+            PresenterAction::Resume,
+            PresenterAction::Discard,
+            PresenterAction::New,
+            PresenterAction::Stop,
+        ] {
+            assert!(!empty.presenter_action_enabled(a));
+        }
+        let mut ui = npc_editor_fixture();
+        ui.model.active_path = Some("/tmp/synthetic.campaign".into());
+        ui.model.presenter=Some(serde_json::from_value(json!({"campaignId":"campaign","presentationRevision":7,"status":"stopped","checkpointPaused":false,"elapsedMs":0,
+            "liveSelection":{"kind":"blank"},"nextSelection":{"kind":"blank"},"live":{"kind":"blank"},"next":{"kind":"blank"}})).unwrap());
+        assert!(ui.presenter_action_enabled(PresenterAction::Play));
+        assert!(ui.presenter_action_enabled(PresenterAction::Stop));
+        assert!(!ui.presenter_action_enabled(PresenterAction::Pause));
+        assert!(!ui.presenter_action_enabled(PresenterAction::Resume));
+        let intent = ui.stage_intent(StageSelection::Blank {}).unwrap();
+        let workspace_revision = ui.workspace.as_ref().unwrap().workspace_revision;
+        let revision = ui.presenter.as_ref().unwrap().presentation_revision;
+        ui.toggle_shell_mode();
+        assert_eq!(ui.shell_mode, shell::Mode::Presenter);
+        assert_eq!(
+            ui.workspace.as_ref().unwrap().workspace_revision,
+            workspace_revision
+        );
+        assert_eq!(
+            ui.presenter.as_ref().unwrap().presentation_revision,
+            revision
+        );
+        let status = ui.status.clone();
+        ui.apply_stage_intent(intent);
+        assert_eq!(ui.status, status, "stale mode callback must not submit");
+        ui.model.description.text = "late private draft".into();
+        assert!(ui.reveal_late_gm_draft());
+        assert_eq!(ui.shell_mode, shell::Mode::Gm);
+        assert_eq!(ui.model.description.text, "late private draft");
+        assert!(!ui.shell_mode_allowed());
+        ui.toggle_shell_mode();
+        assert_eq!(ui.shell_mode, shell::Mode::Gm);
     }
     fn npc_test_view(state: &State, _: &mut rune::Cx<State>) -> rune::El {
         let kit = rune_kit::Kit::neutral(true);

@@ -25,6 +25,7 @@ mod player_layers_view;
 mod player_link_editor;
 mod presenter_controls;
 mod presenter_heartbeat;
+mod presenter_navigation;
 mod presenter_tabs;
 mod projector_policy;
 mod public_card_editor;
@@ -39,6 +40,7 @@ mod rich_notes_view;
 mod scene_editor;
 mod session_editor;
 mod session_places_view;
+mod shell_shortcuts;
 mod state;
 mod thread_editor;
 mod thread_origin_view;
@@ -89,6 +91,38 @@ fn action_button(
         .key(key)
 }
 
+fn enabled_action_button(
+    kit: &Kit,
+    key: &str,
+    label: &str,
+    primary: bool,
+    enabled: bool,
+    on_press: impl Fn(&mut State) + 'static,
+) -> El {
+    Button::new(label)
+        .variant(if primary {
+            ButtonVariant::Contrast
+        } else {
+            ButtonVariant::Ghost
+        })
+        .disabled(!enabled)
+        .on_press(on_press)
+        .build(kit)
+        .key(key)
+}
+fn stage_button(
+    kit: &Kit,
+    key: &str,
+    label: &str,
+    primary: bool,
+    intent: Option<state::StageIntent>,
+) -> El {
+    enabled_action_button(kit, key, label, primary, intent.is_some(), move |s| {
+        if let Some(i) = &intent {
+            s.apply_stage_intent(i.clone());
+        }
+    })
+}
 fn input(
     edit: &TextEdit,
     key: &str,
@@ -789,63 +823,62 @@ fn presenter_tab_panel(state: &State, kit: &Kit) -> El {
             expected_presentation_revision: guard.presentation_revision,
             action,
         };
-        action_button(kit, key, label, primary, move |s| {
-            s.submit_tabs(request.clone())
+        let enabled = state.presenter_ready()
+            && !state.draft_dirty()
+            && match &request.action {
+                Action::Open { selection } => state.source_enabled(selection),
+                Action::Activate { tab_id } => status
+                    .tabs
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == *tab_id)
+                    .is_some_and(|t| state.source_enabled(&t.selection)),
+                _ => true,
+            };
+        let epoch = state.shell_epoch();
+        enabled_action_button(kit, key, label, primary, enabled, move |s| {
+            s.submit_tabs_guarded(epoch, request.clone())
         })
-        .disabled(state.blocked())
     };
     let label = |selection: &StageSelection| -> String {
-        let named = |kind: &str, id: &str| {
-            let Some(c) = state.campaign.as_ref() else {
-                return format!("{kind} (unavailable)");
-            };
-            let name = match kind {
-                "NPC" => c.npcs.iter().find(|r| r.id == id).map(|r| r.name.as_str()),
-                "Location" => c
-                    .locations
-                    .iter()
-                    .find(|r| r.id == id)
-                    .map(|r| r.name.as_str()),
-                "Faction" => c
-                    .factions
-                    .iter()
-                    .find(|r| r.id == id)
-                    .map(|r| r.name.as_str()),
-                "Map" => c.maps.iter().find(|r| r.id == id).map(|r| r.name.as_str()),
-                _ => None,
-            };
-            format!("{kind}: {}", name.unwrap_or("Unavailable"))
+        use presenter_controls::SpotlightSelection as S;
+        let card = match selection {
+            StageSelection::Npc { npc_id } => Some(S::Npc {
+                npc_id: npc_id.clone(),
+            }),
+            StageSelection::Location { location_id } => Some(S::Location {
+                location_id: location_id.clone(),
+            }),
+            StageSelection::Faction { faction_id } => Some(S::Faction {
+                faction_id: faction_id.clone(),
+            }),
+            StageSelection::Item { item_id } => Some(S::Item {
+                item_id: item_id.clone(),
+            }),
+            StageSelection::Thread { thread_id } => Some(S::Thread {
+                thread_id: thread_id.clone(),
+            }),
+            _ => None,
         };
+        if let Some(card) = card {
+            return state
+                .saved_presenter_sources()
+                .and_then(|sources| sources.iter().find(|s| s.selection == card))
+                .map_or("Unavailable saved cue".into(), |s| s.name.clone());
+        }
         match selection {
-            StageSelection::Blank {} => "Blank".into(),
-            StageSelection::Npc { npc_id } => named("NPC", npc_id),
-            StageSelection::Location { location_id } => named("Location", location_id),
-            StageSelection::Faction { faction_id } => named("Faction", faction_id),
-            StageSelection::Item { item_id } => state
-                .saved_card_title(&public_card_editor::Target {
-                    kind: public_card_editor::Kind::Item,
-                    id: item_id.clone(),
-                })
-                .map_or("Unavailable item card".into(), |title| {
-                    format!("Item: {title}")
-                }),
-            StageSelection::Thread { thread_id } => state
-                .saved_card_title(&public_card_editor::Target {
-                    kind: public_card_editor::Kind::Thread,
-                    id: thread_id.clone(),
-                })
-                .map_or("Unavailable story card".into(), |title| {
-                    format!("Story: {title}")
-                }),
-            StageSelection::Map { map_id } => named("Map", map_id),
+            StageSelection::Map { map_id } => state
+                .saved_map_sources()
+                .and_then(|maps| maps.iter().find(|(id, _)| id == map_id))
+                .map_or("Unavailable saved map".into(), |(_, name)| name.clone()),
             StageSelection::Scene { scene_id } => state
                 .saved_scene_sources()
-                .and_then(|s| s.iter().find(|s| s.id == *scene_id))
-                .map_or("Unavailable Scene".into(), |s| {
-                    format!("Scene: {}", s.gm_name)
-                }),
+                .and_then(|scenes| scenes.iter().find(|s| s.id == *scene_id))
+                .map_or("Unavailable Scene".into(), |s| s.gm_name.clone()),
+            StageSelection::Blank {} => "Blank".into(),
             StageSelection::Inventory {} => "Inventory".into(),
             StageSelection::Directory { directory_kind } => format!("{directory_kind:?}"),
+            _ => "Unavailable".into(),
         }
     };
     let mut panel = col()
@@ -853,6 +886,22 @@ fn presenter_tab_panel(state: &State, kit: &Kit) -> El {
         .w_full()
         .gap(5.)
         .child(muted("Presenter tabs · Next"))
+        .child(presenter_navigation::view(
+            state.current_navigation(),
+            kit,
+            "presenter-nav",
+            state.nav_admission(),
+            |selection| Some(label(selection)),
+            State::nav_event,
+        ))
+        .child(enabled_action_button(
+            kit,
+            "presenter-nav-refresh",
+            "Refresh Presenter history",
+            false,
+            state.nav_admission().allowed(),
+            State::refresh_nav,
+        ))
         .child(button(
             "presenter-tab-open",
             "Keep Next as tab",
@@ -978,6 +1027,39 @@ fn presenter_tab_panel(state: &State, kit: &Kit) -> El {
     panel
 }
 
+fn presenter_display_choice(
+    state: &State,
+    kit: &Kit,
+    key: &str,
+    label: &str,
+    pressed: bool,
+    composition: bool,
+) -> El {
+    let epoch = state.shell_epoch();
+    Button::new(label)
+        .variant(ButtonVariant::Ghost)
+        .pressed(pressed)
+        .disabled(!state.presenter_ready())
+        .on_press_tx(move |s: &mut State, tx| s.set_preview_composition(composition, epoch, tx))
+        .build(kit)
+        .key(key)
+}
+fn presenter_view_choice(
+    state: &State,
+    kit: &Kit,
+    key: &str,
+    label: &str,
+    preview: PreviewMode,
+) -> El {
+    let epoch = state.shell_epoch();
+    Button::new(label)
+        .variant(ButtonVariant::Ghost)
+        .pressed(state.preview_mode == preview)
+        .disabled(!state.presenter_ready())
+        .on_press_tx(move |s: &mut State, tx| s.set_preview_selection(preview, epoch, tx))
+        .build(kit)
+        .key(key)
+}
 fn presenter_panel(state: &State, kit: &Kit) -> El {
     let status = state.presenter.as_ref();
     let (preview_label, preview_frame) = match state.preview_mode {
@@ -998,8 +1080,14 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
         }
     };
     let action = |key: &str, label: &str, primary: bool, action| {
-        action_button(kit, key, label, primary, move |s| s.present(action))
-            .disabled(state.blocked() && !matches!(action, PresenterAction::Stop))
+        enabled_action_button(
+            kit,
+            key,
+            label,
+            primary,
+            state.presenter_action_enabled(action),
+            move |s| s.present(action),
+        )
     };
     let lifecycle_gm_only = state
         .workspace
@@ -1116,6 +1204,53 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
             _ => ("stage-npc", "Stage saved NPC"),
         }
     };
+    let can_stage = state.stage_enabled()
+        && !story_focused
+        && !lifecycle_gm_only
+        && stage_key != "stage-scene-unsaved"
+        && stage_key != "stage-card-unavailable"
+        && !(matches!(stage_key, "stage-item-card" | "stage-thread-card")
+            && state.public_card_dirty());
+    if state.shell_mode == shell_shortcuts::Mode::Gm {
+        return row()
+            .key("presenter-panel")
+            .w_full()
+            .min_h(32.)
+            .gap(6.)
+            .padding(6.)
+            .center_y()
+            .flex_wrap()
+            .child(muted(label).key("presenter-status"))
+            .child(stage_button(
+                kit,
+                stage_key,
+                stage_label,
+                true,
+                if can_stage {
+                    state.stage_current_intent()
+                } else {
+                    None
+                },
+            ))
+            .child(stage_button(
+                kit,
+                "stage-blank",
+                "Stage blank",
+                false,
+                state.stage_intent(StageSelection::Blank {}),
+            ))
+            .child(action("play", "Play", true, PresenterAction::Play))
+            .child(action("pause", "Pause", false, PresenterAction::Pause))
+            .child(action("resume", "Resume", false, PresenterAction::Resume))
+            .child(action("stop", "Stop", false, PresenterAction::Stop))
+            .child(
+                muted(format!(
+                    "Checkpoint elapsed: {} s",
+                    status.map(|s| s.elapsed_ms / 1000).unwrap_or(0)
+                ))
+                .key("presenter-elapsed"),
+            );
+    }
     let mut body = col()
         .w_full()
         .gap(10.0)
@@ -1144,75 +1279,49 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
         .child(
             row()
                 .w_full()
-                .gap(6.0)
-                .child(
-                    action_button(kit, stage_key, stage_label, true, |s| {
-                        s.report(Model::stage_selected)
-                    })
-                    .disabled(
-                        state.blocked()
-                            || story_focused
-                            || lifecycle_gm_only
-                            || stage_key == "stage-scene-unsaved"
-                            || stage_key == "stage-card-unavailable"
-                            || (matches!(stage_key, "stage-item-card" | "stage-thread-card")
-                                && state.public_card_dirty()),
-                    ),
-                )
-                .child(
-                    action_button(kit, "stage-blank", "Stage blank", false, |s| {
-                        s.report(|s| s.stage(StageSelection::Blank {}))
-                    })
-                    .disabled(state.blocked()),
-                ),
-        )
-        .child(
-            row()
-                .w_full()
+                .gap(6.)
                 .flex_wrap()
-                .gap(4.0)
-                .child(
-                    action_button(
-                        kit,
-                        "stage-directory-characters",
-                        "Characters",
-                        false,
-                        |s| {
-                            s.report(|m| {
-                                m.stage(StageSelection::Directory {
-                                    directory_kind: DirectoryKind::Characters,
-                                })
-                            })
-                        },
-                    )
-                    .disabled(state.blocked()),
-                )
-                .child(
-                    action_button(kit, "stage-directory-locations", "Locations", false, |s| {
-                        s.report(|m| {
-                            m.stage(StageSelection::Directory {
-                                directory_kind: DirectoryKind::Locations,
-                            })
-                        })
-                    })
-                    .disabled(state.blocked()),
-                )
-                .child(
-                    action_button(kit, "stage-directory-factions", "Factions", false, |s| {
-                        s.report(|m| {
-                            m.stage(StageSelection::Directory {
-                                directory_kind: DirectoryKind::Factions,
-                            })
-                        })
-                    })
-                    .disabled(state.blocked()),
-                )
-                .child(
-                    action_button(kit, "stage-saved-inventory", "Inventory", false, |s| {
-                        s.report(|m| m.stage(StageSelection::Inventory {}))
-                    })
-                    .disabled(state.blocked()),
-                ),
+                .child(stage_button(
+                    kit,
+                    "stage-blank",
+                    "Stage blank",
+                    false,
+                    state.stage_intent(StageSelection::Blank {}),
+                ))
+                .child(stage_button(
+                    kit,
+                    "stage-directory-characters",
+                    "Characters",
+                    false,
+                    state.stage_intent(StageSelection::Directory {
+                        directory_kind: DirectoryKind::Characters,
+                    }),
+                ))
+                .child(stage_button(
+                    kit,
+                    "stage-directory-locations",
+                    "Locations",
+                    false,
+                    state.stage_intent(StageSelection::Directory {
+                        directory_kind: DirectoryKind::Locations,
+                    }),
+                ))
+                .child(stage_button(
+                    kit,
+                    "stage-directory-factions",
+                    "Factions",
+                    false,
+                    state.stage_intent(StageSelection::Directory {
+                        directory_kind: DirectoryKind::Factions,
+                    }),
+                ))
+                .child(stage_button(
+                    kit,
+                    "stage-saved-inventory",
+                    "Inventory",
+                    false,
+                    state.stage_intent(StageSelection::Inventory {}),
+                )),
         )
         .child(
             row()
@@ -1242,20 +1351,22 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
         .child(
             row()
                 .w_full()
-                .gap(4.0)
-                .child(action_button(
+                .gap(4.)
+                .child(presenter_display_choice(
+                    state,
                     kit,
                     "presenter-preview-mode",
                     "Preview",
                     !state.show_layer_controls,
-                    |s| s.show_layer_controls = false,
+                    false,
                 ))
-                .child(action_button(
+                .child(presenter_display_choice(
+                    state,
                     kit,
                     "presenter-compose-mode",
                     "Composition",
                     state.show_layer_controls,
-                    |s| s.show_layer_controls = true,
+                    true,
                 )),
         );
     if state.show_output_controls {
@@ -1320,19 +1431,19 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
                     row()
                         .w_full()
                         .gap(6.0)
-                        .child(action_button(
+                        .child(presenter_view_choice(
+                            state,
                             kit,
                             "preview-live",
                             "View Live",
-                            state.preview_mode == PreviewMode::Live,
-                            |s| s.preview_mode = PreviewMode::Live,
+                            PreviewMode::Live,
                         ))
-                        .child(action_button(
+                        .child(presenter_view_choice(
+                            state,
                             kit,
                             "preview-next",
                             "View Next",
-                            state.preview_mode == PreviewMode::Next,
-                            |s| s.preview_mode = PreviewMode::Next,
+                            PreviewMode::Next,
                         )),
                 )
                 .child(muted(preview_label).key("preview-mode"))
@@ -1376,7 +1487,8 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
     }
     col()
         .key("presenter-panel")
-        .w(370.0)
+        .grow(1.)
+        .min_w(0.)
         .h_full()
         .min_h(0.0)
         .padding(16.0)
@@ -1392,6 +1504,138 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
         )
 }
 
+fn presenter_sources(state: &State, kit: &Kit) -> El {
+    use presenter_controls::SpotlightSelection as S;
+    let mut list = col()
+        .key("presenter-saved-sources")
+        .w_full()
+        .gap(5.)
+        .child(heading("Saved cues"));
+    for (index, source) in state
+        .saved_presenter_sources()
+        .unwrap_or(&[])
+        .iter()
+        .enumerate()
+    {
+        let selection = match &source.selection {
+            S::Npc { npc_id } => StageSelection::Npc {
+                npc_id: npc_id.clone(),
+            },
+            S::Location { location_id } => StageSelection::Location {
+                location_id: location_id.clone(),
+            },
+            S::Faction { faction_id } => StageSelection::Faction {
+                faction_id: faction_id.clone(),
+            },
+            S::Item { item_id } => StageSelection::Item {
+                item_id: item_id.clone(),
+            },
+            S::Thread { thread_id } => StageSelection::Thread {
+                thread_id: thread_id.clone(),
+            },
+        };
+        list = list.child(stage_button(
+            kit,
+            &format!("presenter-source-{index}"),
+            &source.name,
+            false,
+            state.stage_intent(selection),
+        ));
+    }
+    for (index, scene) in state
+        .saved_scene_sources()
+        .unwrap_or(&[])
+        .iter()
+        .enumerate()
+    {
+        let selection = StageSelection::Scene {
+            scene_id: scene.id.clone(),
+        };
+        list = list.child(stage_button(
+            kit,
+            &format!("presenter-scene-{index}"),
+            &scene.gm_name,
+            false,
+            state.stage_intent(selection),
+        ));
+    }
+    for (index, (id, name)) in state.saved_map_sources().unwrap_or(&[]).iter().enumerate() {
+        let selection = StageSelection::Map { map_id: id.clone() };
+        list = list.child(stage_button(
+            kit,
+            &format!("presenter-map-{index}"),
+            name,
+            false,
+            state.stage_intent(selection),
+        ));
+    }
+    col()
+        .key("presenter-sidebar")
+        .w(250.)
+        .h_full()
+        .min_h(0.)
+        .padding(12.)
+        .scroll(ScrollSpec::default())
+        .child(list)
+}
+fn shell_bar(state: &State, kit: &Kit) -> El {
+    let mode_button = |mode, key, label| {
+        Button::new(label)
+            .variant(ButtonVariant::Ghost)
+            .pressed(state.shell_mode == mode)
+            .disabled(!state.shell_mode_allowed())
+            .on_press_tx(move |s: &mut State, tx| s.set_shell_mode(mode, tx))
+            .build(kit)
+            .key(key)
+    };
+    row()
+        .key("shell-mode-bar")
+        .w_full()
+        .padding(6.)
+        .gap(6.)
+        .center_y()
+        .child(mode_button(
+            shell_shortcuts::Mode::Gm,
+            "shell-mode-gm",
+            "GM workspace",
+        ))
+        .child(mode_button(
+            shell_shortcuts::Mode::Presenter,
+            "shell-mode-presenter",
+            "Presenter workspace",
+        ))
+        .child(enabled_action_button(
+            kit,
+            "keyboard-help-open",
+            "Keyboard help",
+            false,
+            state.shell_mode_allowed() || state.show_keyboard_help,
+            State::toggle_keyboard_help,
+        ))
+}
+fn keyboard_help(state: &State, kit: &Kit) -> El {
+    let mut panel = col()
+        .key("keyboard-help")
+        .w_full()
+        .padding(8.)
+        .gap(4.)
+        .child(heading("Keyboard help"));
+    for line in shell_shortcuts::help(
+        rune::KeyPlatform::current(),
+        state.shell_mode,
+        State::shell_features(),
+    ) {
+        panel = panel.child(muted(format!("{} · {}", line.keys, line.description)));
+    }
+    panel.child(enabled_action_button(
+        kit,
+        "keyboard-help-close",
+        "Close help",
+        false,
+        true,
+        State::toggle_keyboard_help,
+    ))
+}
 fn view(state: &State, _: &mut Cx<State>) -> El {
     let kit = Kit::neutral(true);
     let mut layout = col()
@@ -1577,65 +1821,75 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                 ),
         );
     }
-    if let Some(toolbar) = workspace_view::toolbar(state, &kit) {
-        layout = layout.child(if state.blocked() {
-            toolbar.inert()
-        } else {
-            toolbar
-        });
+    layout = layout.child(shell_bar(state, &kit));
+    if state.show_keyboard_help {
+        layout = layout.child(keyboard_help(state, &kit));
     }
-    let mut body = row().key("workspace").w_full().grow(1.0).min_h(0.0);
-    if state
-        .workspace
-        .as_ref()
-        .is_none_or(|workspace| workspace.state.working.sidebar.open)
-    {
-        body = body.child(if state.blocked() {
-            roster(state, &kit).inert()
-        } else {
-            roster(state, &kit)
-        });
-    }
-    layout
-        .child(
-            body.child(if state.editor_conflict.is_some() {
-                let recovery = workspace_view::recovery_editor(state, &kit);
-                if state.busy() || state.dialog_pending() {
-                    recovery.inert()
-                } else {
-                    recovery
-                }
-            } else if state.workspace_input_blocked() && !state.camera_only_input() {
-                workspace_view::workspace(state, &kit).inert()
+    let gm = state.shell_mode == shell_shortcuts::Mode::Gm || state.editor_conflict.is_some();
+    if gm {
+        if let Some(toolbar) = workspace_view::toolbar(state, &kit) {
+            layout = layout.child(if state.blocked() {
+                toolbar.inert()
             } else {
-                workspace_view::workspace(state, &kit)
+                toolbar
+            });
+        }
+        layout = layout.child(presenter_panel(state, &kit));
+    }
+    let mut body = row().key("workspace").w_full().grow(1.).min_h(0.);
+    if gm {
+        if state
+            .workspace
+            .as_ref()
+            .is_none_or(|w| w.state.working.sidebar.open)
+        {
+            body = body.child(if state.blocked() {
+                roster(state, &kit).inert()
+            } else {
+                roster(state, &kit)
+            });
+        }
+        body = body.child(if state.editor_conflict.is_some() {
+            let recovery = workspace_view::recovery_editor(state, &kit);
+            if state.busy() || state.dialog_pending() {
+                recovery.inert()
+            } else {
+                recovery
+            }
+        } else if state.workspace_input_blocked() && !state.camera_only_input() {
+            workspace_view::workspace(state, &kit).inert()
+        } else {
+            workspace_view::workspace(state, &kit)
+        });
+    } else {
+        body = body
+            .child(presenter_sources(state, &kit))
+            .child(presenter_panel(state, &kit));
+    }
+    layout.child(body).child(
+        row()
+            .key("status-footer")
+            .w_full()
+            .padding(12.0)
+            .fill(tint("#101b22"))
+            .gap(15.0)
+            .child(muted(format!("Campaign revision {}", state.revision)))
+            .child(if state.artwork_prepare_pending() {
+                Button::new("Cancel image preparation")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(State::cancel_pending_artwork)
+                    .build(&kit)
+                    .key("cancel-pending-artwork")
+            } else {
+                row().key("no-artwork-preparation")
             })
-            .child(presenter_panel(state, &kit)),
-        )
-        .child(
-            row()
-                .key("status-footer")
-                .w_full()
-                .padding(12.0)
-                .fill(tint("#101b22"))
-                .gap(15.0)
-                .child(muted(format!("Campaign revision {}", state.revision)))
-                .child(if state.artwork_prepare_pending() {
-                    Button::new("Cancel image preparation")
-                        .variant(ButtonVariant::Ghost)
-                        .on_press(State::cancel_pending_artwork)
-                        .build(&kit)
-                        .key("cancel-pending-artwork")
-                } else {
-                    row().key("no-artwork-preparation")
-                })
-                .child(
-                    muted(state.status.clone())
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .key("status"),
-                ),
-        )
+            .child(
+                muted(state.status.clone())
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .key("status"),
+            ),
+    )
 }
 
 fn main() {
@@ -1644,6 +1898,7 @@ fn main() {
             min_size: Some((980.0, 620.0)),
             setup: Some(State::setup),
             poll: Some(|state, now, tx| state.poll(now, tx)),
+            on_key: Some(State::shell_key),
             ..AppSpec::new("Campaign Manager", (1200.0, 760.0), State::new, view)
         };
         let app = rune::App::new(spec);
