@@ -12,18 +12,19 @@ and prior documented runs unless explicitly recorded in the evidence log. A row 
 until the corresponding current-code check has an actual recorded result.
 A CLI pass does not establish GUI/platform parity.
 
-**Latest independently reviewed baselines:** headless cross-feature test
-commit `17bb02f`: 295 all-feature / 253 default tests, including 63 real
-CLI journeys in each configuration; native worker regression correction
-`2ed5f96`: 310 native tests in each configuration, strict all-feature
-Clippy and exact actual Rune verification. Prior private note-image
-`0b828f9`: 308 tests in each configuration and both strict Clippy.
-Earlier explicit owned-host restart
-`56578d2` had 294 tests in each configuration before its final scalar-label
-refinement, then exact focused/GUI verification. Native docking `c091363`
-verified 286 tests and actual X11 pointer input. The player-link proof
-`9f3e1c7` used immutable v26 core `707fde5`. These are separately verified
-snapshots, not a current combined release-artifact or full-parity claim.
+**Latest independently reviewed baselines:** headless v27 workspace
+commit `86d553b`: 299 all-feature / 257 default tests, including 64 real
+CLI journeys in each configuration, strict Clippy in both configurations and
+actual v26/v27 compatibility proof. Native selected beat images
+`ade7bdf`: 349 tests passed in each configuration (one separate opt-in
+real-host test ignored in the ordinary suite), strict Clippy in both
+configurations and exact actual Rune normal/recovery proof against the immutable
+v26 host. The preceding command-palette milestone `777b6fe` had 346 passing
+native tests in each configuration and actual X11/AT-SPI verification; map/Scene
+image jobs `3b3c4f8` had 343 passing native tests plus the separately invoked real-host
+test. These are separately verified snapshots, not evidence of a current
+combined v27 native build, release artifact, physical hardware acceptance, or
+full parity.
 Unregistered standalone native helpers and isolated feasibility harnesses
 remain evidence only until wired, reviewed, and exercised end to end.
 
