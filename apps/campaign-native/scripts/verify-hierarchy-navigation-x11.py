@@ -412,8 +412,11 @@ def proof():
             replace("dossier-name","UNSUBMITTED LOCAL NAME")
             assert not exists("location-link-breadcrumbs-0") and not exists("location-link-children-0")
             before=wire_count("workspace.apply",sent=True)
-            if enabled("workspace-locations"):click("workspace-locations")
-            time.sleep(.8)
+            wait(lambda:enabled("workspace-locations"))
+            click("workspace-locations")
+            wait(lambda:enabled("draft-nav-cancel"))
+            click("draft-nav-cancel")
+            wait(lambda:not exists("draft-nav-cancel"))
             assert wire_count("workspace.apply",sent=True)==before
             assert keyed("dossier-name")["text"]=="UNSUBMITTED LOCAL NAME"
             screenshot("dirty-navigation-guard")
@@ -493,7 +496,7 @@ assert all(a["phase"]=="sent" and b["phase"]=="ack" and a["method"]==b["method"]
 assert (OUT/"held-before.png").read_bytes()==(OUT/"held-after.png").read_bytes()
 description=json.loads(subprocess.check_output([HOST,"run"],input=json.dumps(dict(method="system.describe",params={}))+ "\n",text=True))["result"]
 mutations=[r["method"] for r in wire if r["phase"]=="sent" and r["method"] in description["mutations"]]
-assert set(mutations)<={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat"},mutations
+assert set(mutations)<={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat","recovery.autoCheckpoint"},mutations
 for m in ("campaign.open","presentation.stage","presentation.play","presentation.pause","presentation.stop"):assert mutations.count(m)==1
 actions=[r["params"] for r in wire if r["phase"]=="sent" and r["method"]=="workspace.apply"]
 assert [r["expectedWorkspaceRevision"] for r in actions]==list(range(actions[0]["expectedWorkspaceRevision"],actions[0]["expectedWorkspaceRevision"]+len(actions)))

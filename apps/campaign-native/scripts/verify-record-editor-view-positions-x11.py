@@ -618,6 +618,6 @@ for i,r in enumerate(trace):
     assert after_ack["result"]==expected and read_ack["result"]==expected,(after_ack["result"],expected)
 description=json.loads(subprocess.check_output([HOST,"run"],input=json.dumps(dict(method="system.describe",params={}))+"\n",text=True))["result"]
 mutations=[r["method"] for r in sent if r["method"] in description["mutations"]]
-assert set(mutations)<={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat"},mutations
+assert set(mutations)<={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat","recovery.autoCheckpoint"},mutations
 assert all(mutations.count(m)==1 for m in ("campaign.open","presentation.stage","presentation.play","presentation.pause","presentation.stop"))
 print("Actual record-editor offsets, mode/history/reopen/dock/layout restoration and unchanged player pixels verified:",OUT)

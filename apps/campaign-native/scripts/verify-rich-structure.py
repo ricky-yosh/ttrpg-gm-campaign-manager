@@ -122,7 +122,8 @@ def capture(name, owner, save=True):
         tap(t+8.5,prefix+"-move-up-2")
         tap(t+9.5,prefix+"-select-leaf-0-c0")
         tap(t+10.5,prefix+"-mark-bold-whole-0-c0")
-        tap(t+11.5,"workspace-sessions")  # must not navigate a structural draft
+        tap(t+11.5,"workspace-sessions")  # explicit structural-draft disposition
+        tap(t+12.0,"draft-nav-cancel")
         expected_npc["notes"][0]["children"][0]["bold"]=True
         expected_npc["notes"].insert(2,{"type":"h2","children":[{"text":"PRIVATE_NEW_HEADING"}]})
         end=t+12.4
@@ -179,7 +180,7 @@ def capture(name, owner, save=True):
     wire=[json.loads(line) for line in (out/f"{name}-wire.jsonl").read_text().splitlines()]
     actual=readback(path,npc,session,thread)
     if not save:
-        assert "Apply or discard" in visible(tree,"status"),visible(tree,"status")
+        assert "Navigation canceled; working draft retained." in visible(tree,"status"),visible(tree,"status")
         assert visible(tree,"npc-notes-leaf-2-c0")=="PRIVATE_NEW_HEADING"
         assert not visible(tree,"npc-notes-structure-error")
         assert actual==(npc,session,thread,None),actual

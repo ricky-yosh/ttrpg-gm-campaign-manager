@@ -88,7 +88,8 @@ def capture(name, window, checkpoint, full, failed_switch=False):
     tap(t+2.5, "dossier-edit")
     tap(t+3.0, "dossier-public-description")
     type_at(t+3.2, " revised")
-    tap(t+4.0, "workspace-factions")  # Must reject dirty focus change.
+    tap(t+4.0, "workspace-factions")  # Must prompt for dirty focus change.
+    tap(t+4.5, "draft-nav-cancel")
     if failed_switch:
         tap(t+5.0, "open-path")
         type_at(t+5.2, ".missing")
@@ -146,7 +147,7 @@ def visible(tree, key):
 
 
 guard = capture("dirty-guard", "gm", 4.8, False)
-assert "Apply or discard" in visible(guard[4], "status"), visible(guard[4], "status")
+assert "Navigation canceled; working draft retained." in visible(guard[4], "status"), visible(guard[4], "status")
 assert "revised" in visible(guard[4], "dossier-public-description")
 assert "ARCHIVED_LOCATION_CANARY" not in json.dumps(guard[4])
 _, loc, fac, inv, _, live = readback(*guard[:3])

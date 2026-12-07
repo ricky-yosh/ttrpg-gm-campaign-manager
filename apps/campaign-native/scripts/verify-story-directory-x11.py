@@ -367,15 +367,14 @@ def proof():
             def record_rows():
                 return [r for r in rows() if r["id"].startswith("directory-2-story-") and r["id"].split("-")[-1].isdigit()]
             def keyboard_open(key,expected):
-                r=keyed(key);assert ENABLED in r["states"] and FOCUSABLE in r["states"]
+                heartbeat=wire_count("presentation.heartbeat")
+                wait(lambda:wire_count("presentation.heartbeat")>heartbeat and wire_count("presentation.heartbeat",sent=True)==wire_count("presentation.heartbeat"),12)
+                r=wait(lambda:r if (r:=keyed(key)) and ENABLED in r["states"] and FOCUSABLE in r["states"] else None)
                 assert call(access,tuple(r["ref"]),COMPONENT,"GrabFocus")[0]
                 wait(lambda:FOCUSED in keyed(key)["states"])
                 before=wire_count("workspace.apply",sent=True);original=active()["destination"]
                 xdo("key","Return")
-                try:wait(lambda:active()["destination"]==expected,4)
-                except AssertionError:
-                    assert active()["destination"]==original and wire_count("workspace.apply",sent=True)==before and enabled(key) and FOCUSED in keyed(key)["states"]
-                    xdo("key","Return");wait(lambda:active()["destination"]==expected)
+                wait(lambda:active()["destination"]==expected,15)
                 assert wire_count("workspace.apply",sent=True)==before+1
             navigate(f"t-tab-{TABS['sessions']}",sessions_dir)
             wait(lambda:enabled(dkey("session","up3")))
@@ -395,8 +394,9 @@ def proof():
             replace("session-title","UNSUBMITTED PRIVATE SESSION DRAFT")
             before=wire_count("workspace.apply",sent=True)
             assert not exists(query)
-            if enabled(f"t-tab-{TABS['sessions']}"):click(f"t-tab-{TABS['sessions']}")
-            time.sleep(.5)
+            wait(lambda:enabled(f"t-tab-{TABS['sessions']}"))
+            click(f"t-tab-{TABS['sessions']}");wait(lambda:enabled("draft-nav-cancel"))
+            click("draft-nav-cancel");wait(lambda:not exists("draft-nav-cancel"))
             assert active()["destination"]==destination("session","up3") and wire_count("workspace.apply",sent=True)==before
             assert keyed("session-title")["text"]=="UNSUBMITTED PRIVATE SESSION DRAFT"
             screenshot("story-session-dirty")
@@ -485,7 +485,7 @@ assert all(a["phase"]=="sent" and b["phase"]=="ack" and a["method"]==b["method"]
 assert (OUT/"held-before.png").read_bytes()==(OUT/"held-after.png").read_bytes()
 description=json.loads(subprocess.check_output([HOST,"run"],input=json.dumps(dict(method="system.describe",params={}))+ "\n",text=True))["result"]
 mutations=[r["method"] for r in wire if r["phase"]=="sent" and r["method"] in description["mutations"]]
-assert set(mutations)<={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat"},mutations
+assert set(mutations)<={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat","recovery.autoCheckpoint"},mutations
 for m in ("campaign.open","presentation.stage","presentation.play","presentation.pause","presentation.stop"):assert mutations.count(m)==1
 actions=[r["params"] for r in wire if r["phase"]=="sent" and r["method"]=="workspace.apply"]
 assert [r["expectedWorkspaceRevision"] for r in actions]==list(range(actions[0]["expectedWorkspaceRevision"],actions[0]["expectedWorkspaceRevision"]+len(actions)))

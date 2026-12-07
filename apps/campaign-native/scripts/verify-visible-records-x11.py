@@ -374,14 +374,23 @@ def proof():
             RELEASE.write_text("typed while read pending\n")
             wait(lambda:has(PRIVATE[1]) and has(PRIVATE[2]));assert "PRIVATE_LOCAL_CAPTURE_DRAFT" in keyed("session-capture-text").get("text","")
             assert not has(PRIVATE[3])
-            assert not enabled(f"focus-pane-{NP}")
+            wait(lambda:enabled(f"focus-pane-{NP}"))
             snapshot(access,gm_ref,"dirty-session-comparison");capture(gm_wid,"dirty-session-comparison")
             before=wire_count("workspace.apply",sent=True);queries=wire_count("npc.get",sent=True)+wire_count("session.get",sent=True)+wire_count("map.get",sent=True)
             # Actual clicks on tab/close/move and Back while focus owns a draft
             # cannot send a workspace mutation or reread private records.
-            for key in [f"t-tab-{NT}",f"close-tab-{NT}",f"move-tab-{NT}-to-{SP}","workspace-back"]:
-                if enabled(key):
-                    click(key);time.sleep(.4)
+            for key in [f"focus-pane-{NP}",f"t-tab-{NT}",f"close-tab-{NT}",f"move-tab-{NT}-to-{SP}","workspace-back"]:
+                # These exact available actions all change focus and now
+                # require the owner's explicit draft disposition. A passive
+                # worker may temporarily disable them, not skip the gesture.
+                wait(lambda:enabled(key))
+                click(key)
+                wait(lambda:enabled("draft-nav-cancel"))
+                click("draft-nav-cancel")
+                wait(lambda:not exists("draft-nav-cancel"))
+                assert "PRIVATE_LOCAL_CAPTURE_DRAFT" in keyed("session-capture-text").get("text","")
+                assert wire_count("workspace.apply",sent=True)==before
+                assert wire_count("npc.get",sent=True)+wire_count("session.get",sent=True)+wire_count("map.get",sent=True)==queries
             # Actual dirty tear-out drag cannot dock or navigate.
             source=keyed(f"t-tab-{NT}")
             target=keyed(f"pane-{MP}-viewport")
@@ -453,7 +462,7 @@ rr=[json.loads(l)["result"] for l in subprocess.check_output([HOST,"run"],input=
 assert rr[0]["campaign"]==BASELINE and rr[4]["history"]==HISTORY and rr[2]["status"]=="stopped" and rr[3] is None
 rows=[json.loads(x) for x in WIRE.read_text().splitlines()];sent=[r for r in rows if r["phase"]=="sent"];methods=[r["method"] for r in sent]
 q=json.loads(subprocess.check_output([HOST,"run"],input=json.dumps({"method":"system.describe","params":{}})+"\n",text=True))["result"]
-allowed={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat"}
+allowed={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat","recovery.autoCheckpoint"}
 assert set(methods)<=set(q["queries"])|allowed, set(methods)-set(q["queries"])-allowed
 assert all(methods.count(m)==1 for m in ["presentation.stage","presentation.play","presentation.pause","presentation.stop"])
 # Verify actual adjacent private record replies/canonical campaign+workspace
@@ -461,6 +470,10 @@ assert all(methods.count(m)==1 for m in ["presentation.stage","presentation.play
 # active records exist in each comparison batch; the hidden tab is excluded.
 pairs=list(zip(rows[::2],rows[1::2],strict=True))
 assert all(a["phase"]=="sent" and b["phase"]=="ack" and a["method"]==b["method"] and b["ok"] for a,b in pairs)
+for a,b in pairs:
+    if a["method"]=="recovery.autoCheckpoint":
+        assert b["result"]["capturedRevision"]==a["params"]["expectedRevision"]
+        assert b["result"].get("draftFieldCount",0)==len(a["params"]["draftFields"])
 record_methods={"npc.get":("npcId","npc","npcs"),"session.get":("sessionId","session","sessions"),"map.get":("mapId","map","maps")}
 def active_background(n,focused):
     if n["kind"]=="split":return active_background(n["first"],focused)+active_background(n["second"],focused)

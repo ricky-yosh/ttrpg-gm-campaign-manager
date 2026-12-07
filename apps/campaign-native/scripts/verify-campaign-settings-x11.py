@@ -431,9 +431,13 @@ assert AFTER[2]["status"]=="stopped" and AFTER[3] is None
 rows=[json.loads(x) for x in WIRE.read_text().splitlines()]
 pairs=list(zip(rows[::2],rows[1::2],strict=True))
 assert all(a["phase"]=="sent" and b["phase"]=="ack" and a["method"]==b["method"] and b["ok"] for a,b in pairs)
+for a,b in pairs:
+    if a["method"]=="recovery.autoCheckpoint":
+        assert b["result"]["capturedRevision"]==a["params"]["expectedRevision"]
+        assert b["result"].get("draftFieldCount",0)==len(a["params"]["draftFields"])
 methods=[a["method"] for a,b in pairs]
 q=json.loads(subprocess.check_output([HOST,"run"],input=json.dumps({"method":"system.describe","params":{}})+"\n",text=True))["result"]
-allowed={"campaign.open","campaign.close","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat"}
+allowed={"campaign.open","campaign.close","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat","recovery.autoCheckpoint"}
 assert set(methods)<=set(q["queries"])|allowed,set(methods)-set(q["queries"])-allowed
 assert all(methods.count(m)==1 for m in ("campaign.open","presentation.stage","presentation.play","presentation.pause","presentation.stop")),methods
 (OUT/"readback.json").write_text(json.dumps({"before":BASELINE,"after":AFTER},indent=2)+"\n")

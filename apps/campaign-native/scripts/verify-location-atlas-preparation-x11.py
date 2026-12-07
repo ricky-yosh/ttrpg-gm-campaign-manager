@@ -421,7 +421,7 @@ assert all(a["phase"]=="sent" and b["phase"]=="ack" and a["method"]==b["method"]
 assert (OUT/"held-before.png").read_bytes()==(OUT/"held-after.png").read_bytes()
 description=json.loads(subprocess.check_output([HOST,"run"],input=json.dumps(dict(method="system.describe",params={}))+ "\n",text=True))["result"]
 mutations=[q["method"] for q,a in pairs if q["method"] in description["mutations"]]
-assert set(mutations)<={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat","map.update","map.create","history.undo","history.redo","campaign.save","operation.start","operation.takeResult"},mutations
+assert set(mutations)<={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat","map.update","map.create","history.undo","history.redo","campaign.save","operation.start","operation.takeResult","recovery.autoCheckpoint"},mutations
 for m,n in (("campaign.open",1),("presentation.stage",1),("presentation.play",1),("presentation.pause",1),("presentation.stop",1),("map.update",1),("map.create",1),("history.undo",1),("history.redo",1),("campaign.save",2),("operation.start",1),("operation.takeResult",1)):assert mutations.count(m)==n,(m,mutations)
 base=next(a["result"]["campaign"] for q,a in pairs if q["method"]=="campaign.open")
 before=next(m for m in base["maps"] if m["id"]==IDS["map-b"])

@@ -351,7 +351,7 @@ def ack(w,m):return [x for x in w if x["phase"]=="ack"and x["method"]==m]
 def journey(package):
     e=opening(package);tap(e,4.3,"stage-npc");tap(e,5.6,"play");tap(e,7.0,"pause")
     npc_phase(e,8.3)
-    tap(e,12.5,"save-campaign");tap(e,13.2,"workspace-factions") # dirty guarded, no implicit apply
+    tap(e,12.5,"save-campaign");tap(e,13.2,"workspace-factions");tap(e,13.6,"draft-nav-cancel") # dirty guarded, no implicit apply
     tap(e,14.0,"faction-affiliation-apply")
     tap(e,15.6,"faction-affiliation-1");tap(e,16.4,"faction-affiliation-remove")
     tap(e,18.2,"faction-back");tap(e,19.0,"workspace-factions");tap(e,20.4,"directory-2-dossier-0")

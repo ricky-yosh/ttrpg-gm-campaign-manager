@@ -99,7 +99,7 @@ tap(e,4.5,"session-capture-text")
 # Extend the literal typing interval across the real delayed second
 # heartbeat; the original multiple distinct busy-prefix assertion remains.
 e.append(dict(t=4.8,type="type",text=capture,every=.42,window="gm"))
-tap(e,20.7,"workspace-threads");tap(e,22,"save-campaign")
+tap(e,20.7,"workspace-threads");tap(e,21.25,"draft-nav-cancel");tap(e,22,"save-campaign")
 tap(e,23.5,"session-capture-submit");tap(e,25.5,"story-history-undo");tap(e,27.5,"story-history-redo");tap(e,29.5,"save-campaign")
 tree,wire=run("quick-capture",e,31)
 assert sent(wire,"session.capture")==1,wire

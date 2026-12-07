@@ -90,7 +90,7 @@ def run(name,work,e,at,checkpoints="",mode="normal",window="gm"):
     wire=out/(name+"-wire.jsonl")
     env=dict(os.environ,CAMPAIGN_HOST=str(Path(__file__).resolve()),CAMPAIGN_RELATIONSHIP_REAL_HOST=str(host),CAMPAIGN_RELATIONSHIP_PROXY=mode,CAMPAIGN_RELATIONSHIP_WIRE=str(wire))
     env.pop("CAMPAIGN_DEVELOPMENT_FIXTURE_PATH",None)
-    args=[binary,"--realtime","--window",window,"--size","1600x1500","--scale","1","--fps","30","--script",script,"--at",str(at),"--tree",out/f"{name}.json","--snap",out/f"{name}.png"]
+    args=[binary,"--realtime","--window",window,"--size","1800x2400","--scale","1","--fps","30","--script",script,"--at",str(at),"--tree",out/f"{name}.json","--snap",out/f"{name}.png"]
     if checkpoints:args+=["--tree-at",checkpoints]
     with (out/f"{name}.log").open("w")as log:subprocess.run(args,env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
     return json.loads((out/f"{name}.json").read_text()),[json.loads(l) for l in wire.read_text().splitlines()]
@@ -112,7 +112,7 @@ def journey(package):
     replace(e,13.2,"relationship-label-1","  PRIVATE_WITNESS é  ")
     tap(e,15.0,"relationship-field-1");tap(e,16.0,"relationship-add-0")
     replace(e,17.0,"relationship-label-0","  PRIVATE_HARBOR é  ")
-    tap(e,19.0,"save-campaign");tap(e,20.0,"workspace-locations")
+    tap(e,19.0,"save-campaign");tap(e,20.0,"workspace-locations");tap(e,20.5,"draft-nav-cancel")
     tap(e,21.0,"relationship-apply");tap(e,23.0,"relationship-back")
     tap(e,24.0,"workspace-locations");tap(e,25.5,"directory-2-dossier-0")
     tap(e,27.0,"relationship-open");tap(e,28.0,"relationship-add-1")

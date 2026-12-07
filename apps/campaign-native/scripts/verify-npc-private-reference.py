@@ -204,8 +204,10 @@ def run(case):
     else:
         tap("npc-reference-narrative-optional")
         replace("npc-reference-gm-voice","PRIVATE_FUTURE_VOICE" if case=="unknown" else "PRIVATE_RETAINED_VOICE")
+    t+=4.0  # allow the exact private automatic checkpoint to settle
     tap("workspace-threads")
     sample("dirty")
+    tap("draft-nav-cancel")
     # Explicit ordinary Apply and separate Save; recovery faults happen before
     # the Save can run, and the retained draft is inspected without Refresh.
     tap("apply",2.6)
@@ -248,7 +250,7 @@ def run(case):
     assert ("Original private story" if case!="unknown" else "PRIVATE_FUTURE_ORIGINAL") in content(trees["read"])
     dirty=trees["dirty"]
     assert exists(dirty,"npc-reference-private-reference") and exists(dirty,"apply")
-    assert "Apply or discard" in content(dirty)
+    assert "Resolve the current draft before navigating" in content(dirty) and exists(dirty,"draft-nav-cancel")
     if case=="unknown":
         tag=trees["unknown"]
         assert "future-fiction" in content(tag) and "retained read-only" in content(tag)
@@ -263,7 +265,7 @@ def run(case):
     updates=[r for r in sent if r["method"]=="npc.update"]
     assert len(updates)==1 and calls.count("campaign.open")==1,calls
     q,=rpc(("system.describe",{}))
-    assert set(calls)<=set(q["queries"])|{"campaign.open","workspace.apply","npc.update","campaign.save"},calls
+    assert set(calls)<=set(q["queries"])|{"campaign.open","workspace.apply","npc.update","campaign.save","recovery.autoCheckpoint"},calls
     assert not any(m.startswith("asset.") for m in calls)
     expected_known=json.loads(json.dumps(known)); expected_unknown=json.loads(json.dumps(unknown))
     if case=="combined":

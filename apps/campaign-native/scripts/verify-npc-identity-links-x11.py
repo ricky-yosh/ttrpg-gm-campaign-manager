@@ -326,6 +326,18 @@ def proof():
                 return next(t["destination"] for t in root["tabs"] if t["id"]==root["activeTab"])
             def expect_record(kind,id):
                 wait(lambda:focused()==dict(kind="record",recordKind=kind,recordId=id),20)
+            def fresh_authoring_click(key):
+                before=wire_count("presentation.heartbeat")
+                wait(lambda:wire_count("presentation.heartbeat")>before
+                     and wire_count("presentation.heartbeat",sent=True)==wire_count("presentation.heartbeat")
+                     and wire_count("recovery.autoCheckpoint",sent=True)==wire_count("recovery.autoCheckpoint"),15)
+                r=wait(lambda:r if (r:=keyed(key)) and ENABLED in r["states"] else None,5)
+                ref=tuple(r["ref"])
+                x,y,w,h=call(access,ref,COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0]
+                assert w>0 and h>0,(key,x,y,w,h)
+                xdo("mousemove",int(x+w/2),int(y+h/2))
+                assert ENABLED in state(access,ref)
+                xdo("click",1)
             def live_nav(key,kind,id):
                 # Back and Open are non-retryable navigation gestures. The
                 # passive elapsed checkpoint briefly makes these controls
@@ -372,22 +384,29 @@ def proof():
             capture(player_wid,"held-before")
             # One canceled mixed draft and invalid blank name: no implicit write.
             begin();replace("npc-identity-name"," ")
-            click("apply");wait(lambda:"Enter a nonempty single-line NPC name" in gm_text())
+            fresh_authoring_click("apply");wait(lambda:"Enter a nonempty single-line NPC name" in gm_text())
             no_mutation()
             replace("npc-identity-name","Canceled guide");replace("description-field","Canceled public")
             replace("npc-notes-leaf-0-c0","PRIVATE canceled")
-            assert not enabled("npc-link-relationships-0")
-            assert not enabled("shell-mode-presenter")
+            assert enabled("npc-link-relationships-0") and enabled("shell-mode-presenter")
+            fresh_authoring_click("npc-link-relationships-0");wait(lambda:enabled("draft-nav-cancel"))
+            click("draft-nav-cancel");wait(lambda:not exists("draft-nav-cancel"))
+            assert keyed("npc-identity-name")["text"]=="Canceled guide"
+            fresh_authoring_click("shell-mode-presenter");wait(lambda:enabled("draft-nav-cancel"))
+            click("draft-nav-cancel");wait(lambda:not exists("draft-nav-cancel"))
+            assert keyed("npc-notes-leaf-0-c0")["text"]=="PRIVATE canceled"
             capture(gm_wid,"cancel-draft")
             click("discard");wait(read_default);no_mutation()
             assert "Twin guide" in gm_text() and "Original public greeting" in gm_text()
             begin();replace("npc-identity-name","  "+NEW_NAME+"  ")
             replace("description-field",NEW_PUBLIC);replace("npc-notes-leaf-0-c0",NEW_NOTE)
-            assert not enabled("npc-link-relationships-0")
-            prior=len(ws_actions());click("workspace-threads");time.sleep(.4)
+            assert enabled("npc-link-relationships-0")
+            prior=len(ws_actions());fresh_authoring_click("workspace-threads")
+            wait(lambda:enabled("draft-nav-cancel"))
+            click("draft-nav-cancel");wait(lambda:not exists("draft-nav-cancel"))
             assert exists("npc-identity-name") and len(ws_actions())==prior
             no_mutation();capture(gm_wid,"mixed-draft")
-            click("apply");wait(lambda:wire_count("npc.update")==1 and read_default(),25)
+            fresh_authoring_click("apply");wait(lambda:wire_count("npc.update")==1 and read_default(),25)
             assert NEW_NAME in gm_text() and wire_count("campaign.save",sent=True)==0
             capture(player_wid,"held-after-apply");compare("held-before","held-after-apply")
             click("npc-history-undo");wait(lambda:wire_count("history.undo")==1 and "Twin guide" in gm_text(),25)
@@ -466,7 +485,7 @@ wire=[json.loads(x) for x in WIRE.read_text().splitlines()]
 assert all(row["ok"] for row in wire if row["phase"]=="ack")
 sent=[r for r in wire if r["phase"]=="sent"];calls=[r["method"] for r in sent]
 desc,=rpc(("system.describe",{}))
-allowed={"campaign.open","workspace.apply","npc.update","campaign.save","history.undo","history.redo","presentation.stage","presentation.play","presentation.pause","presentation.resume","presentation.stop","presentation.heartbeat"}
+allowed={"campaign.open","workspace.apply","npc.update","campaign.save","history.undo","history.redo","presentation.stage","presentation.play","presentation.pause","presentation.resume","presentation.stop","presentation.heartbeat","recovery.autoCheckpoint"}
 mutations=[m for m in calls if m in desc["mutations"]]
 assert set(mutations)<=allowed,mutations
 for method,num in (("campaign.open",1),("npc.update",1),("campaign.save",1),("history.undo",1),("history.redo",1),("presentation.stage",1),("presentation.play",1),("presentation.pause",1),("presentation.resume",1),("presentation.stop",1)):

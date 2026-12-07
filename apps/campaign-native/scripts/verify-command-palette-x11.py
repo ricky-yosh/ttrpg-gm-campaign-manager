@@ -393,7 +393,7 @@ def proof():
                 assert extents("workspace-reopen")[1]==workspace_y_before
                 assert extents("shell-mode-gm")[1]==shell_y_before
             before=wire_count("workspace.apply");open_palette("search");type_text("Twin Lantern");wait(lambda:find_result("South Pass") and find_result("North Pass"));snapshot(access,gm_ref,"duplicate-search");capture(gm_wid,"duplicate-search");(OUT/"hold-heartbeat").touch();xdo("key","Escape");dismissed=wait(lambda:rs if (rs:=rows()) and [r["id"] for r in rs if FOCUSED in r["states"]]==["command-search-open"] and ENABLED in pick(rs,"command-search-open")["states"] else None);(OUT/"search-dismissed.json").write_text(json.dumps(dismissed,indent=2))
-            wait(lambda:wire_count("presentation.heartbeat",sent=True)>wire_count("presentation.heartbeat") and ENABLED not in keyed("shell-mode-gm")["states"])
+            wait(lambda:wire_count("presentation.heartbeat",sent=True)>wire_count("presentation.heartbeat") and ENABLED in keyed("shell-mode-gm")["states"])
             stable_heartbeat_geometry()
             assert ENABLED not in keyed("check-host-state")["states"]
             capture(gm_wid,"heartbeat-host-check-held")
@@ -406,7 +406,8 @@ def proof():
                 focus_frames.append(focus_keys)
                 assert focus_keys==["command-search-open"],focus_frames
                 assert ENABLED in pick(rs,"command-search-open")["states"] and ENABLED in pick(rs,"layout-switcher-open")["states"]
-                assert ENABLED not in pick(rs,"shell-mode-gm")["states"] and ENABLED in pick(rs,"stop")["states"]
+                assert ENABLED in pick(rs,"shell-mode-gm")["states"] and ENABLED in pick(rs,"stop")["states"]
+                assert ENABLED not in pick(rs,"check-host-state")["states"]
                 time.sleep(.1)
             # Reopen from that same focus while held; local text may be
             # entered but query and workspace commands require authority.
@@ -474,8 +475,13 @@ assert rr[0]["campaign"]==BASELINE and rr[2]["status"]=="stopped" and rr[3] is N
 w=rr[1];assert {l["name"] for l in w["state"]["layouts"]}=={"Default","Alpha prep","Beta prep","Delta prep"}
 assert w["state"]["working"]["tree"]["tabs"][-1]["destination"]["recordId"]==NORTH["id"] and not w["layoutDirty"]
 rows=[json.loads(x) for x in WIRE.read_text().splitlines()];sent=[r for r in rows if r["phase"]=="sent"]; methods=[r["method"] for r in sent]
+for a,b in zip(rows[::2],rows[1::2],strict=True):
+    if a["method"]=="recovery.autoCheckpoint":
+        assert b["method"]==a["method"] and b["phase"]=="ack" and b["ok"]
+        assert b["result"]["capturedRevision"]==a["params"]["expectedRevision"]
+        assert b["result"].get("draftFieldCount",0)==len(a["params"]["draftFields"])
 q=json.loads(subprocess.check_output([HOST,"run"],input=json.dumps({"method":"system.describe","params":{}})+"\n",text=True))["result"]
-assert set(methods)<=set(q["queries"])|{"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat"}
+assert set(methods)<=set(q["queries"])|{"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat","recovery.autoCheckpoint"}
 assert all(methods.count(m)==1 for m in ["campaign.open","presentation.stage","presentation.play","presentation.pause","presentation.stop"])
 held=next(r["result"] for r in rows if r["phase"]=="ack" and r["method"]=="presentation.pause")
 for key in ("live","next","liveSelection","nextSelection","checkpointPaused"):

@@ -412,8 +412,9 @@ def proof():
             replace("dossier-name","UNSUBMITTED SEARCH PRIVATE DRAFT")
             assert not exists("record-search-query")
             count=wire_count("workspace.apply",sent=True);search_count=wire_count("record.search",sent=True)
-            if enabled("workspace-search"):click("workspace-search")
-            time.sleep(.5)
+            wait(lambda:enabled("workspace-search"))
+            click("workspace-search");wait(lambda:enabled("draft-nav-cancel"))
+            click("draft-nav-cancel");wait(lambda:not exists("draft-nav-cancel"))
             assert active()["destination"]==expected and wire_count("workspace.apply",sent=True)==count and wire_count("record.search",sent=True)==search_count
             assert keyed("dossier-name")["text"]=="UNSUBMITTED SEARCH PRIVATE DRAFT"
             screenshot("search-dirty-guard")
@@ -469,7 +470,7 @@ assert all(a["phase"]=="sent" and b["phase"]=="ack" and a["method"]==b["method"]
 assert (OUT/"held-before.png").read_bytes()==(OUT/"held-after.png").read_bytes()
 description=json.loads(subprocess.check_output([HOST,"run"],input=json.dumps(dict(method="system.describe",params={}))+ "\n",text=True))["result"]
 mutations=[r["method"] for r in wire if r["phase"]=="sent" and r["method"] in description["mutations"]]
-assert set(mutations)<={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat"},mutations
+assert set(mutations)<={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat","recovery.autoCheckpoint"},mutations
 for m in ("campaign.open","presentation.stage","presentation.play","presentation.pause","presentation.stop"):assert mutations.count(m)==1
 actions=[r["params"] for r in wire if r["phase"]=="sent" and r["method"]=="workspace.apply"]
 assert [r["expectedWorkspaceRevision"] for r in actions]==list(range(actions[0]["expectedWorkspaceRevision"],actions[0]["expectedWorkspaceRevision"]+len(actions)))

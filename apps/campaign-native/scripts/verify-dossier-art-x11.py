@@ -452,9 +452,15 @@ def proof():
                     xdo("mousemove","--window",gm_wid,600,700)
                     xdo("click","--repeat",10,4)
                     time.sleep(1.0)
+                def passive_ready():
+                    if wire_count("presentation.play") and not wire_count("presentation.stop"):
+                        hb=wire_count("presentation.heartbeat")
+                        wait(lambda:wire_count("presentation.heartbeat")>hb and wire_count("presentation.heartbeat",sent=True)==wire_count("presentation.heartbeat"),15)
+                    wait(lambda:wire_count("recovery.autoCheckpoint",sent=True)==wire_count("recovery.autoCheckpoint"),10)
                 def page_button(key):
                     # Real pointer click in the actual presented viewport.
                     page_top()
+                    passive_ready()
                     row=wait(lambda:row if (row:=keyed(key)) and ENABLED in row["states"] else None)
                     x,y,w,h=call(access,tuple(row["ref"]),COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0]
                     assert w>0 and h>0,(key,x,y,w,h)
@@ -478,6 +484,7 @@ def proof():
                             click("record-artwork-remove")
                     else:
                         replace("record-artwork-path",str(REPLACEMENTS[slot][0]))
+                        passive_ready()
                         click("record-artwork-prepare")
                     try:wait(lambda:enabled("record-artwork-apply"))
                     except AssertionError:
@@ -487,6 +494,7 @@ def proof():
                     capture(gm_wid,"prepared-"+slot+("-cancel" if cancel else ""))
                     assert wire_count("npc.update",sent=True)==0
                     assert wire_count("campaign.save",sent=True)==0
+                    passive_ready()
                     click("record-artwork-discard" if cancel else "record-artwork-apply")
                     wait(lambda:enabled("description-field"))
                     assert wire_count("npc.update",sent=True)==0
@@ -627,7 +635,7 @@ wire=[json.loads(x) for x in WIRE.read_text().splitlines()]
 assert all(row["ok"] for row in wire if row["phase"]=="ack")
 description=json.loads(subprocess.check_output([HOST,"run"],input=json.dumps(dict(method="system.describe",params={}))+"\n",text=True))["result"]
 mutations=[row["method"] for row in wire if row["phase"]=="sent" and row["method"] in description["mutations"]]
-allowed={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat"}
+allowed={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat","recovery.autoCheckpoint"}
 if PAGE:
     allowed|={"npc.update","campaign.save","history.undo"}
     if ART_PAGE:

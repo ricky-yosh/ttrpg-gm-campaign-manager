@@ -173,6 +173,7 @@ def run(name, owner):
     # File preparation alone has not changed the document or enabled navigation.
     tap("workspace-sessions" if owner!="session" else "workspace-threads")
     held_at=round(t-.3,2)
+    tap("draft-nav-cancel")
     tap(prefix+"-image-apply",2.3)
     inserted_at=round(t-.3,2)
     tap(prefix+"-structure-undo",1.9)
@@ -196,7 +197,7 @@ def run(name, owner):
     if dialog_at is not None:
         samples.insert(0,dialog_at)
     frames=out/f"{name}-frames"
-    args=[binary,"--realtime","--window","gm","--size","1800x1900","--fps","30","--scale","1",
+    args=[binary,"--realtime","--window","gm","--size","1800x2400","--fps","30","--scale","1",
           "--script",script,"--at",str(t),"--tree",out/f"{name}.json","--snap",out/f"{name}.png",
           "--tree-at",",".join(map(str,samples))]
     if is_replace:
@@ -247,7 +248,7 @@ def run(name, owner):
     assert [m for m in sent if m in {"npc.update","session.update","thread.update"}]==[owner+".update"],sent
     assert sent.count("campaign.save")==1, sent
     description,=rpc(("system.describe",{}))
-    assert set(sent) <= set(description["queries"]) | {"campaign.open","workspace.apply","campaign.save",owner+".update"},sent
+    assert set(sent) <= set(description["queries"]) | {"campaign.open","workspace.apply","campaign.save",owner+".update","recovery.autoCheckpoint"},sent
     assert not any(m.startswith("asset.") for m in sent),sent
     pixels(tree,out/f"{name}.png",f"{prefix}-image-{index}",asset_color)
     # Fresh native process: only saved verified package hydration, never the original filename.
@@ -264,7 +265,7 @@ def run(name, owner):
     environment=dict(os.environ,CAMPAIGN_HOST=str(host))
     environment.pop("CAMPAIGN_DEVELOPMENT_FIXTURE_PATH",None)
     with (out/f"{name}-reopen.log").open("w") as log:
-        subprocess.run([binary,"--realtime","--window","gm","--size","1800x1900","--fps","30","--scale","1",
+        subprocess.run([binary,"--realtime","--window","gm","--size","1800x2400","--fps","30","--scale","1",
                         "--script",script,"--at",str(t),"--tree",out/f"{name}-reopen.json","--snap",out/f"{name}-reopen.png"],
                        stdout=log,stderr=subprocess.STDOUT,env=environment,check=True,timeout=100)
     reopened=json.loads((out/f"{name}-reopen.json").read_text())

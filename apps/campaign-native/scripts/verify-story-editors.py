@@ -75,7 +75,8 @@ def capture(name,window,checkpoint,full):
     tap(t,"open-campaign");tap(t+1,"npc-0")
     tap(t+1.65,"npc-edit");tap(t+2,"description-field");type_at(t+2.2," updated")
     tap(t+3,"npc-notes-leaf-0-c0");select_all(t+3.1);type_at(t+3.2,"PRIVATE_NPC_CANARY revised")
-    tap(t+4,"workspace-sessions")  # Dirty combined NPC draft must block focus.
+    tap(t+4,"workspace-sessions")  # Dirty combined NPC draft must prompt.
+    tap(t+4.5,"draft-nav-cancel")
     if full:
         tap(t+5,"apply");tap(t+6,"save-campaign")
         tap(t+8,"stage-npc");tap(t+9,"play")
@@ -94,10 +95,10 @@ def capture(name,window,checkpoint,full):
         tap(t+26.3,"thread-current-leaf-0-c0");select_all(t+26.4);type_at(t+26.5,"PRIVATE_THREAD_CANARY revised")
         events.append(dict(t=t+27.5,type="scroll",key="pane-2-viewport",dy=1500,dur=.35,window="gm"))
         tap(t+28.5,"thread-apply");tap(t+30,"save-campaign")
-        tap(t+32,"workspace-threads")
-        tap(t+33,"new-story-title");select_all(t+33.15);type_at(t+33.3,"Extra thread")
-        tap(t+34.5,"create-story");tap(t+35.5,"save-campaign")
-        tap(t+37.5,"workspace-threads");tap(t+38.5,"directory-2-story-0")
+        tap(t+34,"workspace-threads")
+        tap(t+35.5,"new-story-title");select_all(t+35.65);type_at(t+35.8,"Extra thread")
+        tap(t+37.5,"create-story");tap(t+39.5,"save-campaign")
+        tap(t+43,"workspace-threads");tap(t+44,"directory-2-story-0")
     script=work/f"{name}.json";script.write_text(json.dumps(dict(events=events)))
     environment=dict(os.environ,CAMPAIGN_HOST=str(proxy),CAMPAIGN_REAL_HOST=host,
         CAMPAIGN_WORKER_TEST_MODE="pass-through",CAMPAIGN_WORKER_TEST_LOG=str(out/f"{name}-wire.jsonl"))
@@ -164,13 +165,13 @@ def restore_view(path,name,session_view):
     return tree
 
 dirty=capture("npc-draft","gm",4.8,False)
-assert "Apply or discard" in visible(dirty[4],"status"),visible(dirty[4],"status")
+assert "Navigation canceled; working draft retained." in visible(dirty[4],"status"),visible(dirty[4],"status")
 assert visible(dirty[4],"description-field")=="A patient scout. updated"
 assert visible(dirty[4],"npc-notes-leaf-0-c0")=="PRIVATE_NPC_CANARY revised"
 assert sent(dirty[5],"npc.update")==0
 _,npc,session,thread,_,live=readback(*dirty[:4])
 assert npc["npc"]==dirty[1] and session["session"]==dirty[2] and thread["thread"]==dirty[3] and live is None
-done=capture("saved-player","player",40,True)
+done=capture("saved-player","player",46,True)
 snapshot,npc,session,thread,presenter,live=readback(*done[:4])
 expected=json.loads(json.dumps(done[1]))
 expected["presentation"]["playerDescription"]="A patient scout. updated"

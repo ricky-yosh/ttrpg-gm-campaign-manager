@@ -467,7 +467,7 @@ assert all(a["phase"]=="sent" and b["phase"]=="ack" and a["method"]==b["method"]
 assert (OUT/"held-before.png").read_bytes()==(OUT/"held-after.png").read_bytes()
 description=json.loads(subprocess.check_output([HOST,"run"],input=json.dumps(dict(method="system.describe",params={}))+ "\n",text=True))["result"]
 mutations=[r["method"] for r in wire if r["phase"]=="sent" and r["method"] in description["mutations"]]
-assert set(mutations)<={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat"},mutations
+assert set(mutations)<={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat","recovery.autoCheckpoint"},mutations
 for m in ("campaign.open","presentation.stage","presentation.play","presentation.pause","presentation.stop"):assert mutations.count(m)==1
 actions=[r["params"] for r in wire if r["phase"]=="sent" and r["method"]=="workspace.apply"]
 assert [r["expectedWorkspaceRevision"] for r in actions]==list(range(actions[0]["expectedWorkspaceRevision"],actions[0]["expectedWorkspaceRevision"]+len(actions)))

@@ -473,7 +473,7 @@ for a,b in zip(wire[::2],wire[1::2]):
     assert a["phase"]=="sent" and b["phase"]=="ack" and a["method"]==b["method"] and b["ok"],(a,b)
 sent=wire[::2];calls=[r["method"] for r in sent]
 desc,=rpc(("system.describe",{}))
-allowed={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat"}
+allowed={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat","recovery.autoCheckpoint"}
 mutations=[m for m in calls if m in desc["mutations"]]
 assert set(mutations)<=allowed,mutations
 for method,num in (("campaign.open",1),("presentation.stage",1),("presentation.play",1),("presentation.pause",1),("presentation.stop",1)):

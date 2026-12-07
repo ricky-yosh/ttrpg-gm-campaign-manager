@@ -162,7 +162,8 @@ tap(9.4, "record-search-submit")
 tap(11.5, f"record-search-result-{south_index}")
 tap(13.1, "dossier-edit")
 type_field(13.9, "dossier-name", "UNSUBMITTED_SEARCH_DRAFT", replace=True)
-tap(15.4, "workspace-search")  # must not navigate; retained local draft
+tap(15.4, "workspace-search")  # explicit dirty navigation disposition
+tap(16.1, "draft-nav-cancel")
 tap(17.0, "dossier-discard")
 tap(18.7, "workspace-search")
 type_field(20.4, "record-search-query", "North Pass Twin lantern", replace=True)
@@ -279,7 +280,7 @@ assert opens == [search, target("south"), search, target("north"), search, targe
 assert all(r["method"] in {
     "state.subscribe", "campaign.inspect", "campaign.open", "presentation.status", "presentation.live",
     "map.list", "workspace.status", "workspace.apply", "record.search", "location.get",
-    "record.lifecycle.get", "record.references", "record.backlinks",
+    "record.lifecycle.get", "record.references", "record.backlinks", "recovery.autoCheckpoint",
 } for r in sent), sent
 assert [r["method"] for r in sent[:4]] == [
     "state.subscribe", "campaign.inspect", "presentation.live", "state.subscribe",

@@ -430,5 +430,5 @@ assert all("result" in row for row in rows)
 assert rows[1]["result"]["campaign"]==BASELINE and rows[2]["result"]["status"]=="stopped" and rows[3]["result"] is None
 describe=json.loads(subprocess.check_output([HOST,"run"],input=json.dumps(dict(method="system.describe",params={}))+"\n",text=True))["result"]
 mutations=[r["method"] for r in wire if r["phase"]=="sent" and r["method"] in describe["mutations"]]
-assert set(mutations)<={"campaign.open","presentation.play","presentation.pause","presentation.stage","presentation.resume","presentation.stop","presentation.layers.apply","presentation.heartbeat"},mutations
+assert set(mutations)<={"campaign.open","presentation.play","presentation.pause","presentation.stage","presentation.resume","presentation.stop","presentation.layers.apply","presentation.heartbeat","recovery.autoCheckpoint"},mutations
 print("PASS actual available-views opacity fade, paused mid-fade exact held pixels, Resume/Dismiss/Stop",OUT)

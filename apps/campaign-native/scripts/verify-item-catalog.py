@@ -113,6 +113,7 @@ tap(t+13.8,"item-new-kind-checkbox")
 tap(t+14.5,"item-stage")
 tap(t+15.3,"item-field-4-set")
 tap(t+16.1,"workspace-inventory")  # must not leave dirty item
+tap(t+16.6,"draft-nav-cancel")
 tap(t+17.2,"item-apply")
 tap(t+18.2,"save-campaign")
 tap(t+20,"workspace-items")

@@ -99,19 +99,20 @@ tap('session-beats-row-0');scroll(-1000);replace('session-beats-title','Retained
 tap('session-beats-add');replace('session-beats-title','New private beat');tap('session-beats-happened');tap('session-beats-notes-structure-toggle');tap('session-beats-notes-select-block-0');scroll(-1000);tap('session-beats-notes-insert-after-heading-0');replace('session-beats-notes-leaf-1-c0','PRIVATE_NEW_HEADING')
 scroll(800);tap('session-beats-move-up');tap('session-beats-move-up');tap('session-beats-row-2');tap('session-beats-remove-review')
 review=t-.2
-tap('save-campaign');tap('workspace-threads');tap('session-beats-remove-cancel');tap('session-beats-remove-review');tap('session-beats-remove-confirm')
+tap('save-campaign');tap('workspace-threads');tap('draft-nav-cancel');tap('session-beats-remove-cancel');tap('session-beats-remove-review');tap('session-beats-remove-confirm')
+removed=t-.2
 scroll(1600);tap('session-apply',2.0)
 if recovery:
  tap('refresh-host',2.5);retained=t-.2;tap('discard-record-recovery',1.5)
 else:
- tap('story-history-undo',1.5);tap('story-history-redo',1.5)
+ tap('story-history-undo',1.5);undone=t-.2;tap('story-history-redo',1.5);redone=t-.2
 tap('save-campaign',2.0)
 
 script=work/"events.json";script.write_text(json.dumps({"events":e}))
 wire=out/"wire.jsonl"
 env=dict(os.environ,CAMPAIGN_HOST=str(Path(__file__).resolve()),CAMPAIGN_REAL_HOST=host,CAMPAIGN_BEAT_WIRE=str(wire))
 if recovery:env["CAMPAIGN_BEAT_BAD_ACK"]="1"
-checkpoints=[24.9,30.2,retained] if recovery else [24.9,30.2,33.2,35.2]
+checkpoints=[review,removed,retained] if recovery else [review,removed,undone,redone]
 args=[binary,"--realtime","--window","gm","--size","1600x2100","--scale","1","--fps","15","--script",str(script),"--at",str(t),"--tree-at",",".join(map(str,checkpoints)),"--tree",str(out/"final.json"),"--snap",str(out/"final.png")]
 with (out/"gui.log").open("w") as log:subprocess.run(args,env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
 rows=[json.loads(l) for l in wire.read_text().splitlines()]
@@ -122,7 +123,7 @@ assert count("history.undo")==int(not recovery) and count("history.redo")==int(n
 # Discovery allowlist rejects implicit publication, navigation, visibility or movement.
 methods=[json.loads(l)["result"] for l in subprocess.check_output([host,"run"],input=json.dumps({"method":"system.describe","params":{}})+"\n",text=True).splitlines()][0]
 scrolls=audit_session_scrolls(rows,baseline["id"],a["id"])
-allowed=set(methods["queries"])|{"campaign.open","session.update","campaign.save","history.undo","history.redo","workspace.apply"}
+allowed=set(methods["queries"])|{"campaign.open","session.update","campaign.save","history.undo","history.redo","workspace.apply","recovery.autoCheckpoint"}
 assert all(r["method"] in allowed for r in sent),sent
 assert all(r["ok"] for r in rows if r["phase"]=="ack"),rows
 params=next(r["params"] for r in sent if r["method"]=="session.update")

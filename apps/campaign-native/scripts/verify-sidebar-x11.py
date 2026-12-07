@@ -71,6 +71,11 @@ def seed():
         p.stdin.close();assert p.wait(timeout=8)==0
         return cid,npc,baseline,ws
 CID,NPC,BASELINE,BASELINE_WS=seed()
+seed_conn=sqlite3.connect((PACKAGE/"campaign.sqlite").as_uri()+"?mode=ro",uri=True)
+try:BASELINE_SCHEMA_VERSION=seed_conn.execute("PRAGMA user_version").fetchone()[0]
+finally:seed_conn.close()
+assert BASELINE_SCHEMA_VERSION==26 if OLDER else BASELINE_SCHEMA_VERSION>=27
+
 
 A = "org.a11y.atspi.Accessible"
 ACTION = "org.a11y.atspi.Action"
@@ -329,7 +334,12 @@ def proof():
             click("npc-edit");wait(lambda:enabled("description-field"))
             field=keyed("description-field");assert call(access,tuple(field["ref"]),COMPONENT,"GrabFocus")[0]
             wait(lambda:FOCUSED in keyed("description-field")["states"]);xdo("key","End");xdo("type"," PRIVATE_SIDEBAR_DRAFT")
-            wait(lambda:not enabled("workspace-sidebar") and not enabled("shell-mode-presenter"));assert len(actions())==0
+            wait(lambda:not enabled("workspace-sidebar") and enabled("shell-mode-presenter"));assert len(actions())==0
+            click("shell-mode-presenter");wait(lambda:enabled("draft-nav-cancel"))
+            snapshot(access,gm_ref,"dirty-mode-disposition")
+            click("draft-nav-cancel");wait(lambda:enabled("description-field"))
+            assert "PRIVATE_SIDEBAR_DRAFT" in keyed("description-field")["text"] and len(actions())==0
+            assert not enabled("workspace-sidebar")
             snapshot(access,gm_ref,"dirty-guard-tree");click("discard");wait(lambda:enabled("workspace-sidebar"));assert len(actions())==0
             # Start and pause a public-only guide; every preference change must leave actual player pixels unchanged.
             click("stage-npc");wait(lambda:wire_count("presentation.stage")==1);click("play");wait(lambda:wire_count("presentation.play")==1)
@@ -370,8 +380,13 @@ requests=[("campaign.open",dict(path=str(PACKAGE),expectedRevision=0)),("workspa
 rr=[json.loads(l)["result"] for l in subprocess.check_output([HOST,"run"],input="".join(json.dumps(dict(method=m,params=p))+"\n" for m,p in requests),text=True).splitlines()]
 assert rr[0]["campaign"]==BASELINE and rr[2]["status"]=="stopped" and rr[3] is None
 rows=[json.loads(x) for x in WIRE.read_text().splitlines()];sent=[r for r in rows if r["phase"]=="sent"]; methods=[r["method"] for r in sent]
+for a,b in zip(rows[::2],rows[1::2],strict=True):
+    if a["method"]=="recovery.autoCheckpoint":
+        assert b["method"]==a["method"] and b["phase"]=="ack" and b["ok"]
+        assert b["result"]["capturedRevision"]==a["params"]["expectedRevision"]
+        assert b["result"].get("draftFieldCount",0)==len(a["params"]["draftFields"])
 q=json.loads(subprocess.check_output([HOST,"run"],input=json.dumps({"method":"system.describe","params":{}})+"\n",text=True))["result"]
-allowed={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat","campaign.close"}
+allowed={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat","campaign.close","recovery.autoCheckpoint"}
 assert set(methods)<=set(q["queries"])|allowed, set(methods)-set(q["queries"])-allowed
 workspace_actions=[r["params"]["action"] for r in sent if r["method"]=="workspace.apply"]
 workspace_acks=[r["result"] for r in rows if r["phase"]=="ack" and r["method"]=="workspace.apply"]
@@ -404,7 +419,7 @@ for i,row in enumerate(rows):
 conn=sqlite3.connect((PACKAGE/"campaign.sqlite").as_uri()+"?mode=ro",uri=True)
 try:version=conn.execute("PRAGMA user_version").fetchone()[0]
 finally:conn.close()
-assert version==(26 if OLDER else 27)
+assert version==BASELINE_SCHEMA_VERSION
 assert HASHES=={"host":hashlib.sha256(HOST.read_bytes()).hexdigest(),"native":hashlib.sha256(NATIVE.read_bytes()).hexdigest()}
 (OUT/"report.json").write_text(json.dumps({"hashes":HASHES,"olderHost":OLDER,"databaseVersion":version,"measurements":MEASUREMENTS,"workspaceActions":workspace_actions,"heldPixelAE":None if OLDER else 0},indent=2))
 (OUT/"readback.json").write_text(json.dumps(rr,indent=2));print("Actual independent sidebar/held privacy" if not OLDER else "Actual v26 unsupported sidebar default/no mutation", "PASS",OUT)

@@ -230,6 +230,7 @@ def main():
             click("draft-nav-cancel")
             wait(lambda:call(access,keyed("faction-member-role"),TEXT, "GetText",GLib.Variant("(ii)",(0,-1)))[0]=="Private role saved by navigation","exact role retained")
             click(second)
+            wait(lambda:enabled("draft-nav-save"),"visible second specialized disposition prompt")
             capture(gm_wid,"specialized-navigation-prompt")
             click("draft-nav-save")
             wait(lambda:read_mode() and value("dirty-indicator")=="NATIVE RUNE","specialized Apply then Save then second NPC")

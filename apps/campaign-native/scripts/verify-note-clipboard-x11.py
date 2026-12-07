@@ -255,7 +255,7 @@ def proof():
             run(env, "import", "-window", wid, str(OUT / (name + ".png")))
 
         try:
-            x = launch(env, [xvfb, "-displayfd", "1", "-screen", "0", "2000x2450x24" if WITH_DOSSIER_ART else "2000x2150x24", "-nolisten", "tcp", "-ac"],
+            x = launch(env, [xvfb, "-displayfd", "1", "-screen", "0", "2000x3000x24" if WITH_DOSSIER_ART else "2000x2450x24", "-nolisten", "tcp", "-ac"],
                        stdout=subprocess.PIPE, stderr=open_log("xvfb.log"), text=True)
             display = startup_line(x)
             assert display.isdigit(), "Xvfb did not allocate a private display"
@@ -275,7 +275,7 @@ def proof():
             env.update(CAMPAIGN_HOST=str(Path(__file__).resolve()), CAMPAIGN_REAL_HOST=str(HOST), CAMPAIGN_NOTE_CLIPBOARD_PROXY="1", CAMPAIGN_NOTE_CLIPBOARD_WIRE=str(WIRE))
             native = launch(env, [NATIVE, str(PACKAGE)], stdout=open_log("native.log"), stderr=subprocess.STDOUT)
             gm_wid = wait(lambda: window("Campaign Manager"))
-            xdo("windowsize", gm_wid, 1800, 2250 if WITH_DOSSIER_ART else 1950)
+            xdo("windowsize", gm_wid, 1800, 2750 if WITH_DOSSIER_ART else 2200)
             xdo("windowmove", gm_wid, 10, 10)
             xdo("windowactivate", "--sync", gm_wid)
 
@@ -408,7 +408,7 @@ def proof():
             env.pop("CAMPAIGN_NOTE_CLIPBOARD_PROXY",None);env["CAMPAIGN_HOST"]=str(HOST)
             native=launch(env,[NATIVE,str(PACKAGE)],stdout=open_log("reopen.log"),stderr=subprocess.STDOUT)
             gm_wid=wait(lambda:window("Campaign Manager"))
-            xdo("windowsize",gm_wid,1800,2250 if WITH_DOSSIER_ART else 1950)
+            xdo("windowsize",gm_wid,1800,2750 if WITH_DOSSIER_ART else 2200)
             xdo("windowmove",gm_wid,10,10)
             xdo("windowactivate","--sync",gm_wid)
             app_ref=wait(registered)
@@ -441,7 +441,7 @@ assert all(r["ok"] for r in wire if r["phase"]=="ack")
 sent=[r["method"] for r in wire if r["phase"]=="sent"]
 assert sent.count("npc.update")==1 and sent.count("campaign.save")==1
 description,=rpc(("system.describe",{}))
-assert set(sent)<=set(description["queries"])|{"campaign.open","npc.update","campaign.save"},sent
+assert set(sent)<=set(description["queries"])|{"campaign.open","npc.update","campaign.save","recovery.autoCheckpoint"},sent
 assert not any(m.startswith("asset.") or m.startswith("presentation.stage") for m in sent)
 (OUT/"report.json").write_text(json.dumps(dict(hashes=HASHES,wire_methods=sent,old_asset=OLD_NAME,new_asset=NEW_NAME,exact_readback=True,private_x11=True,**({"dossier_art": ART_NAME} if WITH_DOSSIER_ART else {})),indent=2))
 print("PASS actual explicit PNG clipboard and confirmed local image removal",OUT)

@@ -398,40 +398,51 @@ def proof():
             sx,sy=position(ST)["scrollX"],position(ST)["scrollY"]
             cx,cy=position(CT)["scrollX"],position(CT)["scrollY"]
             assert sy>100 and cy>sy and cx>100 and sx==0,(sx,sy,cx,cy)
-            screenshot("both-scrolled-dirty")
+            # The new direct-link buttons have enabled and disabled paint
+            # during passive checkpoints. Capture several actual frames at
+            # this *same* accepted position and exact local draft; compare
+            # an exact matched paint phase across the gesture, never mask or
+            # tolerate pixel differences.
+            before_names=[]
+            for index in range(6):
+                name=f"dirty-before-phase-{index}"
+                screenshot(name)
+                assert position(ST)["scrollX"]==0 and position(ST)["scrollY"]==sy
+                assert position(CT)["scrollX"]==cx and position(CT)["scrollY"]==cy
+                assert focus_is_npc() and call(access,field_ref,TEXT,"GetText",GLib.Variant("(ii)",(0,-1)))[0]==initial_text+" LOCAL_DRAFT_STILL_LOCAL"
+                before_names.append(name)
             # Move again horizontally independently on session pane; preserve character position.
             wheel(SP,1,True)
             settled=settled_position(ST,lambda p:p["scrollX"]>100 and p["scrollY"]==sy)
             sx=settled["scrollX"]
             assert position(CT)["scrollX"]==cx and position(CT)["scrollY"]==cy
             assert focus_is_npc() and call(access,field_ref,TEXT,"GetText",GLib.Variant("(ii)",(0,-1)))[0]==initial_text+" LOCAL_DRAFT_STILL_LOCAL"
-            # Compare the actual exposed content, not only numeric scroll metadata.
-            # SP has identical vertical offset and an independently committed X shift.
-            before=pane_crop("both-scrolled-dirty",SP)
-            shift=round(sx);assert 100<shift<before.width-100,(sx,before.size)
-            left=before.crop((shift,0,before.width,before.height))
-            # Wait out the row's pointer-hover spring with bounded actual
-            # captures. No RGB tolerance or reduced overlap.
-            for attempt in range(6):
-                name="horizontal-both" if attempt==0 else f"horizontal-both-retry-{attempt}"
+            shift=round(sx)
+            match=None
+            for attempt in range(8):
+                name=f"dirty-after-phase-{attempt}"
                 screenshot(name)
                 assert position(ST)==settled and wire_count("workspace.apply")==len(actions())
                 after=pane_crop(name,SP)
-                assert ImageChops.difference(before,after).getbbox() is not None
-                right=after.crop((0,0,after.width-shift,after.height))
-                delta=ImageChops.difference(left,right)
-                cp=ImageChops.difference(pane_crop("both-scrolled-dirty",CP),pane_crop(name,CP))
-                if delta.getbbox() is None and cp.getbbox() is None:
-                    if attempt:
-                        (OUT/"horizontal-both-attempt-0.png").write_bytes((OUT/"horizontal-both.png").read_bytes())
-                        (OUT/"horizontal-both.png").write_bytes((OUT/(name+".png")).read_bytes())
-                    break
-            else:raise AssertionError((sx,delta.getbbox(),cp.getbbox()))
+                for before_name in before_names:
+                    before=pane_crop(before_name,SP)
+                    assert 100<shift<before.width-100
+                    assert ImageChops.difference(before,after).getbbox() is not None
+                    left=before.crop((shift,0,before.width,before.height))
+                    right=after.crop((0,0,after.width-shift,after.height))
+                    delta=ImageChops.difference(left,right)
+                    cp=ImageChops.difference(pane_crop(before_name,CP),pane_crop(name,CP))
+                    if delta.getbbox() is None and cp.getbbox() is None:
+                        match=(before_name,name);break
+                if match:break
+            assert match is not None,(sx,delta.getbbox(),cp.getbbox())
+            (OUT/"both-scrolled-dirty.png").write_bytes((OUT/(match[0]+".png")).read_bytes())
+            (OUT/"horizontal-both.png").write_bytes((OUT/(match[1]+".png")).read_bytes())
             # Dirty direct record rows now remain enabled to offer the
             # explicit Save/Discard/Cancel gate. Preserve dirty-motion proof;
             # compare restoration using the identical clean visual state.
             clean_scope=copy.deepcopy(last_ws());clean_count=len(actions())
-            assert enabled(f"directory-{SP}-story-0")
+            wait(lambda:enabled(f"directory-{SP}-story-0"))
             def fresh_elapsed_ack():
                 before=wire_count("presentation.heartbeat")
                 wait(lambda:wire_count("presentation.heartbeat")>before
@@ -446,7 +457,19 @@ def proof():
             fresh_elapsed_ack();wait(lambda:enabled("discard"))
             x,y,w,h=extents("discard")
             assert 268<=x+w/2<=1080 and 475<=y+h/2<=1650,(x,y,w,h)
-            assert last_ws()==clean_scope and len(actions())==clean_count
+            # Actual explicit wheel reveal may persist only the focused
+            # NPC's local viewport; require exact final zero and identical
+            # complete scope apart from the correlated revision increments.
+            reveals=actions()[clean_count:]
+            assert len(reveals)<=8
+            assert all(a["kind"]=="setPosition" and a["tabId"]==NT
+                       and a["position"]["scrollX"]==0 for a in reveals)
+            assert position(NT)["scrollY"]==0
+            revealed_scope=copy.deepcopy(last_ws())
+            assert revealed_scope["workspaceRevision"]==clean_scope["workspaceRevision"]+len(reveals)
+            revealed_scope["workspaceRevision"]=clean_scope["workspaceRevision"]
+            assert revealed_scope==clean_scope
+            clean_scope=copy.deepcopy(last_ws()); clean_count=len(actions())
 
             assert w>0 and h>0
             xdo("mousemove","--window",gm_wid,int(x+w/2),int(y+h/2),"click","1")
@@ -456,11 +479,22 @@ def proof():
                 assert focus_is_npc()
             def clean_ready():
                 return enabled("npc-edit") and 20 in keyed("shell-mode-gm")["states"] and enabled(f"directory-{SP}-story-0")
-            def clean_capture(name,reference=None):
+            def clean_capture(name,reference=None,sync_elapsed=False):
                 for attempt in range(8):
                     wait(clean_ready)
+                    if sync_elapsed:
+                        # Compare enabled, painted rows in the same geometry
+                        # immediately after a completed elapsed checkpoint. A
+                        # parent's AT-SPI Enabled may update ahead of its last
+                        # rendered frame, so exclude any intervening heartbeat
+                        # in the entire actual capture, not just its final state.
+                        fresh_elapsed_ack()
+                    heartbeat_count=wire_count("presentation.heartbeat",sent=True)
+                    if sync_elapsed and heartbeat_count!=wire_count("presentation.heartbeat"):continue
                     candidate=name if attempt==0 else f"{name}-retry-{attempt}"
                     screenshot(candidate)
+                    if sync_elapsed and (heartbeat_count!=wire_count("presentation.heartbeat",sent=True)
+                                         or heartbeat_count!=wire_count("presentation.heartbeat")):continue
                     if not clean_ready():continue
                     # Same exact pane crop geometry and zero pixel difference.
                     if reference is not None and any(
@@ -471,7 +505,7 @@ def proof():
                         (OUT/(name+".png")).write_bytes((OUT/(candidate+".png")).read_bytes())
                     return
                 raise AssertionError((name,"no exact clean viewport capture"))
-            unchanged_scope();clean_capture("clean-before-mode");unchanged_scope()
+            unchanged_scope();clean_capture("clean-before-mode",sync_elapsed=True);unchanged_scope()
             def select_mode(key):
                 assert 20 not in keyed(key)["states"]
                 fresh_elapsed_ack()
@@ -484,7 +518,7 @@ def proof():
             unchanged_scope()
             assert position(ST)["scrollX"]==sx and position(ST)["scrollY"]==sy
             assert position(CT)["scrollX"]==cx and position(CT)["scrollY"]==cy
-            clean_capture("mode-restored","clean-before-mode");unchanged_scope()
+            clean_capture("mode-restored","clean-before-mode",sync_elapsed=True);unchanged_scope()
             fresh_elapsed_ack();click("save-layout");wait(lambda:enabled("layout-confirm-confirm"))
             fresh_elapsed_ack();unchanged_scope()
             wait(lambda:20 in keyed("shell-mode-gm")["states"] and enabled("layout-confirm-confirm"))
@@ -501,6 +535,12 @@ def proof():
             capture(player_wid,"held-after")
             assert subprocess.run(["compare","-metric","AE",str(OUT/"held-before.png"),str(OUT/"held-after.png"),"null:"],capture_output=True,text=True).returncode==0
             click("stop");wait(lambda:wire_count("presentation.stop")==1 and not window("Player preview"))
+            # Stop removes elapsed paint changes; prove it matches the same
+            # accepted mode-restored pane crops before a new process.
+            wait(lambda:wire_count("presentation.status",sent=True)==wire_count("presentation.status"))
+            assert last_ws()==expected_save and len(actions())==clean_count+1
+            clean_capture("stopped-reference","mode-restored")
+            assert last_ws()==expected_save and len(actions())==clean_count+1
             # Separate ordinary native launch with no proxy, no unsaved data.
             native.terminate();native.wait(timeout=8)
             env.pop("CAMPAIGN_NONFOCUS_DIRECTORY_PROXY",None);env["CAMPAIGN_HOST"]=str(HOST)
@@ -542,13 +582,17 @@ save_result=trace[save_index+1]["result"]
 assert save_result["state"]==rr[1]["state"] and save_result["campaignId"]==rr[1]["campaignId"]
 sent=[r for r in trace if r["phase"]=="sent"]
 actions=[r["params"]["action"] for r in sent if r["method"]=="workspace.apply"]
-assert 4<=len(actions)<=15 and [a["kind"] for a in actions]==["setPosition"]*(len(actions)-1)+["saveLayout"],actions
+assert 4<=len(actions)<=23 and [a["kind"] for a in actions]==["setPosition"]*(len(actions)-1)+["saveLayout"],actions
 first_character=next(i for i,a in enumerate(actions) if a.get("tabId")==CT)
 first_horizontal=next(i for i,a in enumerate(actions[: -1]) if a.get("tabId")==ST and a["position"]["scrollX"]>0)
 assert 1<=first_character<=4 and first_character<first_horizontal<len(actions)-1
 assert [a["tabId"] for a in actions[:first_character]]==[ST]*first_character
 assert [a["tabId"] for a in actions[first_character:first_horizontal]]==[CT]*(first_horizontal-first_character)
-assert [a["tabId"] for a in actions[first_horizontal:-1]]==[ST]*(len(actions)-1-first_horizontal)
+first_reveal=next((i for i,a in enumerate(actions[first_horizontal:-1],first_horizontal) if a.get("tabId")==NT),len(actions)-1)
+assert [a["tabId"] for a in actions[first_horizontal:first_reveal]]==[ST]*(first_reveal-first_horizontal)
+reveals=actions[first_reveal:-1]
+assert len(reveals)<=8 and all(a["tabId"]==NT and a["position"]["scrollX"]==0 for a in reveals)
+assert not reveals or reveals[-1]["position"]["scrollY"]==0
 vertical=[a["position"] for a in actions[:first_character]]
 assert all(p["scrollX"]==0 for p in vertical) and vertical[-1]["scrollY"]==m["session"]["y"]
 assert all(0<a["scrollY"]<b["scrollY"] for a,b in zip(vertical,vertical[1:]))
@@ -557,7 +601,7 @@ assert character[-1]["scrollX"]==m["characters"]["x"] and character[-1]["scrollY
 assert all(a["scrollX"]<=b["scrollX"] and a["scrollY"]<=b["scrollY"] and a!=b for a,b in zip(character,character[1:]))
 # Momentum may settle through bounded monotonic intermediate values;
 # each exact complete checkpoint remains independently raw-audited.
-horizontal=[a["position"] for a in actions[first_horizontal:-1]]
+horizontal=[a["position"] for a in actions[first_horizontal:first_reveal]]
 assert horizontal and all(p["scrollY"]==m["session"]["y"] for p in horizontal)
 assert all(0<a["scrollX"]<b["scrollX"] for a,b in zip(horizontal,horizontal[1:]))
 assert horizontal[0]["scrollX"]>0 and horizontal[-1]["scrollX"]==m["session"]["x"]
@@ -578,7 +622,7 @@ for i,row in enumerate(trace):
                 return next(((node["id"],tab) for tab in node["tabs"] if tab["id"]==target),None)
             return tab_in_tree(node["first"]) or tab_in_tree(node["second"])
         pane,tab=tab_in_tree(expected["state"]["working"]["tree"])
-        assert pane in (CP,SP) and tab["position"]==dict(a["position"],scrollX=tab["position"]["scrollX"],scrollY=tab["position"]["scrollY"])
+        assert pane in (CP,SP,NP) and (pane!=NP or target==NT) and tab["position"]==dict(a["position"],scrollX=tab["position"]["scrollX"],scrollY=tab["position"]["scrollY"])
         tab["position"]=copy.deepcopy(a["position"])
         for key in ("history","recentlyClosed"):
             for visit in expected["state"][key]:
@@ -589,5 +633,5 @@ for i,row in enumerate(trace):
         assert expected==after,(target,"Complete workspace transition differs")
 description=json.loads(subprocess.check_output([HOST,"run"],input=json.dumps(dict(method="system.describe",params={}))+"\n",text=True))["result"]
 mutations=[r["method"] for r in sent if r["method"] in description["mutations"]]
-assert set(mutations)<={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat"},mutations
+assert set(mutations)<={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat","recovery.autoCheckpoint"},mutations
 print("PASS nonfocused independent vertical/horizontal directory checkpoints, retained draft and held player",OUT)

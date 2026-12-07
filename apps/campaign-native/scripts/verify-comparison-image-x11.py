@@ -475,5 +475,5 @@ assert all(r["params"]["mapId"]==TARGET for r in sent if r["method"]=="map.get")
 assert not any(r["method"].startswith(("token.","grid.","fog.","creature.")) for r in sent)
 description=json.loads(subprocess.check_output([HOST,"run"],input=json.dumps(dict(method="system.describe",params={}))+"\n",text=True))["result"]
 mutations=[r["method"] for r in sent if r["method"] in description["mutations"]]
-assert set(mutations)<={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat"},mutations
+assert set(mutations)<={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat","recovery.autoCheckpoint"},mutations
 print("PASS exact decorative comparison artwork camera, mixed position ACK, retained focus/held and fresh reopen",OUT)

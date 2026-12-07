@@ -428,7 +428,7 @@ wire=[json.loads(l) for l in WIRE.read_text().splitlines()]
 assert len(wire)%2==0 and all(a["phase"]=="sent" and b["phase"]=="ack" and a["method"]==b["method"] and b["ok"] for a,b in zip(wire[::2],wire[1::2]))
 description=json.loads(subprocess.check_output([HOST,"run"],input=json.dumps(dict(method="system.describe",params={}))+ "\n",text=True))["result"]
 mutations=[r["method"] for r in wire if r["phase"]=="sent" and r["method"] in description["mutations"]]
-assert set(mutations)<={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat"},mutations
+assert set(mutations)<={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat","recovery.autoCheckpoint"},mutations
 actions=[r["params"]["action"] for r in wire if r["phase"]=="sent" and r["method"]=="workspace.apply"]
 assert [a["destination"]["recordId"] for a in actions if a["kind"]=="open"]==[IDS[x] for x in ("b","a","a","a","b")],actions
 assert [a["kind"] for a in actions]==["open","navigate","focus","open","focus","open","focus","open","focus","open"],actions

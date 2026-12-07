@@ -364,12 +364,20 @@ def proof():
             RELEASE.write_text("typed while read pending\n")
             wait(lambda:has(PRIVATE[1]) and has(PRIVATE[2]) and has(PRIVATE[4]))
             assert "PRIVATE_LOCAL_CAPTURE_DRAFT" in keyed("session-capture-text").get("text","")
-            assert not has(PRIVATE[3]) and not enabled(f"focus-pane-{LP}") and not enabled(f"focus-pane-{TP}")
+            assert not has(PRIVATE[3])
+            wait(lambda:enabled(f"focus-pane-{LP}") and enabled(f"focus-pane-{TP}"))
             snapshot(access,gm_ref,"dirty-session-comparison");capture(gm_wid,"dirty-session-comparison")
             before=wire_count("workspace.apply",sent=True)
             queries=wire_count("location.get",sent=True)+wire_count("thread.get",sent=True)
             for key in [f"t-tab-{DT}",f"focus-pane-{LP}",f"focus-pane-{TP}"]:
-                if enabled(key):click(key);time.sleep(.4)
+                wait(lambda:enabled(key))
+                click(key)
+                wait(lambda:enabled("draft-nav-cancel"))
+                click("draft-nav-cancel")
+                wait(lambda:not exists("draft-nav-cancel"))
+                assert "PRIVATE_LOCAL_CAPTURE_DRAFT" in keyed("session-capture-text").get("text","")
+                assert wire_count("workspace.apply",sent=True)==before
+                assert wire_count("location.get",sent=True)+wire_count("thread.get",sent=True)==queries
             assert wire_count("workspace.apply",sent=True)==before
             assert wire_count("location.get",sent=True)+wire_count("thread.get",sent=True)==queries
             assert "PRIVATE_LOCAL_CAPTURE_DRAFT" in keyed("session-capture-text").get("text","")
@@ -409,7 +417,7 @@ rr=[json.loads(l)["result"] for l in subprocess.check_output([HOST,"run"],input=
 assert rr[0]["campaign"]==BASELINE and rr[4]["history"]==HISTORY and rr[2]["status"]=="stopped" and rr[3] is None
 rows=[json.loads(x) for x in WIRE.read_text().splitlines()];sent=[r for r in rows if r["phase"]=="sent"];methods=[r["method"] for r in sent]
 q=json.loads(subprocess.check_output([HOST,"run"],input=json.dumps({"method":"system.describe","params":{}})+"\n",text=True))["result"]
-allowed={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat"}
+allowed={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat","recovery.autoCheckpoint"}
 assert set(methods)<=set(q["queries"])|allowed, set(methods)-set(q["queries"])-allowed
 assert all(methods.count(m)==1 for m in ["presentation.stage","presentation.play","presentation.pause","presentation.stop"])
 # Verify actual adjacent private record replies/canonical campaign+workspace

@@ -362,10 +362,12 @@ def proof():
                 click("shell-mode-gm");wait(read_page)
             def page_button(key):
                 xdo("mousemove","--window",gm_wid,550,650);xdo("click","--repeat",10,4);time.sleep(.8)
+                heartbeat=wire_count("presentation.heartbeat")
+                wait(lambda:wire_count("presentation.heartbeat")>heartbeat and wire_count("presentation.heartbeat",sent=True)==wire_count("presentation.heartbeat") and wire_count("recovery.autoCheckpoint",sent=True)==wire_count("recovery.autoCheckpoint"),15)
                 r=wait(lambda:r if (r:=keyed(key)) and ENABLED in r["states"] else None)
                 x,y,w,h=call(access,tuple(r["ref"]),COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0]
                 assert w>0 and h>0
-                xdo("mousemove",int(x+w/2),int(y+h/2));xdo("click",1)
+                xdo("mousemove",int(x+w/2),int(y+h/2));assert ENABLED in state(access,tuple(r["ref"]));xdo("click",1)
             wait(lambda:enabled("open-campaign"));click("open-campaign")
             wait(lambda:wire_count("campaign.open")==1 and read_page())
             for i,(kind,slots,old,new,old_text,new_text) in enumerate((
@@ -467,7 +469,7 @@ description=json.loads(subprocess.check_output([HOST,"run"],input=json.dumps(dic
 mutations=[r["method"] for r in wire if r["phase"]=="sent" and r["method"] in description["mutations"]]
 for method,count in (("location.update",1),("faction.update",1),("history.undo",2),("history.redo",2),("campaign.save",2),("presentation.stage",2),("presentation.play",2),("presentation.pause",2),("presentation.resume",1),("presentation.stop",2)):
     assert mutations.count(method)==count,(method,mutations)
-assert set(mutations)<={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.resume","presentation.stop","presentation.heartbeat","location.update","faction.update","history.undo","history.redo","campaign.save"},mutations
+assert set(mutations)<={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.resume","presentation.stop","presentation.heartbeat","location.update","faction.update","history.undo","history.redo","campaign.save","recovery.autoCheckpoint"},mutations
 workspace=[r["params"] for r in wire if r["phase"]=="sent" and r["method"]=="workspace.apply"]
 assert all(r["campaignId"]==CID for r in workspace)
 assert [r["expectedWorkspaceRevision"] for r in workspace]==list(range(workspace[0]["expectedWorkspaceRevision"],workspace[0]["expectedWorkspaceRevision"]+len(workspace)))

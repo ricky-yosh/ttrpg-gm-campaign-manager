@@ -121,7 +121,8 @@ def archive_npc(t,tap,replace):
     tap(t+6.1,"npc-edit")
     replace(t+6.5,"description-field","UNSUBMITTED_DRAFT_CANARY")
     tap(t+7.5,"record-archive") # disabled with local draft
-    tap(t+8.2,"workspace-search") # dirty navigation refused
+    tap(t+8.2,"workspace-search") # explicit dirty navigation prompt
+    tap(t+8.7,"draft-nav-cancel")
     tap(t+9.3,"discard")
     tap(t+10.4,"record-archive")
     tap(t+11.8,"save-campaign")

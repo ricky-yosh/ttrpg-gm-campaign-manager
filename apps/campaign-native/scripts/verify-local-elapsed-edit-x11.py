@@ -26,7 +26,7 @@ if os.environ.get("CAMPAIGN_LOCAL_ELAPSED_PROXY"):
                             time.sleep(.025)
                         assert (controls/"release").read_text()==token
                         (controls/"release").unlink();(controls/"held").unlink()
-                log.write(json.dumps(dict(method=req["method"],phase="ack",ok="result" in row,result=row.get("result")))+"\n")
+                log.write(json.dumps(dict(method=req["method"],phase="ack",ok="result" in row,result=row.get("result"),error=row.get("error")))+"\n")
                 sys.stdout.write(response);sys.stdout.flush()
         finally:
             child.stdin.close()
@@ -212,9 +212,10 @@ def proof():
         runtime = Path(private)
         for name in ("runtime", "cache", "config", "data"):
             (runtime / name).mkdir(mode=0o700)
+        (OUT/"state").mkdir(mode=0o700)
         env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime / "runtime"),
                    XDG_CACHE_HOME=str(runtime / "cache"), XDG_CONFIG_HOME=str(runtime / "config"),
-                   XDG_DATA_HOME=str(runtime / "data"), GSETTINGS_BACKEND="memory", NO_AT_BRIDGE="0")
+                   XDG_DATA_HOME=str(runtime / "data"), XDG_STATE_HOME=str(OUT / "state"), GSETTINGS_BACKEND="memory", NO_AT_BRIDGE="0")
         for name in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XAUTHORITY",
                      "AT_SPI_BUS_ADDRESS", "DBUS_SESSION_BUS_ADDRESS", "DBUS_STARTER_ADDRESS",
                      "DBUS_STARTER_BUS_TYPE", "CAMPAIGN_DEVELOPMENT_FIXTURE_PATH"):
@@ -268,6 +269,10 @@ def proof():
 
             app_ref = wait(registered)
             gm_ref = wait(lambda: native_windows(access, app_ref).get("Campaign Manager"))
+            refs={}
+            held_deadline=None
+            def bounded(fn,seconds=15):
+                return wait(fn,min(seconds,max(0,held_deadline-time.monotonic())) if held_deadline is not None else seconds)
             def light_rows():
                 found=[]
                 def descend(ref):
@@ -275,22 +280,44 @@ def proof():
                     found.append(dict(ref=ref,id=props.get("AccessibleId",""),name=props.get("Name","")))
                     for child in children(access,ref):descend(child)
                 descend(gm_ref)
+                refs.clear()
+                for row in found:
+                    if row["id"]:
+                        if row["id"] in refs: continue
+                        refs[row["id"]]=tuple(row["ref"])
                 return found
-            def rows():return wait(light_rows)
-            def keyed(key):return wait(lambda:node(access,tuple(pick(rows(),key)["ref"])))
+            def rows():return bounded(light_rows)
+            def keyed_once(key):
+                ref=refs.get(key) if held_deadline is not None else None
+                if ref:
+                    try:
+                        props=properties(access,ref,A)
+                        assert props.get("AccessibleId")==key
+                    except (GLib.Error,AssertionError):
+                        ref=None
+                if ref is None:
+                    ref=tuple(pick(light_rows(),key)["ref"])
+                    props=properties(access,ref,A)
+                row=dict(ref=ref,id=key,name=props.get("Name",""),states=state(access,ref))
+                if TEXT in call(access,ref,A,"GetInterfaces")[0]:
+                    row["text"]=call(access,ref,TEXT,"GetText",GLib.Variant("(ii)",(0,-1)))[0]
+                return row
+            def keyed(key):return bounded(lambda:keyed_once(key),5)
             def click(key):
                 r=wait(lambda:r if (r:=keyed(key)) and ENABLED in r["states"] else None)
-                do_click(access,r)
+                do_click(access,node(access,tuple(r["ref"])))
             def exists(key): return any(r["id"]==key for r in rows())
-            def enabled(key): return exists(key) and ENABLED in keyed(key)["states"]
+            def enabled(key):
+                try:return ENABLED in keyed_once(key)["states"]
+                except (GLib.Error,AssertionError,KeyError):return False
             def replace(key,value):
                 r=keyed(key);assert EDITABLE in r["states"],r
                 assert call(access,tuple(r["ref"]),COMPONENT,"GrabFocus")[0]
-                wait(lambda:FOCUSED in keyed(key)["states"])
+                bounded(lambda:FOCUSED in keyed_once(key)["states"],5)
                 xdo("key","ctrl+a");time.sleep(.15)
                 if value:xdo("type","--clearmodifiers",value)
                 else:xdo("key","BackSpace")
-                wait(lambda:keyed(key).get("text")==value)
+                bounded(lambda:keyed_once(key).get("text")==value,5)
             def public_tree(ref):
                 found=[]
                 def walk(r):
@@ -318,19 +345,24 @@ def proof():
                 assert root["kind"]=="pane"
                 return next(t["destination"] for t in root["tabs"] if t["id"]==root["activeTab"])
             def hold(token):
+                nonlocal held_deadline
                 assert not (OUT/"arm").exists() and not (OUT/"held").exists()
                 (OUT/"arm").write_text(token)
                 wait(lambda:(OUT/"held").exists() and (OUT/"held").read_text()==token,15)
                 assert wire()[-1]["method"]=="presentation.heartbeat" and wire()[-1]["phase"]=="sent"
+                held_deadline=time.monotonic()+25-max(0,time.time()-(OUT/"held").stat().st_mtime)
                 return len(wire())-1
             def release(token,at):
+                nonlocal held_deadline
+                assert time.monotonic()<held_deadline, ("held budget exceeded",token)
                 assert (OUT/"held").read_text()==token
                 (OUT/"release").write_text(token)
+                held_deadline=None
                 wait(lambda:len(wire())>at+1 and not (OUT/"held").exists())
                 r=wire()[at+1]
                 assert r["method"]=="presentation.heartbeat" and r["phase"]=="ack" and r["ok"]
             def physical(key):
-                r=wait(lambda:r if (r:=keyed(key)) and ENABLED in r["states"] else None,5)
+                r=bounded(lambda:r if (r:=keyed_once(key)) and ENABLED in r["states"] else None,5)
                 ref=tuple(r["ref"])
                 x,y,w,h=call(access,ref,COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0]
                 assert w>0 and h>0,(key,x,y,w,h)
@@ -339,8 +371,14 @@ def proof():
             def compare(a,b):
                 assert subprocess.run(["compare","-metric","AE",str(OUT/(a+".png")),str(OUT/(b+".png")),"null:"],capture_output=True,text=True).returncode==0
             def capture_tree(label):
-                (OUT/(label+".json")).write_text(json.dumps(public_tree(gm_ref),indent=2))
+                (OUT/(label+".json")).write_text(json.dumps(wait(lambda:public_tree(gm_ref),5),indent=2))
                 capture(gm_wid,label)
+            def capture_held(label,keys):
+                assert time.monotonic()<held_deadline,(label,"budget")
+                observed=[keyed(k) for k in keys]
+                (OUT/(label+".json")).write_text(json.dumps(observed,indent=2))
+                capture(gm_wid,label)
+                assert time.monotonic()<held_deadline,(label,"budget")
             def fresh_ack():
                 count=wire_count("presentation.heartbeat")
                 wait(lambda:wire_count("presentation.heartbeat")>count,12)
@@ -381,19 +419,38 @@ def proof():
                 wait(lambda:enabled(edit_key) and not exists(field))
                 before=len(ws_actions())
                 at=hold(kind)
-                assert not enabled("save-campaign") and enabled("stop")
+                bounded(lambda:ENABLED not in keyed_once("save-campaign")["states"] and ENABLED in keyed_once("stop")["states"],5)
                 history={"npc":"npc-history-undo","item":"item-undo","thread":"story-history-undo",
                          "location":"dossier-undo","faction":"dossier-undo","inventory":"inventory-undo"}[kind]
-                assert not enabled(history)
+                history_row=bounded(lambda:r if ENABLED not in (r:=keyed_once(history))["states"] else None,5)
+                (OUT/(kind+"-history-held.json")).write_text(json.dumps(history_row,indent=2))
                 # Real physical single click while exact checkpoint is held.
                 physical(edit_key)
-                wait(lambda:exists(field) and enabled(field),5)
+                bounded(lambda:enabled(field),5)
                 replace(field,value)
                 assert (OUT/"held").read_text()==kind
                 assert len(wire())==at+1 and len(ws_actions())==before
-                assert not enabled(apply) and not enabled(cancel) and not enabled("save-campaign")
+                bounded(lambda:all(ENABLED not in keyed_once(k)["states"] for k in (apply,"save-campaign")),5)
+                bounded(lambda:(ENABLED in keyed_once(cancel)["states"])==(kind=="npc"),5)
                 assert keyed(field)["text"]==value and FOCUSED in keyed(field)["states"]
-                capture_tree(kind+"-held")
+                capture_held(kind+"-held",[field,apply,cancel,"save-campaign","stop"])
+                observed={r["id"]:r for r in json.loads((OUT/(kind+"-held.json")).read_text())}
+                assert observed[field]["text"]==value and FOCUSED in observed[field]["states"]
+                assert all(ENABLED not in observed[k]["states"] for k in (apply,"save-campaign"))
+                assert (ENABLED in observed[cancel]["states"])==(kind=="npc")
+                assert ENABLED in observed["stop"]["states"]
+                if kind=="npc":
+                    # Exact NPC Cancel is intentionally local and admitted
+                    # during an elapsed-only acknowledgement (9a72789).
+                    physical(cancel)
+                    bounded(lambda:not exists(field),5)
+                    assert (OUT/"held").read_text()==kind
+                    assert len(wire())==at+1 and len(ws_actions())==before
+                    release(kind,at)
+                    wait(lambda:enabled(edit_key) and not exists(field),5)
+                    assert accepted in gm_text()
+                    holds.append(dict(kind=kind,wireIndex=at,field=field,raw=value,cancelWhileHeld=True))
+                    continue
                 release(kind,at)
                 wait(lambda:enabled(apply) and enabled(cancel),5)
                 assert keyed(field)["text"]==value and FOCUSED in keyed(field)["states"]
@@ -424,7 +481,7 @@ def proof():
             assert not enabled("palette-confirm-save") and not enabled("palette-confirm-discard")
             assert exists("palette-confirm-busy") and enabled("palette-stop")
             assert (OUT/"held").read_text()=="palette" and len(wire())==at+1
-            capture_tree("palette-held")
+            capture_held("palette-held",["palette-confirm-label","palette-confirm-save","palette-confirm-discard","palette-confirm-busy","palette-stop"])
             release("palette",at)
             wait(lambda:enabled("palette-confirm-save"),5)
             capture_tree("palette-ack")
@@ -474,7 +531,7 @@ for a,b in zip(wire[::2],wire[1::2]):
     assert a["phase"]=="sent" and b["phase"]=="ack" and a["method"]==b["method"] and b["ok"],(a,b)
 sent=wire[::2];calls=[r["method"] for r in sent]
 desc,=rpc(("system.describe",{}))
-allowed={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat"}
+allowed={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat","recovery.autoCheckpoint"}
 mutations=[m for m in calls if m in desc["mutations"]]
 assert set(mutations)<=allowed,mutations
 for method,num in (("campaign.open",1),("presentation.stage",1),("presentation.play",1),("presentation.pause",1),("presentation.stop",1)):

@@ -284,6 +284,10 @@ def proof():
                 count=wire_count("presentation.heartbeat")
                 wait(lambda:wire_count("presentation.heartbeat")>count,12)
                 time.sleep(.25)
+                if wire_count("presentation.play") and not wire_count("presentation.stop"):
+                    hb=wire_count("presentation.heartbeat")
+                    wait(lambda:wire_count("presentation.heartbeat")>hb and wire_count("presentation.heartbeat",sent=True)==wire_count("presentation.heartbeat"),15)
+                wait(lambda:wire_count("recovery.autoCheckpoint",sent=True)==wire_count("recovery.autoCheckpoint"),10)
                 r=wait(lambda:r if (r:=keyed(key)) and ENABLED in r["states"] else None)
                 x,y,w,h=call(access,tuple(r["ref"]),COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0]
                 assert w>0 and h>0,(key,x,y,w,h)
@@ -383,7 +387,8 @@ def proof():
             wait(lambda:"whole dossier draft before Save" in read_text())
             assert wire_count("campaign.save",sent=True)==0
             pending=wire_count("workspace.apply",sent=True)
-            click("workspace-inventory")
+            click("workspace-inventory");wait(lambda:enabled("draft-nav-cancel"))
+            click("draft-nav-cancel");wait(lambda:not exists("draft-nav-cancel"))
             time.sleep(.5);no_item_write()
             assert exists("item-apply") and wire_count("workspace.apply",sent=True)==pending
             capture(gm_wid,"item-edit")
@@ -447,7 +452,7 @@ sent=wire[::2]
 calls=[r["method"] for r in sent]
 desc,=rpc(("system.describe",{}))
 mutations=[m for m in calls if m in desc["mutations"]]
-allowed={"campaign.open","workspace.apply","item.update","campaign.save","history.undo","presentation.stage","presentation.play","presentation.pause","presentation.resume","presentation.stop","presentation.heartbeat"}
+allowed={"campaign.open","workspace.apply","item.update","campaign.save","history.undo","presentation.stage","presentation.play","presentation.pause","presentation.resume","presentation.stop","presentation.heartbeat","recovery.autoCheckpoint"}
 assert set(mutations)<=allowed,mutations
 for method,num in (("campaign.open",1),("item.update",1),("campaign.save",2),("history.undo",1),("presentation.stage",1),("presentation.play",1),("presentation.pause",1),("presentation.resume",1),("presentation.stop",1)):
     assert mutations.count(method)==num,mutations
