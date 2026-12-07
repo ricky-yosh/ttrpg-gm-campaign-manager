@@ -119,3 +119,53 @@ Optional Xvfb/xdotool executables can be selected with existing
 System Python with Gio/GLib, Xvfb, xfwm4, X11/AT-SPI and ImageMagick are
 required. This is private Linux X11 evidence, not physical display,
 release distribution, Wayland, macOS or Windows certification.
+
+## Historical development-fixture regression follow-up
+
+The original exact historical final-development-fixture run
+`/tmp/final-debug-fixture-regressions-74a9de3/report.json`
+(SHA-256 `92d1d1c7ba40dca115437b5f4888b10f20edaaf9497644609c477e63c889d16a`)
+was 0/2: the fixed 1200×760 headless viewport clipped the ordinary
+lifecycle description and the split workspace's Edit NPC control.
+A viewport-only follow-up against the same historical pin
+`8ebffc673bb8c79c8a26b9d3ae21824840f5c9cfef35383c51c214fee5efb6c6`
+`/tmp/final-debug-fixture-focused-1/report.json`
+(SHA-256 `4694a708db60f598b9ac6093e51bc95921e8dfad230aa69f0e4adba85eaf295a`)
+was also 0/2: it exposed the real combined first-Save draft recovery
+defect fixed above; workspace completed the semantic journeys/readbacks
+but its legacy GM-mode detailed preview assertion no longer matches
+the explicit Presenter workspace mount. Neither failed run is waived.
+
+The corrected product and development-fixture binary SHA-256
+`710d3da9964203b4e3287fcb27600dcc8c4517fcfd297cbbef5107bff6f82f03`,
+same stable general host `cecef426f63ee0fadd20c1624c5f6cd2c031d0561dea1ca50b196b68cd3dc6bf`,
+ran the two selected cases from a dirty verifier checkout; exact complete
+report `/tmp/final-debug-fixture-focused-corrected/report.json`,
+SHA-256 `bc7824ab2e0960f96357fdc6df69892d28b6e5dc1acc68183b7015ca79940c0c`:
+**1/2**, lifecycle PASS 321.49 s, workspace FAIL 145.49 s. No binary
+or tracked verifier change during execution.
+
+**Lifecycle PASS.** Height-only 1200×1800 offscreen viewport; matching
+GM peer resize for separate unchanged-size player captures; explicit
+current GM/Presenter mode selection where old preview/actions no longer
+mount. The prior paused private GM canary assertion is preserved in its
+own snapshot; the paused Presenter snapshot independently verifies the
+exact staged public description, single preview and no private canary.
+Preserve every prior pending/cancel/retained Save, reopen, paused Live and
+Next, Discard Next, held player, resumed player, closed-player checkpoint,
+reset/blank Stop and restored-player assertion. New ordinary combined
+first-Save prefix captures exact clean read and enabled Edit NPC, plus
+independent fresh CLI reads of first, pending and retained packages.
+All first/pending descriptions `A trusted guide.` and retained
+`A retained draft.` persisted exactly in clean fresh stream revision 1.
+The successful verifier changes are retained.
+
+**Workspace remains failed.** Final GM capture achieved Session Run,
+focused Mira, Live, sidebar checkpoint and split; a separate
+layout-confirmation capture still lacked the expected prompt, and the
+Presenter companion replay aborted before reaching the mode preview
+because the fixed-time legacy `layout-pending-cancel` target was absent.
+The exact failed report and images remain; no assertion has been
+weakened, and unverified workspace script adaptations have been reverted.
+This is an unresolved historical scripted workspace gate; independent
+actual X11 docking/layout/navigation tests remain separate evidence.

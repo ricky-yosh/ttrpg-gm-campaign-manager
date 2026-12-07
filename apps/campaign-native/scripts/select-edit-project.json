@@ -29,28 +29,28 @@
       "hold": 0.03
     },
     {
-      "t": 0.9750000000000001,
+      "t": 1.1,
       "window": "gm",
       "type": "tap",
       "key": "npc-edit",
       "hold": 0.03
     },
     {
-      "t": 1.1,
+      "t": 1.25,
       "window": "gm",
       "type": "tap",
       "key": "description-field",
       "hold": 0.03
     },
     {
-      "t": 1.3,
+      "t": 1.45,
       "window": "gm",
       "type": "key",
       "name": "a",
       "cmd": true
     },
     {
-      "t": 1.5,
+      "t": 1.65,
       "window": "gm",
       "type": "type",
       "text": "A ferryman carrying a green lantern.",
@@ -64,68 +64,89 @@
       "hold": 0.03
     },
     {
-      "t": 2.65,
+      "t": 3.0,
       "window": "gm",
       "type": "tap",
       "key": "save-campaign",
       "hold": 0.03
     },
     {
-      "t": 3.3,
+      "t": 3.9,
+      "window": "gm",
+      "type": "tap",
+      "key": "shell-mode-presenter",
+      "hold": 0.03
+    },
+    {
+      "t": 4.4,
       "window": "gm",
       "type": "tap",
       "key": "preview-live",
       "hold": 0.03
     },
     {
-      "t": 3.7,
+      "t": 4.85,
       "window": "gm",
       "type": "tap",
       "key": "preview-next",
       "hold": 0.03
     },
     {
-      "t": 4.0,
+      "t": 5.15,
       "window": "gm",
       "type": "tap",
       "key": "discard-next",
       "hold": 0.03
     },
     {
-      "t": 4.45,
+      "t": 5.7,
+      "window": "gm",
+      "type": "tap",
+      "key": "shell-mode-gm",
+      "hold": 0.03
+    },
+    {
+      "t": 6.0,
       "window": "gm",
       "type": "tap",
       "key": "stage-npc",
       "hold": 0.03
     },
     {
-      "t": 4.75,
+      "t": 6.45,
+      "window": "gm",
+      "type": "tap",
+      "key": "shell-mode-presenter",
+      "hold": 0.03
+    },
+    {
+      "t": 6.75,
       "window": "gm",
       "type": "tap",
       "key": "resume",
       "hold": 0.03
     },
     {
-      "t": 5.4,
+      "t": 7.4,
       "window": "player",
       "close_request": true
     },
     {
-      "t": 6.1,
+      "t": 8.1,
       "window": "gm",
       "type": "tap",
       "key": "new-presentation",
       "hold": 0.03
     },
     {
-      "t": 6.8,
+      "t": 8.75,
       "window": "gm",
       "type": "tap",
       "key": "play",
       "hold": 0.03
     },
     {
-      "t": 7.1,
+      "t": 9.3,
       "window": "gm",
       "type": "tap",
       "key": "stop",
