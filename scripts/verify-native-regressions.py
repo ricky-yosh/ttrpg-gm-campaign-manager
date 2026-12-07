@@ -65,6 +65,7 @@ CASES = {
     "presenter-layers": Case("verify-presenter-layers.py", timeout=900, group="presenter"),
     "scene-editor": Case("verify-scene-editor.py", group="presenter"),
     "worker": Case("verify-worker.py", group="recovery"),
+    "host-restart": Case("verify-host-restart.py", group="recovery"),
     "recovery": Case("verify-recovery.py", timeout=900, group="recovery"),
 }
 
