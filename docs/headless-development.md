@@ -555,7 +555,53 @@ frames, overlays, playback commands or the timer. Mode toggle itself is local
 UI navigation and must not stage, start or stop. Native controls follow in
 a separate milestone. The new checkpoint member is omitted when empty;
 v24 packages read without migration and the first checkpoint mutation
-upgrades atomically to v25. Legacy ordinary saves preserve the checkpoint.
+upgraded atomically to v25 when introduced (current writers upgrade to v26). Legacy ordinary saves preserve the checkpoint.
+
+#### Explicit player links (v26)
+
+`playerLink.list {}` returns `{revision,links}`, the bounded private exact
+authorization list; `playerLink.set {expectedRevision,link,revealed}` is an
+ordinary guarded campaign edit. Selectors are:
+
+- `{kind:"factionParent",childId,parentId}`
+- `{kind:"factionAlly"|"factionRival",sourceId,targetId}`
+- `{kind:"factionMember",npcId,factionId}`
+- `{kind:"mapOf",locationId,mapId}`
+- `{kind:"appearsOn",locationId,mapId,pinId}`.
+
+All existing and new links default private. Reveal requires the exact existing
+eligible edge with active, party-known faction/NPC endpoints (or known/visited
+location and active map with explicit public title). A pin additionally requires
+the exact owning map and location, visible placement and revealed fog tile;
+archived shortcut destination suppresses the marker. Pin destination maps are
+not themselves location links. Friendly/enemy nonmembers are not members.
+No authorization changes knowledge, party location, workspace or Presenter
+until an explicit save/selection under the existing contract. Private labels
+and roles are never display sources. Archive/unknown/fog/title changes can
+temporarily suppress an authorized edge; removal or membership reclassification
+prunes it in the same undoable edit so recreating the same identity does not
+authorize it. Hide removes authorization even when currently ineligible.
+
+Selected faction/location base cards gain optional nonempty `links` of
+`{kind,name}` only; faction variants parent/child/ally/alliedFrom/rival/rivaledFrom/
+member distinguish the directed authored relation, not inferred reciprocity;
+location mapOf/appearsOn display only the map's explicit public title. No IDs,
+coordinates, private labels, roles or player input/navigation. Stateless
+`presentation.faction/location` retain their working-copy public dossier preview
+behavior but their new links are saved-only. Directories and spotlight cards
+remain unchanged. An active Pause holds exact Live; relevant saved changes
+refresh Next. Durable private exact evidence records each held summary's
+selector and revocation. Discard/Resume/stopped Play filter existing held
+summaries against currently eligible saved exact edges and names, without
+adding new links to a historical frame; explicit Stage or relevant saved Next
+refresh can publish freshly eligible links. Hide-save-reveal does not restore
+revoked historical evidence. Evidence is never part of public or GM status
+frame output. Old empty/default public and campaign wire shapes are unchanged.
+
+Limits: 128 authorizations campaign-wide, 64 per projected owner, exact IDs ≤
+1024 UTF-8 bytes, 512-byte summary names and 1 MiB serialized private metadata
+(including reserved space for checkpoint evidence). Oversized projection
+rejects rather than silently truncating. Native authoring/rendering follows.
 
 v20 uses additive checkpoint JSON fields in the existing row; v19 and earlier
 fields default absent, and opening alone does not migrate. Explicit successful
@@ -1762,7 +1808,7 @@ Native job controls remain a separate integration milestone.
 
 ### Complete successful result catalog
 
-All 135 discovered methods now advertise their actual successful output
+All 137 discovered methods now advertise their actual successful output
 serialization schemas. Domain constraints and cross-field invariants
 remain enforced by the core, and structured error envelopes are separate.
 The successful-result catalog describes actual wire shapes; generating the
@@ -1814,9 +1860,9 @@ remaining actual output DTOs are migrated.
 - Campaign packages are folders containing `campaign.sqlite` and `assets/`.
   Turso may leave a `campaign.sqlite-wal` sidecar; keep the entire package
   together. Use the verified Save Copy operation for an open campaign.
-- The Turso adapter reads database versions 1–25 and writes version 25. Missing
+- The Turso adapter reads database versions 1–26 and writes version 26. Missing
   collections default to empty; older packages upgrade on Save or explicit
-  workspace/presentation checkpoint mutation. Version 25 adds omitted-empty private Presenter navigation in checkpoint JSON; v24 readers reject the newer DB version. Version 24 adds separate explicit item/thread public cards and checkpoint frame variants. Version 23 adds canonical native faction affiliation ownership/classification and directed structure in existing JSON. Version 22 adds the typed Scenes workspace directory. Version 21 adds the scene_record table and explicit saved Scene cues. Version 20 adds default-empty private Presenter tabs and optional normalized Live/Next viewport in the existing checkpoint JSON. Version 19 adds typed Search/Archive directory and CreatureDefinition workspace destinations without changing existing destination meanings or record tables. Version 18 adds optional typed session/beat origin references in existing story_thread JSON. Version 17 adds default-empty independent layer composition within the existing presentation checkpoint JSON; Version 16 adds the lifecycle singleton; Version 15 adds the campaign-level party_knowledge table (NPC/faction IDs); existing location classifications are preserved. Version 14 adds default-empty retained geometric overlays in existing map_record JSON. Version 13 adds ordered session visits
+  workspace/presentation checkpoint mutation. Version 26 adds the player_link_reveals singleton and optional private held link evidence; v25 readers reject v26. Legacy authoritative saved permission is retained for surviving exact semantic edges and stale echoes cannot reauthorize them. Version 25 adds omitted-empty private Presenter navigation in checkpoint JSON; v24 readers reject the newer DB version. Version 24 adds separate explicit item/thread public cards and checkpoint frame variants. Version 23 adds canonical native faction affiliation ownership/classification and directed structure in existing JSON. Version 22 adds the typed Scenes workspace directory. Version 21 adds the scene_record table and explicit saved Scene cues. Version 20 adds default-empty private Presenter tabs and optional normalized Live/Next viewport in the existing checkpoint JSON. Version 19 adds typed Search/Archive directory and CreatureDefinition workspace destinations without changing existing destination meanings or record tables. Version 18 adds optional typed session/beat origin references in existing story_thread JSON. Version 17 adds default-empty independent layer composition within the existing presentation checkpoint JSON; Version 16 adds the lifecycle singleton; Version 15 adds the campaign-level party_knowledge table (NPC/faction IDs); existing location classifications are preserved. Version 14 adds default-empty retained geometric overlays in existing map_record JSON. Version 13 adds ordered session visits
   and optional planned beat places in existing `session_record` JSON; earlier rows
   default to empty visits/absent plans. Legacy snapshots preserve complete persisted
   native sessions, including omitted records. Version 12 adds map visibility as
@@ -2058,7 +2104,7 @@ attach to the desktop app.
   composite pin provenance, historical location preservation after relink/removal,
   GM-only plan/visit backlinks, old update compatibility and legacy snapshot
   retention, movement/knowledge/Presenter isolation, saved reopen and verified copy;
-- v1–v25 database reads, v25 writes, v5/v6/v7/v8/v9/v10/v11/v12/v13/v14/v15/v16/v17/v18/v19/v20/v21/v22/v23/v24 upgrades, a complex legacy package
+- v1–v26 database reads, v26 writes, v5/v6/v7/v8/v9/v10/v11/v12/v13/v14/v15/v16/v17/v18/v19/v20/v21/v22/v23/v24/v25 upgrades, a complex legacy package
   round trip through both adapters after moving the package, FK enforcement,
   transaction rollback, asset hashing/verification, and future-version rejection;
 - JSON-RPC parse/request/method/parameter errors, notifications, CLI exit status,

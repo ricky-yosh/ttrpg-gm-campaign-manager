@@ -915,6 +915,20 @@ struct FactionStructureResult {
     faction: Faction,
 }
 
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetPlayerLink {
+    expected_revision: u64,
+    link: player_links::Link,
+    revealed: bool,
+}
+#[derive(Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PlayerLinksResult<'a> {
+    revision: u64,
+    links: &'a [player_links::Link],
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PublicCardTargetInput {
@@ -1676,6 +1690,8 @@ impl Session {
         method!("presentation.faction" => GetFaction, presentation::FactionCard<'static>);
         method!("faction.create" => CreateFaction, FactionResult<'static>);
         method!("faction.update" => UpdateFaction, FactionResult<'static>);
+        method!("playerLink.list" => Empty, PlayerLinksResult<'static>);
+        method!("playerLink.set" => SetPlayerLink, PlayerLinksResult<'static>);
         method!("faction.members" => faction_relationships::MemberQuery, faction_relationships::MemberPage<'static>);
         method!("faction.affiliation.set" => SetFactionAffiliation, AffiliationResult);
         method!("faction.structure.set" => SetFactionStructure, FactionStructureResult);
@@ -1782,7 +1798,7 @@ impl Session {
             transport: DiscoveryTransport::JsonRpcNdjson,
             queries: &[
                 "system.describe", "operation.status", "state.subscribe", "state.events", "campaign.inspect", "recovery.inspect", "workspace.status", "asset.prepareImage", "npc.list", "npc.get", "presentation.npc",
-                "location.list", "location.get", "presentation.location", "knowledge.list", "knowledge.get",
+                "location.list", "location.get", "presentation.location", "knowledge.list", "knowledge.get", "playerLink.list",
                 "faction.list", "faction.get", "faction.members", "presentation.faction",
                 "presentation.status", "presentation.live", "presentation.tabs.navigation",
                 "inventory.get", "presentation.inventory", "item.list", "item.get", "thread.list", "thread.get", "thread.origin.get", "record.publicCard.get",
@@ -1801,7 +1817,7 @@ impl Session {
                 "presentation.stage", "presentation.layers.apply", "presentation.tabs.apply", "presentation.play", "presentation.pause",
                 "presentation.resume", "presentation.discard", "presentation.stop", "presentation.new", "presentation.heartbeat",
                 "npc.create", "npc.update", "npc.undo", "npc.redo",
-                "location.create", "location.update", "knowledge.set",
+                "location.create", "location.update", "knowledge.set", "playerLink.set",
                 "faction.create", "faction.update", "faction.affiliation.set", "faction.structure.set", "inventory.update",
                 "item.create", "item.update", "item.delete",
                 "thread.create", "thread.update", "record.publicCard.set", "record.publicCard.reveal",
@@ -1899,6 +1915,19 @@ impl Session {
                 .image
                 .as_ref()
                 .and_then(|image| presentation::image_url(&image.url, package)),
+            links: self
+                .saved_campaign
+                .as_ref()
+                .map(|saved| {
+                    saved.player_link_reveals.summaries(
+                        saved,
+                        party_knowledge::KnowledgeKind::Location,
+                        location_id,
+                    )
+                })
+                .transpose()
+                .map_err(|e| CoreError::new("validation", e))?
+                .unwrap_or_default(),
         })
     }
 
@@ -1929,6 +1958,19 @@ impl Session {
                 .image
                 .as_ref()
                 .and_then(|image| presentation::image_url(&image.url, package)),
+            links: self
+                .saved_campaign
+                .as_ref()
+                .map(|saved| {
+                    saved.player_link_reveals.summaries(
+                        saved,
+                        party_knowledge::KnowledgeKind::Faction,
+                        faction_id,
+                    )
+                })
+                .transpose()
+                .map_err(|e| CoreError::new("validation", e))?
+                .unwrap_or_default(),
         })
     }
 
@@ -2011,10 +2053,14 @@ impl Session {
     fn commit(
         &mut self,
         current: Campaign,
-        next: Campaign,
+        mut next: Campaign,
         label: &str,
-        changes: Vec<RecordChange>,
+        mut changes: Vec<RecordChange>,
     ) -> Result<bool, CoreError> {
+        player_links::prune_campaign(&mut next);
+        if let Some(change) = player_links::history_change(&current, &next).map_err(json_error)? {
+            changes.push(change);
+        }
         if changes.is_empty() {
             return Ok(false);
         }
@@ -2325,6 +2371,27 @@ impl Session {
                                 .is_archived(LifecycleKind::Location, &r.id)
                         })
                         .collect(),
+                })
+            }
+            "playerLink.list" => {
+                parse::<Empty>(params)?;
+                encode_output(PlayerLinksResult {
+                    revision: self.revision,
+                    links: self.campaign()?.player_link_reveals.links(),
+                })
+            }
+            "playerLink.set" => {
+                let input = parse::<SetPlayerLink>(params)?;
+                self.check_revision(input.expected_revision)?;
+                let current = self.campaign()?.clone();
+                let mut next = current.clone();
+                next.player_link_reveals
+                    .set(&current, input.link, input.revealed)
+                    .map_err(|e| CoreError::new("validation", e))?;
+                self.commit(current, next, "Set player link visibility", vec![])?;
+                encode_output(PlayerLinksResult {
+                    revision: self.revision,
+                    links: self.campaign()?.player_link_reveals.links(),
                 })
             }
             "location.get" => self.location_get(parse::<GetLocation>(params)?),
@@ -2683,6 +2750,7 @@ impl Session {
             statblock_field_set: StatblockFieldSet::default(),
             party_knowledge: Default::default(),
             record_lifecycle: Default::default(),
+            player_link_reveals: Default::default(),
             npcs: Vec::new(),
             locations: Vec::new(),
             factions: Vec::new(),
@@ -3217,6 +3285,7 @@ impl Session {
                 .position(|current| current.id == result.npc.id)
                 .ok_or_else(|| CoreError::new("not_found", "NPC not found."))?;
             next.npcs[index] = result.npc.clone();
+            player_links::prune_campaign(&mut next);
             next.validate()
                 .map_err(|error| CoreError::new("validation", error))?;
             self.campaign = Some(next);
@@ -8513,6 +8582,8 @@ mod discovery_tests {
             "knowledge.list",
             "knowledge.get",
             "knowledge.set",
+            "playerLink.list",
+            "playerLink.set",
             "presentation.npc",
             "presentation.location",
             "presentation.faction",

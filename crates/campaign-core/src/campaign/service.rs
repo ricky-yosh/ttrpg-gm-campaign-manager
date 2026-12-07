@@ -37,6 +37,7 @@ pub fn update_npc(
         notes: change.notes,
         presentation: change.presentation,
     };
+    super::player_links::prune_campaign(&mut campaign);
     campaign
         .validate()
         .map_err(CampaignOperationError::Validation)?;
@@ -52,6 +53,7 @@ pub fn restore_npc(mut campaign: Campaign, npc: Npc) -> Result<Npc, CampaignOper
             CampaignOperationError::NpcNotFound("This NPC is no longer available.".into())
         })?;
     campaign.npcs[index] = npc;
+    super::player_links::prune_campaign(&mut campaign);
     campaign
         .validate()
         .map_err(CampaignOperationError::Validation)?;

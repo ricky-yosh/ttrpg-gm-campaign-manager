@@ -5311,7 +5311,7 @@ fn verified_save_copy_preserves_committed_campaign_and_checkpoint_without_touchi
             "revision":revision,
             "copyPath":destination.canonicalize().unwrap(),
             "assetCount":2,
-            "databaseVersion":25
+            "databaseVersion":26
         })
     );
     assert_eq!(client.ok("campaign.inspect", json!({})), state);
@@ -6053,7 +6053,7 @@ fn player_map_fog_visibility_and_frozen_checkpoint_are_private_and_persistent() 
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev}),
         );
-        assert_eq!(result["databaseVersion"], 25);
+        assert_eq!(result["databaseVersion"], 26);
         // Shared original PNG plus frozen partial and fully concealed WebPs.
         assert_eq!(result["assetCount"], 3);
         copy
@@ -6712,7 +6712,7 @@ fn session_places_are_explicit_ordered_historical_and_persistent() {
                 "campaign.saveCopy",
                 json!({"path":copy,"expectedRevision":rev})
             )["databaseVersion"],
-            25
+            26
         );
         copy
     };
@@ -6910,7 +6910,7 @@ fn private_geometric_overlays_are_previewable_retained_and_not_projected() {
                 "campaign.saveCopy",
                 json!({"path":dest,"expectedRevision":rev})
             )["databaseVersion"],
-            25
+            26
         );
         dest
     };
@@ -7141,7 +7141,7 @@ fn persistent_knowledge_directories_are_saved_only_and_never_reexpose_revocation
                 "campaign.saveCopy",
                 json!({"path":dest,"expectedRevision":rev})
             )["databaseVersion"],
-            25
+            26
         );
         dest
     };
@@ -7650,7 +7650,7 @@ fn archive_first_lifecycle_preserves_history_and_requires_confirmed_permanent_de
                 "campaign.saveCopy",
                 json!({"path":copy,"expectedRevision":rev})
             )["databaseVersion"],
-            25
+            26
         );
         copy
     };
@@ -7994,7 +7994,7 @@ fn presenter_layers_are_saved_only_frozen_and_private_with_archive_copy_and_rest
         "campaign.saveCopy",
         json!({"path":copy_path,"expectedRevision":rev}),
     );
-    assert_eq!(copy["databaseVersion"], 25);
+    assert_eq!(copy["databaseVersion"], 26);
     assert_eq!(
         copy["assetCount"], 2,
         "checkpoint-only portrait and authored private portrait must be copied"
@@ -8629,7 +8629,7 @@ fn thread_origin_preserves_exact_session_beat_history_and_dossier_atomicity() {
                 "campaign.saveCopy",
                 json!({"path":dest,"expectedRevision":rev})
             )["databaseVersion"],
-            25
+            26
         );
         dest
     };
@@ -8899,7 +8899,7 @@ fn search_archive_and_creature_definition_workspace_destinations_are_exact_and_i
                 "campaign.saveCopy",
                 json!({"path":copy,"expectedRevision":rev})
             )["databaseVersion"],
-            25
+            26
         );
         copy
     };
@@ -9545,7 +9545,7 @@ fn presenter_tabs_viewports_are_saved_only_independent_and_frozen_with_exact_res
         "campaign.saveCopy",
         json!({"path":copy_path,"expectedRevision":rev}),
     );
-    assert_eq!(copy["databaseVersion"], 25);
+    assert_eq!(copy["databaseVersion"], 26);
     let resumed = presenter_action(&mut client, "presentation.resume");
     assert_eq!(resumed["live"]["viewport"], changed_scroll);
     assert_eq!(resumed["live"]["base"]["kind"], "inventory");
@@ -9774,7 +9774,7 @@ fn explicitly_authored_scene_cues_are_saved_only_portable_and_archive_safe() {
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev})
         )["databaseVersion"],
-        25
+        26
     );
     let resumed = presenter_action(&mut client, "presentation.resume");
     assert_eq!(resumed["live"], next);
@@ -10591,7 +10591,7 @@ fn scenes_workspace_directory_and_record_persist_independently_of_campaign_and_p
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev})
         )["databaseVersion"],
-        25
+        26
     );
     let expected = reopened["state"].clone();
     client.close();
@@ -10944,7 +10944,7 @@ fn canonical_faction_membership_structure_and_history_are_private_and_portable()
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev})
         )["databaseVersion"],
-        25
+        26
     );
     client.close();
     for package in [path, copy] {
@@ -11245,7 +11245,7 @@ fn explicit_item_thread_public_cards_are_saved_only_and_revocation_cannot_reexpo
             "campaign.saveCopy",
             json!({"path":held_copy,"expectedRevision":rev})
         )["databaseVersion"],
-        25
+        26
     );
     let mut restored_held = Client::new();
     restored_held.ok(
@@ -11386,7 +11386,7 @@ fn explicit_item_thread_public_cards_are_saved_only_and_revocation_cannot_reexpo
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev})
         )["databaseVersion"],
-        25
+        26
     );
     client.close();
     for package in [path, copy] {
@@ -11886,7 +11886,7 @@ fn presenter_navigation_uses_saved_eligible_destinations_and_latest_viewports() 
         "campaign.saveCopy",
         json!({"path":copy_path,"expectedRevision":rev}),
     );
-    assert_eq!(saved_copy["databaseVersion"], 25);
+    assert_eq!(saved_copy["databaseVersion"], 26);
     // New resets frames, not workspace/history; Stop does not navigate.
     presenter_action(&mut host, "presentation.new");
     let after_new = nav(&mut host);
@@ -12396,7 +12396,7 @@ fn compound_new_location_pin_is_atomic_exact_private_and_portable() {
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev})
         )["databaseVersion"],
-        25
+        26
     );
     host.close();
 
@@ -12800,4 +12800,295 @@ fn generic_relationships_require_exact_active_new_targets_and_preserve_legacy_hi
     }
     assert_eq!(fresh.ok("presentation.live", json!({})), Value::Null);
     fresh.close();
+}
+
+#[test]
+fn explicitly_revealed_player_links_are_saved_exact_and_never_resurrected() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("player-links.campaign");
+    let copy = temp.path().join("player-links-copy.campaign");
+    let mut host = Client::new();
+    let (mut rev, map_id, destination, _, _) = map_fog_fixture(&mut host);
+    let map = host.ok("map.get", json!({"mapId":map_id}))["map"].clone();
+    let location = map["pins"][0]["locationId"].clone();
+    let mut attached = map.clone();
+    attached["locationIds"] = json!([location]);
+    rev = revision(&host.ok("map.update", json!({"map":attached,"expectedRevision":rev})));
+    let f = host.ok(
+        "faction.create",
+        json!({"name":"Harbor","expectedRevision":rev}),
+    );
+    rev = revision(&f);
+    let faction = f["faction"]["id"].clone();
+    let p = host.ok(
+        "faction.create",
+        json!({"name":"Guild","expectedRevision":rev}),
+    );
+    rev = revision(&p);
+    let parent = p["faction"]["id"].clone();
+    let n = host.ok("npc.create", json!({"name":"Scout","expectedRevision":rev}));
+    rev = revision(&n);
+    let npc = n["npc"]["id"].clone();
+    let mut dossier = n["npc"]["presentation"].clone();
+    dossier["factions"] = json!([{"targetId":faction,"label":" Member "}]);
+    rev = revision(&host.ok(
+        "npc.update",
+        json!({"npcId":npc,"presentation":dossier,"expectedRevision":rev}),
+    ));
+    let structure = json!({"parentId":parent,"allies":[{"targetId":parent,"label":"PRIVATE_ALLY_LABEL"}],"rivals":[]});
+    rev = revision(&host.ok(
+        "faction.structure.set",
+        json!({"factionId":faction,"structure":structure,"expectedRevision":rev}),
+    ));
+    let parent_link = json!({"kind":"factionParent","childId":faction,"parentId":parent});
+    let member = json!({"kind":"factionMember","npcId":npc,"factionId":faction});
+    let ally = json!({"kind":"factionAlly","sourceId":faction,"targetId":parent});
+    let map_of = json!({"kind":"mapOf","locationId":location,"mapId":map_id});
+    let appears =
+        json!({"kind":"appearsOn","locationId":location,"mapId":map_id,"pinId":"PRIVATE_PIN_LEFT"});
+    let set = |host: &mut Client, rev: &mut u64, link: &Value, revealed| {
+        *rev = revision(&host.ok(
+            "playerLink.set",
+            json!({"link":link,"revealed":revealed,"expectedRevision":*rev}),
+        ));
+    };
+    assert_eq!(host.ok("playerLink.list", json!({}))["links"], json!([]));
+    assert_rejected(
+        &mut host,
+        "playerLink.set",
+        json!({"link":parent_link,"revealed":true,"expectedRevision":rev}),
+        "validation",
+    );
+    for (kind, id) in [
+        ("faction", &faction),
+        ("faction", &parent),
+        ("npc", &npc),
+        ("location", &location),
+    ] {
+        rev = revision(&host.ok(
+            "knowledge.set",
+            json!({"target":{"kind":kind,"id":id},"state":"known","expectedRevision":rev}),
+        ));
+    }
+    assert_rejected(
+        &mut host,
+        "playerLink.set",
+        json!({"link":map_of,"revealed":true,"expectedRevision":rev}),
+        "validation",
+    );
+    edit_fixture_map(
+        &mut host,
+        "map.visibility.setTitle",
+        &map_id,
+        &mut rev,
+        json!({"publicTitle":"Passage"}),
+    );
+    assert_rejected(
+        &mut host,
+        "playerLink.set",
+        json!({"link":appears,"revealed":true,"expectedRevision":rev}),
+        "validation",
+    );
+    edit_fixture_map(
+        &mut host,
+        "map.visibility.set",
+        &map_id,
+        &mut rev,
+        json!({"target":{"kind":"pin","pinId":"PRIVATE_PIN_LEFT"},"visible":true,"publicLabel":"PRIVATE_PIN_LABEL"}),
+    );
+    assert_rejected(
+        &mut host,
+        "playerLink.set",
+        json!({"link":appears,"revealed":true,"expectedRevision":rev}),
+        "validation",
+    );
+    edit_fixture_map(
+        &mut host,
+        "map.fog.paint",
+        &map_id,
+        &mut rev,
+        json!({"mode":"reveal","rects":[{"min":{"x":0.0,"y":0.0},"max":{"x":0.5,"y":0.5}}]}),
+    );
+    for link in [&parent_link, &member, &map_of, &appears] {
+        set(&mut host, &mut rev, link, true);
+    }
+    let bad_composite = json!({"kind":"appearsOn","locationId":location,"mapId":destination,"pinId":"PRIVATE_PIN_LEFT"});
+    assert_rejected(
+        &mut host,
+        "playerLink.set",
+        json!({"link":bad_composite,"revealed":true,"expectedRevision":rev}),
+        "validation",
+    );
+    assert!(host
+        .ok("presentation.faction", json!({"factionId":faction}))
+        .get("links")
+        .is_none());
+    rev = revision(&host.ok("campaign.save", json!({"path":path,"expectedRevision":rev})));
+    let selected = json!({"kind":"faction","factionId":faction});
+    let outgoing = json!([{"kind":"parent","name":"Guild"},{"kind":"member","name":"Scout"}]);
+    let incoming = json!([{"kind":"child","name":"Harbor"}]);
+    assert_eq!(
+        host.ok("presentation.faction", json!({"factionId":faction}))["links"],
+        outgoing
+    );
+    assert_eq!(
+        host.ok("presentation.faction", json!({"factionId":parent}))["links"],
+        incoming
+    );
+    let map_links =
+        json!([{"kind":"mapOf","name":"Passage"},{"kind":"appearsOn","name":"Passage"}]);
+    assert_eq!(
+        host.ok("presentation.location", json!({"locationId":location}))["links"],
+        map_links
+    );
+    presenter_stage(&mut host, selected.clone());
+    presenter_action(&mut host, "presentation.play");
+    let held = host.ok("presentation.live", json!({}));
+    assert_eq!(held["links"], outgoing);
+    let serialized = held.to_string();
+    for private in [
+        "PRIVATE_ALLY_LABEL",
+        "PRIVATE_PIN_LABEL",
+        "targetId",
+        "npcId",
+        "factionId",
+        "role",
+    ] {
+        assert!(!serialized.contains(private));
+    }
+    presenter_action(&mut host, "presentation.pause");
+    set(&mut host, &mut rev, &ally, true);
+    rev = revision(&host.ok("campaign.save", json!({"expectedRevision":rev})));
+    assert_eq!(host.ok("presentation.live", json!({})), held);
+    assert_eq!(
+        presenter_action(&mut host, "presentation.discard")["next"],
+        held
+    );
+    assert_eq!(
+        presenter_action(&mut host, "presentation.resume")["live"],
+        held
+    );
+    presenter_action(&mut host, "presentation.pause");
+
+    set(&mut host, &mut rev, &parent_link, false);
+    assert_eq!(host.ok("presentation.live", json!({})), held);
+    rev = revision(&host.ok("campaign.save", json!({"expectedRevision":rev})));
+    assert_eq!(host.ok("presentation.live", json!({})), held);
+    let discarded = presenter_action(&mut host, "presentation.discard");
+    assert_eq!(
+        discarded["next"]["links"],
+        json!([{"kind":"member","name":"Scout"}])
+    );
+    // A freshly reauthorized edge may appear in deliberate Next refresh,
+    // but a historical held/discarded edge stays revoked.
+    set(&mut host, &mut rev, &parent_link, true);
+    rev = revision(&host.ok("campaign.save", json!({"expectedRevision":rev})));
+    assert_eq!(host.ok("presentation.live", json!({})), held);
+    assert_eq!(
+        presenter_action(&mut host, "presentation.discard")["next"]["links"],
+        json!([{"kind":"member","name":"Scout"}])
+    );
+    set(&mut host, &mut rev, &parent_link, false);
+    rev = revision(&host.ok("campaign.save", json!({"expectedRevision":rev})));
+    // A later semantic membership removal prunes the approval in the same
+    // undo entry, including the old generic dossier edit path.
+    dossier["factions"] = json!([]);
+    rev = revision(&host.ok(
+        "npc.update",
+        json!({"npcId":npc,"presentation":dossier,"expectedRevision":rev}),
+    ));
+    assert!(!host.ok("playerLink.list", json!({}))["links"]
+        .as_array()
+        .unwrap()
+        .contains(&member));
+    rev = revision(&host.ok("npc.undo", json!({"npcId":npc,"expectedRevision":rev})));
+    assert!(host.ok("playerLink.list", json!({}))["links"]
+        .as_array()
+        .unwrap()
+        .contains(&member));
+    rev = revision(&host.ok("npc.redo", json!({"npcId":npc,"expectedRevision":rev})));
+    dossier["factions"] = json!([{"targetId":faction,"label":" Member "}]);
+    rev = revision(&host.ok(
+        "npc.update",
+        json!({"npcId":npc,"presentation":dossier,"expectedRevision":rev}),
+    ));
+    assert!(!host.ok("playerLink.list", json!({}))["links"]
+        .as_array()
+        .unwrap()
+        .contains(&member));
+    rev = revision(&host.ok("campaign.save", json!({"expectedRevision":rev})));
+    assert_eq!(host.ok("presentation.live", json!({})), held);
+    let resumed = presenter_action(&mut host, "presentation.resume");
+    assert_eq!(
+        resumed["live"]["links"],
+        json!([{"kind":"ally","name":"Guild"}])
+    );
+    let selected_location = json!({"kind":"location","locationId":location});
+    presenter_stage(&mut host, selected_location.clone());
+    let map_held = host.ok("presentation.live", json!({}));
+    assert_eq!(map_held["links"], map_links);
+    presenter_action(&mut host, "presentation.pause");
+    edit_fixture_map(
+        &mut host,
+        "map.fog.paint",
+        &map_id,
+        &mut rev,
+        json!({"mode":"conceal","rects":[{"min":{"x":0.0,"y":0.0},"max":{"x":0.5,"y":0.5}}]}),
+    );
+    rev = revision(&host.ok("campaign.save", json!({"expectedRevision":rev})));
+    assert_eq!(host.ok("presentation.live", json!({})), map_held);
+    assert!(host.ok("playerLink.list", json!({}))["links"]
+        .as_array()
+        .unwrap()
+        .contains(&appears));
+    presenter_action(&mut host, "presentation.stop");
+    // Re-eligibility while stopped must not resurrect a revoked historical
+    // frame. A deliberate Stage after restart can show the fresh edge.
+    edit_fixture_map(
+        &mut host,
+        "map.fog.paint",
+        &map_id,
+        &mut rev,
+        json!({"mode":"reveal","rects":[{"min":{"x":0.0,"y":0.0},"max":{"x":0.5,"y":0.5}}]}),
+    );
+    let recovery = temp.path().join("links.campaign-recovery.json");
+    let draft = host.ok(
+        "recovery.checkpoint",
+        json!({"path":recovery,"expectedRevision":rev}),
+    );
+    let permissions = host.ok("playerLink.list", json!({}))["links"].clone();
+    let mut fork = Client::new();
+    fork.ok("recovery.restore",json!({"path":recovery,"expectedRevision":0,"expectedIntegritySha256":draft["integritySha256"]}));
+    assert_eq!(fork.ok("playerLink.list", json!({}))["links"], permissions);
+    assert_eq!(fork.ok("presentation.live", json!({})), Value::Null);
+    assert!(fork
+        .ok("presentation.location", json!({"locationId":location}))
+        .get("links")
+        .is_none());
+    fork.close();
+    rev = revision(&host.ok("campaign.save", json!({"expectedRevision":rev})));
+    assert_eq!(
+        host.ok(
+            "campaign.saveCopy",
+            json!({"path":copy,"expectedRevision":rev})
+        )["databaseVersion"],
+        26
+    );
+    host.close();
+    for package in [path, copy] {
+        let mut reopened = Client::new();
+        reopened.ok(
+            "campaign.open",
+            json!({"path":package,"expectedRevision":0}),
+        );
+        assert_eq!(reopened.ok("presentation.live", json!({})), Value::Null);
+        presenter_action(&mut reopened, "presentation.play");
+        let frame = reopened.ok("presentation.live", json!({}));
+        assert_eq!(frame["links"], json!([{"kind":"mapOf","name":"Passage"}]));
+        assert!(!frame.to_string().contains("PRIVATE_PIN"));
+        presenter_stage(&mut reopened, selected_location.clone());
+        let resumed = presenter_action(&mut reopened, "presentation.resume");
+        assert_eq!(resumed["live"]["links"], map_links);
+        reopened.close();
+    }
 }

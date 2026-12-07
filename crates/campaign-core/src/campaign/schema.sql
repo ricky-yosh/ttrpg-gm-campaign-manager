@@ -96,4 +96,8 @@ CREATE TABLE IF NOT EXISTS scene_record (
     sort_order INTEGER NOT NULL,
     record_json TEXT NOT NULL
 );
-PRAGMA user_version = 25;
+CREATE TABLE IF NOT EXISTS player_link_reveals (
+    campaign_id TEXT PRIMARY KEY NOT NULL REFERENCES campaign(id) ON DELETE CASCADE,
+    reveals_json TEXT NOT NULL
+);
+PRAGMA user_version = 26;

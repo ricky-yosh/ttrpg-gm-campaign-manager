@@ -260,11 +260,17 @@ enum PublicFrame<'a> {
         name: &'a str,
         description: &'a str,
         image_url: Option<&'a str>,
+        #[serde(skip_serializing_if = "<[super::player_links::Summary]>::is_empty")]
+        #[schemars(schema_with = "super::player_links::location_summary_schema")]
+        links: &'a [super::player_links::Summary],
     },
     Faction {
         name: &'a str,
         description: &'a str,
         image_url: Option<&'a str>,
+        #[serde(skip_serializing_if = "<[super::player_links::Summary]>::is_empty")]
+        #[schemars(schema_with = "super::player_links::faction_summary_schema")]
+        links: &'a [super::player_links::Summary],
     },
     Item {
         title: &'a str,
@@ -329,11 +335,15 @@ enum Frame {
         name: String,
         description: String,
         image: Option<FrameImage>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        links: Vec<super::player_links::Summary>,
     },
     Faction {
         name: String,
         description: String,
         image: Option<FrameImage>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        links: Vec<super::player_links::Summary>,
     },
     Item {
         title: String,
@@ -422,6 +432,11 @@ impl Frame {
                     name: location.name.clone(),
                     description: location.public_description.clone(),
                     image: public_image(location.image.as_ref()),
+                    links: campaign.player_link_reveals.summaries(
+                        campaign,
+                        super::party_knowledge::KnowledgeKind::Location,
+                        location_id,
+                    )?,
                 }
             }
             Selection::Faction { faction_id } => {
@@ -435,6 +450,11 @@ impl Frame {
                     name: faction.name.clone(),
                     description: faction.description.clone(),
                     image: public_image(faction.image.as_ref()),
+                    links: campaign.player_link_reveals.summaries(
+                        campaign,
+                        super::party_knowledge::KnowledgeKind::Faction,
+                        faction_id,
+                    )?,
                 }
             }
             Selection::Item { item_id } => {
@@ -624,6 +644,17 @@ impl Frame {
 
     fn validate_metadata(&self) -> Result<(), String> {
         self.validate_budget()?;
+        match self {
+            Self::Location { links, .. } => super::player_links::validate_summaries(
+                links,
+                super::party_knowledge::KnowledgeKind::Location,
+            )?,
+            Self::Faction { links, .. } => super::player_links::validate_summaries(
+                links,
+                super::party_knowledge::KnowledgeKind::Faction,
+            )?,
+            _ => {}
+        }
         if let Self::Item { title, description } | Self::Thread { title, description } = self {
             super::public_card::validate_text(title, description)?;
         }
@@ -838,19 +869,23 @@ impl Frame {
                 name,
                 description,
                 image,
+                links,
             } => PublicFrame::Location {
                 name,
                 description,
                 image_url: image.as_ref().map(|i| i.url.as_str()),
+                links,
             },
             Self::Faction {
                 name,
                 description,
                 image,
+                links,
             } => PublicFrame::Faction {
                 name,
                 description,
                 image_url: image.as_ref().map(|i| i.url.as_str()),
+                links,
             },
             Self::Item { title, description } => PublicFrame::Item { title, description },
             Self::Thread { title, description } => PublicFrame::Thread { title, description },
@@ -889,6 +924,25 @@ impl Frame {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LinkEvidence {
+    link: super::player_links::Link,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    revoked: bool,
+}
+
+fn selected_link_owner(
+    selection: &Selection,
+) -> Option<(super::party_knowledge::KnowledgeKind, &str)> {
+    use super::party_knowledge::KnowledgeKind;
+    match selection {
+        Selection::Faction { faction_id } => Some((KnowledgeKind::Faction, faction_id)),
+        Selection::Location { location_id } => Some((KnowledgeKind::Location, location_id)),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SelectedFrame {
@@ -899,6 +953,8 @@ struct SelectedFrame {
     // its Live bytes while paused, but never expose the stale frame again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     lifecycle_invalidated: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    link_evidence: Vec<LinkEvidence>,
     #[serde(default, skip_serializing_if = "Layers::is_default")]
     layers: Layers,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -908,10 +964,24 @@ struct SelectedFrame {
 impl SelectedFrame {
     fn project(selection: Selection, campaign: &Campaign, folder: &Path) -> Result<Self, String> {
         let frame = Frame::project(&selection, campaign, folder)?;
+        let link_evidence = if let Some((kind, id)) = selected_link_owner(&selection) {
+            campaign
+                .player_link_reveals
+                .pairs(campaign, kind, id)?
+                .into_iter()
+                .map(|(link, _)| LinkEvidence {
+                    link,
+                    revoked: false,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         Ok(Self {
             selection,
             frame,
             lifecycle_invalidated: false,
+            link_evidence,
             layers: Layers::default(),
             viewport: None,
         })
@@ -934,12 +1004,93 @@ impl SelectedFrame {
         self.layers.invalidate_revoked_card(previous, campaign) || revoked
     }
 
+    fn link_summaries(&self) -> &[super::player_links::Summary] {
+        match &self.frame {
+            Frame::Location { links, .. } | Frame::Faction { links, .. } => links,
+            _ => &[],
+        }
+    }
+
+    fn filter_link_metadata(&mut self, campaign: &Campaign) -> Result<(), String> {
+        self.validate_link_evidence()?;
+        self.invalidate_changed_links(campaign)?;
+        let links = match &mut self.frame {
+            Frame::Location { links, .. } | Frame::Faction { links, .. } => links,
+            _ => return Ok(()),
+        };
+        let mut kept = Vec::new();
+        let mut evidence = Vec::new();
+        for (summary, item) in std::mem::take(links)
+            .into_iter()
+            .zip(std::mem::take(&mut self.link_evidence))
+        {
+            if !item.revoked {
+                kept.push(summary);
+                evidence.push(item);
+            }
+        }
+        *links = kept;
+        self.link_evidence = evidence;
+        self.frame.validate_metadata()
+    }
+
+    fn invalidate_changed_links(&mut self, campaign: &Campaign) -> Result<bool, String> {
+        self.validate_link_evidence()?;
+        if self.link_evidence.is_empty() {
+            return Ok(false);
+        }
+        let (kind, id) = selected_link_owner(&self.selection).expect("validated link owner");
+        let fresh = campaign.player_link_reveals.pairs(campaign, kind, id)?;
+        let links = match &self.frame {
+            Frame::Location { links, .. } | Frame::Faction { links, .. } => links,
+            _ => unreachable!("validated link frame"),
+        };
+        let mut changed = false;
+        for (summary, item) in links.iter().zip(&mut self.link_evidence) {
+            if !item.revoked
+                && !fresh
+                    .iter()
+                    .any(|(link, projected)| *link == item.link && projected == summary)
+            {
+                item.revoked = true;
+                changed = true;
+            }
+        }
+        Ok(changed)
+    }
+
+    fn validate_link_evidence(&self) -> Result<(), String> {
+        let links = self.link_summaries();
+        if links.len() != self.link_evidence.len() {
+            return Err("Checkpoint public link evidence does not match frame.".into());
+        }
+        if links.is_empty() {
+            return Ok(());
+        }
+        let (kind, id) =
+            selected_link_owner(&self.selection).ok_or("Checkpoint links need matching owner.")?;
+        let mut seen = std::collections::BTreeSet::new();
+        for (summary, item) in links.iter().zip(&self.link_evidence) {
+            item.link.validate_identity()?;
+            if !seen.insert(&item.link)
+                || !item
+                    .link
+                    .target_for(kind, id)
+                    .is_some_and(|(relation, _, _)| relation == summary.kind)
+            {
+                return Err("Invalid exact player link evidence.".into());
+            }
+        }
+        Ok(())
+    }
+
     fn validate_metadata(&self) -> Result<(), String> {
         self.selection.validate_budget()?;
         Viewport::validate_stored(self.viewport, &self.selection)?;
         if !self.frame.matches(&self.selection) {
             return Err("Checkpoint selection and public frame kinds do not agree.".into());
         }
+        self.validate_link_evidence()?;
         if self.lifecycle_invalidated
             && !matches!(self.selection, Selection::Map { .. })
             && !is_explicit_public_card(&self.selection)
@@ -989,6 +1140,15 @@ impl Checkpoint {
             }
         }
         changed
+    }
+
+    #[cfg(feature = "legacy-sqlite")]
+    pub(super) fn invalidate_legacy_links(&mut self, campaign: &Campaign) -> Result<bool, String> {
+        let mut changed = false;
+        for selected in [&mut self.live, &mut self.next] {
+            changed |= selected.invalidate_changed_links(campaign)?;
+        }
+        Ok(changed)
     }
 
     /// Bound raw checkpoint bytes before deserializing nested frame metadata.
@@ -1422,6 +1582,7 @@ impl Presenter {
                 {
                     revalidate_for_exposure(&mut next.checkpoint.next, campaign, folder)?;
                 }
+                next.checkpoint.next.filter_link_metadata(campaign)?;
                 next.checkpoint
                     .next
                     .layers
@@ -1574,8 +1735,15 @@ impl Presenter {
             .checkpoint
             .next
             .invalidate_revoked_cards(previous, campaign);
+        let invalid_live = next.checkpoint.live.invalidate_changed_links(campaign)?;
+        let invalid_next = next.checkpoint.next.invalidate_changed_links(campaign)?;
         let destructive = lifecycle_destructive || revoked_live || revoked_next;
         if !self.active() && !destructive {
+            if invalid_live || invalid_next {
+                next.checkpoint.validate_metadata()?;
+                next.checkpoint.validate_status_budget(&campaign.id)?;
+                next.revision += 1;
+            }
             return Ok(next);
         }
         // A held historical map may contain markers no longer present in the
@@ -1590,7 +1758,11 @@ impl Presenter {
                 next.checkpoint.next.lifecycle_invalidated = true;
             }
         }
-        refresh_selected(&mut next.checkpoint.next, previous, campaign, folder)?;
+        if !self.active() && selected_link_owner(&next.checkpoint.next.selection).is_some() {
+            revalidate_for_exposure(&mut next.checkpoint.next, campaign, folder)?;
+        } else {
+            refresh_selected(&mut next.checkpoint.next, previous, campaign, folder)?;
+        }
         next.checkpoint
             .next
             .layers
@@ -1731,6 +1903,7 @@ fn revalidate_for_exposure(
         )?);
         return Ok(true);
     }
+    selected.filter_link_metadata(campaign)?;
     Ok(false)
 }
 
@@ -1786,10 +1959,12 @@ fn refresh_selected(
         selected.replace_base(SelectedFrame::project(selected.selection.clone(), campaign, folder)
             .map_err(|error| format!("Could not refresh the selected player map: {error} Stage blank output before saving if necessary."))?);
     } else {
-        let before = Frame::project(&selected.selection, previous, folder).ok();
+        let before = SelectedFrame::project(selected.selection.clone(), previous, folder).ok();
         let after=SelectedFrame::project(selected.selection.clone(),campaign,folder)
             .map_err(|error|format!("Could not refresh the selected player frame: {error} Stage blank output before saving if necessary."))?;
-        if before.as_ref() != Some(&after.frame) {
+        if before.as_ref().is_none_or(|before| {
+            before.frame != after.frame || before.link_evidence != after.link_evidence
+        }) {
             selected.replace_base(after);
         }
     }
@@ -2288,6 +2463,7 @@ mod tests {
             selection:Selection::Npc{npc_id:"guide".into()},
             frame:Frame::Npc{name:"Guide".into(),description:"\u{0001}".repeat(5*1024*1024),portrait:None},
             lifecycle_invalidated:false,
+            link_evidence:vec![],
             layers:serde_json::from_value(json!({"spotlight":{
                 "selection":{"kind":"npc","npcId":"guide"},
                 "frame":{"kind":"npc","name":"Guide","description":"\u{0001}".repeat(3_900_000),"portrait":null}

@@ -36,6 +36,7 @@ EXPECTED = {
     "presentation.resume", "presentation.discard", "presentation.stop", "presentation.new",
     "campaign.inspect", "campaign.new", "campaign.open", "campaign.save", "recovery.restore",
     "faction.members", "faction.affiliation.set", "faction.structure.set",
+    "playerLink.list", "playerLink.set",
     "record.publicCard.get", "record.publicCard.set", "record.publicCard.reveal",
     "workspace.status", "workspace.apply", "npc.list", "npc.get",
     "location.list", "location.get", "faction.list", "faction.get",
@@ -918,6 +919,36 @@ def main():
             assert "liveLayers" not in reset and "nextLayers" not in reset
             assert "liveHintRemainingMs" not in reset and "nextHintRemainingMs" not in reset
 
+            assert c.call("playerLink.list")["links"] == []
+            rev = c.call("knowledge.set", target={"kind":"faction","id":faction_id},
+                         state="known", expectedRevision=rev)["revision"]
+            link = {"kind":"factionMember","npcId":npc,"factionId":faction_id}
+            approved = c.call("playerLink.set", link=link, revealed=True, expectedRevision=rev)
+            rev = approved["revision"]
+            assert approved["links"] == [link]
+            assert c.call("playerLink.list") == approved
+            malformed=copy.deepcopy(approved)
+            malformed["links"][0]["role"]="Private"
+            c.reject("playerLink.set", malformed)
+            assert "links" not in c.call("presentation.faction", factionId=faction_id)
+            rev = c.call("campaign.save", expectedRevision=rev)["revision"]
+            revealed=c.call("presentation.faction", factionId=faction_id)
+            assert revealed["links"] == [{"kind":"member","name":"Guide A"}]
+            for wrong in ([], None, [{"kind":"member","name":"Guide A","npcId":npc}],
+                          [{"kind":"mapOf","name":"Passage"}]):
+                malformed=copy.deepcopy(revealed)
+                malformed["links"]=wrong
+                c.reject("presentation.faction", malformed)
+            action("presentation.play")
+            shown=stage({"kind":"faction","factionId":faction_id})
+            assert shown==revealed
+            action("presentation.pause")
+            rev=c.call("playerLink.set",link=link,revealed=False,expectedRevision=rev)["revision"]
+            rev=c.call("campaign.save",expectedRevision=rev)["revision"]
+            assert c.call("presentation.live")==shown
+            assert "links" not in action("presentation.discard")["next"]
+            assert "links" not in action("presentation.resume")["live"]
+            action("presentation.stop")
             rev = c.call("npc.update", npcId=npc, name="Guide changed", expectedRevision=rev)["revision"]
             saved_draft = c.call("recovery.checkpoint", path=saved_draft_path, expectedRevision=rev)
             assert saved_draft["source"]["packagePath"] == str(Path(source).resolve())

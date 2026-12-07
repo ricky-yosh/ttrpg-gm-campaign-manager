@@ -384,6 +384,20 @@ impl MapVisibility {
         self.public_title.as_deref().unwrap_or("Map")
     }
 
+    pub(super) fn explicit_title(&self) -> Option<&str> {
+        self.public_title.as_deref()
+    }
+
+    pub(super) fn pin_is_public(&self, pin: &MapPin) -> bool {
+        self.pins
+            .get(&pin.id)
+            .is_some_and(|visibility| visibility.visible)
+            && self
+                .fog
+                .tiles()
+                .is_ok_and(|tiles| tiles.contains_point(pin.x, pin.y))
+    }
+
     pub(super) fn set_title(&mut self, title: Option<String>) -> Result<bool, String> {
         let title = normalize_public_text(title)?;
         if self.public_title == title {

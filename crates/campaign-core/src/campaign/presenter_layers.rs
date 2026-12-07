@@ -605,6 +605,7 @@ impl<'a> PublicSpotlight<'a> {
                 name,
                 description,
                 image_url,
+                ..
             } => Some(Self::Location {
                 name,
                 description,
@@ -614,6 +615,7 @@ impl<'a> PublicSpotlight<'a> {
                 name,
                 description,
                 image_url,
+                ..
             } => Some(Self::Faction {
                 name,
                 description,

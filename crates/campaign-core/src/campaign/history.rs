@@ -47,6 +47,7 @@ pub enum RecordKind {
     Inventory,
     PartyKnowledge,
     RecordLifecycle,
+    PlayerLinkReveals,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -81,6 +82,7 @@ impl RecordTarget {
                 RecordKind::Inventory => "inventory",
                 RecordKind::PartyKnowledge => "party-knowledge",
                 RecordKind::RecordLifecycle => "record-lifecycle",
+                RecordKind::PlayerLinkReveals => "player-link-reveals",
             },
             self.id
         )
@@ -320,19 +322,29 @@ impl CampaignHistory {
         let npc_id = change.npc_id.clone();
         let target = RecordTarget::new(RecordKind::Npc, npc_id.clone());
         let before = find_npc(&campaign, &npc_id)?;
-        let after = service::update_npc(campaign, change)?;
+        let after = service::update_npc(campaign.clone(), change)?;
         let before_value = serde_json::to_value(&before).map_err(internal_error)?;
         let after_value = serde_json::to_value(&after).map_err(internal_error)?;
         let label = npc_label(&before, &after);
-        self.record(
-            &campaign_id,
-            label,
-            vec![RecordChange::update(
-                target.clone(),
-                before_value,
-                after_value.clone(),
-            )],
-        )?;
+        let mut next = campaign.clone();
+        let owner = next
+            .npcs
+            .iter_mut()
+            .find(|npc| npc.id == npc_id)
+            .expect("updated NPC exists");
+        *owner = after.clone();
+        super::player_links::prune_campaign(&mut next);
+        let mut changes = vec![RecordChange::update(
+            target.clone(),
+            before_value,
+            after_value.clone(),
+        )];
+        if let Some(change) =
+            super::player_links::history_change(&campaign, &next).map_err(internal_error)?
+        {
+            changes.push(change);
+        }
+        self.record(&campaign_id, label, changes)?;
         self.remember(&campaign_id, target, after_value);
         let status = self.status(&campaign_id);
         Ok(NpcHistoryResult {
@@ -432,7 +444,11 @@ impl CampaignHistory {
             service::CampaignOperationError::Conflict("There is no campaign edit to apply.".into())
         })?;
         if let Some(target) = only_target {
-            if entry.changes.len() != 1 || &entry.changes[0].target != target {
+            if !entry.changes.iter().any(|change| &change.target == target)
+                || entry.changes.iter().any(|change| {
+                    &change.target != target && change.target.kind != RecordKind::PlayerLinkReveals
+                })
+            {
                 return Err(service::CampaignOperationError::Conflict(
                     "The latest campaign edit belongs to another record.".into(),
                 ));
@@ -638,6 +654,15 @@ fn apply_change(
                 return Err(conflict_error());
             }
             match (&change.target.kind, replacement) {
+                (RecordKind::PlayerLinkReveals, value) => {
+                    let object = campaign.as_object_mut().ok_or_else(conflict_error)?;
+                    if let Some(value) = value {
+                        object.insert("playerLinkReveals".into(), value.clone());
+                    } else {
+                        object.remove("playerLinkReveals");
+                    }
+                    Ok(())
+                }
                 (RecordKind::RecordLifecycle, Some(value)) => {
                     *campaign
                         .get_mut("recordLifecycle")
@@ -676,6 +701,9 @@ fn apply_change(
 }
 
 fn target_value<'a>(campaign: &'a Value, target: &RecordTarget) -> Option<&'a Value> {
+    if target.kind == RecordKind::PlayerLinkReveals {
+        return campaign.get("playerLinkReveals");
+    }
     if target.kind == RecordKind::RecordLifecycle {
         return campaign.get("recordLifecycle");
     }
@@ -696,6 +724,9 @@ fn target_value<'a>(campaign: &'a Value, target: &RecordTarget) -> Option<&'a Va
 }
 
 fn target_value_mut<'a>(campaign: &'a mut Value, target: &RecordTarget) -> Option<&'a mut Value> {
+    if target.kind == RecordKind::PlayerLinkReveals {
+        return campaign.get_mut("playerLinkReveals");
+    }
     if target.kind == RecordKind::RecordLifecycle {
         return campaign.get_mut("recordLifecycle");
     }
@@ -777,7 +808,8 @@ fn list_key(kind: RecordKind) -> &'static str {
         RecordKind::ItemFields
         | RecordKind::Inventory
         | RecordKind::PartyKnowledge
-        | RecordKind::RecordLifecycle => "",
+        | RecordKind::RecordLifecycle
+        | RecordKind::PlayerLinkReveals => "",
     }
 }
 

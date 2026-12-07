@@ -72,6 +72,7 @@ pub(super) fn validate_layout(layout: &Value, components: &[&str]) -> Result<(),
 impl Campaign {
     pub(super) fn validate(&self) -> Result<(), String> {
         self.record_lifecycle.validate(self)?;
+        self.player_link_reveals.validate(self)?;
         scene::validate_library(&self.scenes)?;
         public_card::validate_campaign(self)?;
         self.party_knowledge

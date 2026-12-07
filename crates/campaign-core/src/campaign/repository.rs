@@ -26,6 +26,7 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
         .collect();
     let supplied_knowledge = std::mem::take(&mut campaign.party_knowledge);
     let supplied_lifecycle = std::mem::take(&mut campaign.record_lifecycle);
+    let supplied_links = std::mem::take(&mut campaign.player_link_reveals);
     // The old UI does not author the native creature catalog. Strip both
     // arrays before ordinary snapshot validation so stale echoed native
     // values cannot replace (or conflict with) authoritative stored records.
@@ -88,6 +89,9 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
             "Use native campaign.saveCopy to copy a campaign with native creature records.".into(),
         );
     }
+    if !folder.join("campaign.sqlite").is_file() && !supplied_links.is_empty() {
+        return Err("Use native campaign.saveCopy to copy player link permissions.".into());
+    }
     if !folder.join("campaign.sqlite").is_file() && supplied_knowledge != Default::default() {
         return Err("Use native campaign.saveCopy to copy a campaign with party knowledge.".into());
     }
@@ -129,6 +133,16 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
     reconcile_legacy_factions(folder, &mut campaign, supplied_factions)?;
     reconcile_legacy_public_cards(folder, &mut campaign, supplied_public_cards)?;
     reconcile_legacy_knowledge(folder, &mut campaign)?;
+    if folder.join("campaign.sqlite").is_file() {
+        let connection = Connection::open_with_flags(
+            folder.join("campaign.sqlite"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .map_err(|e| e.to_string())?;
+        let mut reveals = load_player_links(&connection, &campaign.id)?;
+        reveals.prune(&campaign);
+        campaign.player_link_reveals = reveals;
+    }
     campaign.validate()?;
     assets::prepare_asset_directory(folder)?;
     for npc in &mut campaign.npcs {
@@ -226,7 +240,7 @@ fn reconcile_legacy_map_native_state(
         let version: i32 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(|error| error.to_string())?;
-        if version > 25 {
+        if version > 26 {
             return Err(format!(
                 "Campaign database version {version} is newer than this app supports."
             ));
@@ -795,6 +809,23 @@ fn load_knowledge(
         .map(|value| value.unwrap_or_default())
 }
 
+fn load_player_links(connection: &Connection, id: &str) -> Result<player_links::Reveals, String> {
+    if !table_exists(connection, "player_link_reveals")? {
+        return Ok(Default::default());
+    }
+    connection
+        .query_row(
+            "SELECT reveals_json FROM player_link_reveals WHERE campaign_id=?1",
+            [id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+        .map(|json| serde_json::from_str(&json).map_err(|e| e.to_string()))
+        .transpose()
+        .map(|value| value.unwrap_or_default())
+}
+
 fn reconcile_legacy_knowledge(folder: &Path, campaign: &mut Campaign) -> Result<(), String> {
     let path = folder.join("campaign.sqlite");
     if !path.is_file() {
@@ -901,7 +932,7 @@ fn invalidate_checkpoint_on_record_removal(
     }
     drop(rows);
     drop(statement);
-    if !removed {
+    if !removed && !checkpoint.contains("\"links\"") {
         return Ok(());
     }
     // Deserialize without hydrating: checkpoint images are immutable stored
@@ -911,7 +942,8 @@ fn invalidate_checkpoint_on_record_removal(
         .map_err(|error| {
             format!("Cannot safely invalidate the existing Presenter checkpoint: {error}")
         })?;
-    if checkpoint.invalidate_legacy_map_frames() {
+    let link_invalidated = checkpoint.invalidate_legacy_links(campaign)?;
+    if (removed && checkpoint.invalidate_legacy_map_frames()) || link_invalidated {
         transaction
             .execute(
                 "UPDATE presentation_checkpoint SET checkpoint_json=?1 WHERE campaign_id=?2",
@@ -957,6 +989,7 @@ fn write_transaction(transaction: &Transaction<'_>, campaign: &Campaign) -> Resu
          ON CONFLICT(campaign_id) DO UPDATE SET statblock_field_set_json=excluded.statblock_field_set_json",
         params![campaign.id, serde_json::to_string(&campaign.statblock_field_set).map_err(|e| e.to_string())?],
     ).map_err(|e| e.to_string())?;
+    transaction.execute("INSERT INTO player_link_reveals (campaign_id,reveals_json) VALUES (?1,?2) ON CONFLICT(campaign_id) DO UPDATE SET reveals_json=excluded.reveals_json",params![campaign.id,serde_json::to_string(&campaign.player_link_reveals).map_err(|e|e.to_string())?]).map_err(|e|e.to_string())?;
     transaction.execute("INSERT INTO party_knowledge (campaign_id,knowledge_json) VALUES (?1,?2) ON CONFLICT(campaign_id) DO UPDATE SET knowledge_json=excluded.knowledge_json",params![campaign.id,serde_json::to_string(&campaign.party_knowledge).map_err(|e|e.to_string())?]).map_err(|e|e.to_string())?;
     transaction.execute("INSERT INTO record_lifecycle (campaign_id,lifecycle_json) VALUES (?1,?2) ON CONFLICT(campaign_id) DO UPDATE SET lifecycle_json=excluded.lifecycle_json",params![campaign.id,serde_json::to_string(&campaign.record_lifecycle).map_err(|e|e.to_string())?]).map_err(|e|e.to_string())?;
     transaction
@@ -1116,7 +1149,7 @@ pub(super) fn read_campaign(folder: &Path) -> Result<Campaign, String> {
     let version: i32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(|e| e.to_string())?;
-    if !(1..=25).contains(&version) {
+    if !(1..=26).contains(&version) {
         return Err(format!("Unsupported campaign database version {version}."));
     }
     let mut statement = connection.prepare("SELECT id,name,schema_version,created_at,updated_at,section,sidebar_width,sidebar_open FROM campaign").map_err(|e| e.to_string())?;
@@ -1352,7 +1385,9 @@ pub(super) fn read_campaign(folder: &Path) -> Result<Campaign, String> {
     let scenes = load_scenes(&connection, &id)?;
     let party_knowledge = load_knowledge(&connection, &id)?;
     let record_lifecycle = load_lifecycle(&connection, &id)?;
+    let player_link_reveals = load_player_links(&connection, &id)?;
     let mut campaign = Campaign {
+        player_link_reveals,
         party_knowledge,
         record_lifecycle,
         format: "ttrpg-campaign".into(),

@@ -43,6 +43,9 @@ pub struct LocationCard<'campaign> {
     pub name: &'campaign str,
     pub description: &'campaign str,
     pub image_url: Option<Cow<'campaign, str>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schemars(schema_with = "super::player_links::location_summary_schema")]
+    pub(super) links: Vec<super::player_links::Summary>,
 }
 
 /// Public description and image for a GM-selected faction.
@@ -54,6 +57,9 @@ pub struct FactionCard<'campaign> {
     pub name: &'campaign str,
     pub description: &'campaign str,
     pub image_url: Option<Cow<'campaign, str>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schemars(schema_with = "super::player_links::faction_summary_schema")]
+    pub(super) links: Vec<super::player_links::Summary>,
 }
 
 /// Player-facing party inventory, independent of the private item catalog.

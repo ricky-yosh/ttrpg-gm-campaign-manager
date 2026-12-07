@@ -13,6 +13,7 @@ mod map_templates;
 mod map_visibility;
 mod native_workspace;
 mod party_knowledge;
+mod player_links;
 mod public_card;
 use items::{CampaignItem, ItemFieldDefinition};
 #[cfg(feature = "legacy-sqlite")]
@@ -66,6 +67,9 @@ pub struct Campaign {
     party_knowledge: party_knowledge::PartyKnowledge,
     #[serde(default)]
     record_lifecycle: record_lifecycle::RecordLifecycle,
+    #[serde(default, skip_serializing_if = "player_links::Reveals::is_empty")]
+    #[schemars(schema_with = "omittable_vec_schema::<player_links::Link>")]
+    player_link_reveals: player_links::Reveals,
     npcs: Vec<Npc>,
     #[serde(default)]
     locations: Vec<Location>,
@@ -756,7 +760,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            25
+            26
         );
         assert!(table_exists(&db, "item_catalog").unwrap());
     }
@@ -855,7 +859,7 @@ mod tests {
             database
                 .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            25
+            26
         );
     }
 
@@ -952,7 +956,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            25
+            26
         );
     }
 
@@ -1187,7 +1191,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            25
+            26
         );
         assert!(table_exists(&db, "location").unwrap());
     }
@@ -1369,7 +1373,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            25
+            26
         );
         assert!(table_exists(&db, "faction").unwrap());
     }
@@ -1524,7 +1528,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            25
+            26
         );
     }
 }
