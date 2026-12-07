@@ -86,8 +86,7 @@ and the raw current discovery at `/tmp/rpc-packaging-audit-discovery.json`.
   and separate `manager-evidence`: independently reran both
   `sha256sum -c SHA256SUMS` (all 11 listed files OK), then
   `python3 scripts/verify-linux-native-stage.py <stage>` exit 0:
-  packaged CLI synthetic Save/Close/reopen PASS. No current optimized GUI
-  or physical projector evidence was produced by this audit.
+  packaged CLI synthetic Save/Close/reopen PASS. That historical stage recheck alone did not produce current optimized GUI or physical projector evidence.
 
 This audit found no need to change the agreed Rust/Turso/Rune architecture or
 the current RPC method catalog. The biggest remaining release blockers are
@@ -100,3 +99,5 @@ architecture, historical staging or a successful CLI smoke as product parity.
 ### Independently checked optimized baseline
 
 A fresh isolated `git archive` stage from `b682c72` completed locked offline default-off optimized builds for both binaries. Manifest SHA-256 `531c647e89e753efff1c48eaacd73b988fae1b2f94165708a5aa7776494eec16`, CLI `f7d7cd42f1084ee6939629dc39ec497271b72329022f9382af6401d21f956b39`, native `94168cef147f0c64c4d5ed4975b9f66615ff1bfe4a8e92b1e7653d3597ec0fb6`. Independent recheck of all files, modes, SHA256SUMS, exact source lockfile digests and verbatim Apache-2.0 LICENSE passed. No debug CLI/fixture or original campaign material in stage. Actual isolated X11 startup opened the synthetic writer lock; second writer refused, clean fresh reopen stopped/Live null, strace observed exact sibling `campaign serve`; synthetic CLI Save/Close/Open passed. `/tmp/native-audit-release/{manager,verification,verify.log}`. Startup dconf attempted a read-only cache in inherited HOME; use explicit private HOME/XDG for final release smoke. This is a **baseline local developmental stage**, not current final optimized qualification: `7ccb133` and `f28514d` alter native source and must be rebuilt and requalified, plus physical hardware and distribution gates.
+
+The same independently checked optimized baseline then passed the real no-proxy X11 A/B/C abrupt-exit/detached recovery (`/tmp/native-audit-release/abc/report.json`, SHA-256 `1b00b6cc19f6c1eb8e14646ddfd9c6c5e57d8144b5930b80b19223bc72a669f0`) and temporary note-image spotlight (`/tmp/native-audit-release/spotlight/report.json`, SHA-256 `03d1165faf14c4715c70e883c26cad7f5e18f8ef2a7fcd03780f097212c5eecb`). Independent recheck of exact binary/verifier and 7+12 screenshot hashes confirmed A unchanged, B-only detached save and C only qualified private recheckpoint; exact paused blank/held image, Resume, Clear Next, stopped restart and explicit Play frozen restoration, no Scene or authoring mutation. These are baseline optimized behavioral proofs, not latest optimized or physical display acceptance.
