@@ -349,6 +349,8 @@ after verification; do not infer a pass from a test name or another checkout.
 
 | Selected Settings and shell comparison regression batch | Exact synthetic report `/tmp/native-regression-campaign-settings-1796631941/report.json` (SHA-256 `6cf61bf31584ed4f2535134475ec5bff06f10d8a8c4207493c9d89b4c4e1f377`), complete 4/4 PASS: command-palette 127.11s, campaign-settings-known 39.06s, campaign-settings-unknown 39.32s, visible-summary-kinds 38.80s. Exact native 0be7ea77895e5eee21706cd482c75bcb52b5b8f965c22d9b8345bee23ab8bfaa and v27 host cecef426f63ee0fadd20c1624c5f6cd2c031d0561dea1ca50b196b68cd3dc6bf; clean 10c7987 checkout at verifier start, no drift (not build provenance). Bounded selected cases; no alternate field-set editing, actual native IME or release/physical qualification. |
 
+| Selected post-record-scroll authoring regressions (historical incomplete pass) | Exact synthetic report `/tmp/native-regression-editor-scroll-more-1796632668/report.json` (SHA-256 `5c9547986a35b69a3791982122e5685d22ffb7a1373e75a0d402e0321a615418`), complete exit1: story-editors 79.12s, rich-structure 95.68s, note-images 167.28s PASS; session-beats 17.81s FAIL clipped exact control outside viewport after shell changes; beat-images 96.41s FAIL old wire allowlist excluded newly observed workspace.apply while other actual GUI assertions reached final readback stage. Exact native 6a22194fa9cdfa614c716df8aaf468c93ae1f0f768232e2eac2e53a13e6107e8 and v27 host cecef426f63ee0fadd20c1624c5f6cd2c031d0561dea1ca50b196b68cd3dc6bf; clean 90d4ea7 checkout, no drift (not build provenance). Harness review/position-only exact wire audit pending; no blanket product-defect or pass classification; historical FAIL retained. |
+
 Standard checks from repo root:
 
 ```sh
