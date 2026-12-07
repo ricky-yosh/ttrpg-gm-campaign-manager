@@ -59,6 +59,17 @@ Tauri runtime is required by this nested workspace.
   operations do not move the party, reveal knowledge, or publish. Archived
   sessions retain their existing read-only record summary; restore them
   before using the dedicated authoring panel.
+- **Private record links:** the focused active NPC, location, story thread or
+  session offers **Private record links…**. Edit the owner's explicit
+  relationship fields, search and page through active targets, choose exact
+  target kinds for mixed session links, and add, relabel or remove links.
+  Archived and unavailable historical links remain visible and can be
+  relabeled or removed deliberately. IDs (including legacy padding) and label
+  whitespace are preserved; no reciprocal association or public announcement
+  is inferred. NPC faction membership is edited separately by the canonical
+  faction workflow. Apply updates the working owner only; Save separately.
+  A dirty relationship draft blocks implicit Save and focus changes, and an
+  uncertain or detached input remains recoverable without re-submission.
 - **GM item catalog:** query active items and typed shared field definitions
   at the accepted campaign revision. Name search, property sort, visible
   columns, selected item and table scroll checkpoint independently in the

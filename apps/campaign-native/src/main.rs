@@ -28,6 +28,7 @@ mod public_card_images;
 mod record_lifecycle_view;
 mod record_search_view;
 mod recovery_view;
+mod relationship_editor;
 mod rich_note_structure;
 mod rich_notes;
 mod rich_notes_view;

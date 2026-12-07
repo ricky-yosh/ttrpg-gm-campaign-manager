@@ -544,6 +544,28 @@ pub fn recovery_editor(state: &State, kit: &Kit) -> El {
                 .on_press(State::discard_external_draft)
                 .build(kit),
         )
+    } else if state.relationship_dirty() {
+        let mut panel = col().w_full().gap(6.).child(muted("Retained private relationship draft. A submitted edit may already be acknowledged; never retry automatically."));
+        for (name, value, preedit) in state.retained_relationship_labels() {
+            panel = panel
+                .child(muted(name))
+                .child(text(value).selectable(true).wrap());
+            if let Some(value) = preedit {
+                panel = panel
+                    .child(muted("Uncommitted composition"))
+                    .child(text(value).selectable(true).wrap());
+            }
+        }
+        panel.child(
+            action_button(
+                kit,
+                "relationship-recover-discard",
+                "Discard retained links",
+                false,
+                State::discard_relationship,
+            )
+            .disabled(state.busy()),
+        )
     } else if state.faction_dirty() {
         let mut panel=col().w_full().gap(6.).child(muted("Retained private canonical faction draft. A submitted edit may already be acknowledged; never retry automatically."));
         if let Some(editor) = state.faction_panel.as_ref() {
@@ -863,6 +885,92 @@ fn pane_content(state: &State, kit: &Kit, pane_id: Id, active: Option<&Tab>, foc
     pane_record_content(state, kit, pane_id, active, focused)
 }
 
+/// Entire focused dossier mode; other authoring surfaces cannot remain
+/// visible while this dedicated relationship draft is open.
+fn relationship_record_panel(state: &State, kit: &Kit, regular: impl FnOnce() -> El) -> El {
+    if state.show_relationships {
+        let content = match (
+            &state.relationship_draft,
+            &state.relationship_index,
+            state.relationship_scope(),
+        ) {
+            (Some(draft), Some(index), Some(scope)) => {
+                crate::relationship_editor::relationship_view(
+                    draft,
+                    kit,
+                    "relationship",
+                    crate::relationship_editor::RelationshipViewContext {
+                        current: &scope,
+                        index,
+                        busy: state.workspace_input_blocked(),
+                        input_blocked: state.workspace_input_blocked(),
+                    },
+                    State::relationship_lens,
+                    State::relationship_event,
+                )
+            }
+            _ => muted("Accepted relationship editor unavailable; review or discard explicitly."),
+        };
+        col()
+            .key("relationship-panel")
+            .w_full()
+            .gap(6.)
+            .child(
+                row()
+                    .gap(5.)
+                    .flex_wrap()
+                    .child(
+                        action_button(
+                            kit,
+                            "relationship-back",
+                            "Back to dossier",
+                            false,
+                            State::toggle_relationship,
+                        )
+                        .disabled(!state.relationship_open_allowed()),
+                    )
+                    .child(
+                        action_button(
+                            kit,
+                            "relationship-apply",
+                            "Apply private links",
+                            true,
+                            State::apply_relationship,
+                        )
+                        .disabled(state.blocked() || !state.relationship_dirty()),
+                    )
+                    .child(
+                        action_button(
+                            kit,
+                            "relationship-discard",
+                            "Discard links draft",
+                            false,
+                            State::discard_relationship,
+                        )
+                        .disabled(state.busy()),
+                    ),
+            )
+            .child(content)
+    } else if state.relationship_scope().is_some() {
+        col()
+            .key("relationship-ready-panel")
+            .w_full()
+            .gap(5.)
+            .child(
+                action_button(
+                    kit,
+                    "relationship-open",
+                    "Private record links…",
+                    false,
+                    State::toggle_relationship,
+                )
+                .disabled(!state.relationship_open_allowed()),
+            )
+            .child(regular())
+    } else {
+        regular()
+    }
+}
 pub(crate) fn faction_record_panel(state: &State, kit: &Kit, regular: impl FnOnce() -> El) -> El {
     if state.show_faction_panel {
         let body = match (
@@ -1088,7 +1196,7 @@ fn pane_record_content(
         Destination::Record { .. } if tab.destination.npc_id().is_some() => {
             let id = tab.destination.npc_id().unwrap();
             if focused && state.editor_ready(&tab.destination) && state.selected.as_ref().is_some_and(|npc| npc.id == id) {
-                artwork_knowledge_panel(state,kit,||faction_record_panel(state,kit,||editor(state, kit)))
+                relationship_record_panel(state,kit,||artwork_knowledge_panel(state,kit,||faction_record_panel(state,kit,||editor(state, kit))))
             } else {
                 let npc = state.campaign.as_ref().and_then(|campaign| campaign.npcs.iter().find(|npc| npc.id == id));
                 let mut panel = col().w_full().padding(16.0).gap(12.0)
@@ -1109,8 +1217,8 @@ fn pane_record_content(
         }
         Destination::Record {record_kind:RecordKind::Location|RecordKind::Faction,..} => {
             if focused && state.editor_ready(&tab.destination) {
-                artwork_knowledge_panel(state,kit,||if matches!(&tab.destination,Destination::Record{record_kind:RecordKind::Faction,..}){faction_record_panel(state,kit,||dossier_view(&state.dossier,&state.dossier_index(),kit,"dossier",State::dossier_lens,State::apply_external_draft,State::discard_external_draft))}
-                 else{dossier_view(&state.dossier,&state.dossier_index(),kit,"dossier",State::dossier_lens,State::apply_external_draft,State::discard_external_draft)})
+                relationship_record_panel(state,kit,||artwork_knowledge_panel(state,kit,||if matches!(&tab.destination,Destination::Record{record_kind:RecordKind::Faction,..}){faction_record_panel(state,kit,||dossier_view(&state.dossier,&state.dossier_index(),kit,"dossier",State::dossier_lens,State::apply_external_draft,State::discard_external_draft))}
+                 else{dossier_view(&state.dossier,&state.dossier_index(),kit,"dossier",State::dossier_lens,State::apply_external_draft,State::discard_external_draft)}))
             } else {
                 col().w_full().padding(16.).gap(12.).child(heading(&title(state,&tab.destination)))
                     .child(if state.editor_archived(&tab.destination) {muted("Archived record (read only). Restore it explicitly before editing.")} else if focused {muted("Accepted record unavailable; open or refresh explicitly.")} else {button(kit,&format!("focus-pane-{pane_id}"),"Focus to edit",true,true,Action::Focus{tab_id:tab.id})})
@@ -1157,7 +1265,7 @@ fn pane_record_content(
             if focused && state.editor_ready(&tab.destination){
                 let history=row().gap(4.).child(action_button(kit,"story-history-undo","Undo campaign edit",false,|s|s.step_map_history(false)).disabled(state.draft_dirty()))
                     .child(action_button(kit,"story-history-redo","Redo campaign edit",false,|s|s.step_map_history(true)).disabled(state.draft_dirty()));
-                let content=if matches!(tab.destination,Destination::Record{record_kind:RecordKind::Session,..}){
+                let content=relationship_record_panel(state,kit,||if matches!(tab.destination,Destination::Record{record_kind:RecordKind::Session,..}){
                     if state.session_editor.editing(){
                         col().w_full().gap(4.).child(action_button(kit,"session-read","Read / Quick Capture",false,State::read_session_mode).disabled(state.session_editor.is_dirty()))
                             .child(session_view(&state.session_editor,kit,"session",State::session_lens,note_owner_actions()))
@@ -1178,7 +1286,7 @@ fn pane_record_content(
                     }
                 }else{
                     public_card_record_panel(state,kit,||thread_view(&state.thread_editor,&state.thread_index(),kit,"thread",State::thread_lens,note_owner_actions()))
-                };
+                });
                 col().w_full().gap(4.).child(history).child(content)
             }else{
                 col().w_full().padding(16.).gap(12.).child(heading(&title(state,&tab.destination)))

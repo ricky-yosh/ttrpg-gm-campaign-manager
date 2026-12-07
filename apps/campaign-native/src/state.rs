@@ -42,15 +42,19 @@ use crate::{
     public_card_images::PublicCardImages,
     record_lifecycle_view::{
         ConnectionPage, DirectoryEvent, DirectoryIntent, LifecycleCommand, LifecycleDirectory,
-        LifecycleEvent, LifecycleListQuery, LifecycleOperation, LifecyclePageResponse,
-        LifecyclePanel, LifecycleRecordResponse, ReadOnlyRecord, RecordScope, RecordStatus,
-        RecordTarget,
+        LifecycleEvent, LifecycleKind, LifecycleListQuery, LifecycleOperation,
+        LifecyclePageResponse, LifecyclePanel, LifecycleRecordResponse, ReadOnlyRecord,
+        RecordScope, RecordStatus, RecordTarget,
     },
     record_search_view::{
         SearchCommand, SearchContext, SearchEvent, SearchIntent, SearchPage, SearchPanel,
     },
     recovery_view::{
         self, RecoveryGuard, RecoverySummary, RecoveryView, Request as RecoveryRequest,
+    },
+    relationship_editor::{
+        RelationshipChoice, RelationshipDraft, RelationshipEvent, RelationshipIndex,
+        RelationshipScope, RelationshipSubmission,
     },
     rich_notes::RichNoteDocument,
     rich_notes_view::RichNotesEditor,
@@ -365,6 +369,20 @@ impl EditorTarget {
             _ => None,
         }
     }
+}
+
+fn relationship_target(target: &EditorTarget) -> Option<RecordTarget> {
+    let kind = match target {
+        EditorTarget::Npc { .. } => LifecycleKind::Npc,
+        EditorTarget::Dossier {
+            kind: DossierKind::Location,
+            ..
+        } => LifecycleKind::Location,
+        EditorTarget::Session { .. } => LifecycleKind::Session,
+        EditorTarget::Thread { .. } => LifecycleKind::Thread,
+        _ => return None,
+    };
+    RecordTarget::new(kind, target.id()?).ok()
 }
 
 fn card_target(target: &EditorTarget) -> Option<cards::Target> {
@@ -689,6 +707,7 @@ pub struct Model {
     knowledge_snapshot: Option<knowledge::Snapshot>,
     card_ack: Option<(CardSubmission, CardInspection, bool)>,
     faction_ack: Option<FactionAck>,
+    relationship_ack: Option<(RelationshipSubmission, bool)>,
     editor_ack: Option<EditorAck>,
     map_measure_ack: Option<(RulerRequest, RulerResult)>,
     map_prepared: Option<(PrepareTicket, PreparedImage)>,
@@ -750,6 +769,7 @@ impl Model {
             knowledge_snapshot: None,
             card_ack: None,
             faction_ack: None,
+            relationship_ack: None,
             editor_ack: None,
             map_measure_ack: None,
             map_prepared: None,
@@ -811,6 +831,7 @@ impl Model {
             knowledge_snapshot: self.knowledge_snapshot.clone(),
             card_ack: None,
             faction_ack: None,
+            relationship_ack: None,
             editor_ack: None,
             map_measure_ack: None,
             map_prepared: None,
@@ -2303,6 +2324,162 @@ impl Model {
         self.card_ack = Some((submission, ack, true));
         self.status =
             "Public card working record updated. Save separately; no stage or publication.".into();
+        Ok(())
+    }
+    fn relationship_index(&self, scope: &RelationshipScope) -> Result<RelationshipIndex, String> {
+        let c = self
+            .campaign
+            .as_ref()
+            .filter(|c| c.id == scope.campaign_id)
+            .ok_or("Relationship campaign differs.")?;
+        if self.revision != scope.revision || self.active_path != scope.package_path {
+            return Err("Relationship index revision or package differs.".into());
+        }
+        let mut records = Vec::new();
+        let mut append = |kind: LifecycleKind, id: &str, name: &str| -> Result<(), String> {
+            records.push(RelationshipChoice {
+                target: RecordTarget::new(kind, id)?,
+                name: name.into(),
+                status: if c.is_archived(kind.wire(), id) {
+                    RecordStatus::Archived
+                } else {
+                    RecordStatus::Active
+                },
+            });
+            Ok(())
+        };
+        for r in &c.npcs {
+            append(LifecycleKind::Npc, &r.id, &r.name)?;
+        }
+        for r in &c.locations {
+            append(LifecycleKind::Location, &r.id, &r.name)?;
+        }
+        for r in &c.factions {
+            append(LifecycleKind::Faction, &r.id, &r.name)?;
+        }
+        for r in &c.items {
+            append(LifecycleKind::Item, &r.id, &r.name)?;
+        }
+        for r in &c.threads {
+            append(LifecycleKind::Thread, &r.id, &r.title)?;
+        }
+        for r in &c.sessions {
+            append(LifecycleKind::Session, &r.id, &r.title)?;
+        }
+        RelationshipIndex::scoped(
+            scope.host_generation,
+            scope.package_path.clone(),
+            &scope.campaign_id,
+            scope.revision,
+            records,
+        )
+    }
+    fn apply_relationship(&mut self, submission: RelationshipSubmission) -> Result<(), String> {
+        let scope = &submission.scope;
+        let owner = self
+            .editor_record
+            .as_ref()
+            .filter(|r| {
+                relationship_target(&r.target).as_ref() == Some(&scope.owner)
+                    && self.focused_editor_target().as_ref() == Some(&r.target)
+                    && r.campaign_id == scope.campaign_id
+                    && r.revision == scope.revision
+                    && &r.record == submission.before()
+                    && self
+                        .campaign
+                        .as_ref()
+                        .is_some_and(|c| c.id == scope.campaign_id && !r.target.is_archived(c))
+            })
+            .ok_or("Relationship requires the exact accepted active owning record.")?
+            .clone();
+        if self.active_path != scope.package_path || self.revision != scope.revision {
+            return Err("Relationship package or revision changed.".into());
+        }
+        let method = submission.method();
+        let ack: serde_json::Value = self.host()?.call(method, submission.params())?;
+        if let Err(e) = submission.validate_ack(&ack) {
+            self.host()?.require_reconcile(method);
+            return Err(e);
+        }
+        let rev = submission.revision();
+        // Preserve authoritative acknowledged state even if a following
+        // independent inspection fails. No automatic retry or publication.
+        self.campaign_dirty |= self.revision != rev;
+        self.revision = rev;
+        self.external_draft_dirty = false;
+        let expected = submission.expected_record().clone();
+        self.editor_record = Some(AcceptedEditor {
+            campaign_id: scope.campaign_id.clone(),
+            target: owner.target.clone(),
+            revision: rev,
+            record: expected.clone(),
+            item_fields: None,
+            origin_inspection: None,
+            places_inspection: None,
+            public_card_inspection: None,
+        });
+        self.relationship_ack = Some((submission.clone(), false));
+        let check: Result<(), String> = (|| {
+            let (get, key, list, param) = match scope.owner.kind {
+                LifecycleKind::Npc => ("npc.get", "npc", "npcs", "npcId"),
+                LifecycleKind::Location => ("location.get", "location", "locations", "locationId"),
+                LifecycleKind::Thread => ("thread.get", "thread", "threads", "threadId"),
+                LifecycleKind::Session => ("session.get", "session", "sessions", "sessionId"),
+                _ => return Err("Relationship owner not supported.".into()),
+            };
+            // Check the exact raw owner in both independent replies, not a
+            // reduced summary that could silently lose private fields/links.
+            let raw: serde_json::Value = self
+                .host()?
+                .call("campaign.inspect", serde_json::json!({}))?;
+            let raw_records = raw["campaign"][list]
+                .as_array()
+                .ok_or("Missing relationship owner registry.")?;
+            let mut matching = raw_records
+                .iter()
+                .filter(|r| r["id"].as_str() == Some(scope.owner.id.as_str()));
+            if matching.next() != Some(&expected) || matching.next().is_some() {
+                return Err("Relationship campaign raw owner differs.".into());
+            }
+            let snapshot: CampaignState = serde_json::from_value(raw).map_err(|e| e.to_string())?;
+            if snapshot.revision != rev
+                || snapshot.path != scope.package_path
+                || snapshot.dirty != self.campaign_dirty
+                || snapshot
+                    .campaign
+                    .as_ref()
+                    .is_none_or(|c| c.id != scope.campaign_id || owner.target.is_archived(c))
+            {
+                return Err("Relationship campaign readback differs.".into());
+            }
+            let reread: serde_json::Value = self
+                .host()?
+                .call(get, serde_json::json!({(param):scope.owner.id}))?;
+            if reread.as_object().is_none_or(|o| o.len() != 2)
+                || !reread["revision"]
+                    .as_u64()
+                    .is_some_and(|r| submission.matches_readback(r, &reread[key]))
+            {
+                return Err("Relationship whole owner readback differs.".into());
+            }
+            self.accept_snapshot(snapshot, false);
+            if scope.owner.kind == LifecycleKind::Npc {
+                let npc = serde_json::from_value::<NpcRecord>(expected.clone())
+                    .map_err(|e| e.to_string())?;
+                self.selected = Some(npc);
+            }
+            self.sync_editor_focus()?;
+            self.refresh_record_controls()?;
+            Ok(())
+        })();
+        if let Err(e) = check {
+            self.host()?.require_reconcile(method);
+            return Err(format!(
+                "Relationship acknowledged; readback incomplete: {e}. Reconcile without retry."
+            ));
+        }
+        self.relationship_ack = Some((submission, true));
+        self.status = "Private relationship links applied. Save separately; no reciprocal link or player publication.".into();
         Ok(())
     }
     fn faction_catalog(&self, g: &affiliations::Guard) -> Result<affiliations::Catalog, String> {
@@ -4788,6 +4965,11 @@ pub struct State {
     pub(crate) session_places: Option<PlaceComposer>,
     pub(crate) session_places_catalog: Option<Arc<PlaceCatalog>>,
     pub(crate) show_session_places: bool,
+    pub(crate) relationship_draft: Option<RelationshipDraft>,
+    pub(crate) relationship_index: Option<RelationshipIndex>,
+    pub(crate) show_relationships: bool,
+    relationship_pending: Option<RelationshipSubmission>,
+    stale_relationship: RelationshipDraft,
     pub(crate) faction_panel: Option<affiliations::Panel>,
     pub(crate) faction_panel_catalog: Option<affiliations::Catalog>,
     pub(crate) show_faction_panel: bool,
@@ -4900,6 +5082,11 @@ impl State {
             session_places: None,
             session_places_catalog: None,
             show_session_places: false,
+            relationship_draft: None,
+            relationship_index: None,
+            show_relationships: false,
+            relationship_pending: None,
+            stale_relationship: RelationshipDraft::scratch(),
             faction_panel: None,
             faction_panel_catalog: None,
             show_faction_panel: false,
@@ -5174,10 +5361,217 @@ impl State {
     }
     fn record_editor_dirty(&self) -> bool {
         self.artwork_dirty()
+            || self.relationship_dirty()
             || self.faction_dirty()
             || self.public_card_dirty()
             || self.session_places_dirty()
             || self.other_record_editor_dirty()
+    }
+    pub(crate) fn relationship_dirty(&self) -> bool {
+        self.relationship_draft
+            .as_ref()
+            .is_some_and(RelationshipDraft::is_dirty)
+            || self.stale_relationship.is_dirty()
+    }
+    pub(crate) fn retained_relationship_labels(&self) -> Vec<(String, &str, Option<&str>)> {
+        self.relationship_draft
+            .as_ref()
+            .into_iter()
+            .flat_map(RelationshipDraft::retained_labels)
+            .chain(self.stale_relationship.retained_labels())
+            .collect()
+    }
+    fn relationship_scope_for(&self, r: &AcceptedEditor) -> Option<RelationshipScope> {
+        if self
+            .model
+            .campaign
+            .as_ref()
+            .is_none_or(|c| c.id != r.campaign_id || r.target.is_archived(c))
+            || self.model.revision != r.revision
+            || self.model.focused_editor_target().as_ref() != Some(&r.target)
+        {
+            return None;
+        }
+        RelationshipScope::scoped(
+            self.generation,
+            self.active_path.clone(),
+            &r.campaign_id,
+            r.revision,
+            relationship_target(&r.target)?,
+        )
+        .ok()
+    }
+    pub(crate) fn relationship_scope(&self) -> Option<RelationshipScope> {
+        let r = self.loaded_editor.as_ref()?;
+        if self.model.editor_record.as_ref() != Some(r) {
+            return None;
+        }
+        let scope = self.relationship_scope_for(r)?;
+        self.relationship_draft
+            .as_ref()
+            .filter(|d| d.scope() == &scope)?;
+        Some(scope)
+    }
+    fn mount_relationship(&mut self, r: &AcceptedEditor) -> Result<(), String> {
+        let scope = self
+            .relationship_scope_for(r)
+            .ok_or("Relationship scope unavailable.")?;
+        let index = self.model.relationship_index(&scope)?;
+        let draft = RelationshipDraft::new(scope, &r.record)?;
+        self.relationship_draft = Some(draft);
+        self.relationship_index = Some(index);
+        Ok(())
+    }
+    pub(crate) fn relationship_open_allowed(&self) -> bool {
+        !self.blocked()
+            && !self.draft_dirty()
+            && self.relationship_scope().is_some()
+            && !self.show_faction_panel
+            && !self.show_public_card
+            && !self.show_session_places
+            && self.artwork_editor.guard().is_none()
+    }
+    fn rebase_relationship_owner_editor(&mut self, r: &AcceptedEditor) -> Result<(), String> {
+        match r.target {
+            EditorTarget::Npc { .. } => {
+                self.npc_epoch = self.npc_epoch.wrapping_add(1);
+                self.npc_notes.replace_document(
+                    RichNoteDocument::from_value(r.record["notes"].clone())
+                        .map_err(|e| e.to_string())?,
+                );
+            }
+            EditorTarget::Dossier {
+                kind: DossierKind::Location,
+                ..
+            } => self
+                .dossier
+                .rebase_clean(&r.campaign_id, r.revision, r.record.clone())?,
+            EditorTarget::Session { .. } => {
+                self.session_editor
+                    .rebase_clean(&r.campaign_id, r.revision, r.record.clone())?
+            }
+            EditorTarget::Thread { .. } => {
+                self.thread_editor
+                    .rebase_clean(&r.campaign_id, r.revision, r.record.clone())?;
+                if let Some(i) = r.origin_inspection.clone() {
+                    self.thread_editor.install_origin_inspection(i)?;
+                }
+            }
+            _ => return Err("Relationship owner unavailable.".into()),
+        }
+        Ok(())
+    }
+    pub(crate) fn toggle_relationship(&mut self) {
+        if !self.relationship_open_allowed() {
+            return;
+        }
+        let Some(r) = self.loaded_editor.clone() else {
+            return;
+        };
+        let entering = !self.show_relationships;
+        if let Err(e) = self
+            .rebase_relationship_owner_editor(&r)
+            .and_then(|()| self.mount_relationship(&r))
+        {
+            self.status = e;
+            return;
+        }
+        self.show_relationships = entering;
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+    }
+    fn other_relationship_dirty(&self) -> bool {
+        self.other_record_editor_dirty()
+            || self.artwork_dirty()
+            || self.faction_dirty()
+            || self.public_card_dirty()
+            || self.session_places_dirty()
+            || self.session_editor.capture_dirty()
+            || self.model.npc_draft_dirty()
+            || self.model.map_label_dirty()
+            || self.recovery_draft.is_some()
+            || self.stale_relationship.is_dirty()
+    }
+    pub(crate) fn relationship_lens(&mut self) -> (&mut RelationshipDraft, bool) {
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        let admitted = self.show_relationships
+            && !self.workspace_input_blocked()
+            && !self.other_relationship_dirty()
+            && self.relationship_scope().is_some();
+        if let Some(draft) = self.relationship_draft.as_mut() {
+            (draft, admitted)
+        } else {
+            (&mut self.stale_relationship, false)
+        }
+    }
+    pub(crate) fn relationship_event(&mut self, event: RelationshipEvent) {
+        if self.workspace_input_blocked()
+            || !self.show_relationships
+            || self.other_relationship_dirty()
+        {
+            return;
+        }
+        let Some(scope) = self.relationship_scope() else {
+            return;
+        };
+        let (Some(draft), Some(index)) = (&mut self.relationship_draft, &self.relationship_index)
+        else {
+            return;
+        };
+        if let Err(e) = draft.handle(event, &scope, index, false) {
+            self.status = e;
+        } else {
+            self.editor_generation = self.editor_generation.wrapping_add(1);
+        }
+    }
+    pub(crate) fn apply_relationship(&mut self) {
+        if self.blocked() || !self.show_relationships || self.other_relationship_dirty() {
+            return;
+        }
+        let Some(scope) = self.relationship_scope() else {
+            return;
+        };
+        let (Some(draft), Some(index), Some(owner)) = (
+            &self.relationship_draft,
+            &self.relationship_index,
+            &self.loaded_editor,
+        ) else {
+            return;
+        };
+        match draft.submission(&scope, index, &owner.record) {
+            Ok(Some(submission)) => {
+                let sent = submission.clone();
+                match self.submit_inner(Box::new(move |m| m.apply_relationship(sent)), false, false)
+                {
+                    Ok(()) => self.relationship_pending = Some(submission),
+                    Err(e) => self.status = e,
+                }
+            }
+            Ok(None) => self.status = "No relationship changes to apply.".into(),
+            Err(e) => self.status = e,
+        }
+    }
+    pub(crate) fn discard_relationship(&mut self) {
+        if self.busy() || self.dialog_pending() {
+            return;
+        }
+        // The explicit discard is local only. Reconcile still gates any
+        // uncertain acknowledged mutation; never treat discard as retry.
+        self.relationship_draft = None;
+        self.relationship_index = None;
+        self.relationship_pending = None;
+        self.stale_relationship = RelationshipDraft::scratch();
+        self.show_relationships = false;
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        self.loaded_editor = None;
+        self.model.external_draft_dirty = self.external_dirty();
+        if !self.draft_dirty() {
+            self.editor_conflict = None;
+            if let Err(e) = self.sync_editors(false) {
+                self.status = e;
+                return;
+            }
+        }
+        self.status = "Private relationship draft discarded locally.".into();
     }
     pub(crate) fn faction_dirty(&self) -> bool {
         self.faction_panel
@@ -5245,7 +5639,7 @@ impl State {
         self.npc_epoch
     }
     pub fn npc_description_lens(&mut self, epoch: u64) -> &mut TextEdit {
-        if self.npc_epoch==epoch && self.loaded_editor.as_ref().is_some_and(|r|{
+        if !self.show_relationships && self.npc_epoch==epoch && self.loaded_editor.as_ref().is_some_and(|r|{
             self.model.campaign.as_ref().is_some_and(|c|c.id==r.campaign_id) &&
             self.model.revision==r.revision &&
             matches!(&r.target,EditorTarget::Npc{id} if self.model.selected.as_ref().is_some_and(|npc|npc.id==*id))
@@ -5294,10 +5688,12 @@ impl State {
             && !self.show_public_card
             && !self.show_session_places
             && !self.show_faction_panel
+            && !self.show_relationships
     }
     pub fn npc_notes_lens(&mut self) -> &mut RichNotesEditor {
         self.editor_generation = self.editor_generation.wrapping_add(1);
         if !self.show_faction_panel
+            && !self.show_relationships
             && self.loaded_editor.as_ref().is_some_and(|record| {
                 matches!(record.target, EditorTarget::Npc { .. })
                     && self.model.editor_record.as_ref() == Some(record)
@@ -5342,7 +5738,11 @@ impl State {
             .map_or(&[], artwork::Kind::slots)
     }
     pub(crate) fn open_artwork(&mut self, slot: artwork::Slot) {
-        if self.blocked() || self.draft_dirty() || !self.artwork_slots().contains(&slot) {
+        if self.blocked()
+            || self.show_relationships
+            || self.draft_dirty()
+            || !self.artwork_slots().contains(&slot)
+        {
             return;
         }
         let Some(scope) = self.artwork_scope() else {
@@ -5542,7 +5942,7 @@ impl State {
             .filter(|k| k.scope == s)
     }
     pub(crate) fn refresh_knowledge(&mut self) {
-        if self.blocked() || self.draft_dirty() {
+        if self.blocked() || self.show_relationships || self.draft_dirty() {
             return;
         }
         if let Some(s) = self.knowledge_scope() {
@@ -5550,7 +5950,7 @@ impl State {
         }
     }
     pub(crate) fn apply_knowledge(&mut self, a: knowledge::Action) {
-        if self.blocked() || self.draft_dirty() {
+        if self.blocked() || self.show_relationships || self.draft_dirty() {
             return;
         }
         let Some(scope) = self.knowledge_scope() else {
@@ -5676,7 +6076,8 @@ impl State {
     }
 
     fn other_faction_dirty(&self) -> bool {
-        self.other_record_editor_dirty()
+        self.relationship_dirty()
+            || self.other_record_editor_dirty()
             || self.session_places_dirty()
             || self.public_card_dirty()
             || self.session_editor.capture_dirty()
@@ -5739,7 +6140,7 @@ impl State {
         Ok(())
     }
     pub(crate) fn toggle_faction_panel(&mut self) {
-        if self.blocked() || self.draft_dirty() {
+        if self.blocked() || self.show_relationships || self.draft_dirty() {
             return;
         }
         let Some(r) = self.loaded_editor.clone() else {
@@ -5849,7 +6250,7 @@ impl State {
         Ok(())
     }
     pub(crate) fn toggle_public_card(&mut self) {
-        if self.blocked() || self.draft_dirty() {
+        if self.blocked() || self.show_relationships || self.draft_dirty() {
             return;
         }
         let Some(record) = self.loaded_editor.clone() else {
@@ -5931,7 +6332,8 @@ impl State {
             })
     }
     fn other_card_draft_dirty(&self) -> bool {
-        self.other_record_editor_dirty()
+        self.relationship_dirty()
+            || self.other_record_editor_dirty()
             || self.faction_dirty()
             || self.session_places_dirty()
             || self.session_editor.capture_dirty()
@@ -6038,7 +6440,11 @@ impl State {
         Ok(())
     }
     pub(crate) fn toggle_session_places(&mut self) {
-        if self.blocked() || self.draft_dirty() || self.session_editor.editing() {
+        if self.blocked()
+            || self.show_relationships
+            || self.draft_dirty()
+            || self.session_editor.editing()
+        {
             return;
         }
         let Some(record) = self.loaded_editor.clone() else {
@@ -6101,7 +6507,8 @@ impl State {
             })
     }
     fn other_session_place_draft_dirty(&self) -> bool {
-        self.other_record_editor_dirty()
+        self.relationship_dirty()
+            || self.other_record_editor_dirty()
             || self.faction_dirty()
             || self.public_card_dirty()
             || self.session_editor.capture_dirty()
@@ -6171,7 +6578,7 @@ impl State {
     }
     pub fn session_lens(&mut self) -> &mut SessionEditor {
         self.editor_generation = self.editor_generation.wrapping_add(1);
-        if self.show_session_places {
+        if self.show_session_places || self.show_relationships {
             return &mut self.stale_session_editor;
         }
         &mut self.session_editor
@@ -6183,7 +6590,11 @@ impl State {
         self.set_session_mode(false);
     }
     fn set_session_mode(&mut self, editing: bool) {
-        if self.blocked() || self.show_session_places || self.session_places_dirty() {
+        if self.blocked()
+            || self.show_relationships
+            || self.show_session_places
+            || self.session_places_dirty()
+        {
             return;
         }
         self.editor_generation = self.editor_generation.wrapping_add(1);
@@ -6259,7 +6670,7 @@ impl State {
     }
     pub fn thread_lens(&mut self) -> &mut ThreadEditor {
         self.editor_generation = self.editor_generation.wrapping_add(1);
-        if self.show_public_card {
+        if self.show_public_card || self.show_relationships {
             return &mut self.stale_thread_editor;
         }
         &mut self.thread_editor
@@ -6928,6 +7339,9 @@ impl State {
                 "Apply or discard artwork explicitly before Save, Apply or switching.".into(),
             );
         }
+        if self.relationship_dirty() {
+            return Err("Apply or discard private relationship links explicitly before Save, Apply or switching.".into());
+        }
         if self.faction_dirty() {
             return Err("Apply or cancel canonical faction draft explicitly before Save, Apply or switching.".into());
         }
@@ -7101,6 +7515,11 @@ impl State {
         self.session_places_catalog = None;
         self.places_pending = None;
         self.show_session_places = false;
+        self.relationship_draft = None;
+        self.relationship_index = None;
+        self.show_relationships = false;
+        self.relationship_pending = None;
+        self.stale_relationship = RelationshipDraft::scratch();
         self.faction_panel = None;
         self.faction_panel_catalog = None;
         self.show_faction_panel = false;
@@ -7484,6 +7903,25 @@ impl State {
             self.faction_panel = None;
             self.faction_panel_catalog = None;
             self.show_faction_panel = false;
+        }
+        if let Some(record) = &accepted
+            && relationship_target(&record.target).is_some()
+        {
+            if !same {
+                self.show_relationships = false;
+            }
+            if let Err(e) = self.mount_relationship(record) {
+                self.relationship_draft = None;
+                self.relationship_index = None;
+                if self.show_relationships {
+                    self.status = format!("Relationship editor unavailable: {e}");
+                }
+                self.show_relationships = false;
+            }
+        } else {
+            self.relationship_draft = None;
+            self.relationship_index = None;
+            self.show_relationships = false;
         }
         self.loaded_editor = accepted;
         Ok(())
@@ -9110,6 +9548,18 @@ impl State {
         }
         let prior_faction_guard = self.faction_guard();
         let prior_faction_catalog = self.faction_panel_catalog.clone();
+        let relationship_ack = outcome.model.relationship_ack.take();
+        let relationship_pending = self.relationship_pending.take();
+        let relationship_matches = relationship_pending.as_ref().is_some_and(|sent| {
+            self.show_relationships
+                && !self.other_relationship_dirty()
+                && self.relationship_scope().as_ref() == Some(&sent.scope)
+                && self
+                    .relationship_draft
+                    .as_ref()
+                    .zip(self.relationship_index.as_ref())
+                    .is_some_and(|(draft, index)| sent.still_matches(draft, index))
+        });
         let faction_ack = outcome.model.faction_ack.take();
         let had_faction_mutation_ack = matches!(&faction_ack, Some(FactionAck::Mutation(..)));
         let recovery_ack = outcome.model.recovery_ack.take();
@@ -9187,6 +9637,24 @@ impl State {
                 self.session_places = None;
                 self.session_places_catalog = None;
                 self.show_session_places = false;
+                self.loaded_editor = None;
+            }
+        }
+        if prior_path != self.model.active_path
+            && self
+                .loaded_editor
+                .as_ref()
+                .is_some_and(|r| relationship_target(&r.target).is_some())
+        {
+            if self.relationship_dirty() && !discarded {
+                self.editor_conflict = Some(
+                    "Relationship draft belongs to earlier package; copy or discard explicitly."
+                        .into(),
+                );
+            } else if !self.relationship_dirty() {
+                self.relationship_draft = None;
+                self.relationship_index = None;
+                self.show_relationships = false;
                 self.loaded_editor = None;
             }
         }
@@ -9305,6 +9773,42 @@ impl State {
         } else {
             Ok(())
         };
+        let relationship_result: Result<(), String> = if let Some((sent, verified)) =
+            relationship_ack
+        {
+            if relationship_pending.as_ref() != Some(&sent)
+                || !verified
+                || !relationship_matches
+                || self.model.editor_record.as_ref().is_none_or(|r| {
+                    r.campaign_id != sent.scope.campaign_id
+                        || relationship_target(&r.target).as_ref() != Some(&sent.scope.owner)
+                        || !sent.matches_readback(r.revision, &r.record)
+                })
+            {
+                Err("Relationship acknowledged but draft or readback differs; retain and reconcile without retry.".into())
+            } else {
+                // Only clear the exact submitted local draft, then rebase the
+                // whole ordinary dossier and relationship mode from host.
+                self.relationship_draft = None;
+                self.relationship_index = None;
+                Ok(())
+            }
+        } else if relationship_pending.is_some()
+            && outcome.error.is_none()
+            && outcome.uncertain.is_none()
+            && outcome.unavailable.is_none()
+            && outcome.unrecognized_ack.is_none()
+        {
+            Err("Missing relationship acknowledgement; retain and reconcile without retry.".into())
+        } else {
+            Ok(())
+        };
+        if relationship_result.is_err() {
+            self.reconcile_required =
+                Some("Relationship acknowledgement or readback inconsistent".into());
+            self.model.blank_player();
+            self.close_player_ui();
+        }
         let mut faction_result: Result<(), String> = Ok(());
         let pending_faction = self.faction_pending.take();
         if let Some(result) = faction_ack {
@@ -9548,6 +10052,7 @@ impl State {
             self.close_player_ui();
         }
         if let Err(error) = artwork_result
+            .and(relationship_result)
             .and(faction_result)
             .and(card_result)
             .and(editor_result)
@@ -9739,10 +10244,32 @@ impl State {
         }
         true
     }
+    fn detect_late_relationship(&mut self) -> bool {
+        if !(self
+            .relationship_draft
+            .as_ref()
+            .is_some_and(RelationshipDraft::has_detached_input)
+            || self.stale_relationship.has_detached_input())
+            || self.editor_conflict.is_some()
+        {
+            return false;
+        }
+        self.editor_conflict = Some(
+            "Late relationship input belongs to an older editor. Copy or discard explicitly."
+                .into(),
+        );
+        if !self.failed && !self.stop_requested && self.reconcile_required.is_none() {
+            self.model.status = "Retained detached relationship input; no automatic write.".into();
+        }
+        true
+    }
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         self.model.workspace_clock = now;
         let mut changed = self.check_projector(tx);
         if self.detect_late_artwork() {
+            changed = true;
+        }
+        if self.detect_late_relationship() {
             changed = true;
         }
         if (!self.stale_faction_input.text.is_empty() || self.stale_faction_input.is_composing())
@@ -10412,6 +10939,151 @@ mod tests {
         assert!(submitted.matches_ack(&record));
         record.record["links"][0]["label"] = serde_json::json!("historical");
         assert!(!submitted.matches_ack(&record));
+    }
+    fn relationship_fixture() -> (State, RecordTarget) {
+        let mut ui = session_place_fixture();
+        ui.toggle_session_places();
+        assert!(!ui.show_session_places);
+        ui.toggle_relationship();
+        assert!(ui.show_relationships && ui.relationship_scope().is_some());
+        let target = RecordTarget::new(LifecycleKind::Location, "loc").unwrap();
+        let kind = ui
+            .relationship_draft
+            .as_ref()
+            .unwrap()
+            .test_kind_event(LifecycleKind::Location);
+        ui.relationship_event(kind);
+        let add = ui
+            .relationship_draft
+            .as_ref()
+            .unwrap()
+            .test_add_event(target.clone());
+        ui.relationship_event(add);
+        let (draft, admitted) = ui.relationship_lens();
+        assert!(admitted);
+        draft.test_label_input(&target, admitted).text = "  Private link é  ".into();
+        assert!(ui.relationship_dirty() && ui.candidate_editor().is_err());
+        (ui, target)
+    }
+    #[test]
+    fn detached_relationship_input_after_hidden_panel_can_be_recovered() {
+        let (mut ui, target) = relationship_fixture();
+        ui.discard_relationship();
+        assert!(!ui.show_relationships);
+        let (draft, admitted) = ui.relationship_lens();
+        assert!(!admitted);
+        draft.test_label_input(&target, admitted).text = "Detached private relation".into();
+        assert!(ui.detect_late_relationship());
+        assert!(ui.relationship_dirty() && ui.editor_conflict.is_some());
+        assert!(
+            ui.retained_relationship_labels()
+                .iter()
+                .any(|row| row.1 == "Detached private relation")
+        );
+        ui.discard_external_draft();
+        assert!(!ui.relationship_dirty() && ui.editor_conflict.is_none());
+    }
+    #[test]
+    fn relationship_mode_guard_and_verified_ack_preserve_late_private_input() {
+        for late in [false, true] {
+            let (mut ui, target) = relationship_fixture();
+            let original = ui.loaded_editor.clone().unwrap();
+            let scope = ui.relationship_scope().unwrap();
+            let sent = ui
+                .relationship_draft
+                .as_ref()
+                .unwrap()
+                .submission(
+                    &scope,
+                    ui.relationship_index.as_ref().unwrap(),
+                    &original.record,
+                )
+                .unwrap()
+                .unwrap();
+            ui.toggle_relationship();
+            assert!(ui.show_relationships, "dirty draft blocks leaving");
+            ui.toggle_session_places();
+            assert!(!ui.show_session_places);
+            let ticket = crate::host_worker::Ticket {
+                id: 1,
+                guard: ui.guard(),
+            };
+            ui.relationship_pending = Some(sent.clone());
+            if late {
+                ui.starting = true;
+                let (draft, admitted) = ui.relationship_lens();
+                assert!(!admitted);
+                draft.test_label_input(&target, admitted).text =
+                    "Late retained private value".into();
+                ui.starting = false;
+            }
+            let mut model = ui.model.snapshot();
+            model.revision = sent.revision();
+            model.campaign_dirty = true;
+            let mut accepted = original;
+            accepted.revision = sent.revision();
+            accepted.record = sent.expected_record().clone();
+            accepted.places_inspection = Some(serde_json::from_value(serde_json::json!({"revision":accepted.revision,"sessionId":"session","planned":[],"visits":[]})).unwrap());
+            model.editor_record = Some(accepted.clone());
+            model.relationship_ack = Some((sent, true));
+            ui.adopt(ticket, success_outcome(model));
+            assert_eq!(ui.model.editor_record.as_ref(), Some(&accepted));
+            assert!(ui.model.campaign_dirty);
+            if late {
+                assert!(
+                    ui.editor_conflict.is_some()
+                        && ui.reconcile_required.is_some()
+                        && ui.relationship_dirty()
+                );
+                assert!(
+                    ui.retained_relationship_labels()
+                        .iter()
+                        .any(|(_, text, _)| *text == "Late retained private value")
+                );
+            } else {
+                assert!(
+                    ui.editor_conflict.is_none()
+                        && !ui.relationship_dirty()
+                        && ui.show_relationships
+                );
+                assert_eq!(ui.loaded_editor.as_ref(), Some(&accepted));
+                assert!(ui.relationship_scope().is_some());
+            }
+        }
+    }
+    #[test]
+    fn relationship_missing_ack_requires_reconcile_without_clearing_draft() {
+        let (mut ui, _) = relationship_fixture();
+        let original = ui.loaded_editor.clone().unwrap();
+        let scope = ui.relationship_scope().unwrap();
+        let sent = ui
+            .relationship_draft
+            .as_ref()
+            .unwrap()
+            .submission(
+                &scope,
+                ui.relationship_index.as_ref().unwrap(),
+                &original.record,
+            )
+            .unwrap()
+            .unwrap();
+        ui.relationship_pending = Some(sent);
+        let ticket = crate::host_worker::Ticket {
+            id: 1,
+            guard: ui.guard(),
+        };
+        let model = ui.model.snapshot();
+        ui.adopt(ticket, success_outcome(model));
+        assert!(
+            ui.editor_conflict.is_some()
+                && ui.reconcile_required.is_some()
+                && ui.relationship_dirty()
+        );
+        assert!(
+            ui.retained_relationship_labels()
+                .iter()
+                .any(|(_, text, _)| *text == "  Private link é  ")
+        );
     }
     #[test]
     fn session_place_mode_dynamic_callbacks_and_dirty_guards() {
