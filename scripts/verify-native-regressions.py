@@ -81,7 +81,7 @@ CASES = {
     "beat-images-recovery": Case("verify-beat-images.py", args=("--recovery",), timeout=900),
     "relationships": Case("verify-relationships.py"),
     "faction-membership": Case("verify-faction-membership.py"),
-    "artwork-knowledge": Case("verify-artwork-knowledge.py"),
+    "artwork-knowledge": Case("verify-artwork-knowledge.py", "system-python", timeout=900),
     "dossier-art": Case("verify-dossier-art-x11.py", "system-python", timeout=900),
     "npc-dossier-page": Case("verify-dossier-art-x11.py", "system-python", args=("--npc-page",), timeout=900),
     "hierarchy-navigation": Case("verify-hierarchy-navigation-x11.py", "system-python", timeout=900),
@@ -150,7 +150,7 @@ def isolated_environment(host: Path, native: Path, environ: dict[str, str]) -> d
     # Do not inherit proxy/failure injection, fixture flags, an active X11,
     # desktop session or accessibility bus. Each selected X11 verifier owns
     # its private display/bus; Rune scripted tests are genuinely offscreen.
-    allowed_overrides = {"CAMPAIGN_XVFB", "CAMPAIGN_XDOTOOL", "CAMPAIGN_X11_WM"}
+    allowed_overrides = {"CAMPAIGN_XVFB", "CAMPAIGN_XDOTOOL", "CAMPAIGN_X11_WM", "CAMPAIGN_PORTAL_ROOT"}
     blocked = {"DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
                "AT_SPI_BUS_ADDRESS", "NO_AT_BRIDGE", "XDG_RUNTIME_DIR", "PYTHONOPTIMIZE", "WAYLAND_SOCKET", "DBUS_STARTER_ADDRESS", "DBUS_STARTER_BUS_TYPE"}
     result = {k: v for k, v in environ.items()
