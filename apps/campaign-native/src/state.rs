@@ -1262,6 +1262,8 @@ pub struct Model {
     search_ack: Option<(SearchOwner, SearchCommand, SearchPage)>,
     palette_ack: Option<(palette::Query, SearchPage)>,
     recovery_ack: Option<(RecoveryRequest, PathBuf, RecoverySummary)>,
+    pub(crate) auto_recovery_list: Option<recovery_view::AutoRecoveryList>,
+    auto_recovery_ack: bool,
     artwork_ack: Option<artwork::Ack>,
     artwork_prepared: Option<(artwork::PrepareTicket, Result<artwork::Prepared, String>)>,
     note_media_result: Option<NoteMediaResult>,
@@ -1346,6 +1348,8 @@ impl Model {
             search_ack: None,
             palette_ack: None,
             recovery_ack: None,
+            auto_recovery_list: None,
+            auto_recovery_ack: false,
             artwork_ack: None,
             artwork_prepared: None,
             note_media_result: None,
@@ -1430,6 +1434,8 @@ impl Model {
             search_ack: None,
             palette_ack: None,
             recovery_ack: None,
+            auto_recovery_list: self.auto_recovery_list.clone(),
+            auto_recovery_ack: false,
             artwork_ack: None,
             artwork_prepared: None,
             note_media_result: None,
@@ -1736,6 +1742,25 @@ impl Model {
         presenter.and(maps).and(workspace).map_err(|error| {
             format!("Campaign switch accepted; follow-up refresh incomplete: {error}")
         })
+    }
+
+    fn auto_recovery_checkpoint(&mut self) -> Result<(), String> {
+        if !self.campaign_dirty || self.campaign.is_none() {
+            return Err("Automatic recovery requires dirty accepted authoring.".into());
+        }
+        let revision = self.revision;
+        let summary: RecoverySummary = self.host()?.call(
+            "recovery.autoCheckpoint",
+            serde_json::json!({"expectedRevision": revision}),
+        )?;
+        summary.validate()?;
+        if summary.captured_revision != revision
+            || self.campaign.as_ref().map(|c| &c.id) != Some(&summary.campaign_id)
+        {
+            return Err("Automatic recovery receipt does not match the accepted campaign.".into());
+        }
+        self.auto_recovery_ack = true;
+        Ok(())
     }
 
     fn execute_recovery(&mut self, request: RecoveryRequest) -> Result<(), String> {
@@ -8558,6 +8583,9 @@ pub struct State {
     file_picker: FilePicker,
     pub(crate) recovery_view: RecoveryView,
     pub(crate) show_recovery: bool,
+    auto_recovery_key: Option<(u64, String, u64)>,
+    auto_recovery_pending: Option<crate::host_worker::Ticket>,
+    auto_recovery_due: Option<Instant>,
     picker_epoch: u64,
     pub copy_path: TextEdit,
     pub(crate) record_search: SearchPanel,
@@ -9198,6 +9226,9 @@ impl State {
             file_picker: FilePicker::default(),
             recovery_view: RecoveryView::default(),
             show_recovery: false,
+            auto_recovery_key: None,
+            auto_recovery_pending: None,
+            auto_recovery_due: None,
             picker_epoch: 0,
             copy_path: TextEdit::new(""),
             record_search: SearchPanel::new(SearchContext::new("no-campaign", 0).unwrap()),
@@ -11395,6 +11426,7 @@ impl State {
                     && model.note_media_result.is_none()
                     && model.image_job_reply.is_none()
                     && model.comparison_result.is_none()
+                    && !model.auto_recovery_ack
                 {
                     model.refresh_record_controls()
                 } else {
@@ -17903,6 +17935,7 @@ impl State {
         self.blocked()
             && (self.heartbeat_pending.is_none()
                 && self.directory_checkpoint_pending.is_none()
+                && self.auto_recovery_pending.is_none()
                 && !matches!(
                     self.note_media_pending,
                     Some(NoteMediaPending::Render(_) | NoteMediaPending::Artwork(_))
@@ -17960,6 +17993,43 @@ impl State {
                 || self.model.pending.is_some()
                 || (self.campaign.is_some()
                     && (self.presenter.is_none() || self.workspace.is_none())),
+        }
+    }
+    pub(crate) fn auto_recovery_list(&self) -> Option<&recovery_view::AutoRecoveryList> {
+        self.model.auto_recovery_list.as_ref()
+    }
+    pub(crate) fn list_auto_recovery(&mut self) {
+        if self.recovery_guard(false).blocked {
+            return;
+        }
+        if let Err(error) = self.submit_inner(
+            Box::new(|m| {
+                let list: recovery_view::AutoRecoveryList =
+                    m.host()?.call("recovery.autoList", serde_json::json!({}))?;
+                for summary in &list.snapshots {
+                    summary.validate()?;
+                }
+                m.auto_recovery_list = Some(list);
+                Ok(())
+            }),
+            false,
+            false,
+        ) {
+            self.model.status = error;
+        }
+    }
+    pub(crate) fn select_auto_recovery(&mut self, path: &std::path::Path) {
+        if self.recovery_guard(false).blocked
+            || !self
+                .model
+                .auto_recovery_list
+                .as_ref()
+                .is_some_and(|list| list.snapshots.iter().any(|s| s.path == path))
+        {
+            return;
+        }
+        if let Err(error) = self.recovery_view.select_inspect_path(path) {
+            self.model.status = error;
         }
     }
     pub(crate) fn recovery_input(
@@ -21711,6 +21781,7 @@ impl State {
         self.camera_pending = None;
         self.directory_scroll.borrow_mut().clear();
         self.directory_checkpoint_pending = None;
+        self.auto_recovery_pending = None;
         self.directory_mount_epoch
             .set(self.directory_mount_epoch.get().wrapping_add(1));
         self.model.pending_camera = None;
@@ -21805,6 +21876,34 @@ impl State {
             }
             if self.stop_requested {
                 self.submit_stop();
+            }
+            return;
+        }
+        if let Some(pending) = self.auto_recovery_pending.take() {
+            let mut submitted = ticket.guard.clone();
+            let current = self.guard();
+            submitted.draft_generation = current.draft_generation;
+            if pending != ticket
+                || submitted != current
+                || outcome.uncertain.is_some()
+                || outcome.unavailable.is_some()
+                || outcome.unrecognized_ack.is_some()
+                || (outcome.error.is_none() && !outcome.model.auto_recovery_ack)
+            {
+                self.fail_closed(
+                    "Automatic recovery outcome uncertain or stale; no automatic retry.".into(),
+                );
+                return;
+            }
+            if let Some(error) = outcome.error {
+                self.model.status = format!("Automatic recovery unavailable: {error}");
+            }
+            if self.stop_requested {
+                self.submit_stop();
+            } else if let Some(decision) = self.deferred_confirm.take() {
+                self.confirm_pending(decision);
+            } else if let Some(quit) = self.deferred_exit.take() {
+                self.request_exit(quit);
             }
             return;
         }
@@ -23086,6 +23185,63 @@ impl State {
         self.model.status = "Returned to GM to retain late private editor input.".into();
         true
     }
+    // Debounce accepted authoring revisions. Never Save or replay an editor
+    // command, never retry a rejected receipt on every render.
+    fn poll_auto_recovery(&mut self, tx: &mut Tx) -> bool {
+        let key = self
+            .model
+            .campaign
+            .as_ref()
+            .filter(|_| self.model.campaign_dirty)
+            .map(|c| (self.generation, c.id.clone(), self.model.revision));
+        if key != self.auto_recovery_key {
+            self.auto_recovery_key = key;
+            if self.auto_recovery_key.is_none() {
+                self.auto_recovery_due = None;
+            } else if self.auto_recovery_due.is_none() {
+                self.auto_recovery_due = Some(Instant::now() + Duration::from_secs(3));
+            }
+        }
+        let Some(due) = self.auto_recovery_due else {
+            return false;
+        };
+        if self.blocked()
+            || self.settings.is_some()
+            || self.palette.is_some()
+            || self.model.pending.is_some()
+            || self.model.pending_camera.is_some()
+            || !self.directory_scroll.borrow().is_empty()
+            || !self.catalog_scrolls.borrow().is_empty()
+        {
+            return false;
+        }
+        let remaining = due.saturating_duration_since(Instant::now());
+        if !remaining.is_zero() {
+            tx.wake_after(remaining);
+            return false;
+        }
+        let task = Task {
+            model: self.model.snapshot(),
+            operation: Box::new(Model::auto_recovery_checkpoint),
+            stopping: false,
+            submitted_preview: self.model.preview_mode,
+        };
+        let guard = self.guard();
+        if let Some(Ok(ticket)) = self
+            .worker
+            .as_mut()
+            .map(|worker| worker.submit(guard, task))
+        {
+            self.auto_recovery_pending = Some(ticket);
+            self.auto_recovery_due = None;
+            true
+        } else {
+            // Admission failure did not dispatch an RPC. Avoid a busy loop.
+            tx.wake_after(Duration::from_millis(500));
+            false
+        }
+    }
+
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         self.model.workspace_clock = now;
         let mut changed = self.check_projector(tx);
@@ -23300,6 +23456,9 @@ impl State {
             || self.tab_drag_active()
         {
             return changed;
+        }
+        if self.poll_auto_recovery(tx) {
+            return true;
         }
         if !self.blocked() {
             if let (Some(deadline), Some(guard)) =

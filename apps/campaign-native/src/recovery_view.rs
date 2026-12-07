@@ -41,6 +41,12 @@ pub(crate) struct RecoverySummary {
     pub integrity_sha256: String,
     pub bytes: u64,
 }
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct AutoRecoveryList {
+    pub snapshots: Vec<RecoverySummary>,
+    pub warnings: Vec<String>,
+}
 fn digest(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
@@ -370,6 +376,12 @@ impl Default for RecoveryView {
     }
 }
 impl RecoveryView {
+    pub(crate) fn select_inspect_path(&mut self, path: &Path) -> Result<(), String> {
+        literal(path)?;
+        self.invalidate();
+        self.inspect_path = path_edit(path.to_str().ok_or("Non-UTF-8 recovery path")?);
+        Ok(())
+    }
     pub(crate) fn clear(&mut self) {
         *self = Self::default();
     }
@@ -688,7 +700,7 @@ pub(crate) fn recovery_view<S: 'static>(
     };
     let mut panel=col().w_full().min_w(0.).gap(6.).padding(8.)
         .child(text("Recovery snapshots").font(TextStyle::new(18.,600.)))
-        .child(muted("Explicit immutable GM snapshot. No automatic recovery, retention, overwrite or cleanup. Unapplied editor drafts are not captured."))
+        .child(muted("Explicit immutable GM checkpoints and bounded automatic accepted-authoring snapshots are separate from Save. Unapplied editor drafts are not captured."))
         .child(path_input(Purpose::Checkpoint,"New .campaign-recovery.json filename","checkpoint-path"))
         .child(row().gap(6.).child(control(Action::ChooseCheckpoint,"Choose filename","choose-checkpoint",true)).child(control(Action::Checkpoint,"Create immutable checkpoint","checkpoint",guard.checkpoint())));
     if !guard.checkpoint() {
@@ -854,6 +866,20 @@ mod tests {
             rt.state.view.inspect_path.text,
             "/tmp/  Élan.campaign-recovery.json"
         );
+    }
+    #[test]
+    fn selecting_discovered_path_revokes_previous_restore_consent() {
+        let mut v = RecoveryView::default();
+        let g = guard();
+        inspected(&mut v, &g);
+        action(&mut v, &g, Action::ArmRestore).unwrap();
+        let stale = v.scope(&g, Action::ConfirmRestore);
+        let candidate = Path::new("/tmp/auto-another.campaign-recovery.json");
+        v.select_inspect_path(candidate).unwrap();
+        assert!(v.current_inspection(&g).is_none());
+        assert!(v.activate(&stale, &g).is_err());
+        let request = action(&mut v, &g, Action::Inspect).unwrap().unwrap();
+        assert_eq!(request.path(), candidate);
     }
     #[test]
     fn strict_summary_and_checkpoint_ack() {

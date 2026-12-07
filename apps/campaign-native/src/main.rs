@@ -2473,6 +2473,33 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
             lifecycle(state, &kit)
         });
     if state.show_recovery {
+        let mut automatic = col().gap(4.).padding(8.)
+            .child(text("Automatic crash recovery"))
+            .child(muted("Private snapshots of accepted unsaved authoring. Choose a snapshot, then inspect and explicitly restore it as a detached draft."))
+            .child(enabled_action_button(&kit, "recovery-auto-list", "Find automatic snapshots", false, !state.recovery_guard(false).blocked, State::list_auto_recovery));
+        if let Some(list) = state.auto_recovery_list() {
+            if list.snapshots.is_empty() {
+                automatic = automatic.child(muted("No automatic snapshots found."));
+            }
+            for (i, summary) in list.snapshots.iter().enumerate() {
+                let path = summary.path.clone();
+                automatic = automatic.child(enabled_action_button(
+                    &kit,
+                    &format!("recovery-auto-{i}"),
+                    &format!(
+                        "{} · {} · revision {}",
+                        summary.campaign_name, summary.captured_at, summary.captured_revision
+                    ),
+                    false,
+                    !state.recovery_guard(false).blocked,
+                    move |s| s.select_auto_recovery(&path),
+                ));
+            }
+            for warning in &list.warnings {
+                automatic = automatic.child(muted(warning.clone()));
+            }
+        }
+        layout = layout.child(automatic);
         let panel = recovery_view::recovery_view(
             &state.recovery_view,
             &state.recovery_guard(false),

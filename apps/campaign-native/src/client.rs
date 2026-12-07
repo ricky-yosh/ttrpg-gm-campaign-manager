@@ -822,6 +822,7 @@ impl Client {
                 | "state.events"
                 | "campaign.inspect"
                 | "recovery.inspect"
+                | "recovery.autoList"
                 | "workspace.status"
                 | "asset.prepareImage"
                 | "npc.list"
@@ -1679,6 +1680,8 @@ mod tests {
     #[test]
     fn malformed_success_marks_mutations_but_not_explicit_read_only_queries() {
         for (method, mutating) in [
+            ("recovery.autoList", false),
+            ("recovery.autoCheckpoint", true),
             ("creature.definition.create", true),
             ("creature.instance.create", true),
             ("creature.instance.update", true),
