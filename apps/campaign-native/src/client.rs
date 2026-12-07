@@ -752,66 +752,73 @@ impl Client {
         self.unrecognized_ack.take()
     }
 
+    // Unknown methods conservatively require reconciliation after malformed
+    // successful responses. Only the explicit discovery queries can safely
+    // reject unsupported result shapes without treating them as mutations.
     fn mutation(method: &str) -> bool {
-        matches!(
+        !matches!(
             method,
-            "campaign.new"
-                | "campaign.open"
-                | "campaign.close"
-                | "recovery.checkpoint"
-                | "recovery.restore"
-                | "campaign.save"
-                | "campaign.saveCopy"
-                | "npc.create"
-                | "npc.update"
-                | "location.create"
-                | "location.update"
-                | "faction.create"
-                | "faction.update"
-                | "faction.affiliation.set"
-                | "faction.structure.set"
-                | "knowledge.set"
-                | "playerLink.set"
-                | "inventory.update"
-                | "session.create"
-                | "session.update"
-                | "session.capture"
-                | "session.visit.record"
-                | "session.visit.update"
-                | "session.visit.remove"
-                | "session.visit.reorder"
-                | "session.beat.setPlace"
-                | "item.create"
-                | "item.update"
-                | "record.archive"
-                | "record.restore"
-                | "record.deletePermanent"
-                | "thread.create"
-                | "thread.update"
-                | "record.publicCard.set"
-                | "record.publicCard.reveal"
-                | "workspace.apply"
-                | "token.move"
-                | "history.undo"
-                | "history.redo"
-                | "scene.create"
-                | "scene.update"
-                | "map.create"
-                | "map.update"
-                | "map.configure"
-                | "map.calibrate"
-                | "map.fog.paint"
-                | "map.visibility.set"
-                | "presentation.play"
-                | "presentation.pause"
-                | "presentation.resume"
-                | "presentation.discard"
-                | "presentation.stop"
-                | "presentation.new"
-                | "presentation.stage"
-                | "presentation.layers.apply"
-                | "presentation.tabs.apply"
-                | "presentation.heartbeat"
+            "system.describe"
+                | "operation.status"
+                | "state.subscribe"
+                | "state.events"
+                | "campaign.inspect"
+                | "recovery.inspect"
+                | "workspace.status"
+                | "asset.prepareImage"
+                | "npc.list"
+                | "npc.get"
+                | "presentation.npc"
+                | "location.list"
+                | "location.get"
+                | "presentation.location"
+                | "knowledge.list"
+                | "knowledge.get"
+                | "playerLink.list"
+                | "faction.list"
+                | "faction.get"
+                | "faction.members"
+                | "presentation.faction"
+                | "presentation.status"
+                | "presentation.live"
+                | "presentation.tabs.navigation"
+                | "inventory.get"
+                | "presentation.inventory"
+                | "item.list"
+                | "item.get"
+                | "thread.list"
+                | "thread.get"
+                | "thread.origin.get"
+                | "record.publicCard.get"
+                | "session.list"
+                | "session.get"
+                | "session.references"
+                | "session.backlinks"
+                | "record.search"
+                | "record.references"
+                | "record.backlinks"
+                | "record.lifecycle.get"
+                | "record.lifecycle.list"
+                | "record.deletePreview"
+                | "session.places"
+                | "session.placeBacklinks"
+                | "map.list"
+                | "map.get"
+                | "map.snap"
+                | "map.measure"
+                | "template.preview"
+                | "template.list"
+                | "template.get"
+                | "scene.list"
+                | "scene.get"
+                | "creature.definition.list"
+                | "creature.definition.get"
+                | "creature.instance.list"
+                | "creature.instance.get"
+                | "token.list"
+                | "token.get"
+                | "token.previewMove"
+                | "history.status"
         )
     }
 
@@ -1468,6 +1475,50 @@ impl Drop for Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn current_host_discovery_matches_conservative_mutation_classifier() {
+        assert!(Client::mutation("future.unknown.method"));
+        if std::env::var_os("CAMPAIGN_HOST").is_none() {
+            return;
+        }
+        let mut client = Client::start().unwrap();
+        let described: Value = client.call("system.describe", json!({})).unwrap();
+        for method in described["queries"].as_array().unwrap() {
+            assert!(!Client::mutation(method.as_str().unwrap()), "{method}");
+        }
+        for method in described["mutations"].as_array().unwrap() {
+            assert!(Client::mutation(method.as_str().unwrap()), "{method}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn malformed_success_marks_mutations_but_not_explicit_read_only_queries() {
+        for (method, mutating) in [
+            ("creature.definition.create", true),
+            ("creature.instance.create", true),
+            ("creature.instance.update", true),
+            ("token.create", true),
+            ("token.remove", true),
+            ("future.unknown.method", true),
+            ("presentation.live", false),
+            ("creature.definition.list", false),
+        ] {
+            let mut c = Client::scripted_test_host(
+                r#"IFS= read -r line
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"unsupported":true}}'
+"#,
+            );
+            let result: Result<crate::creature_catalog_view::DefinitionReply, String> =
+                c.call(method, json!({}));
+            assert!(result.is_err());
+            assert_eq!(
+                c.take_unrecognized_ack().as_deref(),
+                mutating.then_some(method)
+            );
+        }
+    }
 
     #[test]
     fn explicit_item_thread_public_wire_is_text_only_and_bounded() {

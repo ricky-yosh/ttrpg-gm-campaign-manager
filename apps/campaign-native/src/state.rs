@@ -1,6 +1,7 @@
 //! UI-local authoring drafts and window wiring. Campaign data, revisions,
 //! validation, persistence and Presenter semantics remain in the CLI host.
 
+use crate::creature_catalog_view as creatures;
 use crate::{
     camera_checkpoint::{
         self, Accepted as CameraAccepted, Attempt as CameraAttempt, Queue as CameraQueue,
@@ -80,7 +81,7 @@ use rune::{App, AppHandle, AppSpec, Pixels, TextEdit, Tx, Waker, WindowHandle, W
 use rune_kit::shell::TabDragState;
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     hash::{Hash, Hasher},
     ops::{Deref, DerefMut},
     path::PathBuf,
@@ -707,6 +708,15 @@ fn knowledge_target(target: &EditorTarget) -> Option<knowledge::Target> {
     })
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CreatureMount {
+    path: Option<PathBuf>,
+    campaign_id: String,
+    layout: Id,
+    tab: Id,
+    map_id: Option<String>,
+    map_mount_epoch: Option<u64>,
+}
 pub struct Model {
     host: Option<Client>,
     pub campaign: Option<CampaignOverview>,
@@ -717,6 +727,10 @@ pub struct Model {
     external_draft_dirty: bool,
     editor_record: Option<AcceptedEditor>,
     pub item_catalog: Option<crate::client::ItemCatalog>,
+    creature_loaded: Option<(CreatureMount, creatures::Registry)>,
+    creature_ack: Option<(creatures::CreatureSubmission, creatures::CreatureAck)>,
+    marker_loaded: Option<(CreatureMount, creatures::Registry, creatures::AcceptedMap)>,
+    marker_ack: Option<(creatures::MarkerSubmission, creatures::MarkerAck)>,
     pub(crate) lifecycle_panel: Option<LifecyclePanel>,
     pub(crate) archive_directory: Option<LifecycleDirectory>,
     pub(crate) read_only_record: Option<ReadOnlyRecord>,
@@ -781,6 +795,10 @@ impl Model {
             external_draft_dirty: false,
             editor_record: None,
             item_catalog: None,
+            creature_loaded: None,
+            creature_ack: None,
+            marker_loaded: None,
+            marker_ack: None,
             lifecycle_panel: None,
             archive_directory: None,
             read_only_record: None,
@@ -845,6 +863,10 @@ impl Model {
             external_draft_dirty: self.external_draft_dirty,
             editor_record: self.editor_record.clone(),
             item_catalog: self.item_catalog.clone(),
+            creature_loaded: self.creature_loaded.clone(),
+            creature_ack: None,
+            marker_loaded: self.marker_loaded.clone(),
+            marker_ack: None,
             lifecycle_panel: self.lifecycle_panel.clone(),
             archive_directory: self.archive_directory.clone(),
             read_only_record: self.read_only_record.clone(),
@@ -953,6 +975,8 @@ impl Model {
             self.campaign.as_ref().map(|c| &c.id) == snapshot.campaign.as_ref().map(|c| &c.id);
         if !same_campaign || reset_selection || self.revision != snapshot.revision {
             self.item_catalog = None;
+            self.creature_loaded = None;
+            self.marker_loaded = None;
             self.scene_directory = None;
         }
         if !same_campaign || reset_selection {
@@ -2128,6 +2152,356 @@ impl Model {
         self.artwork_ack = Some(ack);
         self.status = "Artwork applied to working record. Save separately; no publication.".into();
         Ok(())
+    }
+    fn creature_mount(&self) -> Option<CreatureMount> {
+        let w = self.workspace.as_ref()?;
+        let tab = w.focused_tab()?;
+        let map_id = tab.destination.map_id().map(ToOwned::to_owned);
+        if map_id.is_none()
+            && !matches!(
+                tab.destination,
+                Destination::Directory {
+                    directory: crate::workspace::DirectoryKind::Characters
+                }
+            )
+        {
+            return None;
+        }
+        let map_mount_epoch = match map_id.as_deref() {
+            Some(id) => Some(
+                self.active_map
+                    .as_ref()
+                    .filter(|m| {
+                        m.record.id == id
+                            && m.tab_id == tab.id
+                            && m.layout_id == w.state.active_layout
+                    })?
+                    .mount_epoch,
+            ),
+            None => None,
+        };
+        Some(CreatureMount {
+            path: self.active_path.clone(),
+            campaign_id: self.campaign.as_ref()?.id.clone(),
+            layout: w.state.active_layout,
+            tab: tab.id,
+            map_id,
+            map_mount_epoch,
+        })
+    }
+    fn read_creature_registry(
+        &mut self,
+        mount: &CreatureMount,
+        revision: u64,
+        dirty: bool,
+    ) -> Result<(CampaignState, serde_json::Value, creatures::Registry), String> {
+        if self.creature_mount().as_ref() != Some(mount) {
+            return Err("Creature directory scope changed.".into());
+        }
+        let mut raw: serde_json::Value = self
+            .host()?
+            .call("campaign.inspect", serde_json::json!({}))?;
+        let snapshot: CampaignState =
+            serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?;
+        let campaign = snapshot.campaign.as_ref().ok_or("No accepted campaign.")?;
+        if snapshot.path != mount.path
+            || snapshot.dirty != dirty
+            || snapshot.revision != revision
+            || campaign.id != mount.campaign_id
+        {
+            return Err("Creature registry inspection scope changed.".into());
+        }
+        let record = raw["campaign"].take();
+        let definitions: Vec<creatures::Definition> =
+            serde_json::from_value(record["creatureDefinitions"].clone())
+                .map_err(|e| e.to_string())?;
+        let instances: Vec<creatures::Instance> =
+            serde_json::from_value(record["creatureInstances"].clone())
+                .map_err(|e| e.to_string())?;
+        let archive = record["recordLifecycle"]["archived"]
+            .as_array()
+            .ok_or("Missing archive registry.")?;
+        let archived_ids = |kind: &str| -> Result<HashSet<String>, String> {
+            archive
+                .iter()
+                .filter(|a| a["kind"].as_str() == Some(kind))
+                .map(|a| {
+                    a["id"]
+                        .as_str()
+                        .map(ToOwned::to_owned)
+                        .ok_or("Missing archive identity.".into())
+                })
+                .collect()
+        };
+        let archived_definitions = archived_ids("creatureDefinition")?;
+        let archived_instances = archived_ids("creatureInstance")?;
+        let npcs = campaign
+            .npcs
+            .iter()
+            .map(|n| creatures::NpcChoice {
+                id: n.id.clone(),
+                name: n.name.clone(),
+                archived: campaign.is_archived("npc", &n.id),
+                has_artwork: n.presentation["statblock"]["tokenImage"].is_object(),
+            })
+            .collect();
+        let registry = creatures::Registry::new(
+            mount.campaign_id.clone(),
+            revision,
+            definitions,
+            instances,
+            npcs,
+            (archived_definitions, archived_instances),
+        )?;
+        let definitions = self
+            .host()?
+            .call("creature.definition.list", serde_json::json!({}))?;
+        let instances = self
+            .host()?
+            .call("creature.instance.list", serde_json::json!({}))?;
+        registry.verify_lists(&definitions, &instances)?;
+        Ok((snapshot, record, registry))
+    }
+    fn load_creatures(&mut self, mount: CreatureMount, revision: u64) -> Result<(), String> {
+        if self.revision != revision {
+            return Err("Creature catalog revision changed.".into());
+        }
+        let (_, _, registry) =
+            self.read_creature_registry(&mount, revision, self.campaign_dirty)?;
+        self.creature_loaded = Some((mount, registry));
+        self.status = "Accepted GM fictional creature catalog loaded.".into();
+        Ok(())
+    }
+    fn apply_creature(
+        &mut self,
+        mount: CreatureMount,
+        sub: creatures::CreatureSubmission,
+    ) -> Result<(), String> {
+        if self.revision != sub.guard().scope.revision {
+            return Err("Creature draft revision changed.".into());
+        }
+        let (_, mut before_raw, before) =
+            self.read_creature_registry(&mount, sub.guard().scope.revision, self.campaign_dirty)?;
+        if self
+            .creature_loaded
+            .as_ref()
+            .is_none_or(|(m, r)| m != &mount || r != &before)
+        {
+            return Err("Creature source registry changed.".into());
+        }
+        sub.validate_source(&before)?;
+        let method = sub.method();
+        let was_dirty = self.campaign_dirty;
+        let ack = if method == "creature.definition.create" {
+            creatures::CreatureAck::Definition(self.host()?.call(method, sub.params())?)
+        } else {
+            creatures::CreatureAck::Instance(self.host()?.call(method, sub.params())?)
+        };
+        let result = (|| {
+            let (snapshot, after_raw, registry) = self.read_creature_registry(
+                &mount,
+                sub.expected_revision(),
+                was_dirty || sub.expected_revision() != sub.guard().scope.revision,
+            )?;
+            let exact = match &ack {
+                creatures::CreatureAck::Definition(reply) => {
+                    if !sub.matches_definition(&mount.campaign_id, reply) {
+                        return Err("Creature definition acknowledgement differs.".into());
+                    }
+                    let get: creatures::DefinitionReply = self.host()?.call(
+                        "creature.definition.get",
+                        serde_json::json!({"definitionId":reply.definition.id}),
+                    )?;
+                    before_raw["creatureDefinitions"]
+                        .as_array_mut()
+                        .ok_or("Missing definition registry.")?
+                        .push(serde_json::json!(reply.definition));
+                    &get == reply
+                        && registry.definition_active(&reply.definition.id)
+                        && registry.definition(&reply.definition.id) == Some(&reply.definition)
+                }
+                creatures::CreatureAck::Instance(reply) => {
+                    if !sub.matches_instance(&mount.campaign_id, reply) {
+                        return Err("Creature instance acknowledgement differs.".into());
+                    }
+                    let get: creatures::InstanceReply = self.host()?.call(
+                        "creature.instance.get",
+                        serde_json::json!({"instanceId":reply.instance.id}),
+                    )?;
+                    let instances = before_raw["creatureInstances"]
+                        .as_array_mut()
+                        .ok_or("Missing instance registry.")?;
+                    if method == "creature.instance.create" {
+                        instances.push(serde_json::json!(reply.instance));
+                    } else {
+                        let item = instances
+                            .iter_mut()
+                            .find(|r| r["id"].as_str() == Some(reply.instance.id.as_str()))
+                            .ok_or("Instance identity lost.")?;
+                        *item = serde_json::json!(reply.instance);
+                    }
+                    &get == reply
+                        && registry.instance_active(&reply.instance.id)
+                        && registry.instance(&reply.instance.id) == Some(&reply.instance)
+                }
+            };
+            if sub.expected_revision() != sub.guard().scope.revision {
+                before_raw["updatedAt"] = after_raw["updatedAt"].clone();
+            }
+            if !exact || before_raw != after_raw {
+                return Err("Creature readback differs from exact accepted edit.".into());
+            }
+            self.accept_snapshot(snapshot, false);
+            self.creature_loaded = Some((mount, registry));
+            self.creature_ack = Some((sub, ack));
+            self.external_draft_dirty = false;
+            self.status = "Fictional creature edit accepted. Save explicitly to persist.".into();
+            Ok(())
+        })();
+        if result.is_err() {
+            self.host()?.require_reconcile(method);
+        }
+        result
+    }
+    fn read_marker_map(
+        &mut self,
+        mount: &CreatureMount,
+        scope: creatures::MapScope,
+        registry: &creatures::Registry,
+        campaign_raw: &serde_json::Value,
+        active: bool,
+    ) -> Result<creatures::AcceptedMap, String> {
+        if self.creature_mount().as_ref() != Some(mount)
+            || mount.map_id.as_deref() != Some(scope.map_id.as_str())
+        {
+            return Err("Marker map scope changed.".into());
+        }
+        let response = self.host()?.map(&scope.map_id)?;
+        let list = self
+            .host()?
+            .call("token.list", serde_json::json!({"mapId":scope.map_id}))?;
+        let accepted = campaign_raw["maps"]
+            .as_array()
+            .and_then(|maps| {
+                maps.iter()
+                    .find(|m| m["id"].as_str() == Some(scope.map_id.as_str()))
+            })
+            .ok_or("Map absent from exact campaign inspection.")?;
+        if response.revision != scope.revision || accepted != &response.raw_map {
+            return Err("Accepted map differs from exact marker inspection.".into());
+        }
+        creatures::AcceptedMap::new(scope, response.raw_map, list, registry, active)
+    }
+    fn load_markers(
+        &mut self,
+        mount: CreatureMount,
+        scope: creatures::MapScope,
+    ) -> Result<(), String> {
+        if self.revision != scope.revision {
+            return Err("Marker map revision changed.".into());
+        }
+        let (snapshot, raw, registry) =
+            self.read_creature_registry(&mount, scope.revision, self.campaign_dirty)?;
+        let active = snapshot
+            .campaign
+            .as_ref()
+            .is_some_and(|c| !c.is_archived("map", &scope.map_id));
+        let map = self.read_marker_map(&mount, scope, &registry, &raw, active)?;
+        if !map.active()
+            || self
+                .active_map
+                .as_ref()
+                .is_none_or(|m| &m.raw_record != map.raw())
+        {
+            return Err("Map is not active and exact.".into());
+        }
+        self.marker_loaded = Some((mount, registry, map));
+        self.status = "Private decorative marker catalog loaded.".into();
+        Ok(())
+    }
+    fn apply_marker(
+        &mut self,
+        mount: CreatureMount,
+        sub: creatures::MarkerSubmission,
+    ) -> Result<(), String> {
+        if self.revision != sub.guard().scope.revision {
+            return Err("Marker map revision changed.".into());
+        }
+        let (snapshot, mut before_raw, before) =
+            self.read_creature_registry(&mount, sub.guard().scope.revision, self.campaign_dirty)?;
+        let active = snapshot
+            .campaign
+            .as_ref()
+            .is_some_and(|c| !c.is_archived("map", &sub.guard().scope.map_id));
+        let map = self.read_marker_map(
+            &mount,
+            sub.guard().scope.clone(),
+            &before,
+            &before_raw,
+            active,
+        )?;
+        if self
+            .marker_loaded
+            .as_ref()
+            .is_none_or(|(m, r, a)| m != &mount || r != &before || a.raw() != map.raw())
+            || map.raw() != sub.original()
+            || self
+                .active_map
+                .as_ref()
+                .is_none_or(|m| &m.raw_record != map.raw())
+        {
+            return Err("Marker source changed.".into());
+        }
+        sub.validate_source(&map, &before)?;
+        let method = sub.method();
+        let ack = if method == "token.create" {
+            creatures::MarkerAck::Placed(self.host()?.call(method, sub.params())?)
+        } else {
+            creatures::MarkerAck::Removed(self.host()?.call(method, sub.params())?)
+        };
+        let result = (|| {
+            let expected = sub.expected_map(&mount.campaign_id, &ack)?;
+            let (snapshot, after_raw, registry) =
+                self.read_creature_registry(&mount, sub.expected_revision(), true)?;
+            let mut next = sub.guard().scope.clone();
+            next.revision = sub.expected_revision();
+            next.epoch = next.epoch.checked_add(1).ok_or("Marker scope exhausted.")?;
+            let active = snapshot
+                .campaign
+                .as_ref()
+                .is_some_and(|c| !c.is_archived("map", &next.map_id));
+            let actual = self.read_marker_map(&mount, next, &registry, &after_raw, active)?;
+            let item = before_raw["maps"]
+                .as_array_mut()
+                .and_then(|maps| {
+                    maps.iter_mut()
+                        .find(|m| m["id"].as_str() == Some(sub.guard().scope.map_id.as_str()))
+                })
+                .ok_or("Map identity lost.")?;
+            *item = expected.clone();
+            before_raw["updatedAt"] = after_raw["updatedAt"].clone();
+            if before_raw != after_raw
+                || !sub.matches_readback(
+                    &mount.campaign_id,
+                    sub.expected_revision(),
+                    &ack,
+                    actual.raw(),
+                )
+            {
+                return Err("Marker readback differs.".into());
+            }
+            self.accept_snapshot(snapshot, false);
+            self.refresh_active_map_exact(Some(&expected))?;
+            self.marker_loaded = Some((mount, registry, actual));
+            self.marker_ack = Some((sub, ack));
+            self.external_draft_dirty = false;
+            self.status = "Private marker edit accepted. Save explicitly; no reveal.".into();
+            Ok(())
+        })();
+        if result.is_err() {
+            self.host()?.require_reconcile(method);
+        }
+        result
     }
     fn inspect_player_links(&mut self, scope: player_links::Scope) -> Result<(), String> {
         self.player_link_snapshot = None;
@@ -5143,6 +5517,19 @@ pub struct State {
     picker_epoch: u64,
     pub copy_path: TextEdit,
     pub(crate) record_search: SearchPanel,
+    creature_composer: Option<creatures::Composer>,
+    creature_epoch: u64,
+    creature_host_generation: u64,
+    creature_mount: Option<CreatureMount>,
+    creature_pending: Option<creatures::CreatureSubmission>,
+    marker_draft: Option<creatures::MarkerDraft>,
+    marker_mount: Option<CreatureMount>,
+    marker_host_generation: u64,
+    marker_source: Option<creatures::Source>,
+    marker_pending: Option<creatures::MarkerSubmission>,
+    marker_page: usize,
+    marker_source_page: usize,
+    stale_creature_input: TextEdit,
     pub show_copy_controls: bool,
     pub map_editor: MapEditor,
     pub map_tools: MapDisplayTools,
@@ -5260,6 +5647,19 @@ impl State {
             picker_epoch: 0,
             copy_path: TextEdit::new(""),
             record_search: SearchPanel::new(SearchContext::new("no-campaign", 0).unwrap()),
+            creature_composer: None,
+            creature_epoch: 0,
+            creature_host_generation: 0,
+            creature_mount: None,
+            creature_pending: None,
+            marker_draft: None,
+            marker_mount: None,
+            marker_host_generation: 0,
+            marker_source: None,
+            marker_pending: None,
+            marker_page: 0,
+            marker_source_page: 0,
+            stale_creature_input: TextEdit::new(""),
             show_copy_controls: false,
             map_editor: MapEditor::default(),
             map_tools: MapDisplayTools::default(),
@@ -5362,6 +5762,481 @@ impl State {
     }
     pub(crate) fn search_context(&self) -> Option<SearchContext> {
         SearchContext::new(&self.campaign.as_ref()?.id, self.revision).ok()
+    }
+    fn creature_dirty(&self) -> bool {
+        self.creature_composer
+            .as_ref()
+            .is_some_and(creatures::Composer::dirty)
+            || !self.stale_creature_input.text.is_empty()
+            || self.stale_creature_input.is_composing()
+    }
+    fn other_creature_dirty(&self) -> bool {
+        !self.stale_creature_input.text.is_empty()
+            || self.stale_creature_input.is_composing()
+            || self.model.npc_draft_dirty()
+            || self.model.map_label_dirty()
+            || self.session_editor.capture_dirty()
+            || self.artwork_dirty()
+            || self.relationship_dirty()
+            || self.faction_dirty()
+            || self.public_card_dirty()
+            || self.session_places_dirty()
+            || self.other_record_editor_dirty()
+    }
+    fn sync_creature_composer(&mut self) {
+        if self.creature_dirty() {
+            return;
+        }
+        let current = self.model.creature_mount();
+        let Some((mount, registry)) = self.model.creature_loaded.as_ref() else {
+            self.creature_composer = None;
+            self.creature_mount = None;
+            return;
+        };
+        if current.as_ref() != Some(mount)
+            || !registry.matches(&mount.campaign_id, self.model.revision)
+        {
+            self.creature_composer = None;
+            self.creature_mount = None;
+            self.model.creature_loaded = None;
+            return;
+        }
+        if self.creature_host_generation == self.generation
+            && self.creature_mount.as_ref() == Some(mount)
+            && self
+                .creature_composer
+                .as_ref()
+                .is_some_and(|c| c.guard().scope.revision == self.model.revision)
+        {
+            return;
+        }
+        let Some(epoch) = self.creature_epoch.checked_add(1) else {
+            return;
+        };
+        self.creature_epoch = epoch;
+        self.creature_mount = Some(mount.clone());
+        self.creature_host_generation = self.generation;
+        self.creature_composer = Some(creatures::Composer::new(creatures::Scope {
+            campaign_id: mount.campaign_id.clone(),
+            revision: self.model.revision,
+            epoch,
+        }));
+    }
+    pub(crate) fn load_creatures(&mut self) {
+        if self.blocked() || self.draft_dirty() {
+            return;
+        }
+        let Some(mount) = self.model.creature_mount().filter(|m| m.map_id.is_none()) else {
+            return;
+        };
+        let revision = self.model.revision;
+        self.report(move |m| m.load_creatures(mount, revision));
+    }
+    pub(crate) fn close_creatures(&mut self) {
+        if self.blocked() || self.creature_dirty() {
+            return;
+        }
+        self.creature_composer = None;
+        self.creature_mount = None;
+        self.model.creature_loaded = None;
+    }
+    pub(crate) fn creature_view_data(
+        &self,
+    ) -> Option<(&creatures::Composer, &creatures::Registry)> {
+        let c = self.creature_composer.as_ref()?;
+        let (mount, registry) = self.model.creature_loaded.as_ref()?;
+        (self.creature_host_generation == self.generation
+            && self.model.creature_mount().as_ref() == Some(mount)
+            && self.creature_mount.as_ref() == Some(mount))
+        .then_some((c, registry))
+    }
+    fn creature_guard_current(&self, g: &creatures::Guard) -> bool {
+        self.creature_view_data().is_some_and(|(c, r)| {
+            c.guard() == *g && r.matches(&g.scope.campaign_id, self.model.revision)
+        })
+    }
+    pub(crate) fn creature_input(
+        &mut self,
+        g: &creatures::Guard,
+        field: creatures::FormField,
+    ) -> &mut TextEdit {
+        if self.workspace_input_blocked()
+            || self.other_creature_dirty()
+            || !self.creature_guard_current(g)
+        {
+            return &mut self.stale_creature_input;
+        }
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        self.creature_composer
+            .as_mut()
+            .and_then(|c| c.input(g, field))
+            .unwrap_or(&mut self.stale_creature_input)
+    }
+    pub(crate) fn creature_event(&mut self, g: creatures::Guard, event: creatures::FormEvent) {
+        if self.blocked() || self.other_creature_dirty() || !self.creature_guard_current(&g) {
+            return;
+        }
+        let Some((mount, registry)) = self.model.creature_loaded.as_ref() else {
+            return;
+        };
+        let mount = mount.clone();
+        let result = self
+            .creature_composer
+            .as_mut()
+            .unwrap()
+            .event(&g, registry, event);
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        match result {
+            Ok(Some(sub)) => {
+                let sent = sub.clone();
+                match self.submit_inner(
+                    Box::new(move |m| m.apply_creature(mount, sent)),
+                    false,
+                    false,
+                ) {
+                    Ok(()) => self.creature_pending = Some(sub),
+                    Err(e) => {
+                        let _ = self.creature_composer.as_mut().unwrap().rejected(&sub);
+                        self.model.status = e;
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(e) => self.model.status = e,
+        }
+    }
+    fn marker_dirty(&self) -> bool {
+        self.marker_source.is_some()
+            || self
+                .marker_draft
+                .as_ref()
+                .is_some_and(creatures::MarkerDraft::is_dirty)
+    }
+    fn sync_marker_draft(&mut self) {
+        if self.marker_dirty() {
+            return;
+        }
+        let current = self.model.creature_mount();
+        let Some((mount, registry, map)) = self.model.marker_loaded.as_ref() else {
+            self.marker_draft = None;
+            self.marker_mount = None;
+            return;
+        };
+        if current.as_ref() != Some(mount)
+            || !registry.matches(&mount.campaign_id, self.model.revision)
+            || map.scope().revision != self.model.revision
+        {
+            self.model.marker_loaded = None;
+            self.marker_draft = None;
+            self.marker_mount = None;
+            return;
+        }
+        if self.marker_host_generation != self.generation
+            || self.marker_mount.as_ref() != Some(mount)
+            || self
+                .marker_draft
+                .as_ref()
+                .is_none_or(|d| d.guard().scope != *map.scope())
+        {
+            self.marker_draft = Some(creatures::MarkerDraft::new(map.scope().clone()));
+            self.marker_mount = Some(mount.clone());
+            self.marker_host_generation = self.generation;
+            self.marker_page = 0;
+            self.marker_source_page = 0;
+        }
+    }
+    pub(crate) fn marker_view_data(
+        &self,
+    ) -> Option<(
+        &creatures::MarkerDraft,
+        &creatures::Registry,
+        &creatures::AcceptedMap,
+    )> {
+        let (mount, r, map) = self.model.marker_loaded.as_ref()?;
+        let draft = self.marker_draft.as_ref()?;
+        (self.marker_host_generation == self.generation
+            && self.marker_mount.as_ref() == Some(mount)
+            && self.model.creature_mount().as_ref() == Some(mount)
+            && map.scope().revision == self.model.revision)
+            .then_some((draft, r, map))
+    }
+    pub(crate) fn retained_atlas_draft(&self) -> Vec<String> {
+        let mut values = vec![];
+        if let Some(c) = self
+            .creature_composer
+            .as_ref()
+            .filter(|c| c.dirty() && (c.in_flight() || self.creature_view_data().is_none()))
+        {
+            values.push(format!(
+                "Fictional creature draft · campaign {} · revision {}",
+                c.guard().scope.campaign_id,
+                c.guard().scope.revision
+            ));
+            if let Some(kind) = c.retained_kind() {
+                values.push(format!("Exact form: {kind:?}"));
+            }
+            for (i, (text, preedit)) in c.retained().into_iter().enumerate() {
+                if !text.is_empty() {
+                    values.push(format!(
+                        "{}: {}",
+                        ["Source ID", "Version", "Name", "Private notes"][i],
+                        text
+                    ));
+                }
+                if let Some(p) = preedit {
+                    values.push(format!("Uncommitted composition: {p}"));
+                }
+            }
+        }
+        if let Some(d) = self.marker_draft.as_ref().filter(|d| {
+            (d.is_dirty() || self.marker_source.is_some())
+                && (self.marker_view_data().is_none()
+                    || self.reconcile_required.is_some()
+                    || self.failed
+                    || self.editor_conflict.is_some())
+        }) {
+            values.push(format!(
+                "Private marker draft · map {} · revision {}",
+                d.guard().scope.map_id,
+                d.guard().scope.revision
+            ));
+            if let Some(action) = d.pending() {
+                values.push(format!("{action:?}"));
+            } else if let Some(source) = &self.marker_source {
+                values.push(format!("Armed exact fictional source: {source:?}"));
+            }
+        }
+        values
+    }
+    pub(crate) fn atlas_recovery_discard_allowed(&self) -> bool {
+        !self.busy() && !self.dialog_pending() && self.reconcile_required.is_none()
+    }
+    pub(crate) fn detached_creature_input(&self) -> (&str, Option<&str>) {
+        (
+            &self.stale_creature_input.text,
+            self.stale_creature_input.preedit().map(|(s, _)| s),
+        )
+    }
+    pub(crate) fn discard_detached_creature_input(&mut self) {
+        if self.busy() || self.dialog_pending() {
+            return;
+        }
+        self.stale_creature_input = TextEdit::new("");
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+    }
+    pub(crate) fn marker_armed(&self) -> bool {
+        self.marker_source.is_some()
+    }
+    pub(crate) fn marker_ghost(&self) -> Option<Point> {
+        match self.marker_draft.as_ref()?.pending()? {
+            creatures::MarkerAction::Place { point, .. } => Some(Point::new(point.x, point.y)),
+            _ => None,
+        }
+    }
+    pub(crate) fn marker_pages(&self) -> (usize, usize) {
+        (self.marker_source_page, self.marker_page)
+    }
+    pub(crate) fn load_markers(&mut self) {
+        if self.blocked() || self.draft_dirty() || self.map_label_dirty() {
+            return;
+        }
+        let Some(mount) = self.model.creature_mount().filter(|m| m.map_id.is_some()) else {
+            return;
+        };
+        let Some(epoch) = self.creature_epoch.checked_add(1) else {
+            return;
+        };
+        self.creature_epoch = epoch;
+        let scope = creatures::MapScope {
+            campaign_id: mount.campaign_id.clone(),
+            revision: self.model.revision,
+            map_id: mount.map_id.clone().unwrap(),
+            epoch,
+        };
+        self.show_map_authoring = false;
+        self.show_map_tools = false;
+        self.cancel_display_pointer();
+        if let Some(map) = self.model.active_map.as_mut() {
+            map.canvas.cancel();
+        }
+        self.report(move |m| m.load_markers(mount, scope));
+    }
+    pub(crate) fn close_markers(&mut self) {
+        if self.blocked() || self.marker_dirty() {
+            return;
+        }
+        self.marker_draft = None;
+        self.marker_mount = None;
+        self.model.marker_loaded = None;
+    }
+    fn marker_guard_current(&self, g: &creatures::MapGuard) -> bool {
+        self.marker_view_data()
+            .is_some_and(|(d, _, _)| d.guard() == *g)
+    }
+    pub(crate) fn marker_arm(&mut self, g: &creatures::MapGuard, source: creatures::Source) {
+        if self.blocked() || self.draft_dirty() || !self.marker_guard_current(g) {
+            return;
+        }
+        if self
+            .marker_view_data()
+            .is_some_and(|(_, r, _)| r.active_sources().iter().any(|(s, _)| s == &source))
+        {
+            if self.marker_draft.as_mut().unwrap().arm(g).is_err() {
+                return;
+            }
+            self.marker_source = Some(source);
+            self.editor_generation = self.editor_generation.wrapping_add(1);
+            self.model.status = "Click the artwork to review a private marker.".into();
+        }
+    }
+    pub(crate) fn marker_page(&mut self, g: &creatures::MapGuard, sources: bool, page: usize) {
+        if self.blocked() || self.draft_dirty() || !self.marker_guard_current(g) {
+            return;
+        }
+        let (_, r, map) = self.marker_view_data().unwrap();
+        let len = if sources {
+            r.active_sources().len()
+        } else {
+            map.markers().len()
+        };
+        if page <= len.saturating_sub(1) / 12 {
+            if sources {
+                self.marker_source_page = page;
+            } else {
+                self.marker_page = page;
+            }
+        }
+    }
+    fn marker_review(&mut self, g: &creatures::MapGuard, action: creatures::MarkerAction) {
+        if self.blocked() || self.other_creature_dirty() || !self.marker_guard_current(g) {
+            return;
+        }
+        let (_, r, map) = self.model.marker_loaded.as_ref().unwrap();
+        match self
+            .marker_draft
+            .as_mut()
+            .unwrap()
+            .review(g, map, r, action)
+        {
+            Ok(()) => {
+                self.marker_source = None;
+                self.editor_generation = self.editor_generation.wrapping_add(1);
+                self.model.status = "Review private marker edit; confirm explicitly.".into();
+            }
+            Err(e) => self.model.status = e,
+        }
+    }
+    pub(crate) fn marker_remove_review(&mut self, g: &creatures::MapGuard, id: String) {
+        if self.draft_dirty() {
+            return;
+        }
+        self.marker_review(
+            g,
+            creatures::MarkerAction::Remove {
+                key: creatures::MarkerKey {
+                    map_id: g.scope.map_id.clone(),
+                    token_id: id,
+                },
+            },
+        );
+    }
+    pub(crate) fn marker_cancel(&mut self, g: &creatures::MapGuard) {
+        if self.blocked() || !self.marker_guard_current(g) {
+            return;
+        }
+        match self.marker_draft.as_mut().unwrap().cancel(g) {
+            Ok(()) => {
+                self.marker_source = None;
+                self.editor_generation = self.editor_generation.wrapping_add(1);
+                self.model.status = "Private marker draft canceled.".into();
+            }
+            Err(e) => self.model.status = e,
+        }
+    }
+    pub(crate) fn marker_confirm(&mut self, g: &creatures::MapGuard) {
+        if self.blocked() || self.other_creature_dirty() || !self.marker_guard_current(g) {
+            return;
+        }
+        let (mount, r, map) = self.model.marker_loaded.as_ref().unwrap();
+        let mount = mount.clone();
+        match self.marker_draft.as_mut().unwrap().confirm(g, map, r) {
+            Ok(sub) => {
+                let sent = sub.clone();
+                match self.submit_inner(
+                    Box::new(move |m| m.apply_marker(mount, sent)),
+                    false,
+                    false,
+                ) {
+                    Ok(()) => self.marker_pending = Some(sub),
+                    Err(e) => {
+                        let _ = self.marker_draft.as_mut().unwrap().rejected(&sub);
+                        self.model.status = e;
+                    }
+                }
+            }
+            Err(e) => self.model.status = e,
+        }
+    }
+    pub(crate) fn marker_canvas_event(
+        &mut self,
+        g: Option<&creatures::MapGuard>,
+        scope: Option<&CanvasScope>,
+        event: &CanvasEvent,
+    ) -> bool {
+        if matches!(event, CanvasEvent::CameraChanged(_)) {
+            return false;
+        }
+        if g.is_none() {
+            return self.marker_view_data().is_some();
+        }
+        let g = g.unwrap();
+        if !self.marker_guard_current(g) || self.blocked() {
+            return true;
+        }
+        if let CanvasEvent::PlacementClicked(screen) = event
+            && let Some(source) = self.marker_source.clone()
+        {
+            let Some(map) = self.active_map.as_ref() else {
+                return true;
+            };
+            let Some(identity) = self.map_editor.identity() else {
+                return true;
+            };
+            let Some(scope) = scope.filter(|s| {
+                s.matches_view(map.canvas.viewport(), map.canvas.camera())
+                    && s.matches_identity(identity)
+            }) else {
+                return true;
+            };
+            let _ = scope;
+            let viewport = map.canvas.viewport();
+            let Some(geometry) = crate::map_canvas::Geometry::new(
+                [map.record.width, map.record.height],
+                viewport,
+                map.canvas.camera(),
+            ) else {
+                return true;
+            };
+            let point = geometry.screen_to_map(*screen);
+            if point.in_map()
+                && (0.0..=viewport.width).contains(&screen.x)
+                && (0.0..=viewport.height).contains(&screen.y)
+            {
+                self.marker_review(
+                    g,
+                    creatures::MarkerAction::Place {
+                        source,
+                        point: creatures::Point {
+                            x: point.x,
+                            y: point.y,
+                        },
+                    },
+                );
+            } else {
+                self.model.status = "Click on the artwork.".into();
+            }
+        }
+        true
     }
     pub(crate) fn search_lens(&mut self) -> &mut SearchPanel {
         &mut self.record_search
@@ -5568,7 +6443,9 @@ impl State {
         ]
     }
     fn record_editor_dirty(&self) -> bool {
-        self.artwork_dirty()
+        self.marker_dirty()
+            || self.creature_dirty()
+            || self.artwork_dirty()
             || self.relationship_dirty()
             || self.faction_dirty()
             || self.public_card_dirty()
@@ -5689,7 +6566,9 @@ impl State {
         self.editor_generation = self.editor_generation.wrapping_add(1);
     }
     fn other_relationship_dirty(&self) -> bool {
-        self.other_record_editor_dirty()
+        self.creature_dirty()
+            || self.marker_dirty()
+            || self.other_record_editor_dirty()
             || self.artwork_dirty()
             || self.faction_dirty()
             || self.public_card_dirty()
@@ -6352,7 +7231,9 @@ impl State {
     }
 
     fn other_faction_dirty(&self) -> bool {
-        self.relationship_dirty()
+        self.creature_dirty()
+            || self.marker_dirty()
+            || self.relationship_dirty()
             || self.other_record_editor_dirty()
             || self.session_places_dirty()
             || self.public_card_dirty()
@@ -6609,7 +7490,9 @@ impl State {
             })
     }
     fn other_card_draft_dirty(&self) -> bool {
-        self.relationship_dirty()
+        self.creature_dirty()
+            || self.marker_dirty()
+            || self.relationship_dirty()
             || self.other_record_editor_dirty()
             || self.faction_dirty()
             || self.session_places_dirty()
@@ -6784,7 +7667,9 @@ impl State {
             })
     }
     fn other_session_place_draft_dirty(&self) -> bool {
-        self.relationship_dirty()
+        self.creature_dirty()
+            || self.marker_dirty()
+            || self.relationship_dirty()
             || self.other_record_editor_dirty()
             || self.faction_dirty()
             || self.public_card_dirty()
@@ -7070,6 +7955,9 @@ impl State {
         &mut self.map_tools
     }
     pub fn toggle_map_tools(&mut self) {
+        if self.marker_view_data().is_some() {
+            return;
+        }
         if self.blocked() {
             return;
         }
@@ -7382,6 +8270,9 @@ impl State {
         self.model.status = "Placement canceled; accepted map unchanged.".into();
     }
     pub fn toggle_map_authoring(&mut self) {
+        if self.marker_view_data().is_some() {
+            return;
+        }
         if self.map_tools.is_dirty() {
             self.model.status = "Confirm or discard display tools first.".into();
             return;
@@ -7732,6 +8623,9 @@ impl State {
     }
 
     fn candidate_editor(&self) -> Result<Option<EditorSubmission>, String> {
+        if self.creature_dirty() || self.marker_dirty() {
+            return Err("Confirm or discard the fictional creature/marker draft explicitly before Save or switching.".into());
+        }
         if self.detached_notes().next().is_some() {
             return Err(
                 "Copy or discard detached private note input before Apply, Save, or navigation."
@@ -7899,6 +8793,16 @@ impl State {
         }
     }
     fn discard_all_editors(&mut self) {
+        self.marker_draft = None;
+        self.marker_source = None;
+        self.marker_mount = None;
+        self.marker_pending = None;
+        self.model.marker_loaded = None;
+        self.creature_composer = None;
+        self.creature_mount = None;
+        self.creature_pending = None;
+        self.model.creature_loaded = None;
+        self.stale_creature_input = TextEdit::new("");
         self.artwork_editor = artwork::Editor::default();
         self.artwork_picker = None;
         self.pending_artwork_prepare = None;
@@ -8715,6 +9619,11 @@ impl State {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.model.description.text.hash(&mut hasher);
         self.editor_generation.hash(&mut hasher);
+        if let Some(composer) = &self.creature_composer {
+            composer.retained().hash(&mut hasher);
+        }
+        self.stale_creature_input.text.hash(&mut hasher);
+        self.stale_creature_input.preedit().hash(&mut hasher);
         self.artwork_editor.retained_path().hash(&mut hasher);
         self.artwork_late_paths().hash(&mut hasher);
         self.artwork_editor
@@ -10221,6 +11130,8 @@ impl State {
         }
         let prior_faction_guard = self.faction_guard();
         let prior_faction_catalog = self.faction_panel_catalog.clone();
+        let marker_ack = outcome.model.marker_ack.take();
+        let creature_ack = outcome.model.creature_ack.take();
         let relationship_ack = outcome.model.relationship_ack.take();
         let relationship_pending = self.relationship_pending.take();
         let relationship_matches = relationship_pending.as_ref().is_some_and(|sent| {
@@ -10267,6 +11178,101 @@ impl State {
             Ok(())
         };
         self.model = outcome.model;
+        if let Some(pending) = self.creature_pending.take() {
+            let result = if let Some((sent, ack)) = creature_ack {
+                (|| {
+                    if sent != pending
+                        || !self.stale_creature_input.text.is_empty()
+                        || self.stale_creature_input.is_composing()
+                    {
+                        return Err("Creature acknowledgement raced detached input.".into());
+                    }
+                    let (mount, registry) = self
+                        .model
+                        .creature_loaded
+                        .as_ref()
+                        .ok_or("Creature readback missing.")?;
+                    if self.creature_mount.as_ref() != Some(mount)
+                        || self.model.creature_mount().as_ref() != Some(mount)
+                    {
+                        return Err("Creature mount changed.".into());
+                    }
+                    self.creature_epoch = self
+                        .creature_epoch
+                        .checked_add(1)
+                        .ok_or("Creature mount exhausted.")?;
+                    let next = creatures::Scope {
+                        campaign_id: mount.campaign_id.clone(),
+                        revision: self.model.revision,
+                        epoch: self.creature_epoch,
+                    };
+                    self.creature_composer
+                        .as_mut()
+                        .ok_or("Creature draft missing.")?
+                        .accept(&pending, &ack, next, registry)
+                })()
+            } else if outcome.error.is_some()
+                && outcome.uncertain.is_none()
+                && outcome.unavailable.is_none()
+                && outcome.unrecognized_ack.is_none()
+            {
+                self.creature_composer
+                    .as_mut()
+                    .ok_or("Creature draft missing.".to_owned())
+                    .and_then(|c| c.rejected(&pending))
+            } else {
+                Err("Creature mutation acknowledgement unavailable; do not retry.".into())
+            };
+            if let Err(error) = result {
+                self.reconcile_required = Some(error.clone());
+                self.model.status = error;
+                self.model.blank_player();
+                self.close_player_ui();
+            }
+        }
+        if let Some(pending) = self.marker_pending.take() {
+            let result = if let Some((sent, ack)) = marker_ack {
+                (|| {
+                    let (mount, _, map) = self
+                        .model
+                        .marker_loaded
+                        .as_ref()
+                        .ok_or("Marker readback missing.")?;
+                    if sent != pending
+                        || self.marker_mount.as_ref() != Some(mount)
+                        || self.model.creature_mount().as_ref() != Some(mount)
+                    {
+                        return Err("Marker draft mount changed.".into());
+                    }
+                    self.marker_draft
+                        .as_mut()
+                        .ok_or("Marker draft missing.")?
+                        .accept(&pending, &ack, map)?;
+                    self.creature_epoch = self.creature_epoch.max(map.scope().epoch);
+                    self.marker_source = None;
+                    Ok(())
+                })()
+            } else if outcome.error.is_some()
+                && outcome.uncertain.is_none()
+                && outcome.unavailable.is_none()
+                && outcome.unrecognized_ack.is_none()
+            {
+                self.marker_draft
+                    .as_mut()
+                    .ok_or("Marker draft missing.".to_owned())
+                    .and_then(|d| d.rejected(&pending))
+            } else {
+                Err("Marker acknowledgement unavailable; do not retry.".into())
+            };
+            if let Err(error) = result {
+                self.reconcile_required = Some(error.clone());
+                self.model.status = error;
+                self.model.blank_player();
+                self.close_player_ui();
+            }
+        }
+        self.sync_creature_composer();
+        self.sync_marker_draft();
         if let Err(error) = camera_result.and_then(|()| self.sync_camera_queue()) {
             self.reconcile_required = Some(error.clone());
             self.model.status = error;
@@ -11387,6 +12393,46 @@ mod tests {
             .is_err()
         );
     }
+    #[test]
+    fn creature_catalog_mount_guards_late_input_and_explicit_save_boundary() {
+        use creatures::{FormEvent, FormField, FormKind};
+        use serde_json::json;
+        let mut ui = State::new();
+        ui.starting = false;
+        ui.model.campaign =
+            Some(serde_json::from_value(json!({"id":"c","name":"Synthetic","npcs":[]})).unwrap());
+        ui.model.revision = 7;
+        ui.model.active_path = Some("/tmp/synthetic.campaign".into());
+        ui.model.workspace=Some(serde_json::from_value(json!({
+            "campaignId":"c","workspaceRevision":1,"persisted":true,"layoutDirty":false,"canGoBack":false,"canGoForward":false,
+            "state":{"activeLayout":1,"layouts":[{"id":1,"name":"Default"}],"working":{"focusedPane":2,"sidebar":{"open":true,"width":240},
+                "tree":{"kind":"pane","id":2,"activeTab":3,"tabs":[{"id":3,"destination":{"kind":"directory","directory":"characters"},"position":{}}]}}}
+        })).unwrap());
+        let mount = ui.model.creature_mount().unwrap();
+        let registry =
+            creatures::Registry::new("c".into(), 7, vec![], vec![], vec![], Default::default())
+                .unwrap();
+        ui.model.creature_loaded = Some((mount, registry));
+        ui.sync_creature_composer();
+        let first = ui.creature_view_data().unwrap().0.guard();
+        ui.creature_event(first.clone(), FormEvent::Open(FormKind::NewDefinition));
+        let form = ui.creature_view_data().unwrap().0.guard();
+        assert_ne!(first, form);
+        ui.creature_input(&form, FormField::Name).text = "Fictional paper fox".into();
+        assert!(ui.draft_dirty() && ui.candidate_editor().is_err());
+        ui.creature_input(&first, FormField::Name).text = "Detached text".into();
+        assert_eq!(ui.detached_creature_input().0, "Detached text");
+        assert_eq!(
+            ui.creature_view_data().unwrap().0.retained()[2].0,
+            "Fictional paper fox"
+        );
+        ui.discard_detached_creature_input();
+        ui.creature_event(form, FormEvent::Cancel);
+        assert!(!ui.draft_dirty());
+        ui.close_creatures();
+        assert!(ui.creature_view_data().is_none());
+    }
+
     fn public_card_fixture() -> State {
         use serde_json::json;
         let mut ui = State::new();

@@ -24,6 +24,8 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
     };
     let camera = map.canvas.camera();
     let camera_only = state.camera_only_input();
+    let marker_view = state.marker_view_data();
+    let marker_open = marker_view.is_some();
     let mut pane = col()
         .w_full()
         .gap(6.0)
@@ -33,28 +35,52 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                 .gap(5.)
                 .center_y()
                 .child(heading(&map.record.name).grow(1.))
-                .child(action_button(
-                    kit,
-                    "toggle-map-authoring",
-                    if state.show_map_authoring {
-                        "Close map editing"
-                    } else {
-                        "Edit map"
-                    },
-                    false,
-                    State::toggle_map_authoring,
-                ))
-                .child(action_button(
-                    kit,
-                    "toggle-map-tools",
-                    if state.show_map_tools {
-                        "Close display tools"
-                    } else {
-                        "Display tools"
-                    },
-                    false,
-                    State::toggle_map_tools,
-                ));
+                .child(
+                    action_button(
+                        kit,
+                        "toggle-map-authoring",
+                        if state.show_map_authoring {
+                            "Close map editing"
+                        } else {
+                            "Edit map"
+                        },
+                        false,
+                        State::toggle_map_authoring,
+                    )
+                    .disabled(marker_open),
+                )
+                .child(
+                    action_button(
+                        kit,
+                        "toggle-map-tools",
+                        if state.show_map_tools {
+                            "Close display tools"
+                        } else {
+                            "Display tools"
+                        },
+                        false,
+                        State::toggle_map_tools,
+                    )
+                    .disabled(marker_open),
+                )
+                .child(
+                    action_button(
+                        kit,
+                        "map-markers",
+                        if marker_open {
+                            "Close markers"
+                        } else {
+                            "Private markers"
+                        },
+                        false,
+                        if marker_open {
+                            State::close_markers
+                        } else {
+                            State::load_markers
+                        },
+                    )
+                    .disabled(state.blocked() || state.draft_dirty()),
+                );
             if camera_only { header.inert() } else { header }
         })
         .child(muted(format!(
@@ -82,14 +108,14 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                 .child(
                     Button::new("Confirm movement")
                         .variant(ButtonVariant::Contrast)
-                        .disabled(camera_only || !map.canvas.can_commit())
+                        .disabled(marker_open || camera_only || !map.canvas.can_commit())
                         .on_press(|s: &mut State| s.report(Model::commit_map_move))
                         .build(kit)
                         .key("map-commit"),
                 )
                 .child(
                     action_button(kit, "map-cancel", "Cancel", false, State::cancel_map_move)
-                        .disabled(camera_only),
+                        .disabled(marker_open || camera_only),
                 ),
         );
     if let Some(error) = &map.image_error {
@@ -126,7 +152,9 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
         let camera_lens_scope = camera_scope.clone();
         let tab = map.tab_id;
         let layout = map.layout_id;
-        let placement_armed = state.map_editor.mode() != PlacementMode::Select;
+        let placement_armed =
+            state.marker_armed() || state.map_editor.mode() != PlacementMode::Select;
+        let marker_guard = marker_view.map(|(d, _, _)| d.guard());
         // Each accepted map tab owns a distinct surface mount. Reusing a
         // same-size canvas key across map-to-map navigation can skip Rune's
         // layout callback and leave the new renderer without a viewport.
@@ -148,7 +176,9 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                         "gm-map-canvas",
                         CanvasDecorations {
                             placement_armed,
-                            authoring_ghost: state.map_editor.ghost().and_then(|g| g.point()),
+                            authoring_ghost: state
+                                .marker_ghost()
+                                .or_else(|| state.map_editor.ghost().and_then(|g| g.point())),
                             display_armed: state.show_map_tools,
                             display_shape: if display_needed {
                                 overlay.map(|o| o.shape)
@@ -164,6 +194,13 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                         (
                             move |s: &mut State| s.map_canvas_lens(&lens_identity, tab, layout),
                             move |s, event| {
+                                if s.marker_canvas_event(
+                                    marker_guard.as_ref(),
+                                    scope.as_ref(),
+                                    &event,
+                                ) {
+                                    return;
+                                }
                                 s.map_canvas_event(
                                     &identity,
                                     tab,
@@ -187,6 +224,20 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
         if let Some(error) = grid_error {
             pane = pane.child(muted(error));
         }
+    }
+    if let Some((draft, registry, map)) = marker_view {
+        return pane.child(crate::creature_catalog_view::marker_view(
+            draft,
+            registry,
+            map,
+            kit,
+            crate::creature_catalog_view::MarkerAdmission {
+                armed: state.marker_armed(),
+                pages: state.marker_pages(),
+                blocked: state.blocked(),
+                dirty: state.draft_dirty(),
+            },
+        ));
     }
     let mut details = col().w_full().gap(6.);
     if state.show_map_tools {

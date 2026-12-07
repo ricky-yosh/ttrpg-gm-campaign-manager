@@ -5,6 +5,7 @@
 mod artwork_editor;
 mod camera_checkpoint;
 mod client;
+mod creature_catalog_view;
 mod faction_members_view;
 mod file_picker;
 mod host_transport;
@@ -1466,6 +1467,54 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                         "Discard recovered description",
                         false,
                         State::discard_recovered_description,
+                    )
+                    .disabled(state.busy() || state.dialog_pending()),
+                ),
+        );
+    }
+    let retained_atlas = state.retained_atlas_draft();
+    if !retained_atlas.is_empty() {
+        let mut panel = col().w_full().padding(8.).gap(6.).child(muted(
+            "Retained private atlas input · copy before discarding; never retry an uncertain edit.",
+        ));
+        for value in retained_atlas {
+            panel = panel.child(text(value).selectable(true).wrap());
+        }
+        layout = layout.child(
+            col()
+                .w_full()
+                .child(panel.max_h(170.).scroll(ScrollSpec::default()))
+                .child(
+                    action_button(
+                        &kit,
+                        "discard-retained-atlas",
+                        "Discard retained atlas draft",
+                        false,
+                        State::discard_external_draft,
+                    )
+                    .disabled(!state.atlas_recovery_discard_allowed()),
+                ),
+        );
+    }
+    let (detached_creature, composition) = state.detached_creature_input();
+    if !detached_creature.is_empty() || composition.is_some() {
+        layout = layout.child(
+            col()
+                .w_full()
+                .padding(8.)
+                .gap(6.)
+                .child(muted(
+                    "Detached private fictional creature input · copy or discard explicitly.",
+                ))
+                .child(text(detached_creature).selectable(true).wrap())
+                .child(text(composition.unwrap_or("")).selectable(true).wrap())
+                .child(
+                    action_button(
+                        &kit,
+                        "discard-detached-creature-input",
+                        "Discard detached creature input",
+                        false,
+                        State::discard_detached_creature_input,
                     )
                     .disabled(state.busy() || state.dialog_pending()),
                 ),

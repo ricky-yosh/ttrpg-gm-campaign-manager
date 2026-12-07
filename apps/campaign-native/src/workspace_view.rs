@@ -1343,6 +1343,14 @@ fn pane_record_content(
         Destination::Directory { directory: DirectoryKind::Characters } => {
             let mut directory = col().w_full().padding(16.0).gap(10.0)
                 .child(heading("Characters").key(format!("pane-{pane_id}-directory")));
+            if focused {
+                if let Some((composer, registry)) = state.creature_view_data() {
+                    directory = directory.child(action_button(kit,"close-creature-catalog","Close fictional creature catalog",false,State::close_creatures).disabled(state.blocked()||state.draft_dirty()))
+                        .child(crate::creature_catalog_view::composer_view(composer,registry,kit,"creature-catalog",crate::creature_catalog_view::ViewAdmission { actions_blocked:state.blocked(), input_blocked:state.workspace_input_blocked() },State::creature_input,State::creature_event));
+                    return directory;
+                }
+                directory = directory.child(action_button(kit,"open-creature-catalog","Fictional creature catalog",false,State::load_creatures).disabled(state.blocked()||state.draft_dirty()));
+            }
             if let Some(campaign) = &state.campaign {
                 for (index, npc) in campaign.npcs.iter().enumerate().filter(|(_,npc)|!campaign.is_archived("npc",&npc.id)) {
                     directory = directory.child(button(
