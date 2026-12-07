@@ -1466,8 +1466,7 @@ fn location_link_cards(state: &State, kit: &Kit, owner: &crate::location_faction
                         target: entry.target,
                     };
                     let disabled = entry.status != Status::Active
-                        || state.blocked()
-                        || state.draft_dirty()
+                        || !state.gm_navigation_available()
                         || state.dossier_editing();
                     card = card
                         .child(

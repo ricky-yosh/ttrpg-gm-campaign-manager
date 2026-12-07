@@ -773,8 +773,7 @@ fn npc_private_reference_panel(
 fn npc_link_cards(state: &State, kit: &Kit, scope: &npc_private_reference::ReferenceScope) -> El {
     use npc_identity_links::{LINK_PAGE_SIZE, LinkField, OpenLink};
     let (mode, mount_epoch) = state.npc_page_epochs(scope);
-    let can_navigate =
-        state.npc_reference_panel_allowed() && !state.blocked() && !state.draft_dirty();
+    let can_navigate = state.npc_reference_panel_allowed() && state.gm_navigation_available();
     let mut cards = col().w_full().min_w(0.).gap(8.).child(muted(
         "Accepted private links · navigating never saves a draft or publishes a record.",
     ));
@@ -1969,6 +1968,9 @@ fn shell_bar(state: &State, kit: &Kit) -> El {
                 available && scope.is_some(),
                 move |s| s.gm_shell_nav(scope.as_ref(), direction),
             ));
+        }
+        if state.gm_navigation_pending() {
+            left = left.child(muted("Navigation waiting…").key("gm-navigation-pending"));
         }
         left = left.child(
             Button::new(

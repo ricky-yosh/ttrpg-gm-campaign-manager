@@ -7220,6 +7220,42 @@ struct HeartbeatPending {
     path: Option<PathBuf>,
     mode_generation: u64,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GmNavigationScope {
+    campaign: palette::Scope,
+    layout: crate::workspace::Id,
+    pane: crate::workspace::Id,
+    tab: Option<(crate::workspace::Id, Destination)>,
+}
+impl GmNavigationScope {
+    fn matches_model(&self, model: &Model) -> bool {
+        model.active_path == self.campaign.path
+            && model.revision == self.campaign.revision
+            && model
+                .campaign
+                .as_ref()
+                .is_some_and(|c| c.id == self.campaign.campaign_id)
+            && model.workspace.as_ref().is_some_and(|w| {
+                w.campaign_id == self.campaign.campaign_id
+                    && w.workspace_revision == self.campaign.workspace_revision
+                    && w.state.active_layout == self.layout
+                    && w.state.working.focused_pane == self.pane
+                    && w.focused_tab().map(|t| (t.id, t.destination.clone())) == self.tab
+            })
+    }
+}
+enum GmNavigation {
+    History(crate::workspace::Direction),
+    Npc(OpenLink),
+    Location(hierarchy::OpenLink),
+}
+struct DeferredGmNavigation {
+    scope: GmNavigationScope,
+    intent: GmNavigation,
+    heartbeat_ticket: crate::host_worker::Ticket,
+    heartbeat_attempt: crate::presenter_heartbeat::Attempt,
+    draft_generation: u64,
+}
 struct ComparisonAttempt {
     ticket: crate::host_worker::Ticket,
     mode_generation: u64,
@@ -7435,6 +7471,7 @@ pub struct State {
     hint_tick_failed: Option<LayerGuard>,
     heartbeat: crate::presenter_heartbeat::Scheduler,
     heartbeat_pending: Option<HeartbeatPending>,
+    deferred_gm_navigation: Option<DeferredGmNavigation>,
     camera_queue: Option<CameraQueue>,
     camera_pending: Option<CameraAttempt>,
     pub inventory_editor: InventoryEditor,
@@ -7781,6 +7818,7 @@ impl State {
             hint_tick_failed: None,
             heartbeat: crate::presenter_heartbeat::Scheduler::default(),
             heartbeat_pending: None,
+            deferred_gm_navigation: None,
             camera_queue: None,
             camera_pending: None,
             inventory_editor: InventoryEditor::default(),
@@ -9726,6 +9764,7 @@ impl State {
         self.start_owned_worker(intent);
     }
     fn retire_submission_tickets(&mut self) {
+        self.deferred_gm_navigation = None;
         self.decoration_pending = None;
         self.decoration_preview_pending = None;
         self.compound_pending = None;
@@ -10486,27 +10525,27 @@ impl State {
             self.npc_link_pages[field.index()] = next;
         }
     }
-    pub(crate) fn open_npc_link(&mut self, request: OpenLink) {
-        if self.mode_generation != request.mode_generation
-            || self
+    fn npc_link_current(&self, request: &OpenLink) -> bool {
+        self.mode_generation == request.mode_generation
+            && self
                 .directory_pane_epochs
                 .borrow()
                 .get(&request.owner.mount.1)
-                != Some(&request.mount_epoch)
-            || self.blocked()
-            || !self.npc_reference_panel_allowed()
-            || self.npc_reference_scope().as_ref() != Some(&request.owner)
-            || self.npc_link_page(request.field) != request.offset
-            || self.draft_dirty()
-            || !self.npc_link_card(request.field).is_ok_and(|c| {
+                == Some(&request.mount_epoch)
+            && self.npc_reference_panel_allowed()
+            && self.npc_reference_scope().as_ref() == Some(&request.owner)
+            && self.npc_link_page(request.field) == request.offset
+            && !self.draft_dirty()
+            && self.npc_link_card(request.field).is_ok_and(|c| {
                 c.rows
                     .iter()
                     .any(|r| r.active && r.target == request.target)
             })
-        {
-            return;
+    }
+    pub(crate) fn open_npc_link(&mut self, request: OpenLink) {
+        if let Some(scope) = self.gm_navigation_scope() {
+            self.request_gm_navigation(scope, GmNavigation::Npc(request));
         }
-        self.report(move |model| model.open_npc_link(request));
     }
     pub(crate) fn npc_reference_input(&mut self, request: &ReferenceInput) -> &mut TextEdit {
         self.editor_generation = self.editor_generation.wrapping_add(1);
@@ -13023,27 +13062,27 @@ impl State {
     pub(crate) fn location_link_epoch(&self, owner: &DossierPageScope) -> u64 {
         self.directory_epoch_for(owner.mount.1)
     }
-    pub(crate) fn open_location_link(&mut self, request: hierarchy::OpenLink) {
-        if self.blocked()
-            || self.draft_dirty()
-            || self.model.map_label_dirty()
-            || self.dossier_editing()
-            || self.artwork_editor.guard().is_some()
-            || self.dossier_page_scope().as_ref() != Some(&request.owner)
-            || self
+    fn location_link_current(&self, request: &hierarchy::OpenLink) -> bool {
+        !self.draft_dirty()
+            && !self.model.map_label_dirty()
+            && !self.dossier_editing()
+            && self.artwork_editor.guard().is_none()
+            && self.dossier_page_scope().as_ref() == Some(&request.owner)
+            && self
                 .directory_pane_epochs
                 .borrow()
                 .get(&request.owner.mount.1)
-                != Some(&request.pane_epoch)
-            || !self.location_link_card(request.section).is_ok_and(|card| {
+                == Some(&request.pane_epoch)
+            && self.location_link_card(request.section).is_ok_and(|card| {
                 card.rows
                     .iter()
                     .any(|r| r.status == hierarchy::Status::Active && r.target == request.target)
             })
-        {
-            return;
+    }
+    pub(crate) fn open_location_link(&mut self, request: hierarchy::OpenLink) {
+        if let Some(scope) = self.gm_navigation_scope() {
+            self.request_gm_navigation(scope, GmNavigation::Location(request));
         }
-        self.report(move |m| m.open_location_link(request));
     }
     pub(crate) fn dossier_editing(&self) -> bool {
         self.dossier_edit_scope
@@ -15525,6 +15564,7 @@ impl State {
         self.reconcile_required.is_some() && !self.busy() && !self.dialog_pending() && !self.failed
     }
     pub fn reconcile(&mut self) {
+        self.deferred_gm_navigation = None;
         if !self.can_reconcile() {
             return;
         }
@@ -16091,33 +16131,129 @@ impl State {
             self.submit_tabs(request);
         }
     }
-    pub(crate) fn gm_shell_nav_scope(&self) -> Option<palette::Scope> {
-        if !self.shell_mode_allowed() || self.show_keyboard_help {
-            return None;
-        }
-        self.palette_scope()
+    fn gm_navigation_scope(&self) -> Option<GmNavigationScope> {
+        let campaign = self.palette_scope()?;
+        let w = self.workspace.as_ref()?;
+        Some(GmNavigationScope {
+            campaign,
+            layout: w.state.active_layout,
+            pane: w.state.working.focused_pane,
+            tab: w.focused_tab().map(|t| (t.id, t.destination.clone())),
+        })
+    }
+    fn gm_navigation_environment(&self) -> bool {
+        self.palette.is_none()
+            && self.palette_environment(self.shell_interaction_gate(
+                !self.blocked() || self.elapsed_heartbeat_only() && !self.workspace_input_blocked(),
+            ))
+            && !self.model.map_label_dirty()
+            && self.deferred_confirm.is_none()
+            && self.deferred_exit.is_none()
+    }
+    pub(crate) fn gm_navigation_pending(&self) -> bool {
+        self.deferred_gm_navigation.is_some()
+    }
+    pub(crate) fn gm_navigation_available(&self) -> bool {
+        !self.gm_navigation_pending()
+            && self.gm_navigation_environment()
+            && self.gm_navigation_scope().is_some()
+    }
+    pub(crate) fn gm_shell_nav_scope(&self) -> Option<GmNavigationScope> {
+        self.gm_navigation_available()
+            .then(|| self.gm_navigation_scope())
+            .flatten()
+    }
+    fn gm_navigation_current(&self, scope: &GmNavigationScope, intent: &GmNavigation) -> bool {
+        self.gm_navigation_environment()
+            && self.gm_navigation_scope().as_ref() == Some(scope)
+            && match intent {
+                GmNavigation::History(direction) => {
+                    self.workspace.as_ref().is_some_and(|w| match direction {
+                        crate::workspace::Direction::Back => w.can_go_back,
+                        crate::workspace::Direction::Forward => w.can_go_forward,
+                    })
+                }
+                GmNavigation::Npc(request) => self.npc_link_current(request),
+                GmNavigation::Location(request) => self.location_link_current(request),
+            }
     }
     pub(crate) fn gm_shell_nav(
         &mut self,
-        scope: Option<&palette::Scope>,
+        scope: Option<&GmNavigationScope>,
         direction: crate::workspace::Direction,
     ) {
-        if scope.is_none() || self.gm_shell_nav_scope().as_ref() != scope {
+        if let Some(scope) = scope {
+            self.request_gm_navigation(scope.clone(), GmNavigation::History(direction));
+        }
+    }
+    fn request_gm_navigation(&mut self, scope: GmNavigationScope, intent: GmNavigation) {
+        if self.gm_navigation_pending() || !self.gm_navigation_current(&scope, &intent) {
             return;
         }
-        let available = self.workspace.as_ref().is_some_and(|w| match direction {
-            crate::workspace::Direction::Back => w.can_go_back,
-            crate::workspace::Direction::Forward => w.can_go_forward,
-        });
-        if !available {
+        if self.blocked() {
+            // No generic operation queue: only one exact typed navigation
+            // behind the existing accepted elapsed checkpoint is admissible.
+            if !self.elapsed_heartbeat_only() {
+                return;
+            }
+            let heartbeat = self.heartbeat_pending.as_ref().expect("exact heartbeat");
+            self.deferred_gm_navigation = Some(DeferredGmNavigation {
+                scope,
+                intent,
+                heartbeat_ticket: heartbeat.ticket.clone(),
+                heartbeat_attempt: heartbeat.attempt.clone(),
+                draft_generation: self.guard().draft_generation,
+            });
+            self.model.status = "Navigation waiting for current time checkpoint…".into();
+        } else {
+            self.dispatch_gm_navigation(scope, intent);
+        }
+    }
+    fn dispatch_gm_navigation(&mut self, scope: GmNavigationScope, intent: GmNavigation) {
+        if self.blocked() || !self.gm_navigation_current(&scope, &intent) {
             return;
         }
         self.report(move |m| {
-            m.workspace_action(WorkspaceAction::Navigate {
-                direction,
-                disposition: None,
-            })
+            if !scope.matches_model(m) || m.draft_dirty() || m.map_label_dirty() {
+                return Err("Navigation scope changed; choose it again.".into());
+            }
+            match intent {
+                GmNavigation::History(direction) => {
+                    if !m.workspace.as_ref().is_some_and(|w| match direction {
+                        crate::workspace::Direction::Back => w.can_go_back,
+                        crate::workspace::Direction::Forward => w.can_go_forward,
+                    }) {
+                        return Err("History direction changed; choose it again.".into());
+                    }
+                    m.workspace_action(WorkspaceAction::Navigate {
+                        direction,
+                        disposition: None,
+                    })
+                }
+                GmNavigation::Npc(request) => m.open_npc_link(request),
+                GmNavigation::Location(request) => m.open_location_link(request),
+            }
         });
+    }
+    fn deferred_navigation_current(&self, pending: &DeferredGmNavigation) -> bool {
+        pending.draft_generation == self.guard().draft_generation
+            && self.gm_navigation_current(&pending.scope, &pending.intent)
+    }
+    fn cancel_stale_gm_navigation(&mut self) -> bool {
+        let stale = self.deferred_gm_navigation.as_ref().is_some_and(|pending| {
+            !self.deferred_navigation_current(pending)
+                || !self.elapsed_heartbeat_only()
+                || self.heartbeat_pending.as_ref().is_none_or(|heartbeat| {
+                    heartbeat.ticket != pending.heartbeat_ticket
+                        || heartbeat.attempt != pending.heartbeat_attempt
+                })
+        });
+        if stale {
+            self.deferred_gm_navigation = None;
+            self.model.status =
+                "Pending navigation canceled; use the current clean view again.".into();
+        }
+        stale
     }
     pub(crate) fn sidebar_preference(&self) -> Sidebar {
         self.workspace
@@ -16495,6 +16631,9 @@ impl State {
         self.invalidate_directory_scroll_mount();
         self.palette_epoch = self.palette_epoch.wrapping_add(1);
         self.palette = Some(palette::Palette::new(scope, self.palette_epoch, kind));
+        // Opening a local modal invalidates a waiting navigation immediately,
+        // even if the modal is closed again before the next worker/frame poll.
+        self.cancel_stale_gm_navigation();
         tx.focus_when_shown("palette-input", true);
     }
     pub(crate) fn close_palette(&mut self, epoch: u64, tx: &mut Tx) {
@@ -17079,8 +17218,13 @@ impl State {
             return route == shell::Route::Suppressed;
         };
         use shell::Action as A;
-        if elapsed && !matches!(action, A::Search | A::LayoutSwitcher | A::CloseSurface) {
-            // Elapsed-only checkpoint does not admit any other shell command.
+        if elapsed
+            && !matches!(
+                action,
+                A::Search | A::LayoutSwitcher | A::CloseSurface | A::GmBack | A::GmForward
+            )
+        {
+            // Only typed GM history navigation may be deferred; no other host command.
             return true;
         }
         if passive
@@ -17132,12 +17276,8 @@ impl State {
                 } else {
                     crate::workspace::Direction::Forward
                 };
-                self.report(move |m| {
-                    m.workspace_action(WorkspaceAction::Navigate {
-                        direction,
-                        disposition: None,
-                    })
-                });
+                let scope = self.gm_shell_nav_scope();
+                self.gm_shell_nav(scope.as_ref(), direction);
             }
             A::ClosePresenterTab => {
                 if let Some(p) = self.presenter.as_ref()
@@ -17587,7 +17727,7 @@ impl State {
         mut outcome: Outcome,
     ) {
         use crate::presenter_heartbeat::Accepted;
-        let mut submitted = ticket.guard;
+        let mut submitted = ticket.guard.clone();
         let current = self.guard();
         submitted.draft_generation = current.draft_generation;
         if submitted != current {
@@ -17605,6 +17745,7 @@ impl State {
             );
             return;
         }
+        let mut accepted_elapsed = false;
         if let Some(error) = outcome.error {
             self.heartbeat.rejected(&attempt);
             self.model.status = format!(
@@ -17613,6 +17754,7 @@ impl State {
         } else if let Some(ack) = outcome.model.heartbeat_ack.take() {
             match self.heartbeat.accept(&attempt, ack, Instant::now()) {
                 Accepted::Elapsed { elapsed_ms, .. } => {
+                    accepted_elapsed = true;
                     if let Some(status) = self.model.presenter.as_mut() {
                         status.elapsed_ms = elapsed_ms;
                     }
@@ -17627,6 +17769,7 @@ impl State {
             self.fail_closed("Missing heartbeat acknowledgement; output cleared.".into());
             return;
         }
+        let navigation = self.deferred_gm_navigation.take();
         if self.stop_requested {
             self.submit_stop();
             return;
@@ -17635,6 +17778,18 @@ impl State {
             self.confirm_pending(decision);
         } else if let Some(quit) = self.deferred_exit.take() {
             self.request_exit(quit);
+        } else if let Some(pending) = navigation {
+            if accepted_elapsed
+                && pending.heartbeat_ticket == ticket
+                && pending.heartbeat_attempt == attempt
+                && self.deferred_navigation_current(&pending)
+                && !self.blocked()
+            {
+                self.dispatch_gm_navigation(pending.scope, pending.intent);
+            } else if accepted_elapsed {
+                self.model.status =
+                    "Pending navigation canceled; use the current clean view again.".into();
+            }
         }
     }
 
@@ -17853,6 +18008,7 @@ impl State {
         }
     }
     fn request_stop(&mut self) {
+        self.deferred_gm_navigation = None;
         self.settings = None;
         self.sidebar_drag = None;
         self.cancel_docking();
@@ -17991,6 +18147,7 @@ impl State {
         });
     }
     pub fn request_exit(&mut self, quit: bool) -> bool {
+        self.deferred_gm_navigation = None;
         // Settings is local display only, not an exit confirmation. Native
         // window close must retain ordinary dirty/Stop/deferred exit policy.
         self.settings = None;
@@ -18030,6 +18187,7 @@ impl State {
         false
     }
     pub fn on_close(&mut self) {
+        self.deferred_gm_navigation = None;
         self.close_player_ui();
         if let Some(worker) = &mut self.worker {
             worker.shutdown();
@@ -18482,6 +18640,7 @@ impl State {
     }
 
     fn fail_closed(&mut self, error: String) {
+        self.deferred_gm_navigation = None;
         self.visible_records.clear();
         self.comparison_pending = None;
         self.clear_image_local();
@@ -19766,6 +19925,7 @@ impl State {
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         self.model.workspace_clock = now;
         let mut changed = self.check_projector(tx);
+        changed |= self.cancel_stale_gm_navigation();
         let preview_bits = self.preview_hint_opacity().to_bits();
         if self.preview_hint_bits != preview_bits {
             self.preview_hint_bits = preview_bits;
@@ -22957,6 +23117,122 @@ mod tests {
         assert!(rt.state.palette.is_none() && rt.state.palette_allowed());
         rt.state.heartbeat_pending = None;
         release_test_worker(&mut rt.state, release);
+    }
+    #[test]
+    fn elapsed_navigation_retains_one_exact_intent_and_cancels_dirty_or_stale() {
+        use crate::workspace::Direction;
+        use serde_json::json;
+        let mut ui = npc_editor_fixture();
+        ui.model.active_path = Some("/synthetic/heartbeat.campaign".into());
+        let w = ui.model.workspace.as_mut().unwrap();
+        w.can_go_back = true;
+        w.can_go_forward = true;
+        ui.model.presenter = Some(serde_json::from_value(json!({
+            "campaignId":"campaign","presentationRevision":4,"status":"paused","checkpointPaused":true,"elapsedMs":100,
+            "liveSelection":{"kind":"blank"},"nextSelection":{"kind":"blank"},
+            "live":{"kind":"blank"},"next":{"kind":"blank"}
+        })).unwrap());
+        let idle_scope = ui.gm_shell_nav_scope().unwrap();
+        let release = hold_test_worker(&mut ui);
+        let ticket = ui.worker.as_ref().unwrap().outstanding().unwrap().clone();
+        assert!(!ui.gm_navigation_available());
+        ui.gm_shell_nav(Some(&idle_scope), Direction::Back);
+        assert!(
+            !ui.gm_navigation_pending(),
+            "ordinary worker cannot borrow the slot"
+        );
+        let now = Instant::now();
+        ui.heartbeat.sync(
+            Some((
+                crate::presenter_heartbeat::Guard {
+                    host_generation: ui.generation,
+                    campaign_id: "campaign".into(),
+                    presentation_revision: 4,
+                },
+                100,
+            )),
+            now,
+        );
+        let attempt = ui.heartbeat.take_due(now + Duration::from_secs(5)).unwrap();
+        ui.heartbeat_pending = Some(HeartbeatPending {
+            ticket: ticket.clone(),
+            attempt: attempt.clone(),
+            path: ui.active_path.clone(),
+            mode_generation: ui.mode_generation,
+        });
+        assert!(ui.gm_navigation_available());
+        ui.gm_shell_nav(Some(&idle_scope), Direction::Back);
+        assert!(ui.gm_navigation_pending());
+        assert!(!ui.gm_navigation_available());
+        ui.gm_shell_nav(Some(&idle_scope), Direction::Forward);
+        let pending = ui.deferred_gm_navigation.as_ref().unwrap();
+        assert!(matches!(
+            pending.intent,
+            GmNavigation::History(Direction::Back)
+        ));
+        assert_eq!(pending.heartbeat_ticket, ticket);
+        assert_eq!(pending.heartbeat_attempt, attempt);
+        assert!(ui.deferred_navigation_current(pending));
+        assert!(!ui.cancel_stale_gm_navigation());
+        assert_eq!(ui.worker.as_ref().unwrap().outstanding(), Some(&ticket));
+
+        // The accepted edge and its mount are required even if the campaign
+        // revision somehow remained unchanged. Never replace an old intent.
+        ui.model.workspace.as_mut().unwrap().can_go_back = false;
+        assert!(ui.cancel_stale_gm_navigation());
+        assert!(!ui.gm_navigation_pending());
+        ui.model.workspace.as_mut().unwrap().can_go_back = true;
+        ui.gm_shell_nav(Some(&idle_scope), Direction::Back);
+        ui.model
+            .workspace
+            .as_mut()
+            .unwrap()
+            .state
+            .working
+            .focused_pane += 1;
+        assert!(ui.cancel_stale_gm_navigation());
+        ui.model
+            .workspace
+            .as_mut()
+            .unwrap()
+            .state
+            .working
+            .focused_pane -= 1;
+        ui.gm_shell_nav(Some(&idle_scope), Direction::Forward);
+        ui.model.description.replace_text("Private draft");
+        assert!(ui.cancel_stale_gm_navigation());
+        assert_eq!(ui.model.description.text, "Private draft");
+        ui.model.description.replace_text("Public");
+        ui.gm_shell_nav(Some(&idle_scope), Direction::Back);
+        assert!(ui.gm_navigation_pending());
+        ui.editor_generation = ui.editor_generation.wrapping_add(1);
+        assert!(
+            ui.cancel_stale_gm_navigation(),
+            "even clean local input incarnation changed"
+        );
+        ui.gm_shell_nav(Some(&idle_scope), Direction::Back);
+        assert!(ui.gm_navigation_pending());
+        ui.show_keyboard_help = true;
+        assert!(ui.cancel_stale_gm_navigation());
+        ui.show_keyboard_help = false;
+        ui.gm_shell_nav(Some(&idle_scope), Direction::Back);
+        assert!(ui.gm_navigation_pending());
+        ui.stop_requested = true;
+        assert!(ui.cancel_stale_gm_navigation());
+        ui.stop_requested = false;
+        ui.gm_shell_nav(Some(&idle_scope), Direction::Back);
+        assert!(ui.gm_navigation_pending());
+        ui.heartbeat_pending.as_mut().unwrap().ticket.id += 1;
+        assert!(ui.cancel_stale_gm_navigation());
+        ui.heartbeat_pending.as_mut().unwrap().ticket.id -= 1;
+        ui.gm_shell_nav(Some(&idle_scope), Direction::Back);
+        assert!(ui.gm_navigation_pending());
+        ui.request_stop();
+        assert!(!ui.gm_navigation_pending());
+        assert!(ui.stop_requested);
+        assert_eq!(ui.worker.as_ref().unwrap().outstanding(), Some(&ticket));
+        ui.heartbeat_pending = None;
+        release_test_worker(&mut ui, release);
     }
     fn npc_reference_fixture() -> State {
         use serde_json::json;

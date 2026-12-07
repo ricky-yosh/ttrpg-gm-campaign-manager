@@ -62,6 +62,7 @@ CASES = {
     "note-images": Case("verify-note-images.py", timeout=900),
     "npc-reference": Case("verify-npc-private-reference.py", timeout=900),
     "npc-identity-links": Case("verify-npc-identity-links-x11.py", "system-python", timeout=900),
+    "deferred-gm-navigation": Case("verify-deferred-gm-navigation-x11.py", "system-python", timeout=900, group="shell"),
     "capture-origin": Case("verify-quick-capture-origin.py"),
     "session-places": Case("verify-session-places.py"),
     "session-beats": Case("verify-session-beats.py", timeout=900),
