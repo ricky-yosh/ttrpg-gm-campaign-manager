@@ -108,3 +108,44 @@ one pre-existing opt-in test ignored in each; both denied-warning Clippy
 configurations, formatting and locked default build passed. The unchanged
 headless workspace passed formatting, all-feature 295 tests (including 63
 CLI journeys) and strict Clippy with compact build/test profiles.
+
+## Elapsed checkpoint focus regression
+
+The independent-sidebar milestone introduced a genuine keyboard-focus
+regression: after Escape restored Search, an ordinary elapsed checkpoint
+temporarily disabled the local Search trigger while Stop remained available.
+The actual diagnostic on the pinned sidebar binary observed Search as the
+sole focus in frames 1–7, then Stop in frames 8–11 despite no new input.
+
+The correction admits local palette controls only for the exact owned,
+pending elapsed-only heartbeat: worker ticket, scheduler attempt, host,
+campaign, path, workspace/presentation revision, and mode scope must still
+match. Modal, recovery, dirty and Stop guards remain; authoritative query and
+workspace actions remain blocked until the heartbeat is acknowledged. There
+is no delayed refocus.
+
+The strengthened actual X11/AT-SPI verifier deliberately holds a successful
+real heartbeat acknowledgement. It observed 12 consecutive samples with
+Search alone focused while the acknowledgement was withheld, local Search
+and layout triggers enabled, strict GM mode control disabled and Stop
+enabled. Ctrl+K reopened the palette; typing and pressing Return sent no
+record search or workspace action. Escape restored Search, and all five
+post-acknowledgement samples still had Search as the sole focus. The original
+full 13-action workspace sequence and held-player isolation assertions passed
+unchanged. All 24 heartbeat and 13 workspace acknowledgements succeeded;
+the before/after held PNGs were byte-identical (SHA-256
+`0ed5a045be223ed8466ab28e2503a77069ee8119c63bfc167eead665e54c0de7`).
+
+- [Actual local palette while a heartbeat is withheld](../apps/campaign-native/evidence/native-command-palette-heartbeat.png)
+
+Exact synthetic proof: `/tmp/palette-heartbeat-final-proof1`, native SHA-256
+`d9adbe0d7e97f2842d3058808e17c81aece53167b6ea7991a6c5c2f8918d8c0d`,
+v27 host SHA-256
+`cecef426f63ee0fadd20c1624c5f6cd2c031d0561dea1ca50b196b68cd3dc6bf`.
+Independent review approved source, wire, focus samples and actual pixels.
+Both native suites passed 357 tests with one existing opt-in test ignored;
+formatting, locked build and both strict Clippy configurations passed. The
+root suite passed 299 tests including 64 CLI journeys, formatting and strict
+Clippy. This individually supersedes the failed palette case from the earlier
+sidebar batch; it is not a whole-batch rerun, current optimized release or
+physical projector qualification.

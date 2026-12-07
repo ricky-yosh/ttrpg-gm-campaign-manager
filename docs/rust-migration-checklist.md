@@ -15,20 +15,15 @@ A CLI pass does not establish GUI/platform parity.
 **Latest independently reviewed baselines:** headless v27 workspace
 commit `86d553b`: 299 all-feature / 257 default tests, including 64 real
 CLI journeys in each configuration, strict Clippy in both configurations and
-actual v26/v27 compatibility proof. Native independent sidebar/shared shell:
-353 tests passed in each configuration (one separate opt-in real-host test
-ignored in the ordinary suite), strict Clippy in both configurations and
-actual X11/AT-SPI proof against immutable v27 and v26 hosts. Native selected
-beat images `ade7bdf` had 349 passing tests per configuration and actual Rune
-normal/recovery proof against immutable v26. The preceding command-palette milestone `777b6fe` had 346 passing
-native tests in each configuration and actual X11/AT-SPI verification; map/Scene
-image jobs `3b3c4f8` had 343 passing native tests plus the separately invoked real-host
-test. These are separately verified snapshots, including the bounded current v27
-native sidebar workflow. The subsequent bounded native NPC/session/map visible
-comparison milestone passed 356 tests in each configuration (one separate
-opt-in ignored), both strict Clippy checks and actual split-pane X11/AT-SPI
-and held Presenter verification. These are not evidence of a complete combined
-regression, release artifact, physical hardware acceptance, or full parity.
+actual v26/v27 compatibility proof. Native elapsed-checkpoint palette focus
+correction: 357 tests passed in each configuration (one separate opt-in
+real-host test ignored), strict Clippy in both configurations, actual delayed
+heartbeat X11/AT-SPI proof against the exact v27 host. The preceding bounded
+visible NPC/session/map comparison `60ffed8` had 356 passing tests in each
+configuration, actual split-pane input and held Presenter verification; the
+independent sidebar `475bf46` had 353 and actual v27/v26 verification.
+These are separately verified snapshots, not a complete combined regression,
+release artifact, physical hardware acceptance, or full parity.
 Unregistered standalone native helpers and isolated feasibility harnesses
 remain evidence only until wired, reviewed, and exercised end to end.
 
@@ -349,3 +344,5 @@ While retaining the reference app, run targeted legacy adapter/desktop checks fo
 changes touching that boundary. Record native target checks and screenshots
 separately. The final cutover gate is the checklist reconciled with passing
 evidence, not the number of implemented methods.
+
+| Elapsed-only heartbeat palette focus correction | Actual source fix, not a verifier-only workaround. Exact delayed real heartbeat proof `/tmp/palette-heartbeat-final-proof1` on native SHA d9adbe0d7e97f2842d3058808e17c81aece53167b6ea7991a6c5c2f8918d8c0d and v27 host cecef426f63ee0fadd20c1624c5f6cd2c031d0561dea1ca50b196b68cd3dc6bf: 12 held and five after-ack exclusive Search focus observations, local Ctrl+K/text/Escape while strict commands blocked and Stop available, no query or workspace submission while held, original 13 actions and exact final readback, held PNG byte equality. Independent source/actual review approved, root 299/64 and both native suites 357 passed plus one opt-in ignored, fmt/locked build/strict Clippy. Individually supersedes the palette failure in the historical 475bf46 batch; no entire-batch/release claim. See [actual proof](native-command-palette-proof.md#elapsed-checkpoint-focus-regression). |

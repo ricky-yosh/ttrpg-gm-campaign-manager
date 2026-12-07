@@ -24,7 +24,17 @@ if os.environ.get("CAMPAIGN_PALETTE_PROXY"):
                 req=json.loads(line);log.write(json.dumps({"method":req["method"],"phase":"sent","params":req["params"]})+"\n")
                 child.stdin.write(line);child.stdin.flush();response=child.stdout.readline()
                 if not response:break
-                row=json.loads(response);log.write(json.dumps({"method":req["method"],"phase":"ack","ok":"result" in row,"result":row.get("result")})+"\n")
+                row=json.loads(response)
+                # Hold only a selected real elapsed acknowledgement, never an authoring RPC.
+                arm=Path(os.environ["CAMPAIGN_PALETTE_WIRE"]).parent/"hold-heartbeat"
+                release=arm.with_name("release-heartbeat")
+                if req["method"]=="presentation.heartbeat" and arm.exists():
+                    deadline=time.monotonic()+30
+                    while not release.exists():
+                        assert time.monotonic()<deadline, "heartbeat release timed out"
+                        time.sleep(.025)
+                    arm.unlink()
+                log.write(json.dumps({"method":req["method"],"phase":"ack","ok":"result" in row,"result":row.get("result")})+"\n")
                 sys.stdout.write(response);sys.stdout.flush()
     finally:
         child.stdin.close();child.wait(timeout=8)
@@ -245,7 +255,7 @@ def proof():
             run(env, "import", "-window", wid, str(OUT / (name + ".png")))
 
         try:
-            x = launch(env, [xvfb, "-displayfd", "1", "-screen", "0", "1800x1640x24", "-nolisten", "tcp", "-ac"],
+            x = launch(env, [xvfb, "-displayfd", "1", "-screen", "0", "2500x1640x24", "-nolisten", "tcp", "-ac"],
                        stdout=subprocess.PIPE, stderr=open_log("xvfb.log"), text=True)
             display = startup_line(x)
             assert display.isdigit(), "Xvfb did not allocate a private display"
@@ -296,7 +306,13 @@ def proof():
                 r=wait(lambda:r if (r:=keyed(key)) and ENABLED in r["states"] else None)
                 do_click(access,r)
             def exists(key):return any(r["id"]==key for r in rows())
-            def settled():return wait(lambda:exists("layout-switcher-open") and ENABLED in keyed("layout-switcher-open")["states"])
+            def settled():
+                # Local palette triggers remain enabled during elapsed-only work.
+                # Readiness for authoritative actions is a stricter condition.
+                return wait(lambda:exists("layout-switcher-open")
+                    and ENABLED in keyed("layout-switcher-open")["states"]
+                    and ENABLED in keyed("shell-mode-gm")["states"]
+                    and wire_count("presentation.heartbeat",sent=True)==wire_count("presentation.heartbeat"))
             def wire():return [json.loads(x) for x in WIRE.read_text().splitlines() if x.endswith("}")]
             def actions(): return [r["params"]["action"] for r in wire() if r["phase"]=="sent" and r["method"]=="workspace.apply"]
             def after_action(before):
@@ -308,7 +324,7 @@ def proof():
             def replace(value):
                 focus("palette-input");xdo("key","ctrl+a");type_text(value)
             def find_result(name):
-                return next((r for r in rows() if r["id"].startswith("palette-result-") and name in r["name"]),None)
+                return next((r for r in rows() if r["id"].startswith("palette-result-") and name in r["name"] and ENABLED in r["states"]),None)
             def select_result(name):
                 item=wait(lambda:r if (r:=find_result(name)) and ENABLED in r["states"] else None);do_click(access,item)
             def search(value,name):
@@ -326,7 +342,7 @@ def proof():
             focus("shell-mode-gm");xdo("key","F1");wait(lambda:exists("keyboard-help-close"));help_rows=snapshot(access,gm_ref,"keyboard-help");assert "global search" in json.dumps(help_rows).lower() and "layout switcher" in json.dumps(help_rows).lower();xdo("key","Escape");settled()
             # Hold current public guide while all palette operations run.
             click("stage-npc");wait(lambda:wire_count("presentation.stage")==1);wait(lambda:ENABLED in keyed("play")["states"]);click("play");wait(lambda:wire_count("presentation.play")==1)
-            player_wid=wait(lambda:window("Player preview"));player_ref=wait(lambda:native_windows(access,app_ref).get("Player preview"))
+            player_wid=wait(lambda:window("Player preview"));xdo("windowmove",player_wid,1720,70);player_ref=wait(lambda:native_windows(access,app_ref).get("Player preview"))
             xdo("windowactivate","--sync",gm_wid);wait(lambda:ENABLED in keyed("pause")["states"]);click("pause");wait(lambda:wire_count("presentation.pause")==1);settled()
             def held_capture(name):
                 xdo("windowraise",player_wid);xdo("windowactivate","--sync",player_wid);wait(lambda:pick(walk(access,player_ref),"public-name")["name"]==PUBLIC);time.sleep(.2);capture(player_wid,name);assert int(run(env,"identify","-format","%k",OUT/(name+".png")))>16;xdo("windowactivate","--sync",gm_wid)
@@ -334,7 +350,33 @@ def proof():
             # Keyboard layout filtering and highlighted choice: exact Beta.
             before=wire_count("workspace.apply");open_palette();type_text("prep");wait(lambda:find_result("Alpha prep") and find_result("Beta prep"));snapshot(access,gm_ref,"layout-filter");capture(gm_wid,"layout-filter");xdo("key","Down");xdo("key","Return");after_action(before);assert actions()[-1]==dict(kind="switchLayout",layoutId=BETA,disposition=None)
             # Read-only command/global query cancellation; no layout action.
-            before=wire_count("workspace.apply");open_palette("search");type_text("Twin Lantern");wait(lambda:find_result("South Pass") and find_result("North Pass"));snapshot(access,gm_ref,"duplicate-search");capture(gm_wid,"duplicate-search");xdo("key","Escape");dismissed=wait(lambda:rs if (rs:=rows()) and [r["id"] for r in rs if FOCUSED in r["states"]]==["command-search-open"] and ENABLED in pick(rs,"command-search-open")["states"] else None);(OUT/"search-dismissed.json").write_text(json.dumps(dismissed,indent=2));settled();wait(lambda:focused("command-search-open"));assert wire_count("workspace.apply")==before
+            before=wire_count("workspace.apply");open_palette("search");type_text("Twin Lantern");wait(lambda:find_result("South Pass") and find_result("North Pass"));snapshot(access,gm_ref,"duplicate-search");capture(gm_wid,"duplicate-search");(OUT/"hold-heartbeat").touch();xdo("key","Escape");dismissed=wait(lambda:rs if (rs:=rows()) and [r["id"] for r in rs if FOCUSED in r["states"]]==["command-search-open"] and ENABLED in pick(rs,"command-search-open")["states"] else None);(OUT/"search-dismissed.json").write_text(json.dumps(dismissed,indent=2))
+            wait(lambda:wire_count("presentation.heartbeat",sent=True)>wire_count("presentation.heartbeat") and ENABLED not in keyed("shell-mode-gm")["states"])
+            # Across the deliberately held checkpoint, the Search trigger is
+            # the sole focus owner and Stop stays available. No refocusing.
+            focus_frames=[]
+            for _ in range(12):
+                rs=rows();focus_keys=[r["id"] for r in rs if FOCUSED in r["states"]]
+                focus_frames.append(focus_keys)
+                assert focus_keys==["command-search-open"],focus_frames
+                assert ENABLED in pick(rs,"command-search-open")["states"] and ENABLED in pick(rs,"layout-switcher-open")["states"]
+                assert ENABLED not in pick(rs,"shell-mode-gm")["states"] and ENABLED in pick(rs,"stop")["states"]
+                time.sleep(.1)
+            # Reopen from that same focus while held; local text may be
+            # entered but query and workspace commands require authority.
+            queries=wire_count("record.search",sent=True);writes=wire_count("workspace.apply",sent=True)
+            xdo("key","ctrl+k");wait(lambda:exists("palette-input") and focused("palette-input"))
+            type_text("Twin Lantern");time.sleep(.6);xdo("key","Return");time.sleep(.25)
+            assert wire_count("record.search",sent=True)==queries and wire_count("workspace.apply",sent=True)==writes
+            snapshot(access,gm_ref,"heartbeat-local-palette");capture(gm_wid,"heartbeat-local-palette")
+            xdo("key","Escape");wait(lambda:[r["id"] for r in rows() if FOCUSED in r["states"]]==["command-search-open"])
+            assert wire_count("presentation.heartbeat",sent=True)>wire_count("presentation.heartbeat")
+            (OUT/"release-heartbeat").touch();settled()
+            for _ in range(5):
+                rs=rows();focus_keys=[r["id"] for r in rs if FOCUSED in r["states"]]
+                focus_frames.append(focus_keys);assert focus_keys==["command-search-open"],focus_frames
+                time.sleep(.1)
+            (OUT/"heartbeat-exclusive-focus.json").write_text(json.dumps(focus_frames,indent=2));assert wire_count("workspace.apply")==before
             search("Twin Lantern","South Pass");assert actions()[-1]["destination"]["recordId"]==SOUTH["id"]
             # Dirty named layout: keep editing, then discard and switch.
             before=wire_count("workspace.apply");choose_layout("Alpha");wait(lambda:exists("palette-confirm-cancel"));assert "Alpha prep" in keyed("palette-confirm-label")["name"];capture(gm_wid,"dirty-switch");click("palette-confirm-cancel");wait(lambda:focused("palette-input"));xdo("key","Escape");settled();assert wire_count("workspace.apply")==before

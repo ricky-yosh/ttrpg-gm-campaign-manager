@@ -6308,6 +6308,12 @@ enum NoteMediaResult {
     Render(Result<note_raster::PrivateNoteImages, String>),
     Prepare(Result<note_media::PreparedImage, String>),
 }
+struct HeartbeatPending {
+    ticket: crate::host_worker::Ticket,
+    attempt: crate::presenter_heartbeat::Attempt,
+    path: Option<PathBuf>,
+    mode_generation: u64,
+}
 struct ComparisonAttempt {
     ticket: crate::host_worker::Ticket,
     mode_generation: u64,
@@ -6497,7 +6503,7 @@ pub struct State {
     hint_tick_pending: Option<LayerGuard>,
     hint_tick_failed: Option<LayerGuard>,
     heartbeat: crate::presenter_heartbeat::Scheduler,
-    heartbeat_pending: Option<crate::presenter_heartbeat::Attempt>,
+    heartbeat_pending: Option<HeartbeatPending>,
     camera_queue: Option<CameraQueue>,
     camera_pending: Option<CameraAttempt>,
     pub inventory_editor: InventoryEditor,
@@ -13536,11 +13542,38 @@ impl State {
             workspace_revision: w.workspace_revision,
         })
     }
+    fn elapsed_heartbeat_only(&self) -> bool {
+        let Some(pending) = &self.heartbeat_pending else {
+            return false;
+        };
+        if self.starting
+            || self.projector_start.is_some()
+            || pending.path != self.active_path
+            || pending.mode_generation != self.mode_generation
+            || self.worker.as_ref().and_then(|w| w.outstanding()) != Some(&pending.ticket)
+            || !self.heartbeat.is_pending(&pending.attempt)
+        {
+            return false;
+        }
+        let current = self.guard();
+        let mut submitted = pending.ticket.guard.clone();
+        submitted.draft_generation = current.draft_generation;
+        let request = pending.attempt.request();
+        submitted == current
+            && self.model.presenter.as_ref().is_some_and(|status| {
+                status.status != Playback::Stopped
+                    && status.campaign_id == request.campaign_id
+                    && status.presentation_revision == request.expected_presentation_revision
+            })
+    }
+
     pub(crate) fn palette_allowed(&self) -> bool {
         self.palette.is_none()
             && !self.show_keyboard_help
             && self.palette_environment(self.shell_interaction_gate(
-                !self.blocked() || self.comparison_read_only() && !self.workspace_input_blocked(),
+                !self.blocked()
+                    || (self.comparison_read_only() || self.elapsed_heartbeat_only())
+                        && !self.workspace_input_blocked(),
             ))
             && self.palette_scope().is_some()
     }
@@ -14002,6 +14035,7 @@ impl State {
         }
         let gm = self.shell_mode == shell::Mode::Gm;
         let passive = self.comparison_read_only() && !self.workspace_input_blocked();
+        let elapsed = self.elapsed_heartbeat_only() && !self.workspace_input_blocked();
         let context = shell::Context {
             mode: self.shell_mode,
             surface: if self.show_keyboard_help {
@@ -14049,7 +14083,7 @@ impl State {
             },
             campaign_ready: self.campaign.is_some(),
             dirty: self.draft_dirty(),
-            blocked: self.blocked() && !passive,
+            blocked: self.blocked() && !passive && !elapsed,
             dragging: self.display_pointer.is_some()
                 || self.sidebar_drag.is_some()
                 || self.tab_drag_active()
@@ -14068,6 +14102,10 @@ impl State {
             return route == shell::Route::Suppressed;
         };
         use shell::Action as A;
+        if elapsed && !matches!(action, A::Search | A::LayoutSwitcher | A::CloseSurface) {
+            // Elapsed-only checkpoint does not admit any other shell command.
+            return true;
+        }
         if passive
             && !matches!(
                 action,
@@ -14431,8 +14469,13 @@ impl State {
             .worker
             .as_mut()
             .map(|worker| worker.submit(guard, task));
-        if matches!(result, Some(Ok(_))) {
-            self.heartbeat_pending = Some(attempt);
+        if let Some(Ok(ticket)) = result {
+            self.heartbeat_pending = Some(HeartbeatPending {
+                ticket,
+                attempt,
+                path: self.active_path.clone(),
+                mode_generation: self.mode_generation,
+            });
             true
         } else {
             self.heartbeat.rejected(&attempt);
@@ -15411,8 +15454,12 @@ impl State {
             self.adopt_camera(attempt, ticket, outcome);
             return;
         }
-        if let Some(attempt) = self.heartbeat_pending.take() {
-            self.adopt_heartbeat(attempt, ticket, outcome);
+        if let Some(pending) = self.heartbeat_pending.take() {
+            if pending.ticket != ticket {
+                self.fail_closed("Unmatched elapsed heartbeat worker receipt.".into());
+            } else {
+                self.adopt_heartbeat(pending.attempt, ticket, outcome);
+            }
             return;
         }
         if let Some(guard) = self.hint_tick_pending.take() {
@@ -16899,7 +16946,15 @@ mod tests {
             .heartbeat
             .take_due(start + Duration::from_secs(5))
             .unwrap();
-        ui.heartbeat_pending = Some(attempt.clone());
+        ui.heartbeat_pending = Some(HeartbeatPending {
+            ticket: crate::host_worker::Ticket {
+                id: 1,
+                guard: ui.guard(),
+            },
+            attempt: attempt.clone(),
+            path: ui.active_path.clone(),
+            mode_generation: ui.mode_generation,
+        });
         ui.stop_requested = true;
         assert!(ui.workspace_input_blocked());
         ui.stop_requested = false;
@@ -18332,6 +18387,161 @@ mod tests {
             .palette_input(current)
             .replace_text("stale revision");
         assert!(rt.state.palette.as_ref().unwrap().field.text.is_empty());
+    }
+    #[test]
+    fn palette_trigger_retains_focus_during_exact_elapsed_worker_without_admitting_commands() {
+        use serde_json::json;
+        let mut ui = npc_editor_fixture();
+        ui.model.active_path = Some("/synthetic/heartbeat.campaign".into());
+        ui.model.presenter=Some(serde_json::from_value(json!({
+            "campaignId":"campaign","presentationRevision":4,"status":"paused","checkpointPaused":true,"elapsedMs":100,
+            "liveSelection":{"kind":"blank"},"nextSelection":{"kind":"blank"},
+            "live":{"kind":"blank"},"next":{"kind":"blank"}
+        })).unwrap());
+        let mut rt = rune::Runtime::new(ui, crate::view, (1200., 900.), rune::Env::new(true, 1.));
+        settle_inventory(&mut rt);
+        rt.update(|s, tx| s.open_palette(palette::Kind::Search, tx));
+        settle_inventory(&mut rt);
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Escape,
+            mods: rune::Mods::default(),
+        });
+        settle_inventory(&mut rt);
+        assert_eq!(rt.presented_focus_key(), Some("command-search-open"));
+
+        let release = hold_test_worker(&mut rt.state);
+        assert!(
+            !rt.state.palette_allowed(),
+            "ordinary serial worker is still blocking"
+        );
+        let ticket = rt
+            .state
+            .worker
+            .as_ref()
+            .unwrap()
+            .outstanding()
+            .unwrap()
+            .clone();
+        let now = Instant::now();
+        rt.state.heartbeat.sync(
+            Some((
+                crate::presenter_heartbeat::Guard {
+                    host_generation: rt.state.generation,
+                    campaign_id: "campaign".into(),
+                    presentation_revision: 4,
+                },
+                100,
+            )),
+            now,
+        );
+        let attempt = rt
+            .state
+            .heartbeat
+            .take_due(now + Duration::from_secs(5))
+            .unwrap();
+        rt.state.heartbeat_pending = Some(HeartbeatPending {
+            ticket: ticket.clone(),
+            attempt,
+            path: rt.state.active_path.clone(),
+            mode_generation: rt.state.mode_generation,
+        });
+        // Force actual Rune re-render while worker stays outstanding.
+        rt.update(|_, _| {});
+        settle_inventory(&mut rt);
+        assert!(rt.state.blocked() && rt.state.elapsed_heartbeat_only());
+        assert!(rt.state.palette_allowed());
+        assert_eq!(rt.presented_focus_key(), Some("command-search-open"));
+        for _ in 0..30 {
+            rt.frame(1. / 60.);
+            assert_eq!(rt.presented_focus_key(), Some("command-search-open"));
+        }
+        // Exact elapsed-only exception cannot be borrowed by a stale ticket,
+        // stale scope, modal, dirty record, uncertainty or Stop.
+        rt.state.heartbeat_pending.as_mut().unwrap().ticket.id += 1;
+        assert!(!rt.state.palette_allowed());
+        rt.state.heartbeat_pending.as_mut().unwrap().ticket.id -= 1;
+        rt.state.model.active_path = Some("/synthetic/other.campaign".into());
+        assert!(!rt.state.palette_allowed());
+        rt.state.model.active_path = Some("/synthetic/heartbeat.campaign".into());
+        rt.state.mode_generation += 1;
+        assert!(!rt.state.palette_allowed());
+        rt.state.mode_generation -= 1;
+        rt.state
+            .model
+            .workspace
+            .as_mut()
+            .unwrap()
+            .workspace_revision += 1;
+        assert!(!rt.state.palette_allowed());
+        rt.state
+            .model
+            .workspace
+            .as_mut()
+            .unwrap()
+            .workspace_revision -= 1;
+        rt.state
+            .model
+            .presenter
+            .as_mut()
+            .unwrap()
+            .presentation_revision += 1;
+        assert!(!rt.state.palette_allowed());
+        rt.state
+            .model
+            .presenter
+            .as_mut()
+            .unwrap()
+            .presentation_revision -= 1;
+        rt.state.stop_requested = true;
+        assert!(!rt.state.palette_allowed());
+        rt.state.stop_requested = false;
+        rt.state.reconcile_required = Some("Synthetic uncertainty".into());
+        assert!(!rt.state.palette_allowed());
+        rt.state.reconcile_required = None;
+        rt.state.show_recovery = true;
+        assert!(!rt.state.palette_allowed());
+        rt.state.show_recovery = false;
+        rt.state.model.description.replace_text("Local dirty draft");
+        assert!(!rt.state.palette_allowed());
+        rt.state.model.description.replace_text("Public");
+        assert!(rt.state.palette_allowed());
+        // Actual trigger opens locally, but no query or choice may enter
+        // the serial worker until the exact heartbeat returns. The native
+        // X11 acceptance test independently exercises the global shortcut.
+        let (x, y) = rt.find("command-search-open").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle_inventory(&mut rt);
+        assert_eq!(rt.presented_focus_key(), Some("palette-input"));
+        let epoch = rt.state.palette.as_ref().unwrap().epoch;
+        assert!(!rt.state.palette_admitted(epoch));
+        rt.update(|s, tx| {
+            s.palette_input(epoch).replace_text("new layout");
+            s.palette_choose(epoch, "new layout", palette::Choice::New, tx);
+            s.poll_palette(10.0, tx);
+            s.poll_palette(11.0, tx);
+        });
+        settle_inventory(&mut rt);
+        assert_eq!(rt.state.palette.as_ref().unwrap().field.text, "new layout");
+        assert!(rt.state.palette.as_ref().unwrap().pending.is_none());
+        assert_eq!(
+            rt.state.palette.as_ref().unwrap().kind,
+            palette::Kind::Search
+        );
+        assert_eq!(
+            rt.state.worker.as_ref().unwrap().outstanding(),
+            Some(&ticket)
+        );
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Escape,
+            mods: rune::Mods::default(),
+        });
+        settle_inventory(&mut rt);
+        assert_eq!(rt.presented_focus_key(), Some("command-search-open"));
+        assert!(rt.state.palette.is_none() && rt.state.palette_allowed());
+        rt.state.heartbeat_pending = None;
+        release_test_worker(&mut rt.state, release);
     }
     fn npc_reference_fixture() -> State {
         use serde_json::json;

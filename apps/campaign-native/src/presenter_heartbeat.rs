@@ -119,11 +119,17 @@ impl Scheduler {
         Some(attempt)
     }
 
+    /// The local shell may remain available during precisely this elapsed
+    /// checkpoint, not during another serial worker operation.
+    pub(crate) fn is_pending(&self, attempt: &Attempt) -> bool {
+        self.pending.as_ref() == Some(attempt) && self.guard.as_ref() == Some(&attempt.guard)
+    }
+
     /// Only a current, well-formed ack can update elapsed metadata or
     /// schedule another attempt. Invalid ack suppresses the scheduler and
     /// is an uncertain transport result, not an authoritative rejection.
     pub(crate) fn accept(&mut self, attempt: &Attempt, ack: Ack, now: Instant) -> Accepted {
-        if self.pending.as_ref() != Some(attempt) || self.guard.as_ref() != Some(&attempt.guard) {
+        if !self.is_pending(attempt) {
             return Accepted::Stale;
         }
         self.pending = None;
