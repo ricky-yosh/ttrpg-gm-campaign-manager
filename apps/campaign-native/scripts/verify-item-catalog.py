@@ -102,6 +102,7 @@ tap(t+4.8,"catalog-filter-apply")
 tap(t+5.7,"catalog-sort-0")
 tap(t+6.6,"catalog-sort-0")
 tap(t+7.5,"directory-2-item-0")
+tap(t+8.2,"item-edit")
 replace(t+8.5,"item-description","Useful revised")
 replace(t+9.5,"item-gm-notes","PRIVATE_ITEM_UPDATED")
 replace(t+10.6,"item-field-0-value","0")
@@ -152,7 +153,8 @@ assert "Cost ↓"==element(tree,"catalog-sort-0")["label"]
 assert not any(e.get("label")=="Archived item" for e in tree["elements"])
 events,t,tap,type_at,replace=composer(path)
 tap(t+1.2,"directory-2-item-0")
-detail=launch("item-detail",path,events,t+2.5)
+tap(t+2.3,"item-edit")
+detail=launch("item-detail",path,events,t+3.5)
 assert element(detail,"item-description")["text"]=="Useful revised"
 assert element(detail,"item-gm-notes")["text"]=="PRIVATE_ITEM_UPDATED"
 assert not element(detail,"stage-card-unavailable")["focusable"]
@@ -167,13 +169,20 @@ tap(t+1,"workspace-items")
 tap(t+2,"catalog-column-2")
 tap(t+3,"catalog-column-3")
 before=launch("catalog-before-scroll",scroll_path,events,t+4,size=SCROLL_SIZE)
-key=next(e["key"] for e in before["elements"] if str(e.get("key","")).startswith("catalog-table-"))
+# The table key includes a process-local mount epoch and persisted offsets.
+# Measure the actual clipping viewport in each preceding launch, then replay
+# the original physical wheel delta at its center on the fresh launch.
+def catalog_center(tree):
+    viewports=[e for e in tree["elements"] if str(e.get("key","")).startswith("catalog-table-")]
+    assert len(viewports)==1 and viewports[0]["clips"],viewports
+    x,y,w,h=viewports[0]["rect"]
+    assert w>0 and h>0 and 0<=x<x+w<=1000 and 0<=y<y+h<=1000,(x,y,w,h)
+    return dict(x=x+w/2,y=y+h/2)
 events,t,tap,type_at,replace=composer(scroll_path)
-events.append(dict(t=t+1.4,type="scroll",key=key,dx=-230,dy=0,dur=.35,window="gm"))
+events.append(dict(t=t+1.4,type="scroll",**catalog_center(before),dx=-230,dy=0,dur=.35,window="gm"))
 after_x=launch("catalog-scrolled-x",scroll_path,events,t+3.4,size=SCROLL_SIZE,proxy_log=True)
-key=next(e["key"] for e in after_x["elements"] if str(e.get("key","")).startswith("catalog-table-"))
 events,t,tap,type_at,replace=composer(scroll_path)
-events.append(dict(t=t+1.4,type="scroll",key=key,dx=0,dy=-150,dur=.35,window="gm"))
+events.append(dict(t=t+1.4,type="scroll",**catalog_center(after_x),dx=0,dy=-150,dur=.35,window="gm"))
 after=launch("catalog-scrolled",scroll_path,events,t+3.4,size=SCROLL_SIZE,proxy_log=True)
 _,_,_,sw,_,_=readback(scroll_path,scroll_item)
 scroll_tab=next(t for t in tabs(sw["state"]["working"]["tree"]) if t["destination"]=={"kind":"directory","directory":"items"})

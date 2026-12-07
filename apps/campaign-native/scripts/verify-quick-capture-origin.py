@@ -70,9 +70,9 @@ def run(name,events,at,window="gm"):
     env=dict(os.environ,CAMPAIGN_HOST=str(app/"scripts/worker-host-proxy.py"),CAMPAIGN_REAL_HOST=host,
              CAMPAIGN_WORKER_TEST_MODE="delay-second-heartbeat" if name=="quick-capture" else "pass-through",CAMPAIGN_WORKER_TEST_LOG=str(wire))
     checkpoints={
-        "quick-capture":["--tree-at",",".join(str(i/4) for i in range(20,61))],
-        "thread-origin-set":["--tree-at","6.2,9.5"],
-        "thread-origin-clear":["--tree-at","4.3"],
+        "quick-capture":["--tree-at",",".join(str(i/4) for i in range(20,81))],
+        "thread-origin-set":["--tree-at","7.2,10.5"],
+        "thread-origin-clear":["--tree-at","5.3"],
     }.get(name,[])
     with (out/(name+".log")).open("w") as log:
         subprocess.run([binary,"--realtime","--window",window,"--size","1600x1400","--scale","1","--fps","30","--script",str(script),
@@ -96,15 +96,17 @@ def readback():
 e=opening()
 tap(e,3.2,"play")
 tap(e,4.5,"session-capture-text")
-e.append(dict(t=4.8,type="type",text=capture,every=.31,window="gm"))
-tap(e,16.7,"workspace-threads");tap(e,18,"save-campaign")
-tap(e,19.5,"session-capture-submit");tap(e,21.5,"story-history-undo");tap(e,23.5,"story-history-redo");tap(e,25.5,"save-campaign")
-tree,wire=run("quick-capture",e,27)
+# Extend the literal typing interval across the real delayed second
+# heartbeat; the original multiple distinct busy-prefix assertion remains.
+e.append(dict(t=4.8,type="type",text=capture,every=.42,window="gm"))
+tap(e,20.7,"workspace-threads");tap(e,22,"save-campaign")
+tap(e,23.5,"session-capture-submit");tap(e,25.5,"story-history-undo");tap(e,27.5,"story-history-redo");tap(e,29.5,"save-campaign")
+tree,wire=run("quick-capture",e,31)
 assert sent(wire,"session.capture")==1,wire
 assert any(r["method"]=="presentation.heartbeat" and r["phase"]=="delayed" for r in wire)
 # During a genuinely outstanding heartbeat, Save is inert while the exact
 # same private editor remains focused and continues accepting text.
-frames=[json.loads((out/f"quick-capture.{i}.json").read_text()) for i in range(41)]
+frames=[json.loads((out/f"quick-capture.{i}.json").read_text()) for i in range(61)]
 def element(frame,key):
     return next(x for x in frame["elements"] if x.get("key")==key)
 inputs=[element(f,"session-capture-text") for f in frames]
@@ -123,15 +125,15 @@ assert untouched["thread"]==thread
 assert presenter["checkpointPaused"] is True and presenter["live"]["kind"]=="npc" and presenter["live"]["description"]=="A patient scout." and live is None
 assert "PRIVATE_" not in json.dumps(presenter)
 e=opening()
-tap(e,3,"workspace-threads");tap(e,4.2,"directory-2-story-0")
-tap(e,5.4,"thread-title");e.append(dict(t=5.5,type="key",name="a",cmd=True,window="gm"));typ(e,5.65,"The courier revised")
+tap(e,3,"workspace-threads");tap(e,4.2,"directory-2-story-0");tap(e,5.3,"thread-edit")
+tap(e,6.4,"thread-title");e.append(dict(t=6.5,type="key",name="a",cmd=True,window="gm"));typ(e,6.65,"The courier revised")
 # The historical origin sits below the metadata fields in the scrollable
 # pane. Reveal the exact existing controls, then return to Apply at the top.
-scroll(e,6.6,-450)
-tap(e,7.4,"thread-origin-link-browse-1");scroll(e,8.0,-300)
-tap(e,8.9,"thread-origin-link-link-beat-0")
-scroll(e,9.8,1400);tap(e,10.8,"thread-apply");tap(e,12.4,"save-campaign")
-tree,wire=run("thread-origin-set",e,14.4)
+scroll(e,7.6,-450)
+tap(e,8.4,"thread-origin-link-browse-1");scroll(e,9.0,-300)
+tap(e,9.9,"thread-origin-link-link-beat-0")
+scroll(e,10.8,1400);tap(e,11.8,"thread-apply");tap(e,13.4,"save-campaign")
+tree,wire=run("thread-origin-set",e,15.4)
 prior=json.loads((out/"thread-origin-set.0.json").read_text())
 assert visible(prior,"thread-title")=="The courier revised"
 assert any("Accepted: Archived session · archived / Old beat" in (x.get("text")or"") for x in prior["elements"]),prior
@@ -142,9 +144,9 @@ expected_thread=json.loads(json.dumps(thread));expected_thread["title"]="The cou
 _,actual,origin,presenter,live=readback()
 assert actual["session"]==expected and origin["thread"]==expected_thread,(expected_thread,origin)
 assert live is None and "PRIVATE_" not in json.dumps(presenter)
-e=opening();scroll(e,3.1,-450);tap(e,3.9,"thread-origin-link-clear")
-scroll(e,4.6,1400);tap(e,5.5,"thread-apply");tap(e,7.0,"save-campaign")
-tree,wire=run("thread-origin-clear",e,8.5)
+e=opening();tap(e,3,"thread-edit");scroll(e,4.1,-450);tap(e,4.9,"thread-origin-link-clear")
+scroll(e,5.6,1400);tap(e,6.5,"thread-apply");tap(e,8.0,"save-campaign")
+tree,wire=run("thread-origin-clear",e,9.5)
 draft=json.loads((out/"thread-origin-clear.0.json").read_text())
 assert any("Draft: clear origin (not applied)" in (x.get("text")or"") for x in draft["elements"]),draft
 assert sent(wire,"thread.update")==1 and sent(wire,"campaign.save")==1

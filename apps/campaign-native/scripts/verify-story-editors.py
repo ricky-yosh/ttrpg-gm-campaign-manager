@@ -87,15 +87,17 @@ def capture(name,window,checkpoint,full):
         tap(t+17,"new-story-title");type_at(t+17.2,"Extra session")
         tap(t+18,"create-story");tap(t+19,"save-campaign")
         tap(t+21,"workspace-threads");tap(t+22,"directory-2-story-0")
-        tap(t+23,"thread-status-active")
-        tap(t+24,"thread-title");select_all(t+24.1);type_at(t+24.2,"The courier revised")
-        events.append(dict(t=t+25,type="scroll",key="pane-2-viewport",dy=-450,dur=.35,window="gm"))
-        tap(t+26,"thread-current-leaf-0-c0");select_all(t+26.1);type_at(t+26.2,"PRIVATE_THREAD_CANARY revised")
-        tap(t+27.5,"save-campaign")
-        tap(t+29.5,"workspace-threads")
-        tap(t+30.5,"new-story-title");select_all(t+30.65);type_at(t+30.8,"Extra thread")
-        tap(t+32,"create-story");tap(t+33,"save-campaign")
-        tap(t+35,"workspace-threads");tap(t+36,"directory-2-story-0")
+        tap(t+22.7,"thread-edit")
+        tap(t+23.5,"thread-status-active")
+        tap(t+24.3,"thread-title");select_all(t+24.4);type_at(t+24.5,"The courier revised")
+        events.append(dict(t=t+25.3,type="scroll",key="pane-2-viewport",dy=-450,dur=.35,window="gm"))
+        tap(t+26.3,"thread-current-leaf-0-c0");select_all(t+26.4);type_at(t+26.5,"PRIVATE_THREAD_CANARY revised")
+        events.append(dict(t=t+27.5,type="scroll",key="pane-2-viewport",dy=1500,dur=.35,window="gm"))
+        tap(t+28.5,"thread-apply");tap(t+30,"save-campaign")
+        tap(t+32,"workspace-threads")
+        tap(t+33,"new-story-title");select_all(t+33.15);type_at(t+33.3,"Extra thread")
+        tap(t+34.5,"create-story");tap(t+35.5,"save-campaign")
+        tap(t+37.5,"workspace-threads");tap(t+38.5,"directory-2-story-0")
     script=work/f"{name}.json";script.write_text(json.dumps(dict(events=events)))
     environment=dict(os.environ,CAMPAIGN_HOST=str(proxy),CAMPAIGN_REAL_HOST=host,
         CAMPAIGN_WORKER_TEST_MODE="pass-through",CAMPAIGN_WORKER_TEST_LOG=str(out/f"{name}-wire.jsonl"))
@@ -140,8 +142,9 @@ def restore_view(path,name,session_view):
     else:
         # The saved workspace's focused thread restores independently of the
         # stopped Presenter. Reveal its accepted private notes by scrolling.
-        events.append(dict(t=t+1.2,type="scroll",key="pane-2-viewport",dy=-450,dur=.35,window="gm"))
-        checkpoint=t+2.5
+        events.append(dict(t=t+1.2,type="tap",key="thread-edit",hold=.03,window="gm"))
+        events.append(dict(t=t+2.2,type="scroll",key="pane-2-viewport",dy=-450,dur=.35,window="gm"))
+        checkpoint=t+3.5
     script=work/f"{name}.json";script.write_text(json.dumps(dict(events=events)))
     environment=dict(os.environ,CAMPAIGN_HOST=host)
     environment.pop("CAMPAIGN_DEVELOPMENT_FIXTURE_PATH",None)
@@ -167,7 +170,7 @@ assert visible(dirty[4],"npc-notes-leaf-0-c0")=="PRIVATE_NPC_CANARY revised"
 assert sent(dirty[5],"npc.update")==0
 _,npc,session,thread,_,live=readback(*dirty[:4])
 assert npc["npc"]==dirty[1] and session["session"]==dirty[2] and thread["thread"]==dirty[3] and live is None
-done=capture("saved-player","player",37.5,True)
+done=capture("saved-player","player",40,True)
 snapshot,npc,session,thread,presenter,live=readback(*done[:4])
 expected=json.loads(json.dumps(done[1]))
 expected["presentation"]["playerDescription"]="A patient scout. updated"

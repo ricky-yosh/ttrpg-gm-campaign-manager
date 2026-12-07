@@ -151,7 +151,7 @@ def run(name, owner):
         tap("workspace-sessions"); tap("directory-2-story-0",1.4); tap("session-edit",1.1)
     else:
         prefix="thread-current"
-        tap("workspace-threads"); tap("directory-2-story-0",1.4); scroll(-420)
+        tap("workspace-threads"); tap("directory-2-story-0",1.4); tap("thread-edit",1.1); scroll(-420)
     tap(prefix+"-structure-toggle"); tap(prefix+"-select-block-0")
     if owner=="thread":
         scroll(-260)
@@ -183,7 +183,13 @@ def run(name, owner):
     tap(f"{prefix}-leaf-{index}-p0",.2)
     select_all(); type_text(f"PRIVATE_{owner.upper()}_NEW_CAPTION")
     tap(prefix+"-structure-toggle")
+    if owner=="thread":
+        scroll(1600)
+        tap("thread-apply",1.4)
     tap("save-campaign",2.8)
+    if owner=="thread":
+        tap("thread-edit",1.2)
+        scroll(-420)
     script=work/f"{name}-events.json"
     script.write_text(json.dumps(dict(events=events)))
     samples=[prepared_at,held_at,inserted_at,undone_at,redone_at]
@@ -262,7 +268,8 @@ def run(name, owner):
                         "--script",script,"--at",str(t),"--tree",out/f"{name}-reopen.json","--snap",out/f"{name}-reopen.png"],
                        stdout=log,stderr=subprocess.STDOUT,env=environment,check=True,timeout=100)
     reopened=json.loads((out/f"{name}-reopen.json").read_text())
-    reopened_prefix="session-read-whereLeftOff" if owner=="session" else prefix
+    # Both Session and Thread reopen as accepted, read-only notes.
+    reopened_prefix={"session":"session-read-whereLeftOff","thread":"thread-read-current"}.get(owner,prefix)
     pixels(reopened,out/f"{name}-reopen.png",f"{reopened_prefix}-image-{index}",asset_color)
     assert "PRIVATE_"+owner.upper()+"_NEW_CAPTION" in json.dumps(reopened)
     print(f"{owner} private note image: exact history, one owner write, saved asset and fresh raster verified")

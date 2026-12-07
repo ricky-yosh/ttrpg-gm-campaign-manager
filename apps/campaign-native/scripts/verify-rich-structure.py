@@ -148,7 +148,8 @@ def capture(name, owner, save=True):
         prefix="thread-current"
         tap(t,"workspace-threads")
         tap(t+1,"directory-2-story-0")
-        scroll(t+2,-420)
+        tap(t+1.65,"thread-edit")
+        scroll(t+2.3,-420)
         tap(t+3,prefix+"-structure-toggle")
         tap(t+4,prefix+"-select-block-0")
         tap(t+5,prefix+"-insert-after-bullets-0")
@@ -160,6 +161,10 @@ def capture(name, owner, save=True):
         expected_thread["currentSituation"].insert(1,{"type":"ul","children":[{"type":"li","children":[{"type":"lic","children":[{"text":"PRIVATE_LIST_ENTRY"}]}]}]})
         end=t+10
     if save:
+        if owner=="thread":
+            scroll(end,1600)
+            tap(end+1.1,"thread-apply")
+            end+=2.7
         tap(end,"save-campaign")
         end+=2.0
     script=work/f"{name}.json"
