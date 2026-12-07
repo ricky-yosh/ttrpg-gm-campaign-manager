@@ -6837,6 +6837,8 @@ pub struct State {
     mode_generation: u64,
     sidebar_drag: Option<sidebar::DragState>,
     pub(crate) show_keyboard_help: bool,
+    settings: Option<(u64, palette::Scope, Option<crate::client::CampaignFieldSet>)>,
+    settings_epoch: u64,
     pub(crate) palette: Option<palette::Palette>,
     palette_epoch: u64,
     stale_palette_text: TextEdit,
@@ -7042,6 +7044,7 @@ impl State {
             || self.palette.is_some()
             || self.show_recovery
             || self.show_keyboard_help
+            || self.settings.is_some()
             || self.pending.is_some()
             || self.pending_workspace.is_some()
             || self.model.pending_resize.is_some()
@@ -7157,6 +7160,8 @@ impl State {
             mode_generation: 1,
             sidebar_drag: None,
             show_keyboard_help: false,
+            settings: None,
+            settings_epoch: 0,
             palette: None,
             palette_epoch: 0,
             stale_palette_text: TextEdit::new("").with_input_budget(rune::InputBudget::chars(512)),
@@ -9473,6 +9478,7 @@ impl State {
         !self.workspace_input_blocked()
             && !self.show_recovery
             && !self.show_keyboard_help
+            && self.settings.is_none()
             && !self.reconciling
             && self.model.pending.is_none()
             && self.model.pending_workspace.is_none()
@@ -9715,6 +9721,7 @@ impl State {
             || self.stop_requested
             || self.palette.is_some()
             || self.show_keyboard_help
+            || self.settings.is_some()
             || self.show_recovery
             || self.pending.is_some()
             || self.pending_workspace.is_some()
@@ -10044,6 +10051,7 @@ impl State {
         self.shell_mode == shell::Mode::Gm
             && self.palette.is_none()
             && !self.show_keyboard_help
+            && self.settings.is_none()
             && !self.show_recovery
             && self.pending.is_none()
             && self.pending_workspace.is_none()
@@ -13461,6 +13469,11 @@ impl State {
         checkpoint_scroll: bool,
         allow_palette: bool,
     ) -> Result<(), String> {
+        if self.settings.is_some() && !stopping && !allow_palette {
+            return Err(
+                "Close campaign settings before changing the workspace or campaign.".into(),
+            );
+        }
         if self.palette.is_some() && !stopping && !allow_palette {
             return Err(
                 "Close the command palette before changing the workspace or campaign.".into(),
@@ -13584,7 +13597,7 @@ impl State {
         &mut self,
         action: impl FnOnce(&mut Model) -> Result<(), String> + Send + 'static,
     ) {
-        if self.busy() || self.palette.is_some() {
+        if self.busy() || self.palette.is_some() || self.settings.is_some() {
             return;
         }
         if let Err(error) = self.submit(Box::new(action), false) {
@@ -13692,6 +13705,7 @@ impl State {
             && self.pending_workspace.is_none()
             && !self.show_recovery
             && !self.show_keyboard_help
+            && self.settings.is_none()
             && self.palette.is_none()
             && self.display_pointer.is_none()
             && self
@@ -14060,6 +14074,7 @@ impl State {
             || self.model.pending_workspace.is_some()
             || self.show_recovery
             || self.show_keyboard_help
+            || self.settings.is_some()
         {
             return None;
         }
@@ -14215,6 +14230,7 @@ impl State {
         self.shell_interaction_allowed()
             && self.palette.is_none()
             && !self.show_keyboard_help
+            && self.settings.is_none()
             && self.model.pending_resize.is_none()
             && self.model.pending_camera.is_none()
             && !self.scroll_pending()
@@ -14303,7 +14319,8 @@ impl State {
         }
     }
     pub(crate) fn shell_mode_allowed(&self) -> bool {
-        self.palette.is_none()
+        self.settings.is_none()
+            && self.palette.is_none()
             && self.sidebar_drag.is_none()
             && self.directory_scroll.borrow().is_none()
             && self.shell_interaction_gate(
@@ -14519,6 +14536,7 @@ impl State {
     pub(crate) fn palette_allowed(&self) -> bool {
         self.palette.is_none()
             && !self.show_keyboard_help
+            && self.settings.is_none()
             && self.palette_environment(self.shell_interaction_gate(
                 !self.blocked()
                     || (self.comparison_read_only() || self.elapsed_heartbeat_only())
@@ -14533,6 +14551,7 @@ impl State {
         admitted
             && self.sidebar_drag.is_none()
             && !self.show_keyboard_help
+            && self.settings.is_none()
             && self.model.pending_resize.is_none()
             && self.model.pending_camera.is_none()
             && !self.scroll_pending()
@@ -14971,12 +14990,102 @@ impl State {
             ..Default::default()
         }
     }
+    fn settings_draft_blocked(&self) -> bool {
+        self.draft_dirty()
+            || self.model.description.is_composing()
+            || self
+                .model
+                .active_map
+                .as_ref()
+                .is_some_and(|map| map.label_dirty() || map.public_label.is_composing())
+    }
+    pub(crate) fn settings_scope(&self) -> Option<palette::Scope> {
+        // Only the accepted campaign default is shown; the same scope token
+        // used for local GM search rejects replacement hosts/workspaces.
+        if self.settings.is_some()
+            || self.settings_draft_blocked()
+            || self.show_keyboard_help
+            || self.palette.is_some()
+            || self.directory_scroll.borrow().is_some()
+            || !self.palette_environment(self.shell_interaction_gate(
+                !self.blocked()
+                    || (self.comparison_read_only() || self.elapsed_heartbeat_only())
+                        && !self.workspace_input_blocked(),
+            ))
+        {
+            return None;
+        }
+        self.palette_scope()
+    }
+    pub(crate) fn open_settings(&mut self, expected: Option<&palette::Scope>, tx: &mut Tx) {
+        let Some(scope) = expected.filter(|scope| self.settings_scope().as_ref() == Some(scope))
+        else {
+            return;
+        };
+        self.settings_epoch = self.settings_epoch.wrapping_add(1);
+        self.settings = Some((
+            self.settings_epoch,
+            scope.clone(),
+            self.campaign
+                .as_ref()
+                .and_then(|c| c.statblock_field_set.clone()),
+        ));
+        tx.focus_when_shown("settings-close", true);
+    }
+    fn settings_valid(&self) -> bool {
+        self.settings.as_ref().is_some_and(|(_, scope, field)| {
+            self.palette_scope().as_ref() == Some(scope)
+                && self
+                    .campaign
+                    .as_ref()
+                    .is_some_and(|c| &c.statblock_field_set == field)
+                && (!self.blocked()
+                    || (self.comparison_read_only() || self.elapsed_heartbeat_only())
+                        && !self.workspace_input_blocked())
+                && !self.settings_draft_blocked()
+                && !self.stop_requested
+                && !self.show_recovery
+                && self.pending.is_none()
+                && self.pending_workspace.is_none()
+        })
+    }
+    pub(crate) fn settings_view(&self) -> Option<(u64, Option<&crate::client::CampaignFieldSet>)> {
+        if !self.settings_valid() {
+            return None;
+        }
+        self.settings
+            .as_ref()
+            .map(|(epoch, _, field)| (*epoch, field.as_ref()))
+    }
+    pub(crate) fn close_settings(&mut self, epoch: u64, tx: &mut Tx) {
+        if self.settings_valid() && self.settings.as_ref().is_some_and(|s| s.0 == epoch) {
+            self.settings = None;
+            tx.focus_when_shown("settings-open", true);
+        }
+    }
     pub(crate) fn toggle_keyboard_help(&mut self) {
         if self.show_keyboard_help || self.shell_mode_allowed() {
             self.show_keyboard_help = !self.show_keyboard_help;
         }
     }
+    pub(crate) fn settings_key(&mut self, epoch: u64, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
+        if self
+            .settings_view()
+            .is_some_and(|(current, _)| current == epoch)
+            && rune::Chord::new(rune::ChordKey::Escape).matches_tx(event, tx)
+            && !tx.key_repeat()
+            && !tx.key_modifier_state().alt_graph()
+        {
+            self.close_settings(epoch, tx);
+            return true;
+        }
+        false
+    }
     pub(crate) fn shell_key(&mut self, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
+        if let Some((epoch, _)) = self.settings_view() {
+            // Modal has no underlying workspace shortcuts.
+            return self.settings_key(epoch, event, tx);
+        }
         if self.palette.is_some() {
             // Scoped element preview owns palette arrows/Enter/Escape. Never
             // re-route a declined edit or a key focused on Stop globally.
@@ -15738,7 +15847,10 @@ impl State {
             }
             return;
         }
-        if self.palette.is_some() || !self.presenter_action_enabled(action) {
+        if self.palette.is_some()
+            || self.settings.is_some()
+            || !self.presenter_action_enabled(action)
+        {
             return;
         }
         if !matches!(action, PresenterAction::Play) || self.output_ticket.is_some() {
@@ -15791,6 +15903,7 @@ impl State {
         }
     }
     fn request_stop(&mut self) {
+        self.settings = None;
         self.sidebar_drag = None;
         self.cancel_docking();
         if let Some(map) = self.model.active_map.as_mut() {
@@ -15920,6 +16033,9 @@ impl State {
         });
     }
     pub fn request_exit(&mut self, quit: bool) -> bool {
+        // Settings is local display only, not an exit confirmation. Native
+        // window close must retain ordinary dirty/Stop/deferred exit policy.
+        self.settings = None;
         if self.dialog_pending() {
             self.model.status =
                 "Dismiss the file dialog, then close again; working changes retained.".into();
@@ -17614,6 +17730,11 @@ impl State {
             self.sidebar_drag = None;
             changed = true;
         }
+        if self.settings.is_some() && !self.settings_valid() {
+            // External invalidation must not move focus into replacement state.
+            self.settings = None;
+            changed = true;
+        }
         if self.poll_palette(now, tx) {
             changed = true;
         }
@@ -18442,6 +18563,7 @@ mod tests {
         ui.model.campaign = Some(CampaignOverview {
             id: "campaign".into(),
             name: "Synthetic".into(),
+            statblock_field_set: None,
             npcs: vec![],
             locations: vec![],
             factions: vec![],
@@ -19596,6 +19718,7 @@ mod tests {
         ui.model.campaign = Some(CampaignOverview {
             id: "campaign".into(),
             name: "Synthetic".into(),
+            statblock_field_set: None,
             npcs: vec![npc.clone()],
             locations: vec![],
             factions: vec![],
@@ -19628,6 +19751,101 @@ mod tests {
         });
         ui.sync_editors(false).unwrap();
         ui
+    }
+    #[test]
+    fn campaign_settings_exact_scope_read_only_and_dirty_priority() {
+        let mut ui = npc_editor_fixture();
+        ui.model.campaign.as_mut().unwrap().statblock_field_set =
+            Some(crate::client::CampaignFieldSet {
+                id: "future exact tag".into(),
+                version: 42,
+            });
+        let mut rt = rune::Runtime::new(ui, crate::view, (1200., 900.), rune::Env::new(true, 1.));
+        settle_inventory(&mut rt);
+        let scope = rt.state.settings_scope().unwrap();
+        rt.update(|s, tx| s.open_settings(Some(&scope), tx));
+        settle_inventory(&mut rt);
+        assert_eq!(rt.presented_focus_key(), Some("settings-close"));
+        let (epoch, field) = rt.state.settings_view().unwrap();
+        assert_eq!(field.unwrap().id, "future exact tag");
+        assert_eq!(field.unwrap().version, 42);
+        assert_eq!(
+            field.unwrap().label(),
+            "Unrecognized field set (preserved as imported)"
+        );
+        assert!(rt.state.palette_scope().is_some());
+        assert!(!rt.state.palette_allowed() && !rt.state.shell_mode_allowed());
+        assert!(rt.state.current_note_scopes().is_empty());
+        assert!(
+            rt.state
+                .submit(Box::new(|_| Ok(())), false)
+                .unwrap_err()
+                .contains("Close campaign settings")
+        );
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Escape,
+            mods: rune::Mods::default(),
+        });
+        settle_inventory(&mut rt);
+        assert!(rt.state.settings_view().is_none());
+        assert_eq!(rt.presented_focus_key(), Some("settings-open"));
+
+        rt.update(|s, tx| s.open_settings(Some(&scope), tx));
+        rt.update(|s, tx| s.close_settings(epoch, tx));
+        assert!(rt.state.settings_view().is_some(), "old close is rejected");
+        rt.state
+            .model
+            .campaign
+            .as_mut()
+            .unwrap()
+            .statblock_field_set
+            .as_mut()
+            .unwrap()
+            .version += 1;
+        assert!(
+            rt.state.settings_view().is_none(),
+            "changed accepted field tag invalidates before rendering"
+        );
+        rt.state.settings = None;
+        rt.state.generation += 1;
+        rt.update(|s, tx| s.open_settings(Some(&scope), tx));
+        assert!(
+            rt.state.settings_view().is_none(),
+            "stale host trigger is rejected"
+        );
+        rt.state.shell_mode = shell::Mode::Presenter;
+        assert!(rt.state.settings_scope().is_none());
+        rt.state.shell_mode = shell::Mode::Gm;
+        rt.state
+            .model
+            .description
+            .replace_text("private dirty description");
+        assert!(rt.state.settings_scope().is_none());
+        // Native exit must close the transient settings surface before normal policy.
+        let mut ui = npc_editor_fixture();
+        let scope = ui.settings_scope().unwrap();
+        ui.settings = Some((
+            1,
+            scope,
+            ui.campaign.as_ref().unwrap().statblock_field_set.clone(),
+        ));
+        assert!(!ui.request_exit(false));
+        assert!(ui.settings.is_none());
+    }
+    #[test]
+    fn campaign_settings_field_identity_is_exact_not_inferred_from_npc() {
+        let known = crate::client::CampaignFieldSet {
+            id: "dnd-5.5e".into(),
+            version: 1,
+        };
+        assert_eq!(known.label(), "D&D 5.5e");
+        for (id, version) in [("dnd-5.5e", 2), ("DND-5.5e", 1), (" dnd-5.5e ", 1)] {
+            let tag = crate::client::CampaignFieldSet {
+                id: id.into(),
+                version,
+            };
+            assert_ne!(tag.label(), known.label());
+        }
     }
     #[test]
     fn palette_ime_stale_controls_and_background_submission_are_isolated() {
@@ -20382,6 +20600,7 @@ mod tests {
         ui.model.campaign = Some(CampaignOverview {
             id: "current".into(),
             name: "Current".into(),
+            statblock_field_set: None,
             npcs: vec![],
             locations: vec![],
             factions: vec![],
@@ -20401,6 +20620,7 @@ mod tests {
         stale.campaign = Some(CampaignOverview {
             id: "stale".into(),
             name: "Stale".into(),
+            statblock_field_set: None,
             npcs: vec![],
             locations: vec![],
             factions: vec![],
@@ -20444,6 +20664,7 @@ mod tests {
         state.campaign = Some(CampaignOverview {
             id: "test-campaign".into(),
             name: "Synthetic".into(),
+            statblock_field_set: None,
             npcs: vec![],
             locations: vec![],
             factions: vec![],
@@ -20845,6 +21066,7 @@ reply 9 null
         state.campaign = Some(CampaignOverview {
             id: "future-campaign".into(),
             name: "Synthetic future checkpoint".into(),
+            statblock_field_set: None,
             npcs: Vec::new(),
             locations: vec![],
             factions: vec![],

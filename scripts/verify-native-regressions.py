@@ -42,6 +42,8 @@ CASES = {
     "shell-modes": Case("verify-shell-modes-x11.py", "system-python", group="shell"),
     "command-palette": Case("verify-command-palette-x11.py", "system-python", timeout=900, group="shell"),
     "sidebar": Case("verify-sidebar-x11.py", "system-python", timeout=900, group="shell"),
+    "campaign-settings-known": Case("verify-campaign-settings-x11.py", "system-python", timeout=900, group="shell"),
+    "campaign-settings-unknown": Case("verify-campaign-settings-x11.py", "system-python", args=("unknown",), timeout=900, group="shell"),
     "visible-records": Case("verify-visible-records-x11.py", "system-python", timeout=900, group="shell"),
     "visible-dossiers": Case("verify-visible-dossiers-x11.py", "system-python", timeout=900, group="shell"),
     "visible-summary-kinds": Case("verify-visible-summary-kinds-x11.py", "system-python", timeout=900, group="shell"),

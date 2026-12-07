@@ -1806,6 +1806,7 @@ fn shell_bar(state: &State, kit: &Kit) -> El {
             move |s| s.present(action),
         )
     };
+    let settings_scope = state.settings_scope();
     let right = row()
         .key("shell-presentation-cluster")
         .w(0.)
@@ -1844,7 +1845,15 @@ fn shell_bar(state: &State, kit: &Kit) -> El {
             false,
             state.shell_mode_allowed() || state.show_keyboard_help,
             State::toggle_keyboard_help,
-        ));
+        ))
+        .child(
+            Button::new("Settings")
+                .variant(ButtonVariant::Ghost)
+                .disabled(settings_scope.is_none())
+                .on_press_tx(move |s: &mut State, tx| s.open_settings(settings_scope.as_ref(), tx))
+                .build(kit)
+                .key("settings-open"),
+        );
     row()
         .key("shell-mode-bar")
         .w_full()
@@ -2120,8 +2129,76 @@ fn palette_view(state: &State, kit: &Kit, p: &command_palette::Palette) -> El {
             dialog.on_key_preview(move |s: &mut State, event, tx| s.palette_key(epoch, event, tx)),
         )
 }
+fn settings_view(
+    state: &State,
+    kit: &Kit,
+    epoch: u64,
+    field: Option<&client::CampaignFieldSet>,
+) -> El {
+    let mut panel = col()
+        .key("campaign-settings")
+        .w_full()
+        .max_w(800.)
+        .gap(12.)
+        .padding(18.)
+        .fill(tint("#202c33"))
+        .child(heading("Campaign settings"))
+        .child(heading("Current statblock field set"));
+    if let Some(field) = field {
+        panel = panel
+            .child(text(field.label()).key("settings-field-name"))
+            .child(
+                text(format!("Field-set ID: {}", field.id))
+                    .wrap()
+                    .key("settings-field-id"),
+            )
+            .child(text(format!("Version: {}", field.version)).key("settings-field-version"));
+    } else {
+        panel = panel.child(
+            text("Field-set identity unavailable from this host.").key("settings-field-name"),
+        );
+    }
+    panel = panel
+        .child(muted(
+            "Read only · v1 does not support changing the field set.",
+        ))
+        .child(
+            Button::new("Close settings")
+                .variant(ButtonVariant::Ghost)
+                .on_press_tx(move |s: &mut State, tx| s.close_settings(epoch, tx))
+                .build(kit)
+                .key("settings-close"),
+        );
+    col()
+        .key("gm-settings-window")
+        .w_full()
+        .h_full()
+        .padding(16.)
+        .gap(12.)
+        .fill(tint("#1c262d"))
+        .child(
+            row()
+                .w_full()
+                .gap(8.)
+                .child(heading("Campaign Manager").grow(1.))
+                .child(enabled_action_button(
+                    kit,
+                    "settings-stop",
+                    "Stop presentation",
+                    false,
+                    state.presenter_action_enabled(PresenterAction::Stop),
+                    |s| s.present(PresenterAction::Stop),
+                )),
+        )
+        .child(
+            panel.on_key_preview(move |s: &mut State, event, tx| s.settings_key(epoch, event, tx)),
+        )
+}
 fn view(state: &State, _: &mut Cx<State>) -> El {
     let kit = Kit::neutral(true);
+    if let Some((epoch, field)) = state.settings_view() {
+        return settings_view(state, &kit, epoch, field);
+    }
     if let Some(p) = state.palette.as_ref()
         && state.workspace.is_some()
     {

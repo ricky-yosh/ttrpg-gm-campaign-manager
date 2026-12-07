@@ -143,6 +143,8 @@ pub struct CampaignState {
 pub struct CampaignOverview {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub statblock_field_set: Option<CampaignFieldSet>,
     pub npcs: Vec<NpcRecord>,
     #[serde(default)]
     pub locations: Vec<LocationSummary>,
@@ -164,6 +166,21 @@ pub struct CampaignOverview {
     pub creature_instances: Vec<NamedSummary>,
     #[serde(default)]
     pub scenes: Vec<SceneRegistryEntry>,
+}
+/// Exact accepted campaign default, independent of individual record tags.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct CampaignFieldSet {
+    pub id: String,
+    pub version: u32,
+}
+impl CampaignFieldSet {
+    pub fn label(&self) -> &'static str {
+        if self.id == "dnd-5.5e" && self.version == 1 {
+            "D&D 5.5e"
+        } else {
+            "Unrecognized field set (preserved as imported)"
+        }
+    }
 }
 /// GM-only complete retained faction identities and hierarchy. No public projection.
 #[derive(Clone, Debug, Deserialize)]
