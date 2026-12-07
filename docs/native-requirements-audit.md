@@ -40,7 +40,7 @@ The detailed audits retain domain-specific wording; **Verified synthetic / Verif
 | A1–A3 portable core and lifecycle | PASS — synthetic scope | Direct typed host/CLI, exact package ownership and historical synthetic schema compatibility; owner-original compatibility remains separate. |
 | A4–A7 recovery/history/RPC/CLI | FAIL — remaining parity | Exact A/B/C copy/review and separated history verified; complete local rehydration and remaining draft/headless parity require follow-up; the actual 141-method schema consumer has now been updated and verified (351 successful replies). |
 | B1–B10 records, draft, images and notes | FAIL | Bounded owner editors and private projection verified; continuous editor parity and specific missing navigation/specialized surfaces remain. |
-| M1–M10 fictional atlas | FAIL | Core and native bounded visualization/storage verified; full native UX, exact performance coverage and current display regression remain. |
+| M1–M10 fictional atlas | FAIL | Core and native bounded visualization/storage verified; full native UX and exact performance coverage remain; the baseline map-display rerun passed. |
 | D1–D7 projection | FAIL — full acceptance | Independent synthetic Live/Next/Pause/Resume/Stop and temporary spotlight pass; remaining detailed display/UX and physical monitor gates. |
 | E1–E5 native workspace, shell, accessibility, packaging | FAIL | Native layout and interaction evidence exists; complete shell, editing and distribution acceptance remain. |
 | Physical Linux presentation host and representative owner backup | NOT-TESTABLE | No actual hardware or owner-provided backup present in this workspace. |
@@ -60,7 +60,7 @@ Five corrected cases then passed in a separate targeted run:
 dossiers-inventory, rich-structure, npc-reference, search, npc-identity-links.
 Fresh root verification in this audit: 310 all-feature tests (69 CLI journeys, 215 core, 21 media, 3 CLI, 2 diagnostics), formatting and strict Clippy PASS. Fresh native default and all-feature runs each passed 449 tests plus one existing ignored opt-in, nested formatting and strict all-feature Clippy PASS. The receipt audit of all 73 historical official cases found 217 recovery request/ack pairs, 98 full receipts, 119 redacted receipts, 76 retained files and zero audit failures; redacted receipts are explicitly not full digest evidence.
 
-The remaining 24 failing cases are being rerun against the same pinned pair
+The remaining 24 failing cases were rerun against the same pinned pair
 using reviewed verifier corrections where available. A failure is not erased
 by changing a verifier: the original failure, reason, changed assertion and
 superseding exact evidence must remain traceable.
@@ -83,3 +83,9 @@ release artifact qualification, third-party notices/redistribution, and
 installer/file association/update policy. Windows/macOS are later platforms.
 No push or PR until owner readiness.
 
+
+### Subsequent verified slices
+
+- Corrected baseline targeted official run: 20/24 PASS; exact separate viewport/elapsed/note-image reruns raised cumulative baseline case acceptance to 72/73. The artwork native picker remains unresolved; separate seven-slot typed-path proof is not a picker PASS. See [dispositions](native-regression-dispositions.md).
+- Independent integrated reviewed rich Cut (`7ccb133`), exact real GTK dual MIME, local Undo/Redo, one Apply/Save and held pixels: [proof](native-rich-cut-proof.md).
+- Item stable-scope fix combined candidate: exact host `a14ca5654306eec0e6680e659ca8dcd4dd4e7d1c4be81f897d22d456104f428b`, native `b05a60efc474fa0fbc9f699f0995564b0f1a2c09a1ad646cc02356068c74a5b1`; default and all-feature native each 453 PASS + one ignored, strict Clippy/fmt/default locked build PASS. Independently verified actual abrupt-exit A/B/C report `/tmp/native-audit-fixed-abc/report.json` SHA-256 `4a417f1b196c612e479527e0463c29f356ec4682038066460a8a0be165abc0f2`: A unchanged, B-only detached save with fresh identity, C private qualified recheckpoint, both fresh stopped/Live null. Bounded detached recovery, not full in-place local rehydration.
