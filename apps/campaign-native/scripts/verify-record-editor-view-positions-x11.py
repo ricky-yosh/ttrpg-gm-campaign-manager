@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 """Actual record-editor scroll persistence on private X11; synthetic campaign only."""
-import hashlib, json, os, select, subprocess, sys, tempfile, time
+import copy, hashlib, json, math, os, select, subprocess, sys, tempfile, time
 from pathlib import Path
 if os.environ.get("CAMPAIGN_RECORD_SCROLL_PROXY"):
     with subprocess.Popen([os.environ["CAMPAIGN_REAL_HOST"],"serve"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as child, open(os.environ["CAMPAIGN_RECORD_SCROLL_WIRE"],"w",buffering=1) as log:
@@ -281,6 +281,37 @@ def proof():
             def position(tab_id):
                 return find_tab(last_ws(),tab_id)[1]["position"]
             def offset(tab_id):return position(tab_id)["scrollY"]
+            def settle_dirty_scroll(before,tab,initial):
+                # A notched wheel eases across frames. The application may
+                # persist more than one admitted direct/momentum checkpoint
+                # if a slow native frame straddles the 220ms debounce.
+                # Capture the final acknowledged value BEFORE Cancel; no
+                # post-Cancel scroll mutation may be accepted as settling.
+                deadline=time.monotonic()+12
+                quiet_since=None
+                signature=None
+                while time.monotonic()<deadline:
+                    delta=actions()[before:]
+                    assert len(delta)<=8,delta
+                    assert all(a["kind"]=="setPosition" and a["tabId"]==tab for a in delta),delta
+                    points=[a["position"]["scrollY"] for a in delta]
+                    assert all(b<a for a,b in zip([initial]+points,points)),points
+                    if points and wire_count("workspace.apply")==len(actions()) and offset(tab)==points[-1]:
+                        current=(len(delta),points[-1])
+                        if current!=signature:
+                            signature=current;quiet_since=time.monotonic()
+                        elif time.monotonic()-quiet_since>=1.5:
+                            return points[-1],points
+                    else:
+                        signature=None;quiet_since=None
+                    time.sleep(.1)
+                raise AssertionError("Dirty wheel did not settle to an exact bounded acknowledged offset")
+            def no_workspace_change(count,tab,position,seconds=1.5):
+                deadline=time.monotonic()+seconds
+                while time.monotonic()<deadline:
+                    assert len(actions())==wire_count("workspace.apply")==count
+                    assert offset(tab)==position
+                    time.sleep(.1)
             def key_tab(tab): return f"t-tab-{tab}"
             def pointer(x,y):
                 xdo("mousemove","--window",gm_wid,x,y)
@@ -399,17 +430,17 @@ def proof():
             before_dirty_y=ny
             pointer(1100,700);xdo("click",4)
             xdo("type","_STILL_LOCAL")
-            wait(lambda:len(actions())==before_dirty+1 and offset(reopened)!=before_dirty_y)
-            ny=offset(reopened)
-            assert actions()[-1]["kind"]=="setPosition"
+            ny,dirty_points=settle_dirty_scroll(before_dirty,reopened,before_dirty_y)
             wait(lambda:"LOCAL_DRAFT_STILL_LOCAL" in keyed(field_key)["text"])
             assert FOCUSED in keyed(field_key)["states"]
             assert not enabled("shell-mode-presenter")
+            settled_count=before_dirty+len(dirty_points)
             screenshot("dirty-scroll")
+            no_workspace_change(settled_count,reopened,ny,.3)
             assert not wire_count("npc.update",sent=True) and not wire_count("campaign.save",sent=True)
             click("discard")
             wait(lambda:keyed(field_key)["text"]==original and enabled("shell-mode-presenter"))
-            assert offset(reopened)==ny
+            no_workspace_change(settled_count,reopened,ny)
             screenshot("discarded-local-draft")
             click("save-layout");time.sleep(.45)
             screenshot("save-confirmation")
@@ -418,7 +449,7 @@ def proof():
             pixel_diff=subprocess.run(["compare","-metric","AE",str(OUT/"held-before.png"),str(OUT/"held-after.png"),"null:"],capture_output=True,text=True)
             assert pixel_diff.returncode==0,pixel_diff.stderr
             click("stop");wait(lambda:wire_count("presentation.stop")==1 and not window("Player preview"))
-            (OUT/"measurements.json").write_text(json.dumps(dict(session=sy,thread=cy,npc=ny,npc_clean=before_dirty_y,dirty_draft_retained=True,session_tab=ST,thread_tab=CT,npc_tab=reopened,native_sha256=HASHES["native"],host_sha256=HASHES["host"]),indent=2))
+            (OUT/"measurements.json").write_text(json.dumps(dict(session=sy,thread=cy,npc=ny,npc_clean=before_dirty_y,dirty_scroll_points=dirty_points,dirty_draft_retained=True,session_tab=ST,thread_tab=CT,npc_tab=reopened,native_sha256=HASHES["native"],host_sha256=HASHES["host"]),indent=2))
         finally:
             for p in reversed(PROCESSES):
                 if p.poll() is None:p.terminate()
@@ -446,12 +477,52 @@ trace=[json.loads(l) for l in WIRE.read_text().splitlines()]
 assert all(r["ok"] for r in trace if r["phase"]=="ack")
 sent=[r for r in trace if r["phase"]=="sent"]
 actions=[r["params"]["action"] for r in sent if r["method"]=="workspace.apply"]
-assert [action["kind"] for action in actions]==["setPosition","focus","setPosition","focus","setPosition","focus","navigate","navigate","navigate","navigate","close","reopen","split","move","setPosition","saveLayout"]
-assert [a["tabId"] for a in actions if a["kind"]=="setPosition"]==[NT,CT,ST,m["npc_tab"]]
+points=m["dirty_scroll_points"]
+assert 1<=len(points)<=8 and points[-1]==m["npc"]
+assert all(b<a for a,b in zip([m["npc_clean"]]+points,points)),points
+assert [action["kind"] for action in actions]==["setPosition","focus","setPosition","focus","setPosition","focus","navigate","navigate","navigate","navigate","close","reopen","split","move"]+["setPosition"]*len(points)+["saveLayout"]
+assert [a["tabId"] for a in actions if a["kind"]=="setPosition"]==[NT,CT,ST]+[m["npc_tab"]]*len(points)
+assert [a["position"]["scrollY"] for a in actions if a["kind"]=="setPosition"]==[m["npc_clean"],m["thread"],m["session"]]+points
+# Every checkpoint is an exact independently read-back position-only
+# mutation on the intended focused record. Reconstruct the whole raw status
+# rather than allowing arbitrary workspace writes in the dirty interval.
+destinations={
+    NT:dict(kind="record",recordKind="npc",recordId=BASELINE["npcs"][0]["id"]),
+    CT:dict(kind="record",recordKind="thread",recordId=BASELINE["threads"][0]["id"]),
+    ST:dict(kind="record",recordKind="session",recordId=BASELINE["sessions"][0]["id"]),
+    m["npc_tab"]:dict(kind="record",recordKind="npc",recordId=BASELINE["npcs"][0]["id"]),
+}
 for i,r in enumerate(trace):
-    if r["phase"]=="sent" and r["method"]=="workspace.apply" and r["params"]["action"]["kind"]=="setPosition":
-        assert trace[i-2]["method"]==trace[i-1]["method"]==trace[i+2]["method"]==trace[i+3]["method"]=="workspace.status"
-        assert trace[i+1]["result"]==trace[i+3]["result"]
+    if r["phase"]!="sent" or r["method"]!="workspace.apply" or r["params"]["action"]["kind"]!="setPosition":
+        continue
+    assert i>=2 and i+3<len(trace)
+    before_req,before_ack=trace[i-2:i]
+    after_ack,read_req,read_ack=trace[i+1:i+4]
+    for req,ack in ((before_req,before_ack),(read_req,read_ack)):
+        assert req["phase"]=="sent" and req["method"]=="workspace.status" and req["params"]=={}
+        assert ack["phase"]=="ack" and ack["method"]=="workspace.status" and ack["ok"]
+    assert after_ack["phase"]=="ack" and after_ack["method"]=="workspace.apply" and after_ack["ok"]
+    before=before_ack["result"];params=r["params"];action=params["action"]
+    assert set(params)=={"campaignId","expectedWorkspaceRevision","action"}
+    assert params["campaignId"]==before["campaignId"]==CID and params["expectedWorkspaceRevision"]==before["workspaceRevision"]
+    assert before["persisted"] is True and set(action)=={"kind","tabId","position"}
+    expected=copy.deepcopy(before);state=expected["state"];working=state["working"];pane=working["tree"]
+    assert pane["kind"]=="pane" and pane["id"]==working["focusedPane"] and pane["activeTab"]==action["tabId"]
+    match=[tab for tab in pane["tabs"] if tab["id"]==action["tabId"]]
+    assert len(match)==1;tab=match[0];destination=destinations[action["tabId"]]
+    assert tab["destination"]==destination
+    y=action["position"]["scrollY"]
+    assert type(y) in (int,float) and math.isfinite(y) and 0<=y<=1e9 and abs(y-tab["position"]["scrollY"])>=.5
+    assert action["position"]==dict(tab["position"],scrollY=y)
+    tab["position"]=copy.deepcopy(action["position"])
+    for key in ("history","recentlyClosed"):
+        for visit in state[key]:
+            if visit["layoutId"]==state["activeLayout"] and visit["tab"]["destination"]==destination:
+                visit["paneId"]=pane["id"];visit["tab"]=copy.deepcopy(tab)
+    saved=[layout["saved"] for layout in state["layouts"] if layout["id"]==state["activeLayout"]]
+    assert len(saved)==1
+    expected["layoutDirty"]=working!=saved[0];expected["workspaceRevision"]+=1
+    assert after_ack["result"]==expected and read_ack["result"]==expected,(after_ack["result"],expected)
 description=json.loads(subprocess.check_output([HOST,"run"],input=json.dumps(dict(method="system.describe",params={}))+"\n",text=True))["result"]
 mutations=[r["method"] for r in sent if r["method"] in description["mutations"]]
 assert set(mutations)<={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat"},mutations

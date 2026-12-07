@@ -326,6 +326,27 @@ def proof():
                 return next(t["destination"] for t in root["tabs"] if t["id"]==root["activeTab"])
             def expect_record(kind,id):
                 wait(lambda:focused()==dict(kind="record",recordKind=kind,recordId=id),20)
+            def live_nav(key,kind,id):
+                # Back and Open are non-retryable navigation gestures. The
+                # passive elapsed checkpoint briefly makes these controls
+                # inert; wait for a fresh ACK, then make ONE physical press
+                # in the newly admitted interval. Missing dispatch still fails.
+                source=focused()
+                before=wire_count("workspace.apply")
+                assert wire_count("workspace.apply",sent=True)==before
+                heartbeat=wire_count("presentation.heartbeat")
+                wait(lambda:wire_count("presentation.heartbeat")>heartbeat,12)
+                r=wait(lambda:r if (r:=keyed(key)) and ENABLED in r["states"] else None,5)
+                assert focused()==source and wire_count("workspace.apply",sent=True)==before
+                ref=tuple(r["ref"])
+                x,y,w,h=call(access,ref,COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0]
+                assert w>0 and h>0,(key,x,y,w,h)
+                xdo("mousemove",int(x+w/2),int(y+h/2))
+                assert ENABLED in state(access,ref)
+                xdo("click",1)
+                wait(lambda:wire_count("workspace.apply")>=before+1,15)
+                assert wire_count("workspace.apply",sent=True)==wire_count("workspace.apply")==before+1
+                expect_record(kind,id)
             def compare(a,b):
                 assert subprocess.run(["compare","-metric","AE",str(OUT/(a+".png")),str(OUT/(b+".png")),"null:"],capture_output=True,text=True).returncode==0
             def begin():
@@ -380,19 +401,19 @@ def proof():
             capture(player_wid,"resumed-renamed")
             assert subprocess.run(["compare","-metric","AE",str(OUT/"held-before.png"),str(OUT/"resumed-renamed.png"),"null:"],capture_output=True,text=True).returncode==1
             # Read-only exact linked-row navigation from original source after rename.
-            click("workspace-back");expect_record("npc",SOURCE["id"])
+            live_nav("workspace-back","npc",SOURCE["id"])
             wait(lambda:enabled("npc-link-relationships-0"))
             label=keyed("npc-link-relationships-0")["name"]
             assert NEW_NAME in label and LINKED["id"] in label and TWIN["id"] not in label,label
             assert not enabled("npc-link-relationships-1") and not enabled("npc-link-locations-1")
             capture(gm_wid,"source-renamed-link")
-            click("npc-link-locations-0");expect_record("location",LOCATION["id"])
-            wait(lambda:exists("dossier-edit"))
-            click("workspace-back");expect_record("npc",SOURCE["id"]);wait(lambda:enabled("npc-link-factions-0"))
-            click("npc-link-factions-0");expect_record("faction",FACTION["id"])
-            wait(lambda:exists("dossier-edit"))
-            click("workspace-back");expect_record("npc",SOURCE["id"]);wait(lambda:enabled("npc-link-relationships-0"))
-            click("npc-link-relationships-0");expect_record("npc",LINKED["id"])
+            live_nav("npc-link-locations-0","location",LOCATION["id"])
+            wait(lambda:enabled("dossier-edit"))
+            live_nav("workspace-back","npc",SOURCE["id"]);wait(lambda:enabled("npc-link-factions-0"))
+            live_nav("npc-link-factions-0","faction",FACTION["id"])
+            wait(lambda:enabled("dossier-edit"))
+            live_nav("workspace-back","npc",SOURCE["id"]);wait(lambda:enabled("npc-link-relationships-0"))
+            live_nav("npc-link-relationships-0","npc",LINKED["id"])
             wait(read_default)
             assert NEW_NAME in gm_text() and "PRIVATE revised clue" in gm_text()
             capture(gm_wid,"final-target")
