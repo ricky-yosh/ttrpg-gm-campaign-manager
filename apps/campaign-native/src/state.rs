@@ -16378,6 +16378,7 @@ impl State {
             || self.npc_editing()
             || self.dossier_editing()
             || self.thread_editing()
+            || self.item_editing()
             || !self
                 .lifecycle_panel
                 .as_ref()
@@ -16402,13 +16403,22 @@ impl State {
             return None;
         }
         let mount = (w.state.active_layout, w.state.working.focused_pane, tab.id);
+        // Item details have a dedicated editor viewport, so ordinary
+        // directory render retention deliberately discards their pane epoch.
+        // Use their exact accepted editor incarnation instead; it changes on
+        // owner remount/reselect and local callback revocation, not each frame.
+        let pane_epoch = if owner.target.kind == LifecycleKind::Item {
+            self.item_page_scope()?.editor_epoch
+        } else {
+            self.directory_epoch_for(mount.1)
+        };
         Some(connected::Scope {
             owner,
             generation: self.generation,
             mode_generation: self.mode_generation,
             path: self.active_path.clone(),
             mount,
-            pane_epoch: self.directory_epoch_for(mount.1),
+            pane_epoch,
             draft_generation: self.guard().draft_generation,
             browser_epoch: self.connected_epoch,
         })
@@ -26637,6 +26647,92 @@ mod tests {
             original.record
         );
     }
+    #[test]
+    fn item_connected_scope_survives_render_but_revokes_on_edit_and_reselect() {
+        use crate::workspace::Action;
+        let mut model = Model::connect();
+        model.campaign_name = TextEdit::new("Synthetic item connections");
+        model.request_new().unwrap();
+        model
+            .create_story(RecordKind::Item, "Twin item".into())
+            .unwrap();
+        let first = model
+            .editor_record
+            .as_ref()
+            .unwrap()
+            .target
+            .id()
+            .unwrap()
+            .to_owned();
+        model
+            .create_story(RecordKind::Item, "Twin item".into())
+            .unwrap();
+        let second = model
+            .editor_record
+            .as_ref()
+            .unwrap()
+            .target
+            .id()
+            .unwrap()
+            .to_owned();
+        let destination = |record_id: String| Destination::Record {
+            record_kind: RecordKind::Item,
+            record_id,
+        };
+        model
+            .workspace_action(Action::Open {
+                destination: destination(first.clone()),
+                pane_id: None,
+            })
+            .unwrap();
+        model.refresh_record_controls().unwrap();
+        let mut ui = State::new();
+        ui.starting = false;
+        ui.model = model;
+        ui.sync_editors(false).unwrap();
+
+        let scope = ui.connected_scope().expect("accepted Item browser scope");
+        assert_eq!(scope.owner.target.id, first);
+        assert_eq!(scope.pane_epoch, ui.item_page_scope().unwrap().editor_epoch);
+        ui.model.load_connected(scope.clone()).unwrap();
+        for _ in 0..3 {
+            // Item is not in the ordinary scroll mount list. Its browser
+            // remains stable regardless of those unrelated render epochs.
+            ui.begin_directory_scroll_render();
+            assert_eq!(ui.connected_scope().as_ref(), Some(&scope));
+            assert!(ui.connected_cache(&scope).is_some());
+        }
+
+        ui.begin_item_edit(&ui.item_page_scope().unwrap());
+        assert!(ui.item_editing() && ui.connected_scope().is_none());
+        ui.cancel_item_edit(&ui.item_page_scope().unwrap());
+        let canceled = ui.connected_scope().expect("read mode after Cancel");
+        assert_ne!(canceled, scope);
+        assert!(ui.connected_cache(&canceled).is_none());
+
+        ui.model
+            .workspace_action(Action::Open {
+                destination: destination(second),
+                pane_id: None,
+            })
+            .unwrap();
+        ui.model.refresh_record_controls().unwrap();
+        ui.sync_editors(false).unwrap();
+        assert_ne!(ui.connected_scope().unwrap().owner.target.id, first);
+        ui.model
+            .workspace_action(Action::Open {
+                destination: destination(first),
+                pane_id: None,
+            })
+            .unwrap();
+        ui.model.refresh_record_controls().unwrap();
+        ui.sync_editors(false).unwrap();
+        let reselected = ui.connected_scope().unwrap();
+        assert_ne!(reselected.pane_epoch, scope.pane_epoch);
+        assert_ne!(reselected, canceled);
+        assert!(ui.connected_cache(&reselected).is_none());
+    }
+
     #[test]
     fn item_compound_edit_is_one_undoable_host_mutation_and_rejects_wrong_defs() {
         use crate::workspace::{Action, DirectoryKind};

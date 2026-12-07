@@ -53,6 +53,7 @@ pub(crate) fn supported(kind: LifecycleKind) -> bool {
             | LifecycleKind::Location
             | LifecycleKind::Faction
             | LifecycleKind::Thread
+            | LifecycleKind::Item
     )
 }
 
@@ -771,6 +772,72 @@ mod tests {
         wrong.target_id = " place ".into();
         assert!(Cache::accept(scope, wrong, Some(places()), None, &c).is_err());
     }
+    #[test]
+    fn item_exact_kind_and_session_identity_remain_private_and_historical() {
+        let c = campaign();
+        let scope = scope(LifecycleKind::Item, "item-1");
+        let exact = generic("item", "item-1");
+        let cache = Cache::accept(scope.clone(), exact.clone(), None, None, &c).unwrap();
+        assert_eq!(cache.rows.len(), 2);
+        assert_eq!(cache.rows[0].header.id, " one ");
+        assert_eq!(cache.rows[0].fact, Fact::Generic(" exact label ".into()));
+        assert_eq!(cache.rows[1].header.id, "one");
+        assert_eq!(cache.rows[1].status, Status::Archived);
+        assert!(!cache.active_row(1, &cache.rows[1]));
+
+        let raw = json!({
+            "id":" one ","title":"Twin","number":1,"date":"","previous":true,
+            "links":[
+                {"kind":"npc","targetId":"item-1","label":" exact label "},
+                {"kind":"item","targetId":"item-2","label":" exact label "},
+                {"kind":"item","targetId":"item-1","label":" exact label "}
+            ]
+        });
+        assert!(cache.rows[0].verify_session(&raw, &scope.owner));
+        for (key, changed) in [
+            ("kind", json!("thread")),
+            ("targetId", json!("item-2")),
+            ("label", json!("exact label")),
+        ] {
+            let mut wrong = raw.clone();
+            wrong["links"][2][key] = changed;
+            assert!(!cache.rows[0].verify_session(&wrong, &scope.owner));
+        }
+        let mut wrong = raw.clone();
+        wrong["id"] = json!("one");
+        assert!(!cache.rows[0].verify_session(&wrong, &scope.owner));
+        let mut wrong = raw;
+        wrong["links"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"kind":"item","targetId":"item-1","label":" exact label "}));
+        assert!(!cache.rows[0].verify_session(&wrong, &scope.owner));
+
+        for wrong in [
+            generic("npc", "item-1"),
+            generic("item", "item-2"),
+            generic("item", " item-1 "),
+        ] {
+            assert!(Cache::accept(scope.clone(), wrong, None, None, &c).is_err());
+        }
+        let mut stale = exact.clone();
+        stale.revision -= 1;
+        assert!(Cache::accept(scope.clone(), stale, None, None, &c).is_err());
+        assert!(Cache::accept(scope.clone(), exact.clone(), Some(places()), None, &c).is_err());
+        assert!(
+            Cache::accept(
+                scope,
+                exact,
+                None,
+                Some(&OriginRef::Session {
+                    session_id: " one ".into(),
+                }),
+                &c
+            )
+            .is_err()
+        );
+    }
+
     #[test]
     fn origin_exact_session_beat_and_bounds() {
         let c = campaign();
