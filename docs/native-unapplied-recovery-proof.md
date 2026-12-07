@@ -79,3 +79,21 @@ default 448 passed before the final coverage-only additions, and denied
 warning Clippy passed both final configurations. Root all-feature
 310 passed, focused public CLI recovery journey passed and root strict
 Clippy/fmt passed. No legacy files or original campaign packages changed.
+
+## Final combined-development-candidate A/B/C regression
+
+The complete no-proxy A/B/C journey was subsequently rerun on the same
+immutable pair used for the marked clipboard and specialized/direct navigation
+proofs. Actual abrupt termination of the exact native process and its sibling
+host, original A preservation, accepted unsaved B restoration, separate private
+C review and exact recheckpoint, and explicitly discarded C followed by a
+detached saved B-only package all passed again.
+
+Report `/tmp/native-final-abc-recovery/report.json` SHA-256
+`bbc3a9576d50521ba84e7203e3bf1b8fab2284f08e5e971efa5b56bce05fe30b`;
+native `ff99e527cb4e0bb97eb914626d34148960b67b82cea1b96cab048740099b066a`,
+host `a14ca5654306eec0e6680e659ca8dcd4dd4e7d1c4be81f897d22d456104f428b`.
+The final evidence retains independent source and detached raw readbacks,
+`review-recheckpoint.json`, and the actual `retained-unapplied-C.png`.
+The scope remains bounded copy/review recovery, not silent in-place
+rehydration or power-loss qualification.
