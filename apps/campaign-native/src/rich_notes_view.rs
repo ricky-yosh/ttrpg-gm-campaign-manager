@@ -9,6 +9,7 @@ use crate::rich_notes::{
     BlockKind, DisplayWidth, ImageSource, NoteError, NoteNode, NotePath, PathStep,
     RichNoteDocument, TextPatch,
 };
+use crate::{note_image_authoring as media, note_image_rendering as raster};
 use rune::{El, TextEdit, TextStyle, col, color::hex, row, text, text_input};
 use rune_kit::{Button, ButtonVariant, Kit};
 use std::{
@@ -66,6 +67,24 @@ enum Event {
     Undo,
     Redo,
     DiscardDetached,
+    BeginImage(media::Edit),
+    BrowseImage,
+    PrepareImage,
+    ApplyImage,
+    DiscardImage,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ImageRequest {
+    Browse,
+    Prepare,
+}
+
+struct ImageWork {
+    draft: media::Draft,
+    path: TextEdit,
+    prepared_path: Option<String>,
+    request: Option<ImageRequest>,
 }
 
 pub(crate) struct RichNotesEditor {
@@ -82,6 +101,9 @@ pub(crate) struct RichNotesEditor {
     history: StructureHistory,
     error: Option<String>,
     stale_input: TextEdit,
+    image_scope: Option<media::Scope>,
+    image_cache: Option<Arc<raster::PrivateNoteImages>>,
+    image_work: Option<ImageWork>,
 }
 
 impl RichNotesEditor {
@@ -121,6 +143,9 @@ impl RichNotesEditor {
             selection: None,
             history: StructureHistory::default(),
             error: None,
+            image_scope: None,
+            image_cache: None,
+            image_work: None,
             stale_input: TextEdit::new("")
                 .with_input_budget(rune::InputBudget::chars(MAX_LEAF_CHARS)),
         }
@@ -153,10 +178,16 @@ impl RichNotesEditor {
         )
     }
     pub(crate) fn has_composition(&self) -> bool {
-        self.drafts.iter().any(|d| d.edit.is_composing()) || self.stale_input.is_composing()
+        self.drafts.iter().any(|d| d.edit.is_composing())
+            || self.stale_input.is_composing()
+            || self
+                .image_work
+                .as_ref()
+                .is_some_and(|w| w.path.is_composing())
     }
     pub(crate) fn is_dirty(&self) -> bool {
         self.working_changed
+            || self.image_work.is_some()
             || self.detached_dirty()
             || self
                 .drafts
@@ -170,6 +201,12 @@ impl RichNotesEditor {
     }
     /// Candidate remains private local until the one owner update is acknowledged.
     pub(crate) fn candidate(&self) -> Result<RichNoteDocument, NoteError> {
+        if self.image_work.is_some() {
+            return Err(NoteError::ImageDraftPending);
+        }
+        self.image_document()
+    }
+    fn image_document(&self) -> Result<RichNoteDocument, NoteError> {
         if self.detached_dirty() {
             return Err(NoteError::DetachedInput);
         }
@@ -177,6 +214,159 @@ impl RichNotesEditor {
             return Err(NoteError::UncommittedInput);
         }
         self.materialized()
+    }
+    pub(crate) fn image_scope(&self, mut scope: media::Scope) -> media::Scope {
+        scope.editor_epoch = self.epoch;
+        scope.structure_epoch = self.history.epoch();
+        scope
+    }
+    pub(crate) fn bind_images(&mut self, scope: Option<media::Scope>) -> bool {
+        if self.image_scope == scope {
+            return false;
+        }
+        self.image_scope = scope;
+        self.image_cache = None;
+        // A click queued behind another local worker job cannot resume
+        // automatically after Stop, mode/owner change, or rebinding.
+        if let Some(work) = &mut self.image_work {
+            work.request = None;
+        }
+        true
+    }
+    pub(crate) fn image_render_request(&self) -> Option<raster::Request> {
+        // Only a bounded raw hint on the UI thread. Descriptor construction
+        // and every image byte check/decode remain worker-side.
+        fn possible_image(value: &serde_json::Value) -> bool {
+            let mut stack = vec![value];
+            let mut remaining = 4096usize;
+            while let Some(value) = stack.pop() {
+                if remaining == 0 {
+                    return true;
+                }
+                remaining -= 1;
+                if value.get("type").and_then(serde_json::Value::as_str) == Some("img") {
+                    return true;
+                }
+                let children = value
+                    .as_array()
+                    .or_else(|| value.get("children").and_then(serde_json::Value::as_array));
+                if let Some(children) = children {
+                    if children.len() > remaining.saturating_sub(stack.len()) {
+                        return true;
+                    }
+                    stack.extend(children);
+                }
+            }
+            false
+        }
+        let scope = self.image_scope.clone()?;
+        if !possible_image(self.working.as_value()) {
+            return None;
+        }
+        Some(raster::Request::new(scope, Arc::clone(&self.working)))
+    }
+    pub(crate) fn install_image_cache(
+        &mut self,
+        scope: &media::Scope,
+        cache: Arc<raster::PrivateNoteImages>,
+    ) {
+        if self.image_scope.as_ref() == Some(scope) {
+            self.image_cache = Some(cache);
+        }
+    }
+    pub(crate) fn image_request(&self) -> Option<ImageRequest> {
+        self.image_work.as_ref()?.request
+    }
+    pub(crate) fn image_request_take(&mut self) -> Option<ImageRequest> {
+        self.image_work.as_mut()?.request.take()
+    }
+    pub(crate) fn image_pick_snapshot(&self) -> Result<(media::Selection, String), String> {
+        let doc = self.image_document().map_err(|e| e.to_string())?;
+        let scope = self
+            .image_scope
+            .as_ref()
+            .ok_or("Private note editor unavailable.")?;
+        let work = self
+            .image_work
+            .as_ref()
+            .ok_or("Select an image operation.")?;
+        work.draft.selection().current(scope, &doc)?;
+        Ok((work.draft.selection().clone(), work.path.text.clone()))
+    }
+    pub(crate) fn accept_image_path(
+        &mut self,
+        selection: &media::Selection,
+        previous: &str,
+        path: String,
+    ) -> Result<(), String> {
+        let doc = self.image_document().map_err(|e| e.to_string())?;
+        let scope = self
+            .image_scope
+            .as_ref()
+            .ok_or("Private note editor unavailable.")?;
+        let work = self.image_work.as_mut().ok_or("Image operation closed.")?;
+        if work.draft.selection() != selection || work.path.text != previous {
+            return Err("Stale image picker answer ignored.".into());
+        }
+        work.draft.choose_path(scope, &doc, path.clone())?;
+        work.path = TextEdit::new(&path).with_input_budget(rune::InputBudget::chars(8192));
+        work.prepared_path = None;
+        Ok(())
+    }
+    pub(crate) fn start_image_prepare(&mut self) -> Result<media::PrepareTicket, String> {
+        let doc = self.image_document().map_err(|e| e.to_string())?;
+        let scope = self
+            .image_scope
+            .as_ref()
+            .ok_or("Private note editor unavailable.")?;
+        let work = self.image_work.as_mut().ok_or("Image operation closed.")?;
+        work.draft
+            .choose_path(scope, &doc, work.path.text.clone())?;
+        work.prepared_path = None;
+        work.draft.start_prepare(scope, &doc)
+    }
+    pub(crate) fn complete_image_prepare(
+        &mut self,
+        ticket: &media::PrepareTicket,
+        result: Result<media::PreparedImage, String>,
+    ) -> Result<(), String> {
+        let live = self.image_document().map_err(|e| e.to_string());
+        let scope = self
+            .image_scope
+            .as_ref()
+            .ok_or("Private note editor unavailable.");
+        let work = self.image_work.as_mut().ok_or("Image operation closed.")?;
+        if work.path.text != ticket.path() || live.is_err() || scope.is_err() {
+            work.draft.cancel_prepare(ticket);
+            return Err("Stale private note image preparation ignored.".into());
+        }
+        work.draft
+            .complete_prepare(ticket, scope?, &live?, result)?;
+        work.prepared_path = Some(ticket.path().to_owned());
+        Ok(())
+    }
+    pub(crate) fn cancel_image_prepare(&mut self, ticket: &media::PrepareTicket) -> bool {
+        self.image_work
+            .as_mut()
+            .is_some_and(|work| work.draft.cancel_prepare(ticket))
+    }
+    pub(crate) fn set_image_error(&mut self, error: Option<String>) {
+        self.error = error;
+    }
+    fn image_path_input(
+        &mut self,
+        g: UiGuard,
+        scope: &media::Scope,
+        admitted: bool,
+    ) -> &mut TextEdit {
+        if admitted
+            && self.image_scope.as_ref() == Some(scope)
+            && self.ui_guard() == g
+            && let Some(work) = &mut self.image_work
+        {
+            return &mut work.path;
+        }
+        &mut self.stale_input
     }
     pub(crate) fn replace_document(&mut self, document: RichNoteDocument) {
         *self = Self::new(document);
@@ -217,6 +407,8 @@ impl RichNotesEditor {
             self.drafts = drafts;
             self.indices = indices;
             self.epoch = NEXT_EPOCH.fetch_add(1, Ordering::Relaxed);
+            self.image_scope = None;
+            self.image_cache = None;
             // Path indices changed, so no old selection/caret callback can
             // address the rebuilt document. A fresh selection is explicit.
             self.selection = None;
@@ -233,7 +425,45 @@ impl RichNotesEditor {
     }
     fn apply_event(&mut self, event: Event) -> Result<(), String> {
         match event {
+            Event::DiscardImage => {
+                self.image_work = None;
+                return Ok(());
+            }
+            Event::BrowseImage | Event::PrepareImage => {
+                self.image_pick_snapshot()?;
+                let work = self
+                    .image_work
+                    .as_mut()
+                    .ok_or("Select an image operation.")?;
+                work.request = Some(if matches!(event, Event::BrowseImage) {
+                    ImageRequest::Browse
+                } else {
+                    ImageRequest::Prepare
+                });
+                return Ok(());
+            }
+            Event::ApplyImage => {
+                let doc = self.image_document().map_err(|e| e.to_string())?;
+                let scope = self
+                    .image_scope
+                    .as_ref()
+                    .ok_or("Private note editor unavailable.")?;
+                let work = self
+                    .image_work
+                    .as_ref()
+                    .ok_or("Select an image operation.")?;
+                if work.prepared_path.as_deref() != Some(work.path.text.as_str()) {
+                    return Err("Prepare the current exact filename first.".into());
+                }
+                let change = self.history.apply_image(&doc, scope, &work.draft)?;
+                self.image_work = None;
+                self.install(change);
+                return Ok(());
+            }
             Event::Toggle => {
+                if self.image_work.is_some() {
+                    return Err("Insert, replace or discard the pending image first.".into());
+                }
                 if self.has_composition() {
                     return Err(NoteError::UncommittedInput.to_string());
                 }
@@ -252,6 +482,23 @@ impl RichNotesEditor {
         }
         let doc = self.candidate().map_err(|e| e.to_string())?;
         match event {
+            Event::BeginImage(edit) => {
+                let Some(Selection::Block { guard, .. }) = &self.selection else {
+                    return Err("Select a sibling block.".into());
+                };
+                self.history.selection_info(&doc, guard)?;
+                let scope = self
+                    .image_scope
+                    .clone()
+                    .ok_or("Private note editor unavailable.")?;
+                let selection = media::Selection::new(scope, &doc, guard.path().clone(), edit)?;
+                self.image_work = Some(ImageWork {
+                    draft: media::Draft::new(selection),
+                    path: TextEdit::new("").with_input_budget(rune::InputBudget::chars(8192)),
+                    prepared_path: None,
+                    request: None,
+                });
+            }
             Event::SelectBlock(path) => {
                 let guard = self.history.guard(&doc, path)?;
                 let info = self.history.selection_info(&doc, &guard)?;
@@ -348,7 +595,12 @@ impl RichNotesEditor {
                 let change = self.history.redo(&doc)?;
                 self.install(change);
             }
-            Event::Toggle | Event::DiscardDetached => unreachable!(),
+            Event::Toggle
+            | Event::DiscardDetached
+            | Event::BrowseImage
+            | Event::PrepareImage
+            | Event::ApplyImage
+            | Event::DiscardImage => unreachable!(),
         }
         Ok(())
     }
@@ -430,6 +682,7 @@ pub(crate) fn rich_notes_view<S: 'static>(
         composing: editor.has_composition(),
         remaining: MAX_NODES,
         read_bytes: 0,
+        render_private_images: true,
     };
     let mut body=col().w_full().min_w(0.).gap(8.)
         .child(muted("Private notes · edit text fields or open explicit structure and formatting controls. Apply the owner draft to commit.").key(format!("{prefix}-intro")))
@@ -446,6 +699,70 @@ pub(crate) fn rich_notes_view<S: 'static>(
                 true,
                 Event::DiscardDetached,
             ));
+    }
+    if let Some(work) = &editor.image_work {
+        let mut panel = col().w_full().gap(4.).child(muted("Private note image · choose a local still image, Prepare, then insert or replace in this note only."));
+        let guard = editor.ui_guard();
+        let lens = Rc::clone(renderer.lens.as_ref().expect("mounted editor lens"));
+        let admission = Rc::clone(
+            renderer
+                .admission
+                .as_ref()
+                .expect("mounted editor admission"),
+        );
+        let scope = work.draft.selection().scope().clone();
+        panel = panel.child(
+            text_input(&work.path, TextStyle::new(13., 400.))
+                .w_full()
+                .min_h(32.)
+                .padding(5.)
+                .border(1., tint("#52686e"))
+                .label("Private note image filename")
+                .key(format!("{prefix}-image-path"))
+                .max_len(8192)
+                .on_edit(move |s: &mut S| {
+                    let admitted = admission(s);
+                    lens(s).image_path_input(guard, &scope, admitted)
+                }),
+        );
+        panel = panel.child(
+            row()
+                .gap(4.)
+                .child(renderer.button("image-browse", "Browse…", true, Event::BrowseImage))
+                .child(renderer.button(
+                    "image-prepare",
+                    "Prepare private image",
+                    !work.path.text.trim().is_empty(),
+                    Event::PrepareImage,
+                ))
+                .child(renderer.button(
+                    "image-discard",
+                    "Discard image draft",
+                    true,
+                    Event::DiscardImage,
+                )),
+        );
+        if let Some((w, h)) = work
+            .draft
+            .dimensions()
+            .filter(|_| work.prepared_path.as_deref() == Some(work.path.text.as_str()))
+        {
+            panel = panel
+                .child(muted(format!(
+                    "Prepared {w} × {h} · not inserted or saved."
+                )))
+                .child(renderer.button(
+                    "image-apply",
+                    if work.draft.selection().edit() == media::Edit::ReplaceImage {
+                        "Replace image in note"
+                    } else {
+                        "Insert image in note"
+                    },
+                    true,
+                    Event::ApplyImage,
+                ));
+        }
+        body = body.child(panel.key(format!("{prefix}-image-panel")));
     }
     if editor.editing_structure {
         body=body.child(row().gap(5.).key(format!("{prefix}-history")).child(renderer.button("structure-undo","Undo structure",editor.history.can_undo(),Event::Undo)).child(renderer.button("structure-redo","Redo structure",editor.history.can_redo(),Event::Redo)))
@@ -481,9 +798,14 @@ fn detached_view(editor: &RichNotesEditor, prefix: &str) -> El {
 }
 /// Read-only GM note projection, with opaque/image placeholders.
 pub(crate) fn rich_notes_read_view(editor: &RichNotesEditor, prefix: &str) -> El {
-    read_document_view(editor, &editor.working, prefix)
+    read_document_view(editor, &editor.working, prefix, true)
 }
-fn read_document_view(editor: &RichNotesEditor, document: &RichNoteDocument, prefix: &str) -> El {
+fn read_document_view(
+    editor: &RichNotesEditor,
+    document: &RichNoteDocument,
+    prefix: &str,
+    render_private_images: bool,
+) -> El {
     let mut renderer = Renderer::<()> {
         editor,
         prefix,
@@ -492,6 +814,7 @@ fn read_document_view(editor: &RichNotesEditor, document: &RichNoteDocument, pre
         composing: false,
         remaining: MAX_NODES,
         read_bytes: 512 * 1024,
+        render_private_images,
     };
     renderer.stack(&document.nodes(), Style::default())
 }
@@ -500,7 +823,7 @@ fn read_document_view(editor: &RichNotesEditor, document: &RichNoteDocument, pre
 pub(crate) fn retained_note_view(editor: &RichNotesEditor, prefix: &str) -> El {
     let mut panel = col().w_full().gap(5.);
     if let Ok(doc) = editor.materialized() {
-        panel = panel.child(read_document_view(editor, &doc, prefix));
+        panel = panel.child(read_document_view(editor, &doc, prefix, false));
     }
     for (i, draft) in editor.drafts.iter().enumerate() {
         if let Some((composition, _)) = draft.edit.preedit() {
@@ -512,6 +835,13 @@ pub(crate) fn retained_note_view(editor: &RichNotesEditor, prefix: &str) -> El {
                         .selectable(true)
                         .wrap(),
                 );
+        }
+    }
+    if let Some(work) = &editor.image_work {
+        panel = panel.child(muted("Unapplied private note image filename · copy if needed, never inserted automatically."))
+            .child(text(&work.path.text).selectable(true).wrap());
+        if let Some((preedit, _)) = work.path.preedit() {
+            panel = panel.child(text(preedit).selectable(true).wrap());
         }
     }
     if editor.detached_dirty() {
@@ -527,6 +857,7 @@ struct Renderer<'a, S> {
     composing: bool,
     remaining: usize,
     read_bytes: usize,
+    render_private_images: bool,
 }
 impl<S: 'static> Renderer<'_, S> {
     fn button(&self, key: &str, label: &str, enabled: bool, event: Event) -> El {
@@ -538,7 +869,17 @@ impl<S: 'static> Renderer<'_, S> {
             .disabled(
                 !enabled
                     || lens.is_none()
-                    || self.composing && !matches!(event, Event::DiscardDetached),
+                    || self.composing
+                        && !matches!(event, Event::DiscardDetached | Event::DiscardImage)
+                    || (self.editor.image_work.is_some()
+                        && !matches!(
+                            event,
+                            Event::DiscardDetached
+                                | Event::BrowseImage
+                                | Event::PrepareImage
+                                | Event::ApplyImage
+                                | Event::DiscardImage
+                        )),
             )
             .on_press(move |s: &mut S| {
                 if let (Some(gate), Some(lens)) = (&admission, &lens)
@@ -636,6 +977,34 @@ impl<S: 'static> Renderer<'_, S> {
                             Event::Apply(Action::InsertAfter(kind)),
                         )),
                 );
+            }
+            if self.editor.image_scope.is_some()
+                && info.insertion != structure::InsertKind::ListItem
+            {
+                controls = controls.child(
+                    row()
+                        .gap(3.)
+                        .child(self.button(
+                            &format!("image-before-{suffix}"),
+                            "Insert image before…",
+                            true,
+                            Event::BeginImage(media::Edit::InsertBefore),
+                        ))
+                        .child(self.button(
+                            &format!("image-after-{suffix}"),
+                            "Insert image after…",
+                            true,
+                            Event::BeginImage(media::Edit::InsertAfter),
+                        )),
+                );
+                if info.label == "img" {
+                    controls = controls.child(self.button(
+                        &format!("image-replace-{suffix}"),
+                        "Replace image…",
+                        true,
+                        Event::BeginImage(media::Edit::ReplaceImage),
+                    ));
+                }
             }
             if info.text_style {
                 controls = controls.child(
@@ -1020,26 +1389,50 @@ impl<S: 'static> Renderer<'_, S> {
                         },
                     ),
                     BlockKind::Image { source, width, alt } => {
-                        let status = match source {
-                            ImageSource::EmbeddedRaster(_) => {
-                                "Embedded raster · preview unavailable"
-                            }
-                            ImageSource::ManagedAsset(_) => "Managed image · preview unavailable",
-                            ImageSource::Unsupported => "Unsupported image · retained unchanged",
-                        };
-                        let label = match alt {
-                            Some(alt) if !alt.is_empty() => {
-                                format!("{status}\n{}", alt.chars().take(160).collect::<String>())
-                            }
-                            _ => status.into(),
-                        };
-                        let mut image = placeholder(label).min_h(54.0);
-                        image = match width {
-                            Some(DisplayWidth::Pixels(p)) => {
-                                image.max_w((*p as f32).clamp(80.0, 700.0))
-                            }
-                            Some(DisplayWidth::Percent(p)) => image.w_frac(*p as f32 / 100.0),
-                            None => image,
+                        let image = if self.render_private_images
+                            && let Some((scope, cache)) = self
+                                .editor
+                                .image_scope
+                                .as_ref()
+                                .zip(self.editor.image_cache.as_ref())
+                        {
+                            raster::image_view(
+                                cache,
+                                scope,
+                                &block.path,
+                                *source,
+                                *width,
+                                *alt,
+                                &format!("{}-image-{}", self.prefix, self.path_suffix(&block.path)),
+                            )
+                        } else {
+                            let status = match source {
+                                ImageSource::EmbeddedRaster(_) => {
+                                    "Embedded raster · preview unavailable"
+                                }
+                                ImageSource::ManagedAsset(_) => {
+                                    "Managed image · preview unavailable"
+                                }
+                                ImageSource::Unsupported => {
+                                    "Unsupported image · retained unchanged"
+                                }
+                            };
+                            let label = match alt {
+                                Some(alt) if !alt.is_empty() => format!(
+                                    "{status}\n{}",
+                                    alt.chars().take(160).collect::<String>()
+                                ),
+                                _ => status.into(),
+                            };
+                            let mut image = placeholder(label).min_h(54.);
+                            image = match width {
+                                Some(DisplayWidth::Pixels(p)) => {
+                                    image.max_w((*p as f32).clamp(80., 700.))
+                                }
+                                Some(DisplayWidth::Percent(p)) => image.w_frac(*p as f32 / 100.),
+                                None => image,
+                            };
+                            image
                         };
                         col()
                             .w_full()
@@ -1321,5 +1714,155 @@ mod tests {
         assert!(matches!(e.candidate(), Err(NoteError::DetachedInput)));
         e.discard_detached();
         assert_eq!(e.candidate().unwrap().as_value(), &raw);
+    }
+    fn image_scope_for(e: &RichNotesEditor) -> media::Scope {
+        e.image_scope(media::Scope {
+            host_generation: 7,
+            campaign_id: "synthetic".into(),
+            path: Some("/tmp/synthetic.campaign".into()),
+            revision: 5,
+            owner: media::Owner::Npc {
+                record_id: "npc".into(),
+            },
+            editor_epoch: 0,
+            structure_epoch: 0,
+        })
+    }
+    fn prepared_image() -> media::PreparedImage {
+        use base64::Engine as _;
+        let png = base64::engine::general_purpose::STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAFklEQVR4nGOQS9nyH4T/MzCAMQPpAgBxxCGZy1uojAAAAABJRU5ErkJggg==").unwrap();
+        media::PreparedImage::prepare_bytes(&png).unwrap()
+    }
+    fn select_image(e: &mut RichNotesEditor, edit: media::Edit) {
+        let scope = image_scope_for(e);
+        e.bind_images(Some(scope));
+        if !e.editing_structure {
+            e.apply_event(Event::Toggle).unwrap();
+        }
+        e.apply_event(Event::SelectBlock(NotePath::root(0)))
+            .unwrap();
+        e.apply_event(Event::BeginImage(edit)).unwrap();
+        e.image_work
+            .as_mut()
+            .unwrap()
+            .path
+            .replace_text("/tmp/private.png");
+    }
+    #[test]
+    fn note_images_share_exact_single_local_history_and_preserve_metadata() {
+        let original = json!([
+            {"type":"img","url":"legacy","width":"40%","alt":"old alt","children":[{"text":""}],"caption":[{"text":"private caption", "italic":true}],"unknown":{"keep":[true, null]}},
+            {"type":"p","children":[{"text":"private unchanged"}]}
+        ]);
+        let mut editor =
+            RichNotesEditor::new(RichNoteDocument::from_value(original.clone()).unwrap());
+        select_image(&mut editor, media::Edit::ReplaceImage);
+        assert!(editor.is_dirty());
+        assert_eq!(
+            editor.candidate().unwrap_err(),
+            NoteError::ImageDraftPending
+        );
+        let ticket = editor.start_image_prepare().unwrap();
+        editor
+            .complete_image_prepare(&ticket, Ok(prepared_image()))
+            .unwrap();
+        assert_eq!(editor.working.as_value(), &original);
+        editor.apply_event(Event::ApplyImage).unwrap();
+        let replaced = editor.candidate().unwrap().into_value();
+        let mut expected = original.clone();
+        expected[0]["url"] = replaced[0]["url"].clone();
+        assert!(
+            expected[0]["url"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/webp;base64,")
+        );
+        assert_eq!(replaced, expected);
+        editor.apply_event(Event::Undo).unwrap();
+        assert_eq!(editor.candidate().unwrap().as_value(), &original);
+        assert!(!editor.history.can_undo());
+        editor.apply_event(Event::Redo).unwrap();
+        assert_eq!(editor.candidate().unwrap().as_value(), &expected);
+        select_image(&mut editor, media::Edit::InsertAfter);
+        let ticket = editor.start_image_prepare().unwrap();
+        editor
+            .complete_image_prepare(&ticket, Ok(prepared_image()))
+            .unwrap();
+        editor.apply_event(Event::ApplyImage).unwrap();
+        let inserted = editor.candidate().unwrap().into_value();
+        assert_eq!(inserted[0], expected[0]);
+        assert_eq!(inserted[2], expected[1]);
+        assert_eq!(inserted[1]["type"], "img");
+        editor.apply_event(Event::Undo).unwrap();
+        assert_eq!(editor.candidate().unwrap().as_value(), &expected);
+        assert_eq!(editor.document().as_value(), &original);
+    }
+    #[test]
+    fn note_image_scope_document_filename_and_late_path_are_not_rebound() {
+        let original = json!([{"type":"p","children":[{"text":"opaque private"}]}]);
+        let mut editor =
+            RichNotesEditor::new(RichNoteDocument::from_value(original.clone()).unwrap());
+        select_image(&mut editor, media::Edit::InsertAfter);
+        let (selection, previous) = editor.image_pick_snapshot().unwrap();
+        editor
+            .image_work
+            .as_mut()
+            .unwrap()
+            .path
+            .replace_text("/tmp/new.png");
+        assert!(
+            editor
+                .accept_image_path(&selection, &previous, "/tmp/picked.png".into())
+                .is_err()
+        );
+        let ticket = editor.start_image_prepare().unwrap();
+        editor
+            .image_work
+            .as_mut()
+            .unwrap()
+            .path
+            .replace_text("/tmp/changed.png");
+        assert!(
+            editor
+                .complete_image_prepare(&ticket, Ok(prepared_image()))
+                .is_err()
+        );
+        let ticket = editor.start_image_prepare().unwrap();
+        editor.drafts[0].edit.replace_text("changed");
+        assert!(
+            editor
+                .complete_image_prepare(&ticket, Ok(prepared_image()))
+                .is_err()
+        );
+        assert!(editor.apply_event(Event::ApplyImage).is_err());
+        editor.apply_event(Event::DiscardImage).unwrap();
+        assert_eq!(
+            editor.candidate().unwrap().as_value()[0]["children"][0]["text"],
+            "changed"
+        );
+        select_image(&mut editor, media::Edit::InsertAfter);
+        let ticket = editor.start_image_prepare().unwrap();
+        let mut next = image_scope_for(&editor);
+        next.host_generation += 1;
+        editor.apply_event(Event::PrepareImage).unwrap();
+        assert!(editor.image_request().is_some());
+        editor.bind_images(Some(next));
+        assert!(editor.image_request().is_none());
+        assert!(
+            editor
+                .complete_image_prepare(&ticket, Ok(prepared_image()))
+                .is_err()
+        );
+        assert!(editor.apply_event(Event::ApplyImage).is_err());
+        let guard = editor.ui_guard();
+        editor.event(guard, Event::DiscardImage);
+        let stale = image_scope_for(&editor);
+        editor
+            .image_path_input(guard, &stale, false)
+            .replace_text("/tmp/late.png");
+        assert!(editor.detached_dirty());
+        assert!(editor.candidate().is_err());
+        editor.discard_detached();
+        assert_eq!(editor.document().as_value(), &original);
     }
 }

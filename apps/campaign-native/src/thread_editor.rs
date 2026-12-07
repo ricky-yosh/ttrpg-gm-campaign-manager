@@ -558,6 +558,22 @@ impl ThreadEditor {
         }
     }
 
+    pub(crate) fn image_notes(&self, index: usize) -> Option<&RichNotesEditor> {
+        let d = self.draft.as_ref()?;
+        match index {
+            0 => Some(&d.current),
+            1 => Some(&d.possibilities),
+            _ => None,
+        }
+    }
+    pub(crate) fn image_notes_mut(&mut self, index: usize) -> Option<&mut RichNotesEditor> {
+        let d = self.draft.as_mut()?;
+        match index {
+            0 => Some(&mut d.current),
+            1 => Some(&mut d.possibilities),
+            _ => None,
+        }
+    }
     fn notes_for(&mut self, epoch: u64, section: NoteSection) -> &mut RichNotesEditor {
         if let Some(draft) = &mut self.draft
             && draft.epoch == epoch

@@ -1009,6 +1009,54 @@ impl StructureHistory {
         };
         self.commit_patch(document, guard.document, guard.path.clone(), patch)
     }
+    /// Integrate the reviewed exact image transformation into the same single
+    /// structural history. Verify replay equality before touching history.
+    pub(crate) fn apply_image(
+        &mut self,
+        document: &RichNoteDocument,
+        scope: &crate::note_image_authoring::Scope,
+        draft: &crate::note_image_authoring::Draft,
+    ) -> Result<Change, String> {
+        use crate::note_image_authoring::Edit;
+        let selection = draft.selection();
+        if selection.scope() != scope || scope.structure_epoch != self.epoch {
+            return Err("Note image history scope changed.".into());
+        }
+        let expected = draft.candidate(scope, document)?;
+        let guard = self.guard(document, selection.anchor().clone())?;
+        let (path, container, raw, _) = self.current(document, &guard)?;
+        if container != Container::Blocks {
+            return Err("Images may only be placed among root or column blocks.".into());
+        }
+        let (parent, index) = split_node(&path)?;
+        let (after, _) = siblings(&expected, parent)?;
+        let patch = match selection.edit() {
+            Edit::InsertBefore | Edit::InsertAfter => {
+                let index = index + usize::from(selection.edit() == Edit::InsertAfter);
+                Patch::Insert {
+                    parent: parent.to_vec(),
+                    index,
+                    node: Arc::new(after.get(index).ok_or("Missing inserted image.")?.clone()),
+                }
+            }
+            Edit::ReplaceImage => Patch::ReplaceBlock {
+                parent: parent.to_vec(),
+                index,
+                before: Arc::new(raw.clone()),
+                after: Arc::new(
+                    after
+                        .get(index)
+                        .ok_or("Missing replacement image.")?
+                        .clone(),
+                ),
+            },
+        };
+        let mut replay = document.as_value().clone();
+        if patch.apply(&mut replay, true)? != selection.focus()? || replay != expected {
+            return Err("Image structural replay differed from the exact candidate.".into());
+        }
+        self.commit_patch(document, guard.document, guard.path, patch)
+    }
     pub(crate) fn mark_guard(
         &self,
         document: &RichNoteDocument,

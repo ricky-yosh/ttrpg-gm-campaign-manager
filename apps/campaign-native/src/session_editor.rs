@@ -592,6 +592,12 @@ impl SessionEditor {
         }
         &mut self.stale_input
     }
+    pub(crate) fn image_notes(&self, index: usize) -> Option<&RichNotesEditor> {
+        self.draft.as_ref()?.notes.get(index)
+    }
+    pub(crate) fn image_notes_mut(&mut self, index: usize) -> Option<&mut RichNotesEditor> {
+        self.draft.as_mut()?.notes.get_mut(index)
+    }
     fn notes(&mut self, epoch: u64, index: usize) -> &mut RichNotesEditor {
         if let Some(d) = &mut self.draft
             && d.epoch == epoch

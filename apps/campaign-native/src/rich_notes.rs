@@ -220,6 +220,7 @@ pub(crate) enum NoteError {
     StaleText(NotePath),
     DuplicatePath(NotePath),
     UncommittedInput,
+    ImageDraftPending,
     DetachedInput,
 }
 
@@ -227,6 +228,7 @@ impl fmt::Display for NoteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidDocument => f.write_str("Expected a nonempty Plate document array."),
+            Self::ImageDraftPending => f.write_str("Insert, replace or discard the pending private note image before applying or saving the owner."),
             Self::UncommittedInput => f.write_str("Finish the private note input composition before submitting or changing structure."),
             Self::DetachedInput => f.write_str("Late private note input retained; copy or discard it explicitly before continuing."),
             Self::InvalidPath(path) => {

@@ -21,6 +21,8 @@ mod map_display_tools;
 mod map_pin_location_view;
 mod map_view;
 mod maps;
+mod note_image_authoring;
+mod note_image_rendering;
 mod party_knowledge_view;
 mod player_layers_view;
 mod player_link_editor;

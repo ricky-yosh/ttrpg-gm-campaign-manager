@@ -4,6 +4,7 @@
 use crate::creature_catalog_view as creatures;
 use crate::host_reconciliation as reconciliation;
 use crate::map_pin_location_view as compound;
+use crate::rich_notes_view::ImageRequest;
 use crate::{
     camera_checkpoint::{
         self, Accepted as CameraAccepted, Attempt as CameraAttempt, Queue as CameraQueue,
@@ -79,6 +80,7 @@ use crate::{
         Action as WorkspaceAction, Destination, Disposition, Id, RecordKind, Tab, WorkspaceStatus,
     },
 };
+use crate::{note_image_authoring as note_media, note_image_rendering as note_raster};
 use rune::{App, AppHandle, AppSpec, Pixels, TextEdit, Tx, Waker, WindowHandle, WindowSpec};
 use rune_kit::shell::TabDragState;
 use std::{
@@ -757,6 +759,7 @@ pub struct Model {
     recovery_ack: Option<(RecoveryRequest, PathBuf, RecoverySummary)>,
     artwork_ack: Option<artwork::Ack>,
     artwork_prepared: Option<(artwork::PrepareTicket, Result<artwork::Prepared, String>)>,
+    note_media_result: Option<NoteMediaResult>,
     knowledge_snapshot: Option<knowledge::Snapshot>,
     player_link_snapshot: Option<player_links::Snapshot>,
     card_ack: Option<(CardSubmission, CardInspection, bool)>,
@@ -830,6 +833,7 @@ impl Model {
             recovery_ack: None,
             artwork_ack: None,
             artwork_prepared: None,
+            note_media_result: None,
             knowledge_snapshot: None,
             player_link_snapshot: None,
             card_ack: None,
@@ -903,6 +907,7 @@ impl Model {
             recovery_ack: None,
             artwork_ack: None,
             artwork_prepared: None,
+            note_media_result: None,
             knowledge_snapshot: self.knowledge_snapshot.clone(),
             player_link_snapshot: self.player_link_snapshot.clone(),
             card_ack: None,
@@ -5945,6 +5950,19 @@ impl Model {
 }
 
 type Operation = Box<dyn FnOnce(&mut Model) -> Result<(), String> + Send>;
+enum NoteMediaPending {
+    Render(Vec<note_media::Scope>),
+    Prepare(note_media::PrepareTicket),
+}
+enum NoteMediaResult {
+    Render(Result<note_raster::PrivateNoteImages, String>),
+    Prepare(Result<note_media::PreparedImage, String>),
+}
+struct NoteImagePicker {
+    outer: file_picker::Ticket,
+    selection: note_media::Selection,
+    previous: String,
+}
 struct Task {
     model: Model,
     operation: Operation,
@@ -6049,6 +6067,9 @@ pub struct State {
     pub dossier: DossierEditor,
     pub npc_notes: RichNotesEditor,
     stale_npc_notes: RichNotesEditor,
+    note_media_pending: Option<NoteMediaPending>,
+    note_render_attempt: Vec<note_media::Scope>,
+    note_image_picker: Option<NoteImagePicker>,
     npc_epoch: u64,
     stale_description: TextEdit,
     pub session_editor: SessionEditor,
@@ -6205,6 +6226,9 @@ impl State {
             dossier: DossierEditor::default(),
             npc_notes: RichNotesEditor::new(blank_note_document()),
             stale_npc_notes: RichNotesEditor::new(blank_note_document()),
+            note_media_pending: None,
+            note_render_attempt: vec![],
+            note_image_picker: None,
             npc_epoch: 0,
             stale_description: TextEdit::new(""),
             session_editor: SessionEditor::default(),
@@ -7191,7 +7215,11 @@ impl State {
                 // Temporarily move it into the worker-local state-machine.
                 std::mem::swap(host, &mut model.host);
                 let result = operation(&mut model);
-                let result = if result.is_ok() && !stopping && model.host_baseline_ack.is_none() {
+                let result = if result.is_ok()
+                    && !stopping
+                    && model.host_baseline_ack.is_none()
+                    && model.note_media_result.is_none()
+                {
                     model.refresh_record_controls()
                 } else {
                     result
@@ -7421,6 +7449,8 @@ impl State {
         self.card_pending = None;
         self.places_pending = None;
         self.artwork_picker = None;
+        self.note_image_picker = None;
+        self.cancel_note_media();
         if let Some((ticket, _)) = self.pending_map_prepare.take() {
             self.map_create.cancel_prepare(&ticket);
         }
@@ -7912,8 +7942,382 @@ impl State {
         self.model.external_draft_dirty = self.external_dirty();
         self.model.status = "Recovered description dismissed explicitly.".into();
     }
+    fn note_owner_matches(&self, owner: &note_media::Owner) -> bool {
+        use note_media::Owner;
+        self.loaded_editor
+            .as_ref()
+            .is_some_and(|r| match (owner, &r.target) {
+                (Owner::Npc { record_id }, EditorTarget::Npc { id }) => record_id == id,
+                (Owner::Session { record_id, .. }, EditorTarget::Session { id }) => {
+                    record_id == id
+                        && self.session_editor.identity()
+                            == Some((r.campaign_id.as_str(), id.as_str()))
+                }
+                (Owner::Thread { record_id, .. }, EditorTarget::Thread { id }) => {
+                    record_id == id
+                        && self.thread_editor.identity()
+                            == Some((r.campaign_id.as_str(), id.as_str()))
+                }
+                _ => false,
+            })
+    }
+    fn note_editors(&self, owner: &note_media::Owner) -> Option<&RichNotesEditor> {
+        if !self.note_owner_matches(owner) {
+            return None;
+        }
+        use note_media::{Owner, SessionField, ThreadField};
+        match owner {
+            Owner::Npc { .. } => Some(&self.npc_notes),
+            Owner::Session { field, .. } => self.session_editor.image_notes(match field {
+                SessionField::WhereLeftOff => 0,
+                SessionField::Prep => 1,
+                SessionField::Happened => 2,
+                SessionField::Summary => 3,
+            }),
+            Owner::Thread { field, .. } => self.thread_editor.image_notes(match field {
+                ThreadField::CurrentSituation => 0,
+                ThreadField::GmPossibilities => 1,
+            }),
+        }
+    }
+    fn note_editors_mut(&mut self, owner: &note_media::Owner) -> Option<&mut RichNotesEditor> {
+        if !self.note_owner_matches(owner) {
+            return None;
+        }
+        use note_media::{Owner, SessionField, ThreadField};
+        match owner {
+            Owner::Npc { .. } => Some(&mut self.npc_notes),
+            Owner::Session { field, .. } => self.session_editor.image_notes_mut(match field {
+                SessionField::WhereLeftOff => 0,
+                SessionField::Prep => 1,
+                SessionField::Happened => 2,
+                SessionField::Summary => 3,
+            }),
+            Owner::Thread { field, .. } => self.thread_editor.image_notes_mut(match field {
+                ThreadField::CurrentSituation => 0,
+                ThreadField::GmPossibilities => 1,
+            }),
+        }
+    }
+    fn current_note_scopes(&self) -> Vec<note_media::Scope> {
+        use note_media::{Owner, SessionField, ThreadField};
+        if self.shell_mode != shell::Mode::Gm
+            || self.failed
+            || self.reconcile_required.is_some()
+            || self.editor_conflict.is_some()
+            || self.stop_requested
+            || self.show_public_card
+            || self.show_session_places
+            || self.show_faction_panel
+            || self.show_relationships
+        {
+            return vec![];
+        }
+        let Some(record) =
+            self.loaded_editor.as_ref().filter(|record| {
+                self.model.editor_record.as_ref() == Some(record)
+                    && self.model.focused_editor_target().as_ref() == Some(&record.target)
+                    && self.model.revision == record.revision
+                    && self.model.campaign.as_ref().is_some_and(|c| {
+                        c.id == record.campaign_id && !record.target.is_archived(c)
+                    })
+            })
+        else {
+            return vec![];
+        };
+        let owners = match &record.target {
+            EditorTarget::Npc { id } => vec![Owner::Npc {
+                record_id: id.clone(),
+            }],
+            EditorTarget::Session { id } => [
+                SessionField::WhereLeftOff,
+                SessionField::Prep,
+                SessionField::Happened,
+                SessionField::Summary,
+            ]
+            .into_iter()
+            .map(|field| Owner::Session {
+                record_id: id.clone(),
+                field,
+            })
+            .collect(),
+            EditorTarget::Thread { id } => {
+                [ThreadField::CurrentSituation, ThreadField::GmPossibilities]
+                    .into_iter()
+                    .map(|field| Owner::Thread {
+                        record_id: id.clone(),
+                        field,
+                    })
+                    .collect()
+            }
+            _ => vec![],
+        };
+        owners
+            .into_iter()
+            .filter_map(|owner| {
+                let editor = self.note_editors(&owner)?;
+                let scope = note_media::Scope {
+                    host_generation: self.generation,
+                    campaign_id: record.campaign_id.clone(),
+                    path: self.model.active_path.clone(),
+                    revision: record.revision,
+                    owner: owner.clone(),
+                    editor_epoch: 0,
+                    structure_epoch: 0,
+                };
+                Some(editor.image_scope(scope))
+            })
+            .collect()
+    }
+    fn refresh_note_bindings(&mut self, scopes: &[note_media::Scope]) -> bool {
+        use note_media::Owner;
+        let mut changed = false;
+        let npc = scopes
+            .iter()
+            .find(|s| matches!(s.owner, Owner::Npc { .. }))
+            .cloned();
+        changed |= self.npc_notes.bind_images(npc);
+        for (i, field) in [
+            note_media::SessionField::WhereLeftOff,
+            note_media::SessionField::Prep,
+            note_media::SessionField::Happened,
+            note_media::SessionField::Summary,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let scope = scopes
+                .iter()
+                .find(|s| matches!(s.owner, Owner::Session { field: f, .. } if f == field))
+                .cloned();
+            if let Some(editor) = self.session_editor.image_notes_mut(i) {
+                changed |= editor.bind_images(scope);
+            }
+        }
+        for (i, field) in [
+            note_media::ThreadField::CurrentSituation,
+            note_media::ThreadField::GmPossibilities,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let scope = scopes
+                .iter()
+                .find(|s| matches!(s.owner, Owner::Thread { field: f, .. } if f == field))
+                .cloned();
+            if let Some(editor) = self.thread_editor.image_notes_mut(i) {
+                changed |= editor.bind_images(scope);
+            }
+        }
+        changed
+    }
+    fn note_media_task(
+        &mut self,
+        pending: NoteMediaPending,
+        operation: Operation,
+    ) -> Result<(), String> {
+        if self.blocked() || self.note_media_pending.is_some() {
+            return Err("Private note image worker is busy.".into());
+        }
+        let guard = self.guard();
+        let task = Task {
+            model: Model::empty(),
+            operation,
+            stopping: false,
+            submitted_preview: self.model.preview_mode,
+        };
+        self.worker
+            .as_mut()
+            .ok_or("Host worker unavailable.")?
+            .submit(guard, task)
+            .map_err(|e| format!("Private note image work not admitted: {e:?}"))?;
+        self.note_media_pending = Some(pending);
+        Ok(())
+    }
+    fn note_picker_guard(&self, selection: &note_media::Selection) -> file_picker::Guard {
+        let mut guard = self.picker_guard();
+        guard.editor_target = Some(format!(
+            "private-note:{:?}:{:?}",
+            selection.scope(),
+            selection.anchor()
+        ));
+        guard
+    }
+    fn process_note_media(&mut self, tx: &mut Tx) -> bool {
+        let scopes = self.current_note_scopes();
+        let mut changed = self.refresh_note_bindings(&scopes);
+        if self.blocked() || self.note_media_pending.is_some() {
+            return changed;
+        }
+        if self.note_structure_allowed()
+            && let Some((scope, request)) = scopes.iter().find_map(|scope| {
+                Some((
+                    scope.clone(),
+                    self.note_editors(&scope.owner)?.image_request()?,
+                ))
+            })
+        {
+            let res = (|| {
+                let editor = self
+                    .note_editors_mut(&scope.owner)
+                    .ok_or("Note owner unavailable.")?;
+                editor.image_request_take();
+                match request {
+                    ImageRequest::Browse => {
+                        let (selection, previous) = editor.image_pick_snapshot()?;
+                        let guard = self.note_picker_guard(&selection);
+                        let ticket = self.file_picker.begin(Purpose::NoteImage, guard)?;
+                        self.note_image_picker = Some(NoteImagePicker {
+                            outer: ticket.clone(),
+                            selection,
+                            previous,
+                        });
+                        let options = file_picker::options(
+                            Purpose::NoteImage,
+                            file_picker::Hints {
+                                directory: self
+                                    .model
+                                    .active_path
+                                    .as_deref()
+                                    .and_then(|p| p.parent())
+                                    .map(PathBuf::from),
+                                campaign_name: None,
+                            },
+                        );
+                        file_picker::show(
+                            tx,
+                            ticket,
+                            options,
+                            |s: &mut State, ticket, result, _tx| s.complete_picker(ticket, result),
+                        );
+                    }
+                    ImageRequest::Prepare => {
+                        let ticket = editor.start_image_prepare()?;
+                        let path = PathBuf::from(ticket.path());
+                        let result = self.note_media_task(
+                            NoteMediaPending::Prepare(ticket.clone()),
+                            Box::new(move |m| {
+                                let prepared = file_picker::read_image_for_prepare_literal(&path)
+                                    .and_then(|bytes| {
+                                        note_media::PreparedImage::prepare_bytes(&bytes)
+                                    });
+                                m.note_media_result = Some(NoteMediaResult::Prepare(prepared));
+                                Ok(())
+                            }),
+                        );
+                        if result.is_err()
+                            && let Some(editor) = self.note_editors_mut(&scope.owner)
+                        {
+                            editor.cancel_image_prepare(&ticket);
+                        }
+                        result?;
+                    }
+                }
+                Ok::<(), String>(())
+            })();
+            if let Some(editor) = self.note_editors_mut(&scope.owner) {
+                editor.set_image_error(res.err());
+            }
+            return true;
+        }
+        if scopes != self.note_render_attempt {
+            let requests = scopes
+                .iter()
+                .filter_map(|scope| self.note_editors(&scope.owner)?.image_render_request())
+                .collect::<Vec<_>>();
+            self.note_render_attempt = scopes.clone();
+            if !requests.is_empty() {
+                if let Err(error) = self.note_media_task(
+                    NoteMediaPending::Render(scopes),
+                    Box::new(move |m| {
+                        m.note_media_result = Some(NoteMediaResult::Render(
+                            note_raster::PrivateNoteImages::prepare(requests),
+                        ));
+                        Ok(())
+                    }),
+                ) {
+                    self.model.status = error;
+                }
+                changed = true;
+            }
+        }
+        changed
+    }
+    fn cancel_note_media(&mut self) {
+        if let Some(NoteMediaPending::Prepare(ticket)) = self.note_media_pending.take()
+            && let Some(editor) = self.note_editors_mut(&ticket.selection().scope().owner)
+        {
+            editor.cancel_image_prepare(&ticket);
+        }
+        self.note_render_attempt.clear();
+        self.refresh_note_bindings(&[]);
+    }
+    fn adopt_note_media(
+        &mut self,
+        pending: NoteMediaPending,
+        ticket: crate::host_worker::Ticket,
+        mut outcome: Outcome,
+    ) {
+        // Local-only worker action, never a host mutation, refresh, or player operation.
+        if let Some(error) = outcome
+            .uncertain
+            .or(outcome.unavailable)
+            .or(outcome.unrecognized_ack)
+        {
+            self.fail_closed(error);
+            return;
+        }
+        let scopes = self.current_note_scopes();
+        self.refresh_note_bindings(&scopes);
+        let current = ticket.guard.host_generation == self.generation && !self.stop_requested;
+        match pending {
+            NoteMediaPending::Render(sent) => {
+                if current
+                    && sent == scopes
+                    && let Some(NoteMediaResult::Render(Ok(images))) =
+                        outcome.model.note_media_result.take()
+                {
+                    let cache = Arc::new(images);
+                    for scope in scopes {
+                        if let Some(editor) = self.note_editors_mut(&scope.owner) {
+                            editor.install_image_cache(&scope, Arc::clone(&cache));
+                        }
+                    }
+                }
+            }
+            NoteMediaPending::Prepare(sent) => {
+                let scope = sent.selection().scope();
+                if let Some(editor) = self.note_editors_mut(&scope.owner) {
+                    let error = if current && scopes.contains(scope) {
+                        match outcome.model.note_media_result.take() {
+                            Some(NoteMediaResult::Prepare(result)) => {
+                                editor.complete_image_prepare(&sent, result).err()
+                            }
+                            _ => {
+                                editor.cancel_image_prepare(&sent);
+                                Some("Image preparation did not return a result.".into())
+                            }
+                        }
+                    } else if editor.cancel_image_prepare(&sent) {
+                        Some("Stale image preparation ignored.".into())
+                    } else {
+                        // Never alter a newly mounted same-ID owner.
+                        if self.stop_requested {
+                            self.submit_stop();
+                        }
+                        return;
+                    };
+                    editor.set_image_error(error);
+                }
+            }
+        }
+        if self.stop_requested {
+            self.submit_stop();
+        }
+    }
     pub(crate) fn note_structure_allowed(&self) -> bool {
-        !self.workspace_input_blocked()
+        self.shell_mode == shell::Mode::Gm
+            && !self.workspace_input_blocked()
             && self.loaded_editor.as_ref().is_some_and(|record| {
                 self.model.editor_record.as_ref() == Some(record)
                     && self.model.focused_editor_target().as_ref() == Some(&record.target)
@@ -7921,12 +8325,11 @@ impl State {
                     && self.model.campaign.as_ref().is_some_and(|c| {
                         c.id == record.campaign_id && !record.target.is_archived(c)
                     })
-                    && matches!(
+                    && (matches!(
                         record.target,
-                        EditorTarget::Npc { .. }
-                            | EditorTarget::Session { .. }
-                            | EditorTarget::Thread { .. }
-                    )
+                        EditorTarget::Npc { .. } | EditorTarget::Thread { .. }
+                    ) || matches!(record.target, EditorTarget::Session { .. })
+                        && self.session_editor.editing())
             })
             && !self.show_public_card
             && !self.show_session_places
@@ -10482,6 +10885,7 @@ impl State {
     pub(crate) fn workspace_input_blocked(&self) -> bool {
         self.blocked()
             && (self.heartbeat_pending.is_none()
+                && !matches!(self.note_media_pending, Some(NoteMediaPending::Render(_)))
                 || self.starting
                 || self.dialog_pending()
                 || self.failed
@@ -10668,6 +11072,9 @@ impl State {
     }
 
     pub fn browse(&mut self, purpose: Purpose, tx: &mut Tx) {
+        if purpose == Purpose::NoteImage {
+            return;
+        }
         if purpose == Purpose::ArtworkImage {
             self.browse_artwork(tx);
             return;
@@ -10707,6 +11114,37 @@ impl State {
     }
 
     fn complete_picker(&mut self, ticket: file_picker::Ticket, result: rune::FileDialogResult) {
+        if self
+            .note_image_picker
+            .as_ref()
+            .is_some_and(|p| p.outer == ticket)
+        {
+            let pending = self.note_image_picker.take().expect("matched note picker");
+            let guard = self.note_picker_guard(&pending.selection);
+            let outcome = self.file_picker.complete(ticket, &guard, result);
+            let scope = pending.selection.scope();
+            if self.current_note_scopes().contains(scope)
+                && self.note_structure_allowed()
+                && let Some(editor) = self.note_editors_mut(&scope.owner)
+            {
+                let error = match outcome {
+                    file_picker::Outcome::Selected(selection) => editor
+                        .accept_image_path(
+                            &pending.selection,
+                            &pending.previous,
+                            selection.text().to_owned(),
+                        )
+                        .err(),
+                    file_picker::Outcome::Failed(error) => Some(error),
+                    file_picker::Outcome::Stale => {
+                        Some("Stale private image picker answer ignored.".into())
+                    }
+                    file_picker::Outcome::Canceled => None,
+                };
+                editor.set_image_error(error);
+            }
+            return;
+        }
         let current = self.picker_guard();
         let art_match = self
             .artwork_picker
@@ -10757,7 +11195,9 @@ impl State {
                     Purpose::FirstSave => &mut self.model.save_path,
                     Purpose::SaveCopy => &mut self.copy_path,
                     Purpose::Image => &mut self.map_image_path,
-                    Purpose::SceneImage | Purpose::ArtworkImage => unreachable!(),
+                    Purpose::SceneImage | Purpose::ArtworkImage | Purpose::NoteImage => {
+                        unreachable!()
+                    }
                 };
                 *field = TextEdit::new(selection.text());
                 self.model.status = if selection.purpose==Purpose::Image {"Image path selected. Explicitly Prepare before Create."}else{"Path selected. Confirm the separate Open, Save or Create saved copy button to proceed."}.into();
@@ -12949,6 +13389,7 @@ impl State {
         });
     }
     fn fail_closed(&mut self, error: String) {
+        self.cancel_note_media();
         if let Some(q) = self.camera_queue.take() {
             self.rollback_camera(&q.accepted().scope, q.accepted().camera());
         }
@@ -12996,6 +13437,10 @@ impl State {
         }
     }
     fn adopt(&mut self, ticket: crate::host_worker::Ticket, mut outcome: Outcome) {
+        if let Some(pending) = self.note_media_pending.take() {
+            self.adopt_note_media(pending, ticket, outcome);
+            return;
+        }
         if self.startup_pending {
             if ticket.guard.host_generation != self.generation {
                 self.fail_closed("Stale startup acknowledgement.".into());
@@ -14209,6 +14654,7 @@ impl State {
             }
         }
         self.sync_heartbeat(Instant::now());
+        changed |= self.process_note_media(tx);
         // The worker wake callback schedules adoption when ready; do not
         // poll continuously or keep idle native windows drawing.
         if self.busy()
@@ -15652,6 +16098,29 @@ mod tests {
         });
         ui.sync_editors(false).unwrap();
         ui
+    }
+    #[test]
+    fn private_note_scope_requires_exact_active_owner_and_gm_mode() {
+        let mut ui = npc_editor_fixture();
+        ui.model.active_path = Some("/tmp/synthetic.campaign".into());
+        let scopes = ui.current_note_scopes();
+        assert_eq!(scopes.len(), 1);
+        assert_eq!(scopes[0].owner.id(), "npc-1");
+        assert!(ui.note_editors(&scopes[0].owner).is_some());
+        let other = note_media::Owner::Npc {
+            record_id: "different".into(),
+        };
+        assert!(ui.note_editors(&other).is_none());
+        assert!(ui.note_editors_mut(&other).is_none());
+        assert!(ui.refresh_note_bindings(&scopes));
+        ui.shell_mode = shell::Mode::Presenter;
+        assert!(ui.current_note_scopes().is_empty());
+        assert!(!ui.note_structure_allowed());
+        assert!(ui.refresh_note_bindings(&[]));
+        ui.shell_mode = shell::Mode::Gm;
+        ui.model.active_path = Some("/tmp/new-synthetic.campaign".into());
+        ui.generation += 1;
+        assert_ne!(ui.current_note_scopes(), scopes);
     }
     #[test]
     fn docking_adapter_rejects_stale_geometry_and_hidden_mode_without_host_action() {
