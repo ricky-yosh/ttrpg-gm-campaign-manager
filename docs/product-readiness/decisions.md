@@ -41,6 +41,20 @@ define scope, not evidence of implementation.
   members are computed from that source rather than separately duplicated.
   Friendly/enemy affiliations are not membership. Faction hierarchy and
   ally/rival links are independently authored relationships.
+- **Explicit player relationship visibility:** Existing and new faction
+  organization links and location-to-map shortcuts are GM-only by default.
+  Only deliberate per-link authorization and player-safe eligible endpoints
+  may appear in public read-only summaries. Faction relationships are directed
+  parent/ally/rival links and canonical membership, not friendly/enemy
+  nonmembership. Location links are maps-of and appears-on links with exact
+  map/pin provenance, an active saved map with an explicit public title, a
+  known/visited location, and any applicable placement visibility gate.
+  No automatic party knowledge, hidden/private labels or roles, private
+  coordinates or IDs, unrelated fields, player navigation or input. Public
+  output is saved-only; Pause holds the exact already-visible frame, and
+  revoked links must not be stale-reexposed. Preserve legacy campaigns and
+  default existing relationships to private. The additive core model and
+  native authoring/rendering remain to be implemented.
 - **Item and story-thread publishing:** both remain GM-only by default.
   A player version requires a separately, explicitly authored public card or
   description and explicit reveal. Never publish an existing private
