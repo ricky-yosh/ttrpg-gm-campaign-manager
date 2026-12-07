@@ -34,6 +34,7 @@ EXPECTED = {
     "presentation.tabs.apply", "presentation.play", "presentation.pause",
     "presentation.resume", "presentation.discard", "presentation.stop", "presentation.new",
     "campaign.inspect", "campaign.new", "campaign.open", "campaign.save", "recovery.restore",
+    "faction.members", "faction.affiliation.set", "faction.structure.set",
 }
 
 
@@ -224,6 +225,22 @@ def main():
             rev = location["revision"]
             faction = c.call("faction.create", name="Wardens", expectedRevision=rev)
             rev = faction["revision"]
+            faction_id = faction["faction"]["id"]
+            member = c.call("faction.affiliation.set", npcId=npc, factionId=faction_id,
+                            affiliation={"label": "Member", "classification": {"kind": "member", "role": None}},
+                            expectedRevision=rev)
+            rev = member["revision"]
+            members = c.call("faction.members", factionId=faction_id)
+            assert members["members"][0]["role"] is None and members["members"][0]["npcId"] == npc
+            malformed = copy.deepcopy(members)
+            del malformed["members"][0]["role"]
+            c.reject("faction.members", malformed)
+            related = c.call("faction.create", name="Private hierarchy", expectedRevision=rev)
+            structure = c.call("faction.structure.set", factionId=faction_id,
+                               structure={"parentId": related["faction"]["id"], "allies": [], "rivals": []},
+                               expectedRevision=related["revision"])
+            rev = structure["revision"]
+            assert structure["faction"]["structure"]["parentId"] == related["faction"]["id"]
             map_record = c.call("map.create", name="Public map", kind="World",
                                 width=image["width"], height=image["height"],
                                 image={"type": "img", "url": image["dataUrl"]},

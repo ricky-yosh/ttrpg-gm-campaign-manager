@@ -4,7 +4,7 @@ pub(super) fn ensure_schema(connection: &mut Connection) -> Result<(), String> {
     let version: i32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(|e| e.to_string())?;
-    if version > 22 {
+    if version > 23 {
         return Err(format!(
             "Campaign database version {version} is newer than this app supports."
         ));
@@ -38,7 +38,7 @@ pub(super) fn ensure_schema(connection: &mut Connection) -> Result<(), String> {
             definitions_json TEXT NOT NULL,
             instances_json TEXT NOT NULL
         );
-        PRAGMA user_version = 22;
+        PRAGMA user_version = 23;
     ",
         )
         .map_err(|e| e.to_string())?;

@@ -427,6 +427,52 @@ struct UpdateFaction {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(untagged)]
+enum RequiredFactionEdit<T> {
+    Set(T),
+    Clear(()),
+}
+impl<T> RequiredFactionEdit<T> {
+    fn into_option(self) -> Option<T> {
+        match self {
+            Self::Set(value) => Some(value),
+            Self::Clear(()) => None,
+        }
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetFactionAffiliation {
+    npc_id: String,
+    faction_id: String,
+    affiliation: RequiredFactionEdit<faction_relationships::AffiliationEdit>,
+    expected_revision: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetFactionStructure {
+    faction_id: String,
+    structure: RequiredFactionEdit<faction_relationships::Structure>,
+    expected_revision: u64,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AffiliationResult {
+    revision: u64,
+    npc: Npc,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FactionStructureResult {
+    revision: u64,
+    faction: Faction,
+}
+
+#[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct GetFaction {
     faction_id: String,
@@ -1127,6 +1173,9 @@ impl Session {
         method!("presentation.faction" => GetFaction);
         method!("faction.create" => CreateFaction);
         method!("faction.update" => UpdateFaction);
+        method!("faction.members" => faction_relationships::MemberQuery, faction_relationships::MemberPage<'static>);
+        method!("faction.affiliation.set" => SetFactionAffiliation, AffiliationResult);
+        method!("faction.structure.set" => SetFactionStructure, FactionStructureResult);
         method!("inventory.get" => Empty);
         method!("presentation.inventory" => Empty);
         method!("presentation.status" => Empty, presenter::PresenterStatus<'static>);
@@ -1220,7 +1269,7 @@ impl Session {
             "queries": [
                 "system.describe", "campaign.inspect", "recovery.inspect", "workspace.status", "asset.prepareImage", "npc.list", "npc.get", "presentation.npc",
                 "location.list", "location.get", "presentation.location", "knowledge.list", "knowledge.get",
-                "faction.list", "faction.get", "presentation.faction",
+                "faction.list", "faction.get", "faction.members", "presentation.faction",
                 "presentation.status", "presentation.live",
                 "inventory.get", "presentation.inventory", "item.list", "item.get", "thread.list", "thread.get", "thread.origin.get",
                 "session.list", "session.get", "session.references", "session.backlinks",
@@ -1239,7 +1288,7 @@ impl Session {
                 "presentation.resume", "presentation.discard", "presentation.stop", "presentation.new", "presentation.heartbeat",
                 "npc.create", "npc.update", "npc.undo", "npc.redo",
                 "location.create", "location.update", "knowledge.set",
-                "faction.create", "faction.update", "inventory.update",
+                "faction.create", "faction.update", "faction.affiliation.set", "faction.structure.set", "inventory.update",
                 "item.create", "item.update", "item.delete",
                 "thread.create", "thread.update",
                 "session.create", "session.update", "session.capture", "session.visit.record", "session.visit.update",
@@ -1693,7 +1742,16 @@ impl Session {
                 serde_json::to_value(self.faction_card(&input.faction_id)?).map_err(json_error)
             }
             "faction.create" => self.faction_create(parse::<CreateFaction>(params)?),
-            "faction.update" => self.faction_update(parse::<UpdateFaction>(params)?),
+            "faction.update" => self.faction_update(params),
+            "faction.members" => {
+                self.faction_members(parse::<faction_relationships::MemberQuery>(params)?)
+            }
+            "faction.affiliation.set" => {
+                self.faction_affiliation_set(parse::<SetFactionAffiliation>(params)?)
+            }
+            "faction.structure.set" => {
+                self.faction_structure_set(parse::<SetFactionStructure>(params)?)
+            }
             "inventory.get" => {
                 parse::<Empty>(params)?;
                 Ok(json!({"revision": self.revision, "inventory": self.campaign()?.inventory}))
@@ -2406,7 +2464,7 @@ impl Session {
         Ok(json!({"revision": self.revision, "npc": npc}))
     }
 
-    fn npc_update(&mut self, input: EditNpc) -> Result<Value, CoreError> {
+    fn npc_update(&mut self, mut input: EditNpc) -> Result<Value, CoreError> {
         self.check_revision(input.expected_revision)?;
         let current = self.campaign()?.clone();
         require_active(&current, LifecycleKind::Npc, &input.npc_id)?;
@@ -2416,7 +2474,7 @@ impl Session {
             .find(|npc| npc.id == input.npc_id)
             .cloned()
             .ok_or_else(|| CoreError::new("not_found", "NPC not found."))?;
-        if let Some(presentation) = &input.presentation {
+        if let Some(presentation) = &mut input.presentation {
             require_new_relationships(
                 &current,
                 LifecycleKind::Npc,
@@ -2429,12 +2487,19 @@ impl Session {
                 &npc.presentation.locations,
                 &presentation.locations,
             )?;
-            require_new_relationships(
-                &current,
-                LifecycleKind::Faction,
-                &npc.presentation.factions,
-                &presentation.factions,
-            )?;
+            faction_relationships::preserve_rpc_affiliations(&npc.presentation, presentation)
+                .map_err(|error| CoreError::new("validation", error))?;
+            let old: std::collections::HashSet<_> = npc
+                .presentation
+                .factions
+                .iter()
+                .map(|link| (link.target_id.as_str(), link.label.as_str()))
+                .collect();
+            for link in &presentation.factions {
+                if !old.contains(&(link.target_id.as_str(), link.label.as_str())) {
+                    require_active_faction_target(&current, &link.target_id)?;
+                }
+            }
         }
         let change = service::UpdateNpc {
             npc_id: input.npc_id,
@@ -2656,6 +2721,7 @@ impl Session {
             image: None,
             description: String::new(),
             gm_notes: String::new(),
+            structure: None,
         };
         let position = current.factions.len();
         let mut next = current.clone();
@@ -2669,7 +2735,8 @@ impl Session {
         Ok(json!({"revision": self.revision, "faction": faction}))
     }
 
-    fn faction_update(&mut self, input: UpdateFaction) -> Result<Value, CoreError> {
+    fn faction_update(&mut self, params: Value) -> Result<Value, CoreError> {
+        let input = parse::<UpdateFaction>(params.clone())?;
         self.check_revision(input.expected_revision)?;
         let current = self.campaign()?.clone();
         require_active(&current, LifecycleKind::Faction, &input.faction.id)?;
@@ -2681,6 +2748,13 @@ impl Session {
         let mut faction = input.faction;
         faction.name = faction.name.trim().into();
         let before = current.factions[index].clone();
+        if params["faction"].get("structure").is_some() && faction.structure != before.structure {
+            return Err(CoreError::new(
+                "validation",
+                "Use faction.structure.set to edit faction structure.",
+            ));
+        }
+        faction.structure.clone_from(&before.structure);
         let label = rename_label("faction", "name", &before, &faction)?;
         let mut next = current.clone();
         next.factions[index] = faction.clone();
@@ -2694,6 +2768,157 @@ impl Session {
         };
         self.commit(current, next, &label, vec![change])?;
         Ok(json!({"revision": self.revision, "faction": faction}))
+    }
+
+    fn faction_members(
+        &self,
+        query: faction_relationships::MemberQuery,
+    ) -> Result<Value, CoreError> {
+        let campaign = self.campaign()?;
+        let page = query.execute(campaign, self.revision).map_err(|error| {
+            let code = if error == "Faction not found." {
+                "not_found"
+            } else {
+                "validation"
+            };
+            CoreError::new(code, error)
+        })?;
+        encode_output(page)
+    }
+
+    fn faction_affiliation_set(
+        &mut self,
+        input: SetFactionAffiliation,
+    ) -> Result<Value, CoreError> {
+        self.check_revision(input.expected_revision)?;
+        if input.faction_id.trim().is_empty() {
+            return Err(CoreError::new(
+                "validation",
+                "Faction affiliation needs a nonempty exact ID.",
+            ));
+        }
+        let current = self.campaign()?.clone();
+        require_active(&current, LifecycleKind::Npc, &input.npc_id)?;
+        let index = current
+            .npcs
+            .iter()
+            .position(|npc| npc.id == input.npc_id)
+            .ok_or_else(|| CoreError::new("not_found", "NPC not found."))?;
+        let before = current.npcs[index].clone();
+        let mut npc = before.clone();
+        let position = npc
+            .presentation
+            .factions
+            .iter()
+            .position(|link| link.target_id == input.faction_id);
+        match input.affiliation.into_option() {
+            Some(edit) => {
+                let link = edit.into_link(input.faction_id);
+                link.validate_authored(position.map(|i| &npc.presentation.factions[i]))
+                    .map_err(|error| CoreError::new("validation", error))?;
+                // Missing/archived historical targets may be removed but not
+                // assigned or re-authored. Existing exact no-op remains valid.
+                if position.is_some_and(|i| npc.presentation.factions[i] == link) {
+                    return encode_output(AffiliationResult {
+                        revision: self.revision,
+                        npc,
+                    });
+                }
+                require_active_faction_target(&current, &link.target_id)?;
+                if let Some(i) = position {
+                    npc.presentation.factions[i] = link;
+                } else {
+                    npc.presentation.factions.push(link);
+                }
+            }
+            None => {
+                if let Some(i) = position {
+                    npc.presentation.factions.remove(i);
+                } else {
+                    return encode_output(AffiliationResult {
+                        revision: self.revision,
+                        npc,
+                    });
+                }
+            }
+        }
+        npc.presentation.native_faction_affiliations = true;
+        let mut next = current.clone();
+        next.npcs[index] = npc.clone();
+        let change = update_change(
+            RecordTarget::new(RecordKind::Npc, npc.id.clone()),
+            &before,
+            &npc,
+        )?;
+        self.commit(
+            current,
+            next,
+            "Edit faction affiliation",
+            change.into_iter().collect(),
+        )?;
+        encode_output(AffiliationResult {
+            revision: self.revision,
+            npc,
+        })
+    }
+
+    fn faction_structure_set(&mut self, input: SetFactionStructure) -> Result<Value, CoreError> {
+        self.check_revision(input.expected_revision)?;
+        let current = self.campaign()?.clone();
+        require_active(&current, LifecycleKind::Faction, &input.faction_id)?;
+        let index = current
+            .factions
+            .iter()
+            .position(|faction| faction.id == input.faction_id)
+            .ok_or_else(|| CoreError::new("not_found", "Faction not found."))?;
+        let before = current.factions[index].clone();
+        let mut faction = before.clone();
+        let structure = input.structure.into_option();
+        if structure == before.structure {
+            return encode_output(FactionStructureResult {
+                revision: self.revision,
+                faction,
+            });
+        }
+        if let Some(value) = &structure {
+            value
+                .validate(&faction.id)
+                .map_err(|error| CoreError::new("validation", error))?;
+            let old = before.structure.as_ref();
+            if let Some(parent) = &value.parent_id {
+                if old.and_then(|s| s.parent_id.as_ref()) != Some(parent) {
+                    require_active_faction_target(&current, parent)?;
+                }
+            }
+            for (links, previous) in [
+                (&value.allies, old.map(|s| &s.allies)),
+                (&value.rivals, old.map(|s| &s.rivals)),
+            ] {
+                for link in links {
+                    if !previous.is_some_and(|old| old.contains(link)) {
+                        require_active_faction_target(&current, &link.target_id)?;
+                    }
+                }
+            }
+        }
+        faction.structure = structure;
+        let mut next = current.clone();
+        next.factions[index] = faction.clone();
+        let change = update_change(
+            RecordTarget::new(RecordKind::Faction, faction.id.clone()),
+            &before,
+            &faction,
+        )?;
+        self.commit(
+            current,
+            next,
+            "Edit faction structure",
+            change.into_iter().collect(),
+        )?;
+        encode_output(FactionStructureResult {
+            revision: self.revision,
+            faction,
+        })
     }
 
     fn inventory_update(&mut self, input: UpdateInventory) -> Result<Value, CoreError> {
@@ -4535,6 +4760,13 @@ fn require_active(campaign: &Campaign, kind: LifecycleKind, id: &str) -> Result<
         .record_lifecycle
         .require_active(kind, id)
         .map_err(|error| CoreError::new("archived_record", error))
+}
+
+fn require_active_faction_target(campaign: &Campaign, id: &str) -> Result<(), CoreError> {
+    if !campaign.factions.iter().any(|faction| faction.id == id) {
+        return Err(CoreError::new("not_found", "Faction not found."));
+    }
+    require_active(campaign, LifecycleKind::Faction, id)
 }
 
 fn require_active_token(campaign: &Campaign, token: &MapToken) -> Result<(), CoreError> {
@@ -7042,6 +7274,9 @@ mod discovery_tests {
             "campaign.open",
             "campaign.save",
             "recovery.restore",
+            "faction.members",
+            "faction.affiliation.set",
+            "faction.structure.set",
         ];
         assert_eq!(outputs.len(), expected.len());
         for method in expected {

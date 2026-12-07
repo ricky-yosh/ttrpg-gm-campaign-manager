@@ -193,6 +193,9 @@ inspection queries, not player-safe projections.
 | `knowledge.list` / `knowledge.get` | GM-only persistent party knowledge classifications, including unknown record names and IDs |
 | `knowledge.set` | Revision-checked explicit knowledge classification, independent of publication and session visits |
 | `faction.list` / `faction.get` / `faction.create` / `faction.update` | Saved factions with images and private notes; NPC affiliations live on the NPC |
+| `faction.members` | GM-only bounded computed membership from canonical NPC affiliations |
+| `faction.affiliation.set` | Guarded shared NPC/faction membership/role edit or explicit unlink |
+| `faction.structure.set` | Guarded independently authored parent and directed ally/rival structure or explicit clear |
 | `inventory.get` / `inventory.update` | Atomic party inventory replacement with validated gold and entries |
 | `item.list` / `item.get` / `item.create` / `item.update` / `item.delete` | Item catalog, typed custom-field definitions, values, images; deprecated delete alias requires confirmed: true |
 | `thread.origin.get` | GM-only resolved optional thread origin session/beat, including unavailable historical targets |
@@ -1318,6 +1321,67 @@ remain part of the original package and can be reopened by another host,
 or the same host after close. EOF remains process termination, not this
 guarded workflow.
 
+### Canonical faction affiliation and structure
+
+The NPC's `presentation.factions` is the only canonical affiliation vector.
+Old exact IDs and verbatim labels remain intact. A legacy label equal to
+`Member` ignoring ASCII case and surrounding whitespace is a member with
+unknown (null) role; Friendly/Enemy are not members. Other old labels,
+including role-like text, remain unclassified until explicitly authored.
+No faction stores a second member array. Use the same guarded command from
+either NPC or faction editors:
+
+```json
+{"method":"faction.affiliation.set","params":{"npcId":"npc-id","factionId":"faction-id","expectedRevision":7,"affiliation":{"label":"Member","classification":{"kind":"member","role":"Steward"}}}}
+```
+
+Classification is `member` with optional nullable role, `nonMember`, or
+`unclassified`; `affiliation:null` explicitly removes the exact link.
+Friendly/enemy labels cannot be classified as members. New authored labels
+are bounded to 1024 UTF-8 bytes, roles to 512; unchanged larger legacy
+labels are retained verbatim. New or changed links require active existing
+targets; removing a retained missing/archived target is allowed.
+One changed command creates one ordinary NPC history edit; exact no-ops
+preserve revision. Native editing sets the omitted-by-default
+`nativeFactionAffiliations` ownership marker, including when removing the
+last link. Generic older NPC dossier updates may echo unchanged old
+labels without native metadata, but cannot change that owned vector:
+use the dedicated action. Old unowned ordinary affiliations remain
+editable through the existing update interface.
+
+`faction.members {factionId,scope?,offset?,limit?}` computes only members
+from that vector, in NPC collection order: default active, optional
+`archived` or `all` scope. It returns revision, exact faction/NPC IDs,
+name/label with explicit UTF-8 truncation flags, nullable role, archive
+status, pagination total and required nullable next offset. Each page
+has at most 256 rows and 1 MiB serialized budget; exact IDs are never
+truncated or silently skipped. Archive does not erase a member fact.
+
+```json
+{"method":"faction.structure.set","params":{"factionId":"faction-id","expectedRevision":8,"structure":{"parentId":null,"allies":[{"targetId":"other-faction","label":"Trade accord"}],"rivals":[]}}}
+```
+
+Parent, ally and rival are independently authored directed fields of the
+source faction; no reciprocal link, membership, discovery or player
+relationship is inferred. `structure:null` explicitly clears. New targets
+must exist and be active; existing exact missing/archived links remain
+historical and can be removed. Reject self-links, duplicate targets within
+each group, cycles in the retained parent graph, excessive group size and
+labels. Ordinary old faction updates preserve omitted structure and reject
+changed injection. Generic GM references/backlinks now include
+`factionParent`, `factionAlly`, and `factionRival`, preserving missing
+target identity on permanent deletion and undo. No change to public
+card allowlists, party knowledge, GM navigation or Presenter on authoring.
+
+Database v23 adds the omitted-by-default fields to existing
+`npc_presentation` and `faction` JSON; no new table. A v22 package with old
+labels opens unchanged, then upgrades on Save. The retained legacy snapshot
+adapter preserves authoritative saved vectors (including empty) and faction
+structure, ignores stale echoes, rejects omission of an authoritative source
+record and refuses legacy Save As containing native fields. Use verified
+Save Copy or detached recovery to migrate those packages. New query and
+mutation results advertise their actual typed schemas.
+
 ### Discoverable typed output schemas (incremental)
 
 `system.describe` keeps its existing protocol version, `methods` input
@@ -1407,9 +1471,9 @@ remaining actual output DTOs are migrated.
 - Campaign packages are folders containing `campaign.sqlite` and `assets/`.
   Turso may leave a `campaign.sqlite-wal` sidecar; keep the entire package
   together. Use the verified Save Copy operation for an open campaign.
-- The Turso adapter reads database versions 1–22 and writes version 22. Missing
+- The Turso adapter reads database versions 1–23 and writes version 23. Missing
   collections default to empty; older packages upgrade on Save or explicit
-  workspace/presentation checkpoint mutation. Version 22 adds the typed Scenes workspace directory. Version 21 adds the scene_record table and explicit saved Scene cues. Version 20 adds default-empty private Presenter tabs and optional normalized Live/Next viewport in the existing checkpoint JSON. Version 19 adds typed Search/Archive directory and CreatureDefinition workspace destinations without changing existing destination meanings or record tables. Version 18 adds optional typed session/beat origin references in existing story_thread JSON. Version 17 adds default-empty independent layer composition within the existing presentation checkpoint JSON; Version 16 adds the lifecycle singleton; Version 15 adds the campaign-level party_knowledge table (NPC/faction IDs); existing location classifications are preserved. Version 14 adds default-empty retained geometric overlays in existing map_record JSON. Version 13 adds ordered session visits
+  workspace/presentation checkpoint mutation. Version 23 adds canonical native faction affiliation ownership/classification and directed structure in existing JSON. Version 22 adds the typed Scenes workspace directory. Version 21 adds the scene_record table and explicit saved Scene cues. Version 20 adds default-empty private Presenter tabs and optional normalized Live/Next viewport in the existing checkpoint JSON. Version 19 adds typed Search/Archive directory and CreatureDefinition workspace destinations without changing existing destination meanings or record tables. Version 18 adds optional typed session/beat origin references in existing story_thread JSON. Version 17 adds default-empty independent layer composition within the existing presentation checkpoint JSON; Version 16 adds the lifecycle singleton; Version 15 adds the campaign-level party_knowledge table (NPC/faction IDs); existing location classifications are preserved. Version 14 adds default-empty retained geometric overlays in existing map_record JSON. Version 13 adds ordered session visits
   and optional planned beat places in existing `session_record` JSON; earlier rows
   default to empty visits/absent plans. Legacy snapshots preserve complete persisted
   native sessions, including omitted records. Version 12 adds map visibility as
@@ -1651,7 +1715,7 @@ attach to the desktop app.
   composite pin provenance, historical location preservation after relink/removal,
   GM-only plan/visit backlinks, old update compatibility and legacy snapshot
   retention, movement/knowledge/Presenter isolation, saved reopen and verified copy;
-- v1–v22 database reads, v22 writes, v5/v6/v7/v8/v9/v10/v11/v12/v13/v14/v15/v16/v17/v18/v19/v20/v21 upgrades, a complex legacy package
+- v1–v23 database reads, v23 writes, v5/v6/v7/v8/v9/v10/v11/v12/v13/v14/v15/v16/v17/v18/v19/v20/v21/v22 upgrades, a complex legacy package
   round trip through both adapters after moving the package, FK enforcement,
   transaction rollback, asset hashing/verification, and future-version rejection;
 - JSON-RPC parse/request/method/parameter errors, notifications, CLI exit status,

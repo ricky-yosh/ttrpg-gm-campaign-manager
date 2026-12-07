@@ -398,17 +398,12 @@ impl Campaign {
                 return Err("Faction images must use type 'img' and an imported URL.".into());
             }
         }
+        faction_relationships::validate_campaign(self)?;
         for npc in &self.npcs {
             let mut location_targets = HashSet::new();
             for link in &npc.presentation.locations {
                 if link.target_id.trim().is_empty() || !location_targets.insert(&link.target_id) {
                     return Err("NPC location links must have unique, nonempty target IDs.".into());
-                }
-            }
-            let mut faction_targets = HashSet::new();
-            for link in &npc.presentation.factions {
-                if link.target_id.trim().is_empty() || !faction_targets.insert(&link.target_id) {
-                    return Err("NPC faction links must have unique, nonempty target IDs.".into());
                 }
             }
             if npc.id.is_empty() || npc.name.trim().is_empty() || !ids.insert(&npc.id) {

@@ -10,6 +10,18 @@ hierarchy, ally and rival links are separately authored relationships, not
 inferred from NPC labels or membership. These decisions settle ownership;
 the following historical prototype is not production persistence evidence.
 
+## Native core and CLI (v23)
+
+The [canonical faction contract](headless-development.md#canonical-faction-affiliation-and-structure)
+persists explicit classification and optional roles on the NPC's existing
+affiliation vector; old labels remain verbatim, and only an unambiguous old
+Member label supplies legacy membership. Typed shared actions support edits
+from either page and the faction members query computes a bounded ordered
+view. Independently authored parent, ally and rival fields persist on the
+source faction, reject parent cycles, retain historical missing targets and
+participate in ordinary campaign history. No private relationship data is
+projected. Native GUI integration follows separately.
+
 ## Frontend design prototype
 
 The faction dossier now follows the NPC/location layout, stacking its columns in narrow panels. It adds an optional GM banner, type, headquarters, parent faction, tags, Members & roles, Allies & rivals, and an expandable organization chart. The directory supports name search.

@@ -110,6 +110,9 @@ enum Relation {
     NpcRelationship,
     NpcLocation,
     NpcFaction,
+    FactionParent,
+    FactionAlly,
+    FactionRival,
     LocationParent,
     LocationNpcAssociation,
     LocationFactionAssociation,
@@ -395,7 +398,6 @@ fn collect(campaign: &Campaign, out: &mut Collector<'_, '_>) {
         for (links, kind, relation) in [
             (&npc.presentation.relationships, Kind::Npc, NpcRelationship),
             (&npc.presentation.locations, Kind::Location, NpcLocation),
-            (&npc.presentation.factions, Kind::Faction, NpcFaction),
         ] {
             for link in links {
                 out.add(
@@ -405,6 +407,43 @@ fn collect(campaign: &Campaign, out: &mut Collector<'_, '_>) {
                     Some(&link.label),
                     || None,
                 );
+            }
+        }
+        for link in &npc.presentation.factions {
+            out.add(
+                source,
+                Endpoint::new(Kind::Faction, &link.target_id),
+                NpcFaction,
+                Some(&link.label),
+                || None,
+            );
+        }
+    }
+    for faction in &campaign.factions {
+        let source = Endpoint::new(Kind::Faction, &faction.id);
+        if let Some(structure) = &faction.structure {
+            if let Some(parent) = &structure.parent_id {
+                out.add(
+                    source,
+                    Endpoint::new(Kind::Faction, parent),
+                    FactionParent,
+                    None,
+                    || None,
+                );
+            }
+            for (links, relation) in [
+                (&structure.allies, FactionAlly),
+                (&structure.rivals, FactionRival),
+            ] {
+                for link in links {
+                    out.add(
+                        source,
+                        Endpoint::new(Kind::Faction, &link.target_id),
+                        relation,
+                        Some(&link.label),
+                        || None,
+                    );
+                }
             }
         }
     }
@@ -768,7 +807,12 @@ mod tests {
         })).unwrap();
         campaign.npcs[0].presentation.relationships = vec![link("npc-b", "Forward")];
         campaign.npcs[0].presentation.locations = vec![link("shared", "NPC location ownership")];
-        campaign.npcs[0].presentation.factions = vec![link("shared", "Member")];
+        campaign.npcs[0].presentation.factions =
+            vec![super::super::faction_relationships::Affiliation {
+                target_id: "shared".into(),
+                label: "Member".into(),
+                classification: None,
+            }];
         campaign.npcs[1].presentation.relationships = vec![
             link("shared", "Reverse independent"),
             link(" spaced ", "Exact ID"),

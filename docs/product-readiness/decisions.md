@@ -25,6 +25,12 @@ monitor targeting remain to be verified; virtual displays do not establish
 physical multi-monitor acceptance. This decision supersedes any historical
 cross-platform assumption in the assessment below.
 
+**Owner-approved license:** Apache-2.0, matching the root `LICENSE`.
+Root and nested Cargo package metadata were corrected accordingly
+(`b0fe951`); locked metadata verifies all four packages. Third-party
+dependency/asset notice audit and distribution compliance are separate
+release gates, not established by the application license selection.
+
 ## Owner-approved relationship, publication and puzzle boundaries
 
 These decisions supersede conflicting historical recommendations below; they

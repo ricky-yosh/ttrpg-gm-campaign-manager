@@ -462,13 +462,13 @@ mod tests {
             kind: "img".into(),
             url: "Public portrait candidate".into(),
         });
-        campaign.npcs[0]
-            .presentation
-            .factions
-            .push(super::super::NpcRelationship {
+        campaign.npcs[0].presentation.factions.push(
+            super::super::faction_relationships::Affiliation {
                 target_id: "same".into(),
                 label: "Private affiliation".into(),
-            });
+                classification: None,
+            },
+        );
         campaign.npcs[1].presentation.player_description = "Second public description".into();
         campaign
     }

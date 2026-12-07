@@ -41,6 +41,10 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
         .iter_mut()
         .map(|thread| thread.origin_ref.take())
         .collect();
+    // The old snapshot UI cannot author native faction membership or structure.
+    // Strip stale fields before ordinary validation and restore the canonical
+    // persisted source after acquiring the package writer lock.
+    let supplied_factions = strip_native_faction_fields(&mut campaign);
     campaign.validate()?;
     if folder.extension().and_then(|ext| ext.to_str()) != Some("campaign") {
         return Err("Choose a folder ending in .campaign.".into());
@@ -93,6 +97,11 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
             "Use native campaign.saveCopy to copy a campaign with thread origin links.".into(),
         );
     }
+    if !folder.join("campaign.sqlite").is_file() && !supplied_factions.is_empty() {
+        return Err(
+            "Use native campaign.saveCopy to copy native faction affiliations or structure.".into(),
+        );
+    }
     if !supplied_lifecycle.is_empty() {
         return Err(
             "Use the native app to edit or campaign.saveCopy to copy a campaign with archived records.".into(),
@@ -111,6 +120,7 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
     )?;
     reconcile_legacy_session_places(folder, &mut campaign)?;
     reconcile_legacy_thread_origins(folder, &mut campaign, supplied_thread_origins)?;
+    reconcile_legacy_factions(folder, &mut campaign, supplied_factions)?;
     reconcile_legacy_knowledge(folder, &mut campaign)?;
     campaign.validate()?;
     assets::prepare_asset_directory(folder)?;
@@ -209,7 +219,7 @@ fn reconcile_legacy_map_native_state(
         let version: i32 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(|error| error.to_string())?;
-        if version > 22 {
+        if version > 23 {
             return Err(format!(
                 "Campaign database version {version} is newer than this app supports."
             ));
@@ -466,6 +476,115 @@ fn reconcile_legacy_creature_catalog(
         return Err(
             "Use native campaign.saveCopy to copy a campaign with native creature records.".into(),
         );
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct SuppliedNativeFactions {
+    npcs: HashSet<String>,
+    factions: HashSet<String>,
+}
+impl SuppliedNativeFactions {
+    fn is_empty(&self) -> bool {
+        self.npcs.is_empty() && self.factions.is_empty()
+    }
+}
+
+fn strip_native_faction_fields(campaign: &mut Campaign) -> SuppliedNativeFactions {
+    let mut supplied = SuppliedNativeFactions::default();
+    for npc in &mut campaign.npcs {
+        let native = std::mem::take(&mut npc.presentation.native_faction_affiliations);
+        let mut classified = false;
+        for link in &mut npc.presentation.factions {
+            classified |= link.classification.take().is_some();
+        }
+        if native || classified {
+            supplied.npcs.insert(npc.id.clone());
+        }
+    }
+    for faction in &mut campaign.factions {
+        if faction.structure.take().is_some() {
+            supplied.factions.insert(faction.id.clone());
+        }
+    }
+    supplied
+}
+
+fn reconcile_legacy_factions(
+    folder: &Path,
+    campaign: &mut Campaign,
+    mut supplied: SuppliedNativeFactions,
+) -> Result<(), String> {
+    let path = folder.join("campaign.sqlite");
+    if !path.is_file() {
+        return Ok(());
+    }
+    let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|error| error.to_string())?;
+    if table_exists(&connection, "npc_presentation")? {
+        let mut statement = connection.prepare(
+            "SELECT n.id,p.presentation_json FROM npc n JOIN npc_presentation p ON p.npc_id=n.id WHERE n.campaign_id=?1"
+        ).map_err(|error| error.to_string())?;
+        let rows = statement
+            .query_map([&campaign.id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|error| error.to_string())?;
+        for row in rows {
+            let (id, json) = row.map_err(|error| error.to_string())?;
+            let echoed_native = supplied.npcs.remove(&id);
+            let saved: NpcPresentation =
+                serde_json::from_str(&json).map_err(|error| error.to_string())?;
+            if !saved.native_faction_affiliations
+                && saved
+                    .factions
+                    .iter()
+                    .any(|link| link.classification.is_some())
+            {
+                return Err("Stored faction membership lacks authoritative ownership.".into());
+            }
+            // A native edit can itself have been undone and saved. A stale
+            // explicit native echo must not become ordinary legacy links
+            // after the fields are stripped, even if ownership is now false.
+            if saved.native_faction_affiliations || echoed_native {
+                let npc = campaign.npcs.iter_mut().find(|npc| npc.id == id).ok_or(
+                    "Legacy snapshot would remove an NPC with native faction affiliations.",
+                )?;
+                npc.presentation.factions = saved.factions;
+                npc.presentation.native_faction_affiliations = saved.native_faction_affiliations;
+            }
+        }
+    }
+    if table_exists(&connection, "faction")? {
+        let mut statement = connection
+            .prepare("SELECT id,record_json FROM faction WHERE campaign_id=?1")
+            .map_err(|error| error.to_string())?;
+        let rows = statement
+            .query_map([&campaign.id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|error| error.to_string())?;
+        for row in rows {
+            let (id, json) = row.map_err(|error| error.to_string())?;
+            supplied.factions.remove(&id);
+            let saved: Faction = serde_json::from_str(&json).map_err(|error| error.to_string())?;
+            if id != saved.id {
+                return Err("Faction ID does not match its stored ID.".into());
+            }
+            if let Some(faction) = campaign
+                .factions
+                .iter_mut()
+                .find(|faction| faction.id == id)
+            {
+                faction.structure = saved.structure;
+            } else if saved.structure.is_some() {
+                return Err("Legacy snapshot would remove a faction with native structure.".into());
+            }
+        }
+    }
+    if !supplied.is_empty() {
+        return Err("Use the native app to author faction affiliations or structure.".into());
     }
     Ok(())
 }
@@ -893,7 +1012,7 @@ pub(super) fn read_campaign(folder: &Path) -> Result<Campaign, String> {
     let version: i32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(|e| e.to_string())?;
-    if !(1..=22).contains(&version) {
+    if !(1..=23).contains(&version) {
         return Err(format!("Unsupported campaign database version {version}."));
     }
     let mut statement = connection.prepare("SELECT id,name,schema_version,created_at,updated_at,section,sidebar_width,sidebar_open FROM campaign").map_err(|e| e.to_string())?;

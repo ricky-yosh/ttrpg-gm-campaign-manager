@@ -5265,7 +5265,7 @@ fn verified_save_copy_preserves_committed_campaign_and_checkpoint_without_touchi
             "revision":revision,
             "copyPath":destination.canonicalize().unwrap(),
             "assetCount":2,
-            "databaseVersion":22
+            "databaseVersion":23
         })
     );
     assert_eq!(client.ok("campaign.inspect", json!({})), state);
@@ -6007,7 +6007,7 @@ fn player_map_fog_visibility_and_frozen_checkpoint_are_private_and_persistent() 
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev}),
         );
-        assert_eq!(result["databaseVersion"], 22);
+        assert_eq!(result["databaseVersion"], 23);
         // Shared original PNG plus frozen partial and fully concealed WebPs.
         assert_eq!(result["assetCount"], 3);
         copy
@@ -6666,7 +6666,7 @@ fn session_places_are_explicit_ordered_historical_and_persistent() {
                 "campaign.saveCopy",
                 json!({"path":copy,"expectedRevision":rev})
             )["databaseVersion"],
-            22
+            23
         );
         copy
     };
@@ -6864,7 +6864,7 @@ fn private_geometric_overlays_are_previewable_retained_and_not_projected() {
                 "campaign.saveCopy",
                 json!({"path":dest,"expectedRevision":rev})
             )["databaseVersion"],
-            22
+            23
         );
         dest
     };
@@ -7095,7 +7095,7 @@ fn persistent_knowledge_directories_are_saved_only_and_never_reexpose_revocation
                 "campaign.saveCopy",
                 json!({"path":dest,"expectedRevision":rev})
             )["databaseVersion"],
-            22
+            23
         );
         dest
     };
@@ -7604,7 +7604,7 @@ fn archive_first_lifecycle_preserves_history_and_requires_confirmed_permanent_de
                 "campaign.saveCopy",
                 json!({"path":copy,"expectedRevision":rev})
             )["databaseVersion"],
-            22
+            23
         );
         copy
     };
@@ -7948,7 +7948,7 @@ fn presenter_layers_are_saved_only_frozen_and_private_with_archive_copy_and_rest
         "campaign.saveCopy",
         json!({"path":copy_path,"expectedRevision":rev}),
     );
-    assert_eq!(copy["databaseVersion"], 22);
+    assert_eq!(copy["databaseVersion"], 23);
     assert_eq!(
         copy["assetCount"], 2,
         "checkpoint-only portrait and authored private portrait must be copied"
@@ -8583,7 +8583,7 @@ fn thread_origin_preserves_exact_session_beat_history_and_dossier_atomicity() {
                 "campaign.saveCopy",
                 json!({"path":dest,"expectedRevision":rev})
             )["databaseVersion"],
-            22
+            23
         );
         dest
     };
@@ -8853,7 +8853,7 @@ fn search_archive_and_creature_definition_workspace_destinations_are_exact_and_i
                 "campaign.saveCopy",
                 json!({"path":copy,"expectedRevision":rev})
             )["databaseVersion"],
-            22
+            23
         );
         copy
     };
@@ -9499,7 +9499,7 @@ fn presenter_tabs_viewports_are_saved_only_independent_and_frozen_with_exact_res
         "campaign.saveCopy",
         json!({"path":copy_path,"expectedRevision":rev}),
     );
-    assert_eq!(copy["databaseVersion"], 22);
+    assert_eq!(copy["databaseVersion"], 23);
     let resumed = presenter_action(&mut client, "presentation.resume");
     assert_eq!(resumed["live"]["viewport"], changed_scroll);
     assert_eq!(resumed["live"]["base"]["kind"], "inventory");
@@ -9727,7 +9727,7 @@ fn explicitly_authored_scene_cues_are_saved_only_portable_and_archive_safe() {
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev})
         )["databaseVersion"],
-        22
+        23
     );
     let resumed = presenter_action(&mut client, "presentation.resume");
     assert_eq!(resumed["live"], next);
@@ -10544,7 +10544,7 @@ fn scenes_workspace_directory_and_record_persist_independently_of_campaign_and_p
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev})
         )["databaseVersion"],
-        22
+        23
     );
     let expected = reopened["state"].clone();
     client.close();
@@ -10563,6 +10563,365 @@ fn scenes_workspace_directory_and_record_persist_independently_of_campaign_and_p
         let status = fresh.ok("presentation.status", json!({}));
         assert_eq!(status["checkpointPaused"], true);
         assert_eq!(status["live"], held);
+        fresh.close();
+    }
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn canonical_faction_membership_structure_and_history_are_private_and_portable() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("faction-relationships.campaign");
+    let copy = folder.path().join("faction-relationships-copy.campaign");
+    let mut client = Client::new();
+    let mut rev = revision(&client.ok(
+        "campaign.new",
+        json!({"name":"Faction relationships","expectedRevision":0}),
+    ));
+    let mut factions = Vec::new();
+    for name in ["Harbor", "PRIVATE_PARENT", "PRIVATE_ALLY", "PRIVATE_RIVAL"] {
+        let created = client.ok(
+            "faction.create",
+            json!({"name":name,"expectedRevision":rev}),
+        );
+        rev = revision(&created);
+        factions.push(created["faction"]["id"].clone());
+    }
+    let (faction, parent, ally, rival) = (&factions[0], &factions[1], &factions[2], &factions[3]);
+    let mut npcs = Vec::new();
+    for (name, label) in [
+        ("PRIVATE_MEMBER", "  mEmBeR "),
+        ("PRIVATE_FRIEND", "Friendly"),
+        ("PRIVATE_ENEMY", "Enemy"),
+        ("PRIVATE_CAPTAIN", "Captain"),
+        ("PRIVATE_OTHER", ""),
+    ] {
+        let created = client.ok("npc.create", json!({"name":name,"expectedRevision":rev}));
+        let npc = created["npc"]["id"].clone();
+        let mut presentation = created["npc"]["presentation"].clone();
+        presentation["factions"] = json!([{"targetId":faction,"label":label}]);
+        rev = revision(&client.ok(
+            "npc.update",
+            json!({"npcId":npc,"presentation":presentation,"expectedRevision":revision(&created)}),
+        ));
+        npcs.push(npc);
+    }
+    let (member, friend, enemy, captain, other) =
+        (&npcs[0], &npcs[1], &npcs[2], &npcs[3], &npcs[4]);
+    let members = client.ok("faction.members", json!({"factionId":faction,"limit":1}));
+    assert_eq!(
+        members["members"],
+        json!([{"npcId":member,"name":"PRIVATE_MEMBER","nameTruncated":false,
+        "label":"  mEmBeR ","labelTruncated":false,"role":null,"archived":false}])
+    );
+    assert_eq!(members["total"], 1);
+    assert_eq!(members["nextOffset"], Value::Null);
+    let history = client.ok("history.status", json!({}));
+    let snapshot = client.ok("campaign.inspect", json!({}));
+    let workspace = client.ok("workspace.status", json!({}));
+    let presenter = client.ok("presentation.status", json!({}));
+    assert_eq!(
+        client.ok("faction.members", json!({"factionId":faction,"offset":1}))["members"],
+        json!([])
+    );
+    assert_eq!(client.ok("campaign.inspect", json!({})), snapshot);
+    assert_eq!(client.ok("history.status", json!({})), history);
+    assert_eq!(client.ok("workspace.status", json!({})), workspace);
+    assert_eq!(client.ok("presentation.status", json!({})), presenter);
+    assert_rejected(
+        &mut client,
+        "faction.members",
+        json!({"factionId":faction,"limit":0}),
+        "validation",
+    );
+
+    // The same guarded command serves both NPC and Faction member editors.
+    let mut legacy_edit =
+        client.ok("npc.get", json!({"npcId":other}))["npc"]["presentation"].clone();
+    legacy_edit["factions"] = json!([{"targetId":"missing","label":"Member"}]);
+    assert_rejected(
+        &mut client,
+        "npc.update",
+        json!({"npcId":other,"presentation":legacy_edit,"expectedRevision":rev}),
+        "not_found",
+    );
+    let classified = client.ok(
+        "faction.affiliation.set",
+        json!({"npcId":captain,"factionId":faction,
+        "affiliation":{"label":"Captain","classification":{"kind":"member","role":"PRIVATE_ROLE"}},
+        "expectedRevision":rev}),
+    );
+    rev = revision(&classified);
+    assert_eq!(
+        classified["npc"]["presentation"]["nativeFactionAffiliations"],
+        true
+    );
+    let page = client.ok("faction.members", json!({"factionId":faction,"limit":1}));
+    assert_eq!(page["total"], 2);
+    assert_eq!(page["nextOffset"], 1);
+    let page = client.ok(
+        "faction.members",
+        json!({"factionId":faction,"limit":1,"offset":1}),
+    );
+    assert_eq!(page["members"][0]["npcId"], *captain);
+    assert_eq!(page["members"][0]["role"], "PRIVATE_ROLE");
+    assert_eq!(
+        client.ok("npc.get", json!({"npcId":captain}))["npc"],
+        classified["npc"]
+    );
+    assert_eq!(revision(&client.ok("faction.affiliation.set",json!({"npcId":captain,"factionId":faction,
+        "affiliation":{"label":"Captain","classification":{"kind":"member","role":"PRIVATE_ROLE"}},"expectedRevision":rev}))),rev);
+    for bad in [
+        json!({"npcId":friend,"factionId":faction,"affiliation":{"label":"Friendly","classification":{"kind":"member","role":null}},"expectedRevision":rev}),
+        json!({"npcId":enemy,"factionId":faction,"affiliation":{"label":"Enemy","classification":{"kind":"member","role":null}},"expectedRevision":rev}),
+        json!({"npcId":other,"factionId":"missing","affiliation":{"label":"Member","classification":{"kind":"member","role":null}},"expectedRevision":rev}),
+    ] {
+        let code = if bad["factionId"] == "missing" {
+            "not_found"
+        } else {
+            "validation"
+        };
+        assert_rejected(&mut client, "faction.affiliation.set", bad, code);
+    }
+    assert_rejected(
+        &mut client,
+        "faction.affiliation.set",
+        json!({"npcId":captain,"factionId":faction,"expectedRevision":rev}),
+        "invalid_params",
+    );
+    assert_rejected(
+        &mut client,
+        "faction.affiliation.set",
+        json!({"npcId":captain,"factionId":faction,"affiliation":null,"expectedRevision":rev-1}),
+        "conflict",
+    );
+    let mut old_dossier = classified["npc"]["presentation"].clone();
+    old_dossier
+        .as_object_mut()
+        .unwrap()
+        .remove("nativeFactionAffiliations");
+    old_dossier["factions"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("classification");
+    old_dossier["gmReference"]["other"] = json!("ordinary dossier update");
+    let changed = client.ok(
+        "npc.update",
+        json!({"npcId":captain,"presentation":old_dossier,"expectedRevision":rev}),
+    );
+    rev = revision(&changed);
+    assert_eq!(
+        changed["npc"]["presentation"]["factions"],
+        classified["npc"]["presentation"]["factions"]
+    );
+    let mut attempted = old_dossier.clone();
+    attempted["factions"] = json!([]);
+    assert_rejected(
+        &mut client,
+        "npc.update",
+        json!({"npcId":captain,"presentation":attempted,"expectedRevision":rev}),
+        "validation",
+    );
+
+    let removed = client.ok(
+        "faction.affiliation.set",
+        json!({"npcId":captain,"factionId":faction,"affiliation":null,"expectedRevision":rev}),
+    );
+    rev = revision(&removed);
+    assert_eq!(removed["npc"]["presentation"]["factions"], json!([]));
+    assert_eq!(
+        removed["npc"]["presentation"]["nativeFactionAffiliations"],
+        true
+    );
+    assert_rejected(
+        &mut client,
+        "npc.update",
+        json!({"npcId":captain,"presentation":old_dossier,"expectedRevision":rev}),
+        "validation",
+    );
+    rev = revision(&client.ok("history.undo", json!({"expectedRevision":rev})));
+    assert_eq!(
+        client.ok("faction.members", json!({"factionId":faction}))["total"],
+        2
+    );
+    rev = revision(&client.ok("history.redo", json!({"expectedRevision":rev})));
+    assert_eq!(
+        client.ok("faction.members", json!({"factionId":faction}))["total"],
+        1
+    );
+    rev = revision(&client.ok(
+        "record.archive",
+        json!({"target":{"kind":"npc","id":member},"expectedRevision":rev}),
+    ));
+    assert_eq!(
+        client.ok("faction.members", json!({"factionId":faction}))["total"],
+        0
+    );
+    assert_eq!(
+        client.ok(
+            "faction.members",
+            json!({"factionId":faction,"scope":"all"})
+        )["members"][0]["archived"],
+        true
+    );
+    assert_eq!(
+        client.ok(
+            "faction.members",
+            json!({"factionId":faction,"scope":"archived"})
+        )["total"],
+        1
+    );
+    rev = revision(&client.ok(
+        "record.restore",
+        json!({"target":{"kind":"npc","id":member},"expectedRevision":rev}),
+    ));
+
+    let structure = json!({"parentId":parent,"allies":[{"targetId":ally,"label":"PRIVATE_ALLY_LABEL"}],
+        "rivals":[{"targetId":rival,"label":"PRIVATE_RIVAL_LABEL"}]});
+    let set = client.ok(
+        "faction.structure.set",
+        json!({"factionId":faction,"structure":structure,"expectedRevision":rev}),
+    );
+    rev = revision(&set);
+    assert_eq!(
+        client.ok("faction.get", json!({"factionId":faction}))["faction"]["structure"],
+        structure
+    );
+    assert!(
+        client.ok("faction.get", json!({"factionId":ally}))["faction"]
+            .get("structure")
+            .is_none()
+    );
+    let edges = client.ok(
+        "record.references",
+        json!({"kind":"faction","sourceId":faction}),
+    );
+    let relations: Vec<_> = edges["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["relation"].as_str().unwrap())
+        .collect();
+    assert_eq!(relations, ["factionParent", "factionAlly", "factionRival"]);
+    for (id, invalid, code) in [
+        (
+            parent,
+            json!({"parentId":faction,"allies":[],"rivals":[]}),
+            "validation",
+        ),
+        (
+            faction,
+            json!({"parentId":faction,"allies":[],"rivals":[]}),
+            "validation",
+        ),
+        (
+            faction,
+            json!({"parentId":"missing","allies":[],"rivals":[]}),
+            "not_found",
+        ),
+        (
+            faction,
+            json!({"parentId":parent,"allies":[{"targetId":ally,"label":"a"},{"targetId":ally,"label":"b"}],"rivals":[]}),
+            "validation",
+        ),
+    ] {
+        assert_rejected(
+            &mut client,
+            "faction.structure.set",
+            json!({"factionId":id,"structure":invalid,"expectedRevision":rev}),
+            code,
+        );
+    }
+    let mut old_faction = set["faction"].clone();
+    old_faction.as_object_mut().unwrap().remove("structure");
+    old_faction["gmNotes"] = json!("PRIVATE_DOSSIER");
+    let update = client.ok(
+        "faction.update",
+        json!({"faction":old_faction,"expectedRevision":rev}),
+    );
+    rev = revision(&update);
+    assert_eq!(update["faction"]["structure"], structure);
+    old_faction["structure"] = Value::Null;
+    assert_rejected(
+        &mut client,
+        "faction.update",
+        json!({"faction":old_faction,"expectedRevision":rev}),
+        "validation",
+    );
+
+    rev = revision(&client.ok("campaign.save", json!({"path":path,"expectedRevision":rev})));
+    presenter_stage(&mut client, json!({"kind":"faction","factionId":faction}));
+    presenter_action(&mut client, "presentation.play");
+    let paused = presenter_action(&mut client, "presentation.pause");
+    let held = client.ok("presentation.live", json!({}));
+    assert_eq!(
+        held,
+        json!({"kind":"faction","name":"Harbor","description":"","imageUrl":null})
+    );
+    let private_before = client.ok("workspace.status", json!({}));
+    rev = revision(&client.ok("record.deletePermanent",json!({"target":{"kind":"faction","id":parent},
+        "expectedRevision":rev,"confirmation":{"target":{"kind":"faction","id":parent},"confirmed":true}})));
+    assert_eq!(
+        client.ok("faction.get", json!({"factionId":faction}))["faction"]["structure"],
+        structure
+    );
+    let edges = client.ok(
+        "record.references",
+        json!({"kind":"faction","sourceId":faction}),
+    );
+    assert_eq!(edges["edges"][0]["target"]["available"], false);
+    assert_eq!(edges["edges"][0]["target"]["id"], *parent);
+    rev = revision(&client.ok("history.undo", json!({"expectedRevision":rev})));
+    assert_eq!(
+        client.ok(
+            "record.references",
+            json!({"kind":"faction","sourceId":faction})
+        )["edges"][0]["target"]["available"],
+        true
+    );
+    rev = revision(&client.ok("history.redo", json!({"expectedRevision":rev})));
+    rev = revision(&client.ok("campaign.save", json!({"expectedRevision":rev})));
+    assert_eq!(client.ok("presentation.live", json!({})), held);
+    assert_eq!(
+        client.ok("presentation.status", json!({}))["presentationRevision"],
+        paused["presentationRevision"]
+    );
+    assert_eq!(client.ok("workspace.status", json!({})), private_before);
+    let knowledge = client.ok(
+        "knowledge.get",
+        json!({"target":{"kind":"faction","id":faction}}),
+    );
+    assert_eq!(knowledge["state"], "unknown");
+    assert_eq!(
+        client.ok(
+            "campaign.saveCopy",
+            json!({"path":copy,"expectedRevision":rev})
+        )["databaseVersion"],
+        23
+    );
+    client.close();
+    for package in [path, copy] {
+        let mut fresh = Client::new();
+        fresh.ok(
+            "campaign.open",
+            json!({"path":package,"expectedRevision":0}),
+        );
+        assert_eq!(
+            fresh.ok("faction.get", json!({"factionId":faction}))["faction"]["structure"],
+            structure
+        );
+        assert_eq!(
+            fresh.ok("faction.members", json!({"factionId":faction}))["total"],
+            1
+        );
+        let restored = fresh.ok("npc.get", json!({"npcId":captain}));
+        assert_eq!(
+            restored["npc"]["presentation"]["nativeFactionAffiliations"],
+            true
+        );
+        assert_eq!(restored["npc"]["presentation"]["factions"], json!([]));
+        assert_eq!(fresh.ok("presentation.live", json!({})), Value::Null);
+        assert_eq!(fresh.ok("presentation.status", json!({}))["live"], held);
         fresh.close();
     }
 }

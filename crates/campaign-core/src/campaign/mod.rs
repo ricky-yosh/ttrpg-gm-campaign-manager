@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 mod assets;
 mod backup;
+mod faction_relationships;
 pub mod history;
 mod items;
 mod map_geometry;
@@ -125,7 +126,10 @@ struct NpcPresentation {
     #[serde(default)]
     locations: Vec<NpcRelationship>,
     #[serde(default)]
-    factions: Vec<NpcRelationship>,
+    factions: Vec<faction_relationships::Affiliation>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[schemars(schema_with = "native_marker_schema")]
+    native_faction_affiliations: bool,
     banner: Option<NpcImage>,
     portrait: Option<NpcImage>,
     player_description: String,
@@ -134,7 +138,7 @@ struct NpcPresentation {
     statblock: NpcStatblock,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct NpcRelationship {
     target_id: String,
@@ -381,6 +385,9 @@ struct Faction {
     image: Option<NpcImage>,
     description: String,
     gm_notes: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "omittable_option_schema::<faction_relationships::Structure>")]
+    structure: Option<faction_relationships::Structure>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
@@ -552,6 +559,18 @@ enum Destination {
     Section {
         section: Option<String>,
     },
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+fn native_marker_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let mut schema = generator.subschema_for::<bool>();
+    if generator.contract().is_serialize() {
+        schema.insert("const".into(), true.into());
+    }
+    schema
 }
 
 /// Serde accepts an explicit null on these existing input fields, but the
@@ -731,7 +750,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            22
+            23
         );
         assert!(table_exists(&db, "item_catalog").unwrap());
     }
@@ -830,7 +849,7 @@ mod tests {
             database
                 .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            22
+            23
         );
     }
 
@@ -927,7 +946,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            22
+            23
         );
     }
 
@@ -1162,7 +1181,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            22
+            23
         );
         assert!(table_exists(&db, "location").unwrap());
     }
@@ -1249,13 +1268,15 @@ mod tests {
             }),
             description: "Protectors of the village.".into(),
             gm_notes: "A hidden passage.".into(),
+            structure: None,
         });
         campaign.npcs[0]
             .presentation
             .factions
-            .push(NpcRelationship {
+            .push(faction_relationships::Affiliation {
                 target_id: "faction-1".into(),
                 label: "Member".into(),
+                classification: None,
             });
         campaign
             .workspace
@@ -1296,17 +1317,20 @@ mod tests {
             image: None,
             description: String::new(),
             gm_notes: String::new(),
+            structure: None,
         });
         assert!(campaign.validate().is_err());
         campaign.factions[0].name = "Village".into();
         campaign.npcs[0].presentation.factions = vec![
-            NpcRelationship {
+            faction_relationships::Affiliation {
                 target_id: "loc-1".into(),
                 label: String::new(),
+                classification: None,
             },
-            NpcRelationship {
+            faction_relationships::Affiliation {
                 target_id: "loc-1".into(),
                 label: String::new(),
+                classification: None,
             },
         ];
         assert!(campaign.validate().is_err());
@@ -1339,7 +1363,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            22
+            23
         );
         assert!(table_exists(&db, "faction").unwrap());
     }
@@ -1494,7 +1518,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            22
+            23
         );
     }
 }
