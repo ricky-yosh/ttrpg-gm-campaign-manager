@@ -5265,7 +5265,7 @@ fn verified_save_copy_preserves_committed_campaign_and_checkpoint_without_touchi
             "revision":revision,
             "copyPath":destination.canonicalize().unwrap(),
             "assetCount":2,
-            "databaseVersion":24
+            "databaseVersion":25
         })
     );
     assert_eq!(client.ok("campaign.inspect", json!({})), state);
@@ -6007,7 +6007,7 @@ fn player_map_fog_visibility_and_frozen_checkpoint_are_private_and_persistent() 
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev}),
         );
-        assert_eq!(result["databaseVersion"], 24);
+        assert_eq!(result["databaseVersion"], 25);
         // Shared original PNG plus frozen partial and fully concealed WebPs.
         assert_eq!(result["assetCount"], 3);
         copy
@@ -6666,7 +6666,7 @@ fn session_places_are_explicit_ordered_historical_and_persistent() {
                 "campaign.saveCopy",
                 json!({"path":copy,"expectedRevision":rev})
             )["databaseVersion"],
-            24
+            25
         );
         copy
     };
@@ -6864,7 +6864,7 @@ fn private_geometric_overlays_are_previewable_retained_and_not_projected() {
                 "campaign.saveCopy",
                 json!({"path":dest,"expectedRevision":rev})
             )["databaseVersion"],
-            24
+            25
         );
         dest
     };
@@ -7095,7 +7095,7 @@ fn persistent_knowledge_directories_are_saved_only_and_never_reexpose_revocation
                 "campaign.saveCopy",
                 json!({"path":dest,"expectedRevision":rev})
             )["databaseVersion"],
-            24
+            25
         );
         dest
     };
@@ -7604,7 +7604,7 @@ fn archive_first_lifecycle_preserves_history_and_requires_confirmed_permanent_de
                 "campaign.saveCopy",
                 json!({"path":copy,"expectedRevision":rev})
             )["databaseVersion"],
-            24
+            25
         );
         copy
     };
@@ -7948,7 +7948,7 @@ fn presenter_layers_are_saved_only_frozen_and_private_with_archive_copy_and_rest
         "campaign.saveCopy",
         json!({"path":copy_path,"expectedRevision":rev}),
     );
-    assert_eq!(copy["databaseVersion"], 24);
+    assert_eq!(copy["databaseVersion"], 25);
     assert_eq!(
         copy["assetCount"], 2,
         "checkpoint-only portrait and authored private portrait must be copied"
@@ -8583,7 +8583,7 @@ fn thread_origin_preserves_exact_session_beat_history_and_dossier_atomicity() {
                 "campaign.saveCopy",
                 json!({"path":dest,"expectedRevision":rev})
             )["databaseVersion"],
-            24
+            25
         );
         dest
     };
@@ -8853,7 +8853,7 @@ fn search_archive_and_creature_definition_workspace_destinations_are_exact_and_i
                 "campaign.saveCopy",
                 json!({"path":copy,"expectedRevision":rev})
             )["databaseVersion"],
-            24
+            25
         );
         copy
     };
@@ -9499,7 +9499,7 @@ fn presenter_tabs_viewports_are_saved_only_independent_and_frozen_with_exact_res
         "campaign.saveCopy",
         json!({"path":copy_path,"expectedRevision":rev}),
     );
-    assert_eq!(copy["databaseVersion"], 24);
+    assert_eq!(copy["databaseVersion"], 25);
     let resumed = presenter_action(&mut client, "presentation.resume");
     assert_eq!(resumed["live"]["viewport"], changed_scroll);
     assert_eq!(resumed["live"]["base"]["kind"], "inventory");
@@ -9560,7 +9560,8 @@ fn presenter_tabs_viewports_are_saved_only_independent_and_frozen_with_exact_res
     assert_eq!(closed["live"]["viewport"], changed_scroll);
     let reopened = presenter_tabs_action(&mut client, json!({"kind":"open","selection":inventory}));
     assert_ne!(reopened["tabs"]["activeTabId"], inventory_tab);
-    assert_eq!(reopened["live"]["kind"], "inventory");
+    assert_eq!(reopened["live"]["base"]["kind"], "inventory");
+    assert_eq!(reopened["live"]["viewport"], changed_scroll);
     let direct = presenter_stage(&mut client, json!({"kind":"map","mapId":other_map}));
     assert_eq!(direct["tabs"]["activeTabId"], Value::Null);
     let reset = presenter_action(&mut client, "presentation.new");
@@ -9727,7 +9728,7 @@ fn explicitly_authored_scene_cues_are_saved_only_portable_and_archive_safe() {
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev})
         )["databaseVersion"],
-        24
+        25
     );
     let resumed = presenter_action(&mut client, "presentation.resume");
     assert_eq!(resumed["live"], next);
@@ -10544,7 +10545,7 @@ fn scenes_workspace_directory_and_record_persist_independently_of_campaign_and_p
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev})
         )["databaseVersion"],
-        24
+        25
     );
     let expected = reopened["state"].clone();
     client.close();
@@ -10897,7 +10898,7 @@ fn canonical_faction_membership_structure_and_history_are_private_and_portable()
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev})
         )["databaseVersion"],
-        24
+        25
     );
     client.close();
     for package in [path, copy] {
@@ -11198,7 +11199,7 @@ fn explicit_item_thread_public_cards_are_saved_only_and_revocation_cannot_reexpo
             "campaign.saveCopy",
             json!({"path":held_copy,"expectedRevision":rev})
         )["databaseVersion"],
-        24
+        25
     );
     let mut restored_held = Client::new();
     restored_held.ok(
@@ -11339,7 +11340,7 @@ fn explicit_item_thread_public_cards_are_saved_only_and_revocation_cannot_reexpo
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev})
         )["databaseVersion"],
-        24
+        25
     );
     client.close();
     for package in [path, copy] {
@@ -11687,4 +11688,186 @@ fn image_prepare_jobs_are_ephemeral_bounded_and_never_commit() {
         assets_before
     );
     fresh.close();
+}
+
+#[test]
+fn presenter_navigation_uses_saved_eligible_destinations_and_latest_viewports() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("presenter-history.campaign");
+    let copy_path = folder.path().join("presenter-history-copy.campaign");
+    let mut host = Client::new();
+    let mut rev = revision(&host.ok(
+        "campaign.new",
+        json!({"name":"History","expectedRevision":0}),
+    ));
+    let mut ids = Vec::new();
+    for name in ["Public A", "Public B", "Public C"] {
+        let npc = host.ok("npc.create", json!({"name":name,"expectedRevision":rev}));
+        rev = revision(&npc);
+        ids.push(npc["npc"]["id"].clone());
+    }
+    let npc_a = json!({"kind":"npc","npcId":ids[0]});
+    let npc_b = json!({"kind":"npc","npcId":ids[1]});
+    let npc_c = json!({"kind":"npc","npcId":ids[2]});
+    let item = host.ok(
+        "item.create",
+        json!({"name":"PRIVATE_CATALOG","expectedRevision":rev}),
+    );
+    rev = revision(&item);
+    let item_id = item["item"]["id"].clone();
+    let item_target = json!({"kind":"item","id":item_id});
+    let item_selection = json!({"kind":"item","itemId":item_id});
+    rev = revision(&host.ok("record.publicCard.set",json!({"target":item_target,"card":{"title":"Public item","description":"Separate"},"expectedRevision":rev})));
+    rev = revision(&host.ok(
+        "record.publicCard.reveal",
+        json!({"target":item_target,"revealed":true,"expectedRevision":rev}),
+    ));
+    rev = revision(&host.ok("campaign.save", json!({"path":path,"expectedRevision":rev})));
+    fn nav(host: &mut Client) -> Value {
+        host.ok("presentation.tabs.navigation", json!({}))
+    }
+    fn visit(host: &mut Client, selection: Value) -> Value {
+        presenter_tabs_action(host, json!({"kind":"open","selection":selection}))
+    }
+    fn step(host: &mut Client, direction: &str) -> Value {
+        presenter_tabs_action(host, json!({"kind":"navigate","direction":direction}))
+    }
+    let empty = nav(&mut host);
+    assert_eq!(empty["historyIndex"], Value::Null);
+    assert_eq!(empty["visitCount"], 0);
+    let a = visit(&mut host, npc_a.clone())["tabs"]["activeTabId"].clone();
+    let a_scroll = json!({"kind":"scroll","position":0.2});
+    presenter_tabs_action(&mut host, json!({"kind":"setViewport","viewport":a_scroll}));
+    let b = visit(&mut host, npc_b.clone())["tabs"]["activeTabId"].clone();
+    let i = visit(&mut host, item_selection.clone())["tabs"]["activeTabId"].clone();
+    let c = visit(&mut host, npc_c.clone())["tabs"]["activeTabId"].clone();
+    assert_eq!(nav(&mut host)["visitCount"], 4);
+    // No app-mode action is needed; the GM workspace stays independent.
+    let gm = host.ok("workspace.status", json!({}));
+    let author = host.ok("campaign.inspect", json!({}));
+    let history = host.ok("history.status", json!({}));
+    presenter_action(&mut host, "presentation.play");
+    let held = host.ok("presentation.live", json!({}));
+    presenter_action(&mut host, "presentation.pause");
+    presenter_layers(&mut host, json!({"kind":"setSpotlight","selection":npc_a}));
+    assert_eq!(step(&mut host, "back")["nextSelection"], item_selection);
+    assert_eq!(step(&mut host, "back")["nextSelection"], npc_b);
+    let b_scroll = json!({"kind":"scroll","position":0.7});
+    presenter_tabs_action(&mut host, json!({"kind":"setViewport","viewport":b_scroll}));
+    let closed = presenter_tabs_action(&mut host, json!({"kind":"close","tabId":b}));
+    assert_eq!(closed["next"]["viewport"], b_scroll);
+    assert!(closed["tabs"]["activeTabId"].is_null());
+    assert_eq!(
+        nav(&mut host)["recentlyClosed"][0],
+        json!({"tab":{"id":b,"selection":npc_b,"viewport":b_scroll},"available":true})
+    );
+    let back = step(&mut host, "back");
+    assert_eq!(back["nextSelection"], npc_a);
+    assert_eq!(back["next"]["viewport"], a_scroll);
+    let forward = step(&mut host, "forward");
+    let b2 = forward["tabs"]["activeTabId"].clone();
+    assert_ne!(b, b2);
+    assert_eq!(forward["nextSelection"], npc_b);
+    assert_eq!(forward["next"]["viewport"], b_scroll);
+    assert_eq!(forward["next"]["spotlight"]["kind"], "npc");
+    assert_eq!(nav(&mut host)["visitCount"], 4);
+    assert_eq!(nav(&mut host)["recentlyClosed"], json!([]));
+    let mut stale = presenter_params(&mut host);
+    stale["action"] = json!({"kind":"activate","tabId":b});
+    assert!(host.request("presentation.tabs.apply", stale)["error"].is_object());
+    assert_eq!(step(&mut host, "forward")["nextSelection"], item_selection);
+    assert_eq!(host.ok("presentation.live", json!({})), held);
+    assert_eq!(host.ok("workspace.status", json!({})), gm);
+    assert_eq!(host.ok("campaign.inspect", json!({})), author);
+    assert_eq!(host.ok("history.status", json!({})), history);
+
+    // An unsaved revocation does not affect saved eligibility; after save
+    // archived, permanently missing and revoked selectors must all be skipped.
+    rev = revision(&host.ok(
+        "record.archive",
+        json!({"target":{"kind":"npc","id":ids[1]},"expectedRevision":rev}),
+    ));
+    rev = revision(&host.ok(
+        "record.publicCard.reveal",
+        json!({"target":item_target,"revealed":false,"expectedRevision":rev}),
+    ));
+    let target = json!({"kind":"npc","id":ids[2]});
+    rev = revision(&host.ok("record.deletePermanent",json!({"target":target,"expectedRevision":rev,"confirmation":{"target":target,"confirmed":true}})));
+    assert!(nav(&mut host)["canGoForward"].as_bool().unwrap());
+    rev = revision(&host.ok("campaign.save", json!({"expectedRevision":rev})));
+    assert_eq!(host.ok("presentation.live", json!({})), held);
+    assert_eq!(nav(&mut host)["historyIndex"], 2);
+    assert!(!nav(&mut host)["canGoForward"].as_bool().unwrap());
+    let back = step(&mut host, "back");
+    assert_eq!(back["nextSelection"], npc_a);
+    assert_eq!(back["next"]["viewport"], a_scroll);
+    let before = nav(&mut host);
+    let no_op = step(&mut host, "forward");
+    assert_eq!(
+        no_op["presentationRevision"],
+        before["presentationRevision"]
+    );
+    for tab in [b2, i, c, a.clone()] {
+        presenter_tabs_action(&mut host, json!({"kind":"close","tabId":tab}));
+    }
+    let recent = nav(&mut host);
+    assert_eq!(
+        recent["recentlyClosed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["available"].as_bool().unwrap())
+            .collect::<Vec<_>>(),
+        vec![true, false, false, false]
+    );
+    let reopened = presenter_tabs_action(&mut host, json!({"kind":"reopen"}));
+    assert_ne!(reopened["tabs"]["activeTabId"], a);
+    assert_eq!(reopened["nextSelection"], npc_a);
+    assert_eq!(reopened["next"]["viewport"], a_scroll);
+    assert_eq!(nav(&mut host)["visitCount"], 4);
+    let old = nav(&mut host);
+    let mut invalid = presenter_params(&mut host);
+    invalid["action"] = json!({"kind":"reopen","tabId":old["recentlyClosed"][0]["tab"]["id"]});
+    assert!(host.request("presentation.tabs.apply", invalid)["error"].is_object());
+    assert_eq!(nav(&mut host), old);
+    // Explicit new destination after going back truncates the forward branch.
+    visit(&mut host, json!({"kind":"blank"}));
+    assert_eq!(nav(&mut host)["visitCount"], 2);
+    assert_eq!(nav(&mut host)["historyIndex"], 1);
+    assert_eq!(host.ok("presentation.live", json!({})), held);
+    let expected = nav(&mut host);
+    let saved_copy = host.ok(
+        "campaign.saveCopy",
+        json!({"path":copy_path,"expectedRevision":rev}),
+    );
+    assert_eq!(saved_copy["databaseVersion"], 25);
+    // New resets frames, not workspace/history; Stop does not navigate.
+    presenter_action(&mut host, "presentation.new");
+    let after_new = nav(&mut host);
+    for key in ["historyIndex", "visitCount", "recentlyClosed"] {
+        assert_eq!(after_new[key], expected[key]);
+    }
+    presenter_action(&mut host, "presentation.stop");
+    let after_stop = nav(&mut host);
+    for key in ["historyIndex", "visitCount", "recentlyClosed"] {
+        assert_eq!(after_stop[key], expected[key]);
+    }
+    host.close();
+    for package in [path, copy_path] {
+        let mut fresh = Client::new();
+        fresh.ok(
+            "campaign.open",
+            json!({"path":package,"expectedRevision":0}),
+        );
+        let restored = nav(&mut fresh);
+        for key in ["historyIndex", "visitCount", "recentlyClosed"] {
+            assert_eq!(restored[key], expected[key]);
+        }
+        assert_eq!(fresh.ok("presentation.live", json!({})), Value::Null);
+        let back = step(&mut fresh, "back");
+        assert_eq!(back["nextSelection"], npc_a);
+        assert_eq!(back["next"]["viewport"], a_scroll);
+        assert_eq!(fresh.ok("presentation.live", json!({})), Value::Null);
+        fresh.close();
+    }
 }

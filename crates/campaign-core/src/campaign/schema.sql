@@ -96,4 +96,4 @@ CREATE TABLE IF NOT EXISTS scene_record (
     sort_order INTEGER NOT NULL,
     record_json TEXT NOT NULL
 );
-PRAGMA user_version = 24;
+PRAGMA user_version = 25;

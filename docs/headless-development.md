@@ -467,11 +467,13 @@ snapshots; an activation always projects the saved campaign.
 Use guarded `presentation.tabs.apply {campaignId,expectedPresentationRevision,action}`:
 
 - `{kind:"open",selection}` opens or activates the matching exact selection;
-  new tabs start at default framing. `{kind:"activate",tabId}` deliberately
+  new destinations start at default framing; a remembered closed destination
+  restores its latest viewport under a fresh monotonic tab ID. `{kind:"activate",tabId}` deliberately
   stages that tab's saved selection and retained viewport. This immediately
   changes Live only while unpaused. While paused, it changes Next exclusively.
 - `{kind:"close",tabId}` removes an open tab; closing the active tab clears
   the association but never implicitly selects another tab or changes output.
+  The exact closed selector and latest viewport enter a bounded recently closed list.
   `{kind:"reorder",tabIds:[...]}` requires an exact permutation of all
   open IDs and does not change the public image.
 - `{kind:"setViewport",viewport:...}` changes the staged view, and stores
@@ -485,8 +487,9 @@ Use guarded `presentation.tabs.apply {campaignId,expectedPresentationRevision,ac
   device pixels, aspect/letterboxing and viewport clipping; no raw private
   map source or GM workspace state is transferred.
 
-Up to 32 unique exact selections are retained, with an aggregate 1 MiB
-serialized tab-state limit and no ID reuse. A nondefault viewport uses the
+Up to 32 unique open selections, 64 ordered visits and 16 recently closed
+snapshots are retained, with an aggregate 1 MiB serialized tab-state limit
+and no ID reuse (including reopen). Oversized candidates fail atomically. A nondefault viewport uses the
 existing public composition envelope with an additional optional
 `viewport` field; unframed base-only and ordinary layer composition retain
 their previous wire shapes. Only finite public coordinates/zoom/scroll enter
@@ -501,8 +504,50 @@ Next and any matching open tab to Live's held viewport. If archive/deletion
 makes a saved selection unavailable, re-exposure blanks it safely and clears
 an incompatible active pointer; the historical tab stays open but cannot be
 activated until its selection exists and is active. New Presentation resets
-output/timer/layers and active association but retains the open tabs and
-their preferences.
+output/timer/layers and active association but retains the open tabs,
+navigation cursor, recently closed snapshots and their preferences. Stop
+does not navigate.
+
+In v25 the private Presenter workspace has a distinct persisted navigation
+history, unrelated to the GM workspace:
+
+- `{kind:"navigate",direction:"back"|"forward"}` traverses ordered visits
+  (no new visit); unavailable saved selectors (archived, missing or revoked
+  explicit public cards) are skipped. Focus an existing destination or reopen
+  the exact historical selector and latest remembered viewport under a fresh
+  tab ID. If a valid closed destination cannot fit in 32 open tabs, reject
+  rather than implicitly close something else. No eligible destination is a
+  no-op.
+- `{kind:"reopen"}` reopens the most recent available closed tab. Optional
+  `tabId` chooses an exact closed snapshot; an unavailable or stale explicit
+  ID fails atomically. Closing does not add visits. Explicit Open, Activate,
+  matching-tab Stage, and Reopen record a distinct visit; selecting the
+  already active destination does not duplicate it, and opening a different
+  destination after Back truncates the forward branch. A raw Stage without an
+  open matching tab does not add a tab history visit.
+- Viewport edits update all retained entries for that exact destination; no
+  visit is appended. Discard, fallback redaction, Reorder, New, and Stop do
+  not append visits. Old v20–v24 packages without history start empty;
+  the first changed deliberate open/activate/matching Stage can seed the old active
+  tab as the only known baseline, never infer old navigation order. Same-tab
+  no-op does not synthesize history or migrate the package.
+
+Read-only GM query `presentation.tabs.navigation {}` returns
+`{campaignId,presentationRevision,historyIndex,visitCount,canGoBack,
+canGoForward,canReopen,recentlyClosed}`; historyIndex is required nullable,
+zero-based. Recent entries are newest first, `{tab:{id,selection,viewport?},available}`,
+where available denotes saved source eligibility (not slot capacity). The
+query has a 2 MiB serialized response cap; private history/checkpoint metadata
+never enters the public frame. Existing `presentation.status.tabs` and
+`presentation.live` wire shapes are unchanged. Both navigation actions go
+through the existing guarded fresh saved projection, so a running view can
+change Live, Pause retains its exact held Live while staging only Next, and
+a stopped host remains stopped. No history entry stores or replays old
+frames, overlays, playback commands or the timer. Mode toggle itself is local
+UI navigation and must not stage, start or stop. Native controls follow in
+a separate milestone. The new checkpoint member is omitted when empty;
+v24 packages read without migration and the first checkpoint mutation
+upgrades atomically to v25. Legacy ordinary saves preserve the checkpoint.
 
 v20 uses additive checkpoint JSON fields in the existing row; v19 and earlier
 fields default absent, and opening alone does not migrate. Explicit successful
@@ -1638,20 +1683,23 @@ checkpoint, publication or other persisted mutations. They remain synchronous
 with typed completion/error receipts. Cancel before send is a client-local
 action; after send, wait for the real acknowledgement. A deadline or lost
 acknowledgement is uncertain, not rollback. Legitimately large committed map
-projection/save requests may require explicit, bounded method-specific native
-transport deadlines (the current 30s default can be exceeded by slow debug
-large-atlas projection plus response delay); this job API does not change
-those deadlines. No mutation, job start or one-time take is automatically
+projection/save requests exceeded the prior native 30s deadline in the
+debug large-atlas study. Native source 488cd0f adds a bounded exact-method
+policy (30s ordinary/90s frame/120s package), with one deadline spanning
+write and response; focused delayed-child tests and independent review
+passed. Full native/extended GUI performance proof remains separate. The
+core job API itself does not change transport deadlines. No mutation, job start or one-time take is automatically
 replayed; reconcile through authoritative read-only state or explicitly
 request new pure preparation after a dead host is deliberately replaced.
 Native job controls remain a separate integration milestone.
 
 ### Complete successful result catalog
 
-All 133 discovered methods now advertise their actual successful output
+All 134 discovered methods now advertise their actual successful output
 serialization schemas. Domain constraints and cross-field invariants
 remain enforced by the core, and structured error envelopes are separate.
-No database or result wire shape changes are introduced.
+The successful-result catalog describes actual wire shapes; generating the
+catalog itself does not change database contents or application state.
 
 The Cargo registry regression checks exact coverage and required-nullable
 fields. For standards-based consumer validation against a real default CLI
@@ -1699,9 +1747,9 @@ remaining actual output DTOs are migrated.
 - Campaign packages are folders containing `campaign.sqlite` and `assets/`.
   Turso may leave a `campaign.sqlite-wal` sidecar; keep the entire package
   together. Use the verified Save Copy operation for an open campaign.
-- The Turso adapter reads database versions 1–24 and writes version 24. Missing
+- The Turso adapter reads database versions 1–25 and writes version 25. Missing
   collections default to empty; older packages upgrade on Save or explicit
-  workspace/presentation checkpoint mutation. Version 24 adds separate explicit item/thread public cards and checkpoint frame variants. Version 23 adds canonical native faction affiliation ownership/classification and directed structure in existing JSON. Version 22 adds the typed Scenes workspace directory. Version 21 adds the scene_record table and explicit saved Scene cues. Version 20 adds default-empty private Presenter tabs and optional normalized Live/Next viewport in the existing checkpoint JSON. Version 19 adds typed Search/Archive directory and CreatureDefinition workspace destinations without changing existing destination meanings or record tables. Version 18 adds optional typed session/beat origin references in existing story_thread JSON. Version 17 adds default-empty independent layer composition within the existing presentation checkpoint JSON; Version 16 adds the lifecycle singleton; Version 15 adds the campaign-level party_knowledge table (NPC/faction IDs); existing location classifications are preserved. Version 14 adds default-empty retained geometric overlays in existing map_record JSON. Version 13 adds ordered session visits
+  workspace/presentation checkpoint mutation. Version 25 adds omitted-empty private Presenter navigation in checkpoint JSON; v24 readers reject the newer DB version. Version 24 adds separate explicit item/thread public cards and checkpoint frame variants. Version 23 adds canonical native faction affiliation ownership/classification and directed structure in existing JSON. Version 22 adds the typed Scenes workspace directory. Version 21 adds the scene_record table and explicit saved Scene cues. Version 20 adds default-empty private Presenter tabs and optional normalized Live/Next viewport in the existing checkpoint JSON. Version 19 adds typed Search/Archive directory and CreatureDefinition workspace destinations without changing existing destination meanings or record tables. Version 18 adds optional typed session/beat origin references in existing story_thread JSON. Version 17 adds default-empty independent layer composition within the existing presentation checkpoint JSON; Version 16 adds the lifecycle singleton; Version 15 adds the campaign-level party_knowledge table (NPC/faction IDs); existing location classifications are preserved. Version 14 adds default-empty retained geometric overlays in existing map_record JSON. Version 13 adds ordered session visits
   and optional planned beat places in existing `session_record` JSON; earlier rows
   default to empty visits/absent plans. Legacy snapshots preserve complete persisted
   native sessions, including omitted records. Version 12 adds map visibility as
@@ -1943,7 +1991,7 @@ attach to the desktop app.
   composite pin provenance, historical location preservation after relink/removal,
   GM-only plan/visit backlinks, old update compatibility and legacy snapshot
   retention, movement/knowledge/Presenter isolation, saved reopen and verified copy;
-- v1–v24 database reads, v24 writes, v5/v6/v7/v8/v9/v10/v11/v12/v13/v14/v15/v16/v17/v18/v19/v20/v21/v22/v23 upgrades, a complex legacy package
+- v1–v25 database reads, v25 writes, v5/v6/v7/v8/v9/v10/v11/v12/v13/v14/v15/v16/v17/v18/v19/v20/v21/v22/v23/v24 upgrades, a complex legacy package
   round trip through both adapters after moving the package, FK enforcement,
   transaction rollback, asset hashing/verification, and future-version rejection;
 - JSON-RPC parse/request/method/parameter errors, notifications, CLI exit status,

@@ -32,7 +32,7 @@ EXPECTED = {
     "record.deletePermanent", "item.delete", "map.delete", "history.status",
     "presentation.heartbeat", "thread.origin.get", "presentation.live",
     "presentation.status", "presentation.stage", "presentation.layers.apply",
-    "presentation.tabs.apply", "presentation.play", "presentation.pause",
+    "presentation.tabs.apply", "presentation.tabs.navigation", "presentation.play", "presentation.pause",
     "presentation.resume", "presentation.discard", "presentation.stop", "presentation.new",
     "campaign.inspect", "campaign.new", "campaign.open", "campaign.save", "recovery.restore",
     "faction.members", "faction.affiliation.set", "faction.structure.set",
@@ -817,6 +817,23 @@ def main():
             malformed = copy.deepcopy(opened)
             malformed["tabs"]["tabs"][0]["viewport"] = None
             c.reject("presentation.status", malformed)
+            nav = c.call("presentation.tabs.navigation")
+            assert nav["historyIndex"] == 0 and nav["visitCount"] == 1
+            assert not nav["canGoBack"] and nav["recentlyClosed"] == []
+            action("presentation.tabs.apply", action={"kind": "open", "selection": {"kind": "blank"}})
+            action("presentation.tabs.apply", action={"kind": "close", "tabId": 2})
+            nav = c.call("presentation.tabs.navigation")
+            assert nav["recentlyClosed"] == [{"tab": {"id": 2, "selection": {"kind": "blank"}}, "available": True}]
+            malformed = copy.deepcopy(nav)
+            malformed["recentlyClosed"][0]["tab"]["privateNotes"] = "must reject"
+            c.reject("presentation.tabs.navigation", malformed)
+            malformed = copy.deepcopy(nav)
+            del malformed["historyIndex"]
+            c.reject("presentation.tabs.navigation", malformed)
+            action("presentation.tabs.apply", action={"kind": "navigate", "direction": "back"})
+            action("presentation.tabs.apply", action={"kind": "reopen", "tabId": 2})
+            action("presentation.tabs.apply", action={"kind": "navigate", "direction": "back"})
+            assert c.call("presentation.live") == inventory
             spotlight_status = action("presentation.layers.apply", action={"kind": "setSpotlight",
                    "selection": {"kind": "npc", "npcId": npc}})
             assert spotlight_status["liveLayers"] == {

@@ -1649,6 +1649,7 @@ impl Session {
         method!("presentation.live" => Empty, presenter::LiveResult<'static>);
         method!("presentation.stage" => StagePresenter, presenter::PresenterStatus<'static>);
         method!("presentation.layers.apply" => PresenterLayersInput, presenter::PresenterStatus<'static>);
+        method!("presentation.tabs.navigation" => Empty, presenter::NavigationView<'static>);
         method!("presentation.tabs.apply" => PresenterTabsInput, presenter::PresenterStatus<'static>);
         method!("presentation.play" => PresenterInput, presenter::PresenterStatus<'static>);
         method!("presentation.pause" => PresenterInput, presenter::PresenterStatus<'static>);
@@ -1746,7 +1747,7 @@ impl Session {
                 "system.describe", "operation.status", "state.subscribe", "state.events", "campaign.inspect", "recovery.inspect", "workspace.status", "asset.prepareImage", "npc.list", "npc.get", "presentation.npc",
                 "location.list", "location.get", "presentation.location", "knowledge.list", "knowledge.get",
                 "faction.list", "faction.get", "faction.members", "presentation.faction",
-                "presentation.status", "presentation.live",
+                "presentation.status", "presentation.live", "presentation.tabs.navigation",
                 "inventory.get", "presentation.inventory", "item.list", "item.get", "thread.list", "thread.get", "thread.origin.get", "record.publicCard.get",
                 "session.list", "session.get", "session.references", "session.backlinks",
                 "record.search", "record.references", "record.backlinks", "record.lifecycle.get", "record.lifecycle.list", "record.deletePreview",
@@ -2051,6 +2052,14 @@ impl Session {
             "presentation.heartbeat" => {
                 self.presenter_heartbeat(parse::<PresenterInput>(params)?, Instant::now())
                     .await
+            }
+            "presentation.tabs.navigation" => {
+                parse::<Empty>(params)?;
+                encode_output(
+                    self.presenter
+                        .navigation_view(&self.campaign()?.id, self.saved_campaign.as_ref())
+                        .map_err(|error| CoreError::new("validation", error))?,
+                )
             }
             "presentation.status" => {
                 parse::<Empty>(params)?;
@@ -8190,6 +8199,7 @@ mod discovery_tests {
             "presentation.stage",
             "presentation.layers.apply",
             "presentation.tabs.apply",
+            "presentation.tabs.navigation",
             "presentation.play",
             "presentation.pause",
             "presentation.resume",

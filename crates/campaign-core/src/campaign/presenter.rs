@@ -22,7 +22,7 @@ pub(super) use layers::LayerAction;
 use layers::{AvailableView, LayerOutput, Layers};
 #[path = "presenter_tabs.rs"]
 mod tabs;
-pub(super) use tabs::TabsAction;
+pub(super) use tabs::{NavigationView, TabsAction};
 use tabs::{Tabs, Viewport};
 
 /// A GM-only instruction; IDs and selections are not part of player output.
@@ -1105,8 +1105,8 @@ pub(super) struct PresenterStatus<'a> {
     live: LayerOutput<'a>,
     next: LayerOutput<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(with = "Tabs")]
-    tabs: Option<&'a Tabs>,
+    #[schemars(with = "tabs::TabsView<'static>")]
+    tabs: Option<tabs::TabsView<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "layers::LayerControls<'static>")]
     live_layers: Option<layers::LayerControls<'a>>,
@@ -1145,7 +1145,7 @@ impl<'a> PresenterStatus<'a> {
                 .next
                 .layers
                 .public(&checkpoint.next.frame, checkpoint.next.viewport),
-            tabs: (!checkpoint.tabs.is_default()).then_some(&checkpoint.tabs),
+            tabs: (!checkpoint.tabs.is_default()).then(|| checkpoint.tabs.view()),
             live_layers: configured.then(|| checkpoint.live.layers.controls()),
             next_layers: configured.then(|| checkpoint.next.layers.controls()),
             live_hint_remaining_ms: configured
@@ -1316,6 +1316,25 @@ impl Presenter {
         serde_json::to_value(status).map_err(|error| error.to_string())
     }
 
+    pub(super) fn navigation_view<'a>(
+        &'a self,
+        campaign_id: &'a str,
+        saved: Option<&Campaign>,
+    ) -> Result<NavigationView<'a>, String> {
+        let view = self
+            .checkpoint
+            .tabs
+            .navigation_view(campaign_id, self.revision, |selection| {
+                saved.is_some_and(|campaign| selection_available(selection, campaign))
+            });
+        JsonBudget::new(
+            2 * 1024 * 1024,
+            "Presenter navigation response exceeds 2 MiB.",
+        )
+        .charge(&view)?;
+        Ok(view)
+    }
+
     pub(super) fn live(&self) -> Value {
         let selected = &self.checkpoint.live;
         serde_json::to_value(LiveResult(
@@ -1435,7 +1454,7 @@ impl Presenter {
             }
             Action::Stage => {
                 let selection = selection.ok_or("A stage selection is required.")?;
-                let viewport = next.checkpoint.tabs.select(&selection);
+                let viewport = next.checkpoint.tabs.select_deliberate(&selection);
                 fresh_hint = next.stage_base(selection, viewport, campaign, folder)?;
             }
             Action::Tabs(action) => match action {
@@ -1446,6 +1465,26 @@ impl Presenter {
                 TabsAction::Activate { tab_id } => {
                     let (selection, viewport) = next.checkpoint.tabs.activate(tab_id)?;
                     fresh_hint = next.stage_base(selection, Some(viewport), campaign, folder)?;
+                }
+                TabsAction::Navigate { direction } => {
+                    if let Some((selection, viewport)) =
+                        next.checkpoint.tabs.navigate(direction, |selection| {
+                            selection_available(selection, campaign)
+                        })?
+                    {
+                        fresh_hint =
+                            next.stage_base(selection, Some(viewport), campaign, folder)?;
+                    }
+                }
+                TabsAction::Reopen { tab_id } => {
+                    if let Some((selection, viewport)) = next
+                        .checkpoint
+                        .tabs
+                        .reopen(tab_id, |selection| selection_available(selection, campaign))?
+                    {
+                        fresh_hint =
+                            next.stage_base(selection, Some(viewport), campaign, folder)?;
+                    }
                 }
                 TabsAction::Close { tab_id } => next.checkpoint.tabs.close(tab_id)?,
                 TabsAction::Reorder { tab_ids } => next.checkpoint.tabs.reorder(tab_ids)?,
