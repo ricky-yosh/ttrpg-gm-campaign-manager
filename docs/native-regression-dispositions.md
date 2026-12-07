@@ -14,7 +14,7 @@ The immutable development pair is recorded in [independent audit](native-require
 | docking | PASS | Current pinned-pair actual verifier passed. | — |
 | item-catalog | PASS | Current pinned-pair actual verifier passed. | — |
 | item-page | FAIL | Historical dirty-navigation expectation; explicit Cancel required before owner Apply. | PASS — `/tmp/native-audit-rerun-0/item-page` |
-| note-images | FAIL | Prepared image draft held by navigation prompt; exact local insertion not applied in original run. | FAIL — `/tmp/native-audit-rerun-1/note-images` |
+| note-images | FAIL | Prepared image draft held by navigation prompt; exact local insertion not applied in original run. | FAIL — `/tmp/native-audit-rerun-1/note-images`; strict larger-viewport rerun PASS — `/tmp/native-audit-note-images-reviewed` (NPC, Session, Thread exact history/raw/private raster). |
 | local-elapsed-edit | FAIL | Intentional exact local NPC Cancel during elapsed-only worker superseded old disabled-Cancel expectation; must prove no host action. | FAIL — `/tmp/native-audit-rerun-2/local-elapsed-edit`; strict targeted read-only AT-SPI timed rerun PASS — `/tmp/native-audit-local-elapsed-fast6` (68 exact successful pairs, six owners, held pixels, unchanged fresh raw). |
 | beat-images-recovery | FAIL | Private autoCheckpoint omitted from pre-recovery mutation allowlist. | PASS — `/tmp/native-audit-rerun-0/beat-images-recovery` |
 | faction-membership | PASS | Current pinned-pair actual verifier passed. | — |
@@ -87,3 +87,5 @@ Independent readiness-driven X11 on the immutable baseline pair applied all seve
 The corrected official rerun of the 24 remaining original failures completed **20 PASS / 4 FAIL** (all three reports `/tmp/native-audit-rerun-{0,1,2}/report.json`). Five earlier corrected cases passed independently. Thus 69 of the original 73 have an official successful case run on the immutable baseline pair; the later strict nonfocused position proof raises separate exact acceptance coverage to 70. Never interpret this as a single all-green 73-case run.
 
 Independent strict elapsed-only rerun (all six owners) used a bounded 25s local observation budget within the unchanged 30s transport deadline and isolated recovery state. Five exact private checkpoint receipts succeeded at revision 1. Exact local NPC Cancel was allowed during the held acknowledgement; other five owners retained text/focus and canceled only after release. Earlier stale-paint, deadline, missing isolated recovery-state attempts remain failed evidence. This raises separate baseline case acceptance coverage to 71/73.
+
+The corrected note-image verifier used a larger 1800×2400 render surface to expose both full image pixels and controls. All original exact pixel, owner transition, Undo/Redo, one owner write/Save, asset and fresh-raster assertions passed on NPC, Session and Thread. Separate baseline exact coverage is now 72/73; the original native picker regression remains open.
