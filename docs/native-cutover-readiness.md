@@ -1,6 +1,6 @@
 # Native Rust migration — cutover readiness
 
-**Decision required: do not retire the legacy app or treat the native candidate as a qualified public release yet.** The native feature source is frozen at `3dc8f06` and the exact current optimized Linux local candidate is built from `43cf2fc`. All work is on `rust/native-migration`; no push or PR has been created. Original campaigns and the React/Tauri behavioral reference are preserved.
+**Decision required: do not retire the legacy app or treat the native candidate as a qualified public release yet.** The previously verified native feature source was `3dc8f06` and its optimized Linux local candidate was built from `43cf2fc`. New owner-approved requirements now reopen implementation; that proof is historical for subsequent changes. All work is on `rust/native-migration`; no push or PR has been created. Original campaigns and the React/Tauri behavioral reference are preserved.
 
 ## What is verified now
 
@@ -11,18 +11,22 @@ The native replacement has a standalone Rust/Turso core, portable `.campaign` pa
 - Final exact current targeted debug snapshot: **23/25 PASS**, including all nine new registered workflow cases and full corrected note-image and Location preparation runs; two strict scroll workflow failures retained. Their final narrower same-state/physical Edit follow-up was **0/2**, leaving exact current full scroll/remount/UI admission gates unresolved. The separate current Faction verifier conversion also failed before mutation at an unavailable empty-field accessibility Text interface. Prior passing actual membership and scroll workflows remain separately documented. Do not claim the entire native regression suite passes.
 - Exact current optimized Linux local candidate (general host plus native GUI, featureless locked/offline x86_64): both checksum manifests, packaged CLI, real sibling startup with development fixture ignored, no-proxy normal actual GUI persistence, player held/Next/Resume/Stop and **combined first Save** all passed under private virtual X11. See [current optimized proof](native-current-optimized-linux-candidate-proof.md). Local candidate directory: `/tmp/final-linux-candidate-43cf2fc/manager` (not a redistribution artifact).
 
-## Owner approvals still needed
+## Owner decisions and implementation gates
 
-The owner has confirmed Linux first, Apache-2.0 application license, archive-first with explicit permanent deletion, canonical faction memberships and explicit safe per-link visibility, separate private-by-default Item/Thread public cards, and the ephemeral GM-operated puzzle boundary. The following questions remain pending in the [decision register](product-readiness/decisions.md); do not infer answers:
+The owner has confirmed Linux first, Apache-2.0 application license,
+archive-first with explicit permanent deletion, canonical faction memberships
+and explicit safe per-link visibility, separate private-by-default Item/Thread
+public cards, and the ephemeral GM-operated puzzle boundary. The
+[decision register](product-readiness/decisions.md) also records approval of
+bounded automatic recovery with session-only Undo/Redo, private persisted
+faction banners, GM-only NPC focal positions, one guarded explicit draft,
+private exact-record mentions and computed backlinks, and a confirmed
+temporary note-image spotlight. These are implementation gates until verified.
 
-| Decision | Why it matters |
-| --- | --- |
-| Puzzle runtime/control design | The [TypeScript/web feasibility research](puzzle-runtime-feasibility.md) is complete; no runtime selected or arbitrary plugin execution approved. |
-| Recovery retention and durable edit history | Explicit recovery and Save Copy are verified; automatic snapshots, durable Undo/retention/GC policy are not assumed. |
-| Artwork metadata | Persisted separate private faction GM banner and NPC focal-position behavior (GM only vs saved player crop) require direction. |
-| Multi-pane draft model | Accept one explicit focused owner draft with guarded navigation for initial release, or require independent unsaved drafts surviving tab/pane closure/switching. |
-| Rich-note typed internal mentions | Decide whether an exact private mention also contributes durable References/Backlinks; legacy has no canonical format. Existing unknown nodes remain opaque. |
-| Explicit note-image presentation | Choose reviewed saved Scene cue workflow or separately confirmed temporary direct image. Never implicitly project private notes. |
+Puzzle runtime/control design remains unapproved beyond the existing
+GM-operated isolation boundary; the
+[feasibility research](puzzle-runtime-feasibility.md) does not authorize
+runtime selection or arbitrary plugin execution.
 
 Other remaining bounded parity limitations include complete direct continuous/nested rich editing and rich clipboard/cut, complete set of literal fictional stat fields, specialized workspace/camera/catalog coordination, full per-pane editing, and additional directory/card/window fidelity. Proposed crafting, external bestiary/providers/import, inventory automation, additional rules/fields, and companion/network features are not silently promoted into requirements. Consult checklist rows for exact implemented, partial, proposed and deferred status.
 

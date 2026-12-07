@@ -88,34 +88,26 @@ does not establish parity or release qualification.
   not select a runtime or grant arbitrary plugin execution. The
   [runtime feasibility research](../puzzle-runtime-feasibility.md) awaits
   owner review; no runtime has been selected.
-- **Recovery:** explicit verified recovery checkpoints, detached restoration,
-  and immutable Save Copy are implemented in bounded scope. The choice of
-  automatic snapshot timing and durable edit history versus explicit-only
-  recovery is pending owner direction; do not assume automatic writes or
-  persistent Undo.
-- **Artwork metadata:** the documented optional NPC focal positions and
-  the historical session-only faction GM banner need the owner's decisions
-  on persisted private faction banners and whether a saved portrait focal
-  point also affects player rendering. Static GM artwork display is
-  independent. Do not assume a new storage schema, public crop, private
-  banner publication or asset recompression before that decision.
+- **Recovery (owner-approved):** bounded automatic crash-recovery snapshots
+  distinct from explicit Save, with explicit discovery and restoration. Undo
+  and Redo are session-only. Never silently overwrite an original package.
+- **Artwork metadata (owner-approved):** persist a separate private GM-only
+  faction banner. Support an adjustable NPC artwork focal point for the GM
+  dossier only; never implicitly change the player crop.
+- **Draft ownership (owner-approved):** one explicit unsaved draft at a time,
+  with Save/Discard/Cancel on navigation and closure.
+- **Private rich-note record mentions (owner-approved):** exact clickable
+  private record references with automatically computed GM-only backlinks,
+  not separately maintained duplicate lists. Preserve generic URLs and
+  unknown nodes unchanged.
+- **Private note image presentation (owner-approved):** explicitly preview
+  and confirm a temporary direct note-image spotlight, without creating a
+  permanent Scene or exposing other note content. Pause stages Next while
+  holding exact Live; Resume/Clear and checkpoint restoration must have
+  documented behavior.
 
-- **Draft ownership across panes:** native currently uses one explicit focused
-  owner draft, with guarded navigation and explicit Apply/Save/Discard/Cancel.
-  The owner was asked whether this is acceptable for the initial release or
-  whether multiple independent unsaved drafts must remain editable and survive
-  tab/pane switches and closure. This is pending; do not infer acceptance of
-  the single-draft design as full legacy parity.
-- **Private rich-note record mentions:** no established typed internal mention
-  discriminator exists in legacy Plate data. The owner was asked whether a
-  new exact private clickable reference should also contribute durable
-  References/Backlinks or remain a navigation-only mention. Pending; preserve
-  existing generic URLs and unknown nodes unchanged.
-- **Private note image presentation:** the existing saved Scene cue contract
-  could safely review an exact saved note image, author a public cue, and
-  Save before explicit Stage/Resume. The owner was asked whether that is the
-  desired workflow or whether a separately confirmed temporary direct image
-  is also required. Pending; never silently project a private note/image.
+These six decisions are implementation scope, not evidence of completed
+native parity. Puzzle runtime feasibility prototypes remain unapproved.
 
 The Apache-2.0 application license is decided; dependency notices,
 source-availability obligations and the current optimized Linux release
