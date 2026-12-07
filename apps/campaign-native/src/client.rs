@@ -355,12 +355,22 @@ pub enum PublicBaseFrame {
         description: String,
         #[serde(rename = "imageUrl")]
         image_url: Option<String>,
+        #[serde(
+            default,
+            deserialize_with = "crate::player_link_editor::location_summaries"
+        )]
+        links: Vec<crate::player_link_editor::Summary>,
     },
     Faction {
         name: String,
         description: String,
         #[serde(rename = "imageUrl")]
         image_url: Option<String>,
+        #[serde(
+            default,
+            deserialize_with = "crate::player_link_editor::faction_summaries"
+        )]
+        links: Vec<crate::player_link_editor::Summary>,
     },
     Item {
         #[serde(deserialize_with = "crate::public_card_editor::title")]
@@ -761,6 +771,7 @@ impl Client {
                 | "faction.affiliation.set"
                 | "faction.structure.set"
                 | "knowledge.set"
+                | "playerLink.set"
                 | "inventory.update"
                 | "session.create"
                 | "session.update"

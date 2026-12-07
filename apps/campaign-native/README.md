@@ -70,6 +70,17 @@ Tauri runtime is required by this nested workspace.
   faction workflow. Apply updates the working owner only; Save separately.
   A dirty relationship draft blocks implicit Save and focus changes, and an
   uncertain or detached input remains recoverable without re-submission.
+- **Explicit player relationship permissions:** focused active faction and
+  location dossiers can read their exact accepted canonical organization/member
+  or map-of/appears-on edges. Each edge starts private. Authorize or revoke it
+  explicitly, then Save separately. Reveal requires active known endpoints
+  (known/visited location), and a map with an explicit public title; an
+  appears-on edge also requires the exact visible pin on revealed terrain.
+  No party knowledge, record link, pin, navigation or Presenter staging is
+  changed by this editor. The independent player window uses only strict
+  public relation/name summaries, never private labels, IDs or roles; Pause
+  holds its accepted Live frame and the core filters revoked historical
+  permissions before re-exposure. See [the actual Linux proof and screenshots](../../docs/native-player-links-proof.md).
 - **GM item catalog:** query active items and typed shared field definitions
   at the accepted campaign revision. Name search, property sort, visible
   columns, selected item and table scroll checkpoint independently in the

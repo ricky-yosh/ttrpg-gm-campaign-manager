@@ -1092,6 +1092,25 @@ fn artwork_knowledge_panel(state: &State, kit: &Kit, regular: impl FnOnce() -> E
                 State::apply_knowledge,
             ));
     }
+    if state.player_links_available() && !state.show_faction_panel {
+        body = body
+            .child(
+                Button::new("Read player-link permissions")
+                    .variant(ButtonVariant::Ghost)
+                    .disabled(state.blocked() || state.draft_dirty())
+                    .on_press(State::refresh_player_links)
+                    .build(kit)
+                    .key("player-link-refresh"),
+            )
+            .child(crate::player_link_editor::view(
+                state.current_player_links(),
+                kit,
+                state.player_link_page,
+                state.blocked() || state.draft_dirty(),
+                State::apply_player_link,
+                State::set_player_link_page,
+            ));
+    }
     body.child(regular())
 }
 fn public_card_record_panel(state: &State, kit: &Kit, regular: impl FnOnce() -> El) -> El {

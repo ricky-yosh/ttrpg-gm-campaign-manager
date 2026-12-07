@@ -20,6 +20,7 @@ mod map_view;
 mod maps;
 mod party_knowledge_view;
 mod player_layers_view;
+mod player_link_editor;
 mod presenter_controls;
 mod presenter_heartbeat;
 mod presenter_tabs;
@@ -237,6 +238,12 @@ fn base_frame_view(
                 .color(tint("#e5ebe9"))
                 .wrap(),
         );
+    }
+    if let Some(PublicBaseFrame::Location { links, .. } | PublicBaseFrame::Faction { links, .. }) =
+        frame
+        && !links.is_empty()
+    {
+        card = card.child(player_link_editor::summary_view(links, key, full));
     }
     if let Some(PublicBaseFrame::Inventory { inventory }) = frame {
         card = card.child(muted(format!("Gold: {}", inventory.gold)));

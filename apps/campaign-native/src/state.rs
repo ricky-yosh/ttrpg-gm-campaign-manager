@@ -656,7 +656,10 @@ fn faction_target(target: &EditorTarget) -> Option<(affiliations::Kind, &str)> {
         _ => None,
     }
 }
-use crate::{artwork_editor as artwork, party_knowledge_view as knowledge};
+use crate::{
+    artwork_editor as artwork, party_knowledge_view as knowledge,
+    player_link_editor as player_links,
+};
 
 fn artwork_kind(target: &EditorTarget) -> Option<artwork::Kind> {
     Some(match target {
@@ -672,6 +675,25 @@ fn artwork_kind(target: &EditorTarget) -> Option<artwork::Kind> {
         EditorTarget::Item { .. } => artwork::Kind::Item,
         _ => return None,
     })
+}
+fn player_link_owner(target: &EditorTarget) -> Option<player_links::Owner> {
+    match target {
+        EditorTarget::Dossier {
+            kind: DossierKind::Faction,
+            id,
+        } => Some(player_links::Owner {
+            kind: player_links::OwnerKind::Faction,
+            id: id.clone(),
+        }),
+        EditorTarget::Dossier {
+            kind: DossierKind::Location,
+            id,
+        } => Some(player_links::Owner {
+            kind: player_links::OwnerKind::Location,
+            id: id.clone(),
+        }),
+        _ => None,
+    }
 }
 fn knowledge_target(target: &EditorTarget) -> Option<knowledge::Target> {
     Some(knowledge::Target {
@@ -708,6 +730,7 @@ pub struct Model {
     artwork_ack: Option<artwork::Ack>,
     artwork_prepared: Option<(artwork::PrepareTicket, Result<artwork::Prepared, String>)>,
     knowledge_snapshot: Option<knowledge::Snapshot>,
+    player_link_snapshot: Option<player_links::Snapshot>,
     card_ack: Option<(CardSubmission, CardInspection, bool)>,
     faction_ack: Option<FactionAck>,
     relationship_ack: Option<(RelationshipSubmission, bool)>,
@@ -771,6 +794,7 @@ impl Model {
             artwork_ack: None,
             artwork_prepared: None,
             knowledge_snapshot: None,
+            player_link_snapshot: None,
             card_ack: None,
             faction_ack: None,
             relationship_ack: None,
@@ -834,6 +858,7 @@ impl Model {
             artwork_ack: None,
             artwork_prepared: None,
             knowledge_snapshot: self.knowledge_snapshot.clone(),
+            player_link_snapshot: self.player_link_snapshot.clone(),
             card_ack: None,
             faction_ack: None,
             relationship_ack: None,
@@ -1024,6 +1049,7 @@ impl Model {
             self.save_path = TextEdit::new("");
         }
         if reset_selection {
+            self.player_link_snapshot = None;
             self.external_draft_dirty = false;
             self.editor_record = None;
             self.lifecycle_panel = None;
@@ -2101,6 +2127,113 @@ impl Model {
         }
         self.artwork_ack = Some(ack);
         self.status = "Artwork applied to working record. Save separately; no publication.".into();
+        Ok(())
+    }
+    fn inspect_player_links(&mut self, scope: player_links::Scope) -> Result<(), String> {
+        self.player_link_snapshot = None;
+        if self.revision != scope.revision
+            || self.active_path != scope.path
+            || self.campaign_dirty != scope.dirty
+            || self
+                .campaign
+                .as_ref()
+                .is_none_or(|c| c.id != scope.campaign_id)
+            || self
+                .focused_editor_target()
+                .as_ref()
+                .and_then(player_link_owner)
+                != Some(scope.owner.clone())
+        {
+            return Err("Player-link permission scope changed.".into());
+        }
+        let raw: player_links::RawInspection = self
+            .host()?
+            .call("campaign.inspect", serde_json::json!({}))?;
+        let owner = self
+            .editor_record
+            .as_ref()
+            .ok_or("No accepted player-link owner.")?;
+        if owner.revision != scope.revision
+            || player_link_owner(&owner.target) != Some(scope.owner.clone())
+        {
+            return Err("Accepted player-link owner scope differs.".into());
+        }
+        raw.verify_owner(&scope.owner, &owner.record)?;
+        let list = self
+            .host()?
+            .call(player_links::Snapshot::GET, serde_json::json!({}))?;
+        self.player_link_snapshot = Some(player_links::Snapshot::inspect(scope, raw, list)?);
+        self.status = "Read exact accepted player link permissions; no changes.".into();
+        Ok(())
+    }
+    fn apply_player_link(&mut self, submission: player_links::Submission) -> Result<(), String> {
+        let scope = &submission.scope;
+        self.inspect_player_links(scope.clone())?;
+        if self
+            .player_link_snapshot
+            .as_ref()
+            .is_none_or(|s| !submission.matches_before(s))
+        {
+            return Err("Player-link permissions changed since explicit selection.".into());
+        }
+        let before = self
+            .editor_record
+            .as_ref()
+            .ok_or("Missing accepted player-link owner.")?
+            .record
+            .clone();
+        let reply: player_links::Listing = self
+            .host()?
+            .call(player_links::Submission::METHOD, submission.params())?;
+        let mut next = scope.clone();
+        next.revision = scope.revision.checked_add(1).ok_or("Revision exhausted.")?;
+        next.dirty = true;
+        if reply.revision != next.revision {
+            self.host()?
+                .require_reconcile(player_links::Submission::METHOD);
+            return Err("Player-link acknowledgement revision differs.".into());
+        }
+        self.revision = next.revision;
+        self.campaign_dirty = true;
+        let check = (|| {
+            let raw: player_links::RawInspection = self
+                .host()?
+                .call("campaign.inspect", serde_json::json!({}))?;
+            raw.verify_owner(&scope.owner, &before)?;
+            let snapshot = raw.overview()?;
+            let list = self
+                .host()?
+                .call(player_links::Snapshot::GET, serde_json::json!({}))?;
+            let after = submission.verify_ack(next.clone(), reply, raw, list)?;
+            if snapshot.path != next.path
+                || snapshot.revision != next.revision
+                || !snapshot.dirty
+                || snapshot
+                    .campaign
+                    .as_ref()
+                    .is_none_or(|c| c.id != next.campaign_id)
+            {
+                return Err("Player-link campaign readback differs.".into());
+            }
+            self.accept_snapshot(snapshot, false);
+            self.editor_record = None;
+            self.sync_editor_focus()?;
+            if self.editor_record.as_ref().is_none_or(|r| {
+                r.record != before
+                    || r.revision != next.revision
+                    || player_link_owner(&r.target) != Some(next.owner.clone())
+            }) {
+                return Err("Independent player-link owner record differs.".into());
+            }
+            self.player_link_snapshot = Some(after);
+            Ok(())
+        })();
+        if let Err(error) = check {
+            self.host()?
+                .require_reconcile(player_links::Submission::METHOD);
+            return Err(error);
+        }
+        self.status="Exact player-link permission changed in working copy. Save separately; no publication.".into();
         Ok(())
     }
     fn inspect_knowledge(&mut self, scope: knowledge::Scope) -> Result<(), String> {
@@ -5068,6 +5201,7 @@ pub struct State {
     catalog_scrolls: Rc<RefCell<HashMap<CatalogScope, CatalogScroll>>>,
     pub catalog_mount_epoch: u64,
     pub new_story_title: TextEdit,
+    pub(crate) player_link_page: usize,
     pub presenter_source_filter: TextEdit,
     pub show_layer_controls: bool,
     hint_tick_pending: Option<LayerGuard>,
@@ -5187,6 +5321,7 @@ impl State {
             catalog_scrolls: Rc::new(RefCell::new(HashMap::new())),
             catalog_mount_epoch: 0,
             new_story_title: TextEdit::new(""),
+            player_link_page: 0,
             presenter_source_filter: TextEdit::new(""),
             show_layer_controls: false,
             hint_tick_pending: None,
@@ -5550,6 +5685,7 @@ impl State {
             return;
         }
         self.show_relationships = entering;
+        self.model.player_link_snapshot = None;
         self.editor_generation = self.editor_generation.wrapping_add(1);
     }
     fn other_relationship_dirty(&self) -> bool {
@@ -5829,6 +5965,8 @@ impl State {
                 .begin(scope, slot, r.record.clone(), r.item_fields.clone())
         {
             self.model.status = e;
+        } else {
+            self.model.player_link_snapshot = None;
         }
     }
     fn artwork_guard_current(&self, g: &artwork::Guard) -> bool {
@@ -5990,6 +6128,71 @@ impl State {
         match self.artwork_editor.submission(&scope) {
             Ok(submission) => self.report(move |m| m.apply_artwork(submission)),
             Err(e) => self.model.status = e,
+        }
+    }
+    fn player_link_scope(&self) -> Option<player_links::Scope> {
+        let s = self.artwork_scope()?;
+        if self.loaded_editor.as_ref() != self.model.editor_record.as_ref() {
+            return None;
+        }
+        let owner = player_link_owner(&self.model.editor_record.as_ref()?.target)?;
+        Some(player_links::Scope {
+            host_generation: s.host_generation,
+            campaign_id: s.campaign_id,
+            path: s.path,
+            revision: s.revision,
+            dirty: self.model.campaign_dirty,
+            owner,
+        })
+    }
+    pub(crate) fn player_links_available(&self) -> bool {
+        self.player_link_scope().is_some()
+    }
+    fn player_link_blocked(&self) -> bool {
+        self.blocked()
+            || self.draft_dirty()
+            || self.show_relationships
+            || self.show_faction_panel
+            || self.artwork_editor.guard().is_some()
+    }
+    pub(crate) fn current_player_links(&self) -> Option<&player_links::Snapshot> {
+        let scope = self.player_link_scope()?;
+        self.model
+            .player_link_snapshot
+            .as_ref()
+            .filter(|s| s.scope == scope)
+    }
+    pub(crate) fn refresh_player_links(&mut self) {
+        if self.player_link_blocked() {
+            return;
+        }
+        if let Some(scope) = self.player_link_scope() {
+            self.player_link_page = 0;
+            self.report(move |m| m.inspect_player_links(scope));
+        }
+    }
+    pub(crate) fn apply_player_link(&mut self, action: player_links::Action) {
+        if self.player_link_blocked() {
+            return;
+        }
+        let Some(scope) = self.player_link_scope() else {
+            return;
+        };
+        let Some(snapshot) = self.current_player_links() else {
+            return;
+        };
+        match snapshot.candidate(&scope, &action, false) {
+            Ok(submission) => self.report(move |m| m.apply_player_link(submission)),
+            Err(error) => self.model.status = error,
+        }
+    }
+    pub(crate) fn set_player_link_page(&mut self, page: usize) {
+        if !self.player_link_blocked()
+            && self
+                .current_player_links()
+                .is_some_and(|s| page < s.page_count())
+        {
+            self.player_link_page = page;
         }
     }
     fn knowledge_scope(&self) -> Option<knowledge::Scope> {
@@ -6238,6 +6441,7 @@ impl State {
             return;
         }
         self.show_faction_panel = entering && self.faction_panel.is_some();
+        self.model.player_link_snapshot = None;
         self.editor_generation = self.editor_generation.wrapping_add(1);
     }
     pub(crate) fn faction_input(
@@ -7928,6 +8132,10 @@ impl State {
                 old.campaign_id == record.campaign_id && old.target == record.target
             })
         });
+        if !same {
+            self.model.player_link_snapshot = None;
+            self.player_link_page = 0;
+        }
         if !matches!(
             accepted.as_ref().map(|r| &r.target),
             Some(EditorTarget::Scene { .. })
