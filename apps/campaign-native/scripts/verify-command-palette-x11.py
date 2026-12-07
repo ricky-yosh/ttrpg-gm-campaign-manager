@@ -385,7 +385,7 @@ def proof():
             check_rect_before=extents("check-host-state")
             workspace_y_before=extents("workspace-reopen")[1]
             shell_y_before=extents("shell-mode-gm")[1]
-            assert ENABLED in keyed("check-host-state")["states"]
+            wait(lambda:ENABLED in keyed("check-host-state")["states"] and wire_count("presentation.heartbeat",sent=True)==wire_count("presentation.heartbeat"))
             before_check_subscriptions=wire_count("state.subscribe",sent=True)
             capture(gm_wid,"heartbeat-host-check-idle")
             def stable_heartbeat_geometry():
@@ -395,7 +395,7 @@ def proof():
             before=wire_count("workspace.apply");open_palette("search");type_text("Twin Lantern");wait(lambda:find_result("South Pass") and find_result("North Pass"));snapshot(access,gm_ref,"duplicate-search");capture(gm_wid,"duplicate-search");(OUT/"hold-heartbeat").touch();xdo("key","Escape");dismissed=wait(lambda:rs if (rs:=rows()) and [r["id"] for r in rs if FOCUSED in r["states"]]==["command-search-open"] and ENABLED in pick(rs,"command-search-open")["states"] else None);(OUT/"search-dismissed.json").write_text(json.dumps(dismissed,indent=2))
             wait(lambda:wire_count("presentation.heartbeat",sent=True)>wire_count("presentation.heartbeat") and ENABLED in keyed("shell-mode-gm")["states"])
             stable_heartbeat_geometry()
-            assert ENABLED not in keyed("check-host-state")["states"]
+            wait(lambda:ENABLED not in keyed("check-host-state")["states"] and wire_count("presentation.heartbeat",sent=True)>wire_count("presentation.heartbeat"))
             capture(gm_wid,"heartbeat-host-check-held")
             assert wire_count("state.subscribe",sent=True)==before_check_subscriptions
             # Across the deliberately held checkpoint, the Search trigger is
@@ -420,7 +420,7 @@ def proof():
             assert wire_count("presentation.heartbeat",sent=True)>wire_count("presentation.heartbeat")
             (OUT/"release-heartbeat").touch();settled()
             stable_heartbeat_geometry()
-            assert ENABLED in keyed("check-host-state")["states"]
+            wait(lambda:ENABLED in keyed("check-host-state")["states"] and wire_count("presentation.heartbeat",sent=True)==wire_count("presentation.heartbeat"))
             assert wire_count("state.subscribe",sent=True)==before_check_subscriptions
             capture(gm_wid,"heartbeat-host-check-restored")
             (OUT/"heartbeat-host-check-geometry.json").write_text(json.dumps(dict(check_rect=check_rect_before,workspace_y=workspace_y_before,shell_y=shell_y_before,unchanged_subscriptions=before_check_subscriptions),indent=2))

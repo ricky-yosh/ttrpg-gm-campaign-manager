@@ -63,12 +63,22 @@ def image_point(rect,x,y):
     left,top,width,height=rect
     return left+x*width,top+y*height
 
+def private_env(work,log):
+    private=work/"private-environment"
+    private.mkdir(mode=0o700)
+    for name in ("runtime","cache","config","data","state","home"):
+        (private/name).mkdir(mode=0o700)
+    env=dict(os.environ,CAMPAIGN_HOST=str(proxy),CAMPAIGN_REAL_HOST=str(host),CAMPAIGN_WORKER_TEST_MODE="normal",
+             CAMPAIGN_WORKER_TEST_LOG=str(log),HOME=str(private/"home"),XDG_RUNTIME_DIR=str(private/"runtime"),
+             XDG_CACHE_HOME=str(private/"cache"),XDG_CONFIG_HOME=str(private/"config"),
+             XDG_DATA_HOME=str(private/"data"),XDG_STATE_HOME=str(private/"state"),GSETTINGS_BACKEND="memory")
+    env.pop("CAMPAIGN_DEVELOPMENT_FIXTURE_PATH",None)
+    return env
+
 def capture(name,at,tree_at=None,rect=None):
     work=Path(tempfile.mkdtemp(prefix="map-authoring-",dir=out))
     package,artwork,*ids=seed(work)
-    env=dict(os.environ,CAMPAIGN_HOST=str(proxy),CAMPAIGN_REAL_HOST=str(host),CAMPAIGN_WORKER_TEST_MODE="normal",
-             CAMPAIGN_WORKER_TEST_LOG=str(out/f"{name}-wire.jsonl"))
-    env.pop("CAMPAIGN_DEVELOPMENT_FIXTURE_PATH",None)
+    env=private_env(work,out/f"{name}-wire.jsonl")
     events=[]
     def tap(t,key):events.append(dict(t=t,type="tap",key=key,hold=.04,window="gm"))
     def type_at(t,text):events.append(dict(t=t,type="type",text=text,every=.02,window="gm"))
@@ -92,11 +102,14 @@ def capture(name,at,tree_at=None,rect=None):
         tap(16.5,"save-campaign") # Explicit placement confirmation cannot be bypassed by Save.
         tap(17.2,"map-edit-confirm-placement")
         tap(18.6,"map-edit-arm-party");point(19.1,party_x,party_y)
-        tap(19.8,"map-edit-cancel-placement") # local only
-        tap(20.4,"map-edit-arm-party");point(20.9,party_x,party_y)
-        tap(21.6,"map-edit-confirm-placement")
-        tap(23.,"map-undo");tap(24.4,"map-redo")
-        tap(25.8,"save-campaign")
+        # Allow the 3s dirty-recovery checkpoint and local paint to
+        # quiesce; observe the exact ready Cancel control at 24.6 before
+        # this single physical scripted tap. No repeated action.
+        tap(24.8,"map-edit-cancel-placement") # local only
+        tap(27.,"map-edit-arm-party");point(27.8,party_x,party_y)
+        tap(34.,"map-edit-confirm-placement")
+        tap(40.,"map-undo");tap(46.,"map-redo")
+        tap(52.,"save-campaign")
     script=work/"journey.json";script.write_text(json.dumps(dict(events=events)))
     args=[binary,"--realtime","--window","gm","--size","1440x1700","--scale","1","--fps","30",
           "--script",script,"--at",str(at),"--tree",out/f"{name}.json","--snap",out/f"{name}.png"]
@@ -132,7 +145,7 @@ def status(tree):return visible(tree,"status").strip()
 
 _,_,geometry_tree,_=capture("authoring-geometry",10.0)
 rect=artwork_rect(geometry_tree)
-package,ids,tree,wire=capture("authoring",27.8,"4.35,7.8,10,16.1,16.9,18.3,19.5,20.1,22.7,23.9,25.3",rect)
+package,ids,tree,wire=capture("authoring",55.5,"4.35,7.8,10,16.1,16.9,18.3,24.6,25.6,35.5,41.3,47.4",rect)
 snapshots=[json.loads((out/f"authoring.{i}.json").read_text()) for i in range(11)]
 assert snapshots[0]["fileDialog"]["kind"]=="open" and snapshots[0]["fileDialog"]["filters"]
 assert "Prepared artwork" in status(snapshots[1]),status(snapshots[1])
@@ -141,6 +154,9 @@ assert has(snapshots[3],"map-edit-ghost") and "ghost only" in status(snapshots[3
 assert "Confirm or cancel" in status(snapshots[4]),status(snapshots[4])
 assert "Record applied" in status(snapshots[5]),status(snapshots[5])
 assert has(snapshots[6],"map-edit-ghost")
+cancel_controls=[e for e in snapshots[6]["elements"] if e.get("key")=="map-edit-cancel-placement" and not e.get("exiting")]
+assert len(cancel_controls)==1 and cancel_controls[0]["focusable"] and not cancel_controls[0]["inert"] and cancel_controls[0]["layerOpacity"]==1.0,cancel_controls
+assert "ghost only" in status(snapshots[6]),status(snapshots[6])
 # Independent same-run render verifies the probe matches the actual layout.
 assert all(artwork_rect(snapshots[i])==rect for i in range(2,11))
 assert "0.700, 0.670" in visible(snapshots[6],"map-edit-ghost"),visible(snapshots[6],"map-edit-ghost")
@@ -195,9 +211,8 @@ tap(10.1,"record-search-query")
 events.append(dict(t=10.3,type="type",text="Archived Chart",every=.02,window="gm"))
 tap(11.,"record-search-scope-all");tap(11.8,"record-search-submit");tap(12.9,"record-search-result-0")
 journey=package.parent/"reopen-links.json";journey.write_text(json.dumps(dict(events=events)))
-env=dict(os.environ,CAMPAIGN_HOST=str(proxy),CAMPAIGN_REAL_HOST=str(host),CAMPAIGN_WORKER_TEST_MODE="normal",
-         CAMPAIGN_WORKER_TEST_LOG=str(out/"reopen-links-wire.jsonl"))
-env.pop("CAMPAIGN_DEVELOPMENT_FIXTURE_PATH",None)
+reopen_work=Path(tempfile.mkdtemp(prefix="map-reopen-private-",dir=out))
+env=private_env(reopen_work,out/"reopen-links-wire.jsonl")
 args=[binary,"--realtime","--window","gm","--size","1440x1200","--scale","1","--fps","30",
       "--script",journey,"--at","14.5","--tree-at","2.8,4.9,8.9","--tree",out/"reopen-links.json","--snap",out/"reopen-links.png"]
 with (out/"reopen-links.log").open("w") as log:subprocess.run(args,env=env,stdout=log,stderr=subprocess.STDOUT,check=True)

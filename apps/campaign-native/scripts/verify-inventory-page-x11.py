@@ -318,7 +318,13 @@ def proof():
                 found=[r["id"] for r in rows() if r["id"].startswith("inventory-entry-inventory-") and r["id"].endswith("-name")]
                 return found[0][len("inventory-entry-"):-len("-name")] if len(found)==1 else None
             def fill_new(name,quantity,note):
-                click("inventory-add");id=wait(new_entry)
+                assert not new_entry()
+                n=wire_count("inventory.update",sent=True)
+                # Same authority-gated local button as Apply/Cancel: go to
+                # exact visible top, await acknowledged elapsed/recovery work,
+                # and issue one physical click, never repeat Add.
+                owner_button("inventory-add");id=wait(new_entry)
+                assert wire_count("inventory.update",sent=True)==n
                 key="inventory-entry-"+id
                 replace(key+"-name",name)
                 click(key+"-kind-material")

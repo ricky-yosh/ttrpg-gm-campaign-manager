@@ -363,14 +363,30 @@ def proof():
             nclick("image-after-0")
             paste_row=keyed(key("image-paste"))
             discard_row=keyed(key("image-discard"))
+            panel_ref=tuple(keyed(key("image-panel"))["ref"])
+            panel_parent=tuple(properties(access,panel_ref,A)["Parent"])
+            assert panel_ref in children(access,panel_parent)
             helper.send_signal(signal.SIGSTOP)
             try:
+                stopped=lambda: any(line.startswith("State:") and "\tT" in line for line in Path(f"/proc/{helper.pid}/status").read_text().splitlines())
+                wait(stopped,1)
                 do_click(access,paste_row)
-                # Poll the already identified control rather than traversing
-                # the full tree within Rune's bounded clipboard timeout.
-                wait(lambda:ENABLED not in state(access,tuple(paste_row["ref"])),1.5)
-                assert ENABLED in state(access,tuple(discard_row["ref"]))
-                do_click(access,discard_row)
+                paste_ref=tuple(paste_row["ref"])
+                wait(lambda:ENABLED not in state(access,paste_ref),1.5)
+                # Fresh pending control, not the pre-paste rendering.
+                discard_ref=tuple(discard_row["ref"])
+                fresh=node(access,discard_ref)
+                assert fresh["id"]==key("image-discard") and fresh["name"] and ENABLED in fresh["states"] and "click" in fresh.get("actions",[])
+                x,y,w,h=call(access,discard_ref,COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0]
+                assert x>=0 and y>=0 and w>0 and h>0 and y+h<3000
+                xdo("mousemove",x+w//2,y+h//2)
+                assert stopped() and ENABLED not in state(access,paste_ref) and ENABLED in state(access,discard_ref)
+                xdo("click",1)
+                wait(lambda:panel_ref not in children(access,panel_parent),3)
+                assert stopped()
+                assert not exists(key("image-panel"))
+                assert stopped()
+                (OUT/"frozen-cancel-receipt.json").write_text(json.dumps(dict(pendingPasteDisabled=True,discardEnabled=True,physicalClick=[x+w//2,y+h//2],panelAbsentWhileOwnerStopped=True,ownerPid=helper.pid,host=HASHES["host"],native=HASHES["native"]))+"\n")
             finally:
                 helper.send_signal(signal.SIGCONT)
             time.sleep(2.5)

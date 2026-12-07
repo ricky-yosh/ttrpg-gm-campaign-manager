@@ -20,7 +20,7 @@ if os.environ.get("CAMPAIGN_COMPARISON_IMAGE_PROXY"):
                     while not release.exists():
                         assert time.monotonic()<deadline,"position release timed out"
                         time.sleep(.025)
-                log.write(json.dumps(dict(method=req["method"],phase="ack",ok="result" in row,result=row.get("result")))+"\n")
+                log.write(json.dumps(dict(method=req["method"],phase="ack",ok="result" in row,result=row.get("result"),error=row.get("error")))+"\n")
                 sys.stdout.write(response);sys.stdout.flush()
         finally:
             child.stdin.close()
@@ -227,10 +227,11 @@ def find_tab(tree, tab_id):
 def proof():
     with tempfile.TemporaryDirectory(prefix="comparison-image-x11-",ignore_cleanup_errors=True) as private:
         runtime=Path(private)
-        for name in ("runtime","cache","config","data"):
+        for name in ("runtime","cache","config","data","state","home"):
             (runtime/name).mkdir(mode=0o700)
         env=dict(os.environ,XDG_RUNTIME_DIR=str(runtime/"runtime"),XDG_CACHE_HOME=str(runtime/"cache"),
-                 XDG_CONFIG_HOME=str(runtime/"config"),XDG_DATA_HOME=str(runtime/"data"),GSETTINGS_BACKEND="memory",NO_AT_BRIDGE="0")
+                 XDG_CONFIG_HOME=str(runtime/"config"),XDG_DATA_HOME=str(runtime/"data"),
+                 XDG_STATE_HOME=str(runtime/"state"),HOME=str(runtime/"home"),GSETTINGS_BACKEND="memory",NO_AT_BRIDGE="0")
         for name in ("DISPLAY","WAYLAND_DISPLAY","WAYLAND_SOCKET","XAUTHORITY","AT_SPI_BUS_ADDRESS",
                      "DBUS_SESSION_BUS_ADDRESS","DBUS_STARTER_ADDRESS","DBUS_STARTER_BUS_TYPE","CAMPAIGN_DEVELOPMENT_FIXTURE_PATH"):
             env.pop(name,None)
@@ -337,7 +338,12 @@ def proof():
                 x,y,w,h=rect if rect is not None else art_rect()
                 return int(x+w*xf),int(y+h*yf)
             def wheel_art(rect):
-                x,y=pointer_art(.55,.45,rect);xdo("mousemove","--window",gm_wid,x,y);xdo("click","--repeat",2,"--delay",40,4)
+                # Single physical wheel event isolates the zoom checkpoint
+                # from subsequent pan under the held ACK. A two-click burst
+                # can span the native 220ms debounce under load, retaining
+                # the second zoom in the queued pan; this is not the pan-only
+                # invariance being tested here.
+                x,y=pointer_art(.55,.45,rect);xdo("mousemove","--window",gm_wid,x,y);xdo("click",4)
             def pan_art(dx,dy,*,cancel=False,rect=None):
                 x,y=pointer_art(rect=rect);xdo("mousemove","--window",gm_wid,x,y);xdo("mousedown",2)
                 if dx or dy:
@@ -353,10 +359,29 @@ def proof():
             assert last_ws()["state"]["working"]["focusedPane"]==NP
             rows=light_rows(gm_ref)
             assert not any(r["name"]=="GM map canvas" or r["id"] in {"gm-map-canvas","map-tools","map-authoring"} for r in rows)
+            def ready_transport_after(method,status_label,key):
+                # The model's current status is published after the exact
+                # authoritative acknowledgement and follow-up Live read. Do
+                # not click a stale enabled AT node from the preceding frame.
+                def ready():
+                    rows=wire()
+                    return (wire_count(method)==1 and
+                            len(rows)%2==0 and rows[-1]["phase"]=="ack" and
+                            any(r["method"]=="presentation.live" and r["phase"]=="ack" and r["ok"]
+                                for r in rows[next(i for i,r in enumerate(rows) if r["method"]==method and r["phase"]=="sent")+1:]) and
+                            keyed("status")["name"]==status_label and enabled(key))
+                wait(ready,20)
+            def physical_transport(key):
+                x,y,w,h=extent(wait(lambda:ref_for(key)))
+                assert w>0 and h>0 and 0<=x<1900 and 0<=y<1700
+                assert enabled(key)
+                xdo("mousemove","--window",gm_wid,int(x+w/2),int(y+h/2),"click","1")
             click("stage-npc");wait(lambda:wire_count("presentation.stage")==1)
-            click("play");wait(lambda:wire_count("presentation.play")==1)
+            ready_transport_after("presentation.stage","Staged saved content. Paused presentations only update Next.","play")
+            physical_transport("play");wait(lambda:wire_count("presentation.play")==1)
             player_wid=wait(lambda:window("Player preview"));xdo("windowmove",player_wid,2000,30);xdo("windowactivate","--sync",gm_wid)
-            click("pause");wait(lambda:wire_count("presentation.pause")==1)
+            ready_transport_after("presentation.play","Player window showing the restored Live frame.","pause")
+            physical_transport("pause");wait(lambda:wire_count("presentation.pause")==1)
             capture(player_wid,"held-before")
             screenshot("initial")
             assert all(color_count(crop("initial"),c)>1000 for c in PRIMARY)
@@ -377,13 +402,66 @@ def proof():
             wheel_art(art_bounds);wait(lambda:len(positions())==1)
             assert wire_count("workspace.apply")==before_acks
             assert positions()[0]["tabId"]==MT and positions()[0]["position"]["camera"]["zoom"]!=1
+            # The pinned X11 adapter emits one positive wheel event with a
+            # deterministic 2-tick factor (1.2^2). Require exactly that value.
+            assert positions()[0]["position"]["camera"]["zoom"]==1.44
             screenshot("wheel-inflight",art_bounds);changed("dirty-before","wheel-inflight")
             # Use the independently measured actual stable pane bounds; no
             # expensive accessibility scans inside the held host deadline.
             # Both the scroll and completed pan arrive before any first ACK.
             x,y,w,h=directory_bounds;xdo("mousemove","--window",gm_wid,int(x+100),int(y+100));xdo("click","--repeat",2,"--delay",45,5)
+            # Observe the directory's single physical scroll reaching a
+            # changed, stable actual raster before the one subsequent pan.
+            # The host ACK stays held throughout; no second scroll or
+            # mutation is sent. This preserves the exact intended queue
+            # order MT wheel -> DT scroll -> MT pan even if wheel events
+            # paint/settle slowly under concurrent software-GPU load.
+            def directory_crop(name):
+                dx,dy,dw,dh=map(int,directory_bounds)
+                with Image.open(OUT/(name+".png")) as im:
+                    assert 0<=dx<dx+dw<=im.width and 0<=dy<dy+dh<=im.height
+                    return im.convert("RGB").crop((dx,dy,dx+dw,dy+dh))
+            directory_before=directory_crop("wheel-inflight")
+            prior=None;stable=None
+            for attempt in range(6):
+                assert wire_count("workspace.apply")==before_acks and len(positions())==1
+                name=f"directory-inflight-observation-{attempt}"
+                screenshot(name,art_bounds)
+                assert wire_count("workspace.apply")==before_acks and len(positions())==1
+                current=directory_crop(name)
+                assert current.size==directory_before.size
+                if ImageChops.difference(directory_before,current).getbbox() is not None:
+                    if prior is not None and ImageChops.difference(prior,current).getbbox() is None:
+                        stable=name;break
+                    prior=current
+                else:prior=None
+                # Native position queue debounce is 220ms. Observe a
+                # later actual frame after that interval before pan.
+                time.sleep(.35)
+            assert stable is not None,"no exact changed stable directory raster during held ACK"
+            assert wire_count("workspace.apply")==before_acks and len(positions())==1
             pan_art(65,35,rect=art_bounds)
-            screenshot("pan-and-scroll-inflight",art_bounds);changed("wheel-inflight","pan-and-scroll-inflight")
+            # A physical gesture is sent exactly once. Under concurrent
+            # software-GPU load the first capture can be the previous
+            # compositor frame (the retained historical failure was byte
+            # identical to wheel-inflight even though its later diagnostic
+            # capture showed both moved panes). Observe only fresh pixels
+            # while the first position acknowledgement is still held.
+            screenshot("pan-and-scroll-inflight",art_bounds)
+            observed="pan-and-scroll-inflight"
+            for attempt in range(7):
+                assert wire_count("workspace.apply")==before_acks and len(positions())==1
+                if crop("wheel-inflight").size==crop(observed).size and ImageChops.difference(crop("wheel-inflight"),crop(observed)).getbbox() is not None:
+                    break
+                assert attempt<6,("wheel-inflight",observed,"no changed inflight crop")
+                observed=f"pan-and-scroll-inflight-observation-{attempt+1}"
+                screenshot(observed,art_bounds)
+            assert wire_count("workspace.apply")==before_acks and len(positions())==1
+            if observed!="pan-and-scroll-inflight":
+                for suffix in (".png","-art.png"):
+                    (OUT/("pan-and-scroll-inflight-first-frame"+suffix)).write_bytes((OUT/("pan-and-scroll-inflight"+suffix)).read_bytes())
+                    (OUT/("pan-and-scroll-inflight"+suffix)).write_bytes((OUT/(observed+suffix)).read_bytes())
+            changed("wheel-inflight","pan-and-scroll-inflight")
             assert wire_count("workspace.apply")==before_acks and len(positions())==1
             (OUT/"release-position").touch()
             wait(lambda:wire_count("workspace.apply")==before_acks+3,20)
@@ -426,6 +504,9 @@ def proof():
             except Exception:pass
             raise
         finally:
+            # Release only the owned synthetic relay on failure too; this
+            # prevents a secondary timeout obscuring the initial assertion.
+            (OUT/"release-position").touch(exist_ok=True)
             for p in reversed(PROCESSES):
                 if p.poll() is None:p.terminate()
             for p in reversed(PROCESSES):

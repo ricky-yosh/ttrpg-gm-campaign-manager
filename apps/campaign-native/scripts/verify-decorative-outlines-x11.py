@@ -125,8 +125,8 @@ def live_frames(w):return [x["result"]for x in ack(w,"presentation.live")if x["o
 class Desktop:
     def __init__(self,private):
         self.procs=[];self.logs=[]
-        for name in ("runtime","cache","config","data"):(private/name).mkdir(mode=0o700)
-        self.env=dict(os.environ,XDG_RUNTIME_DIR=str(private/"runtime"),XDG_CACHE_HOME=str(private/"cache"),XDG_CONFIG_HOME=str(private/"config"),XDG_DATA_HOME=str(private/"data"),
+        for name in ("runtime","cache","config","data","state","home"):(private/name).mkdir(mode=0o700)
+        self.env=dict(os.environ,XDG_RUNTIME_DIR=str(private/"runtime"),XDG_CACHE_HOME=str(private/"cache"),XDG_CONFIG_HOME=str(private/"config"),XDG_DATA_HOME=str(private/"data"),XDG_STATE_HOME=str(private/"state"),HOME=str(private/"home"),
                       GSETTINGS_BACKEND="memory",NO_AT_BRIDGE="0")
         for k in ("DISPLAY","WAYLAND_DISPLAY","WAYLAND_SOCKET","XAUTHORITY","AT_SPI_BUS_ADDRESS","DBUS_SESSION_BUS_ADDRESS","DBUS_STARTER_ADDRESS","DBUS_STARTER_BUS_TYPE","CAMPAIGN_DEVELOPMENT_FIXTURE_PATH"):
             self.env.pop(k,None)
@@ -177,28 +177,33 @@ class Desktop:
     def action(self,key,label,method=None):
         self.xdo("windowactivate","--sync",self.gm)
         before=len(sent(rows(self.wire),method)) if method else 0
-        def try_action():
-            # Never retry an action after observing *any* request sent.
-            if method and len(sent(rows(self.wire),method))>before:return True
+        trace=rows(self.wire)
+        active=len(ack(trace,"presentation.play"))>len(ack(trace,"presentation.stop"))
+        # Each acknowledged elapsed tick can briefly disable the guarded
+        # decorative controls. Synchronize to a *fresh* complete tick while
+        # active before the one physical action. Read-only observation can
+        # wait; never retry any local or host action.
+        if active:
+            count_=len(ack(trace,"presentation.heartbeat"))
+            wait(lambda:len(ack(rows(self.wire),"presentation.heartbeat"))>count_
+                 and len(sent(rows(self.wire),"presentation.heartbeat"))==len(ack(rows(self.wire),"presentation.heartbeat")),12)
+        def ready():
+            trace=rows(self.wire)
+            if len(trace)%2 or (trace and trace[-1]["phase"]!="ack"):return None
             r=node(self.c,self.gm_ref,key)
-            if not r or (label is not None and r["name"]!=label) or 8 not in state(self.c,r["ref"]):return False
-            interfaces=call(self.c,r["ref"],A,"GetInterfaces")[0]
-            if ACTION not in interfaces:return False
+            if not r or (label is not None and r["name"]!=label) or 8 not in state(self.c,r["ref"]):return None
+            if ACTION not in call(self.c,r["ref"],A,"GetInterfaces")[0]:return None
             count=props(self.c,r["ref"],ACTION)["NActions"]
-            for i in range(count):
-                if call(self.c,r["ref"],ACTION,"GetName",GLib.Variant("(i)",(i,)))[0]=="click":
-                    if call(self.c,r["ref"],ACTION,"DoAction",GLib.Variant("(i)",(i,)))[0]:
-                        if not method:return True
-                        # The window may have become inert due to heartbeat
-                        # before handling. Wait for wire start; if absent,
-                        # repeat only the exact still-available named action.
-                        end=time.monotonic()+1.2
-                        while time.monotonic()<end:
-                            if len(sent(rows(self.wire),method))>before:return True
-                            time.sleep(.06)
-                        return False
-            return False
-        wait(try_action,20)
+            if not any(call(self.c,r["ref"],ACTION,"GetName",GLib.Variant("(i)",(i,)))[0]=="click" for i in range(count)):return None
+            x,y,w,h=call(self.c,r["ref"],COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0]
+            if w<=0 or h<=0 or not (0<=x+w/2<1800 and 0<=y+h/2<1840):return None
+            # Validate the same exact enabled control after geometry read
+            # and no new unacknowledged host work, not another click.
+            late=rows(self.wire)
+            if len(late)%2 or (late and late[-1]["phase"]!="ack") or 8 not in state(self.c,r["ref"]):return None
+            return (int(x+w/2),int(y+h/2))
+        x,y=wait(ready,20)
+        self.xdo("mousemove",x,y,"click","1")
         if method:
             wait(lambda:len(ack(rows(self.wire),method))>before or any(x["phase"]=="dropped"and x["method"]==method for x in rows(self.wire)),20)
             assert len(sent(rows(self.wire),method))==before+1
@@ -291,6 +296,8 @@ with tempfile.TemporaryDirectory(prefix="campaign-outlines-x11-") as private:
         photo(desk,"Campaign Manager","gm-retained")
         desk.action("artwork-outlines-edit-1","Edit outline")
         desk.action("artwork-outline-sector","Circular sector")
+        wait(lambda:has(desk,"artwork-outline-rotation") and has(desk,"artwork-outline-opening"))
+        photo(desk,"Campaign Manager","gm-sector-form",lambda t:any(r["id"]=="artwork-outline-rotation" for r in t) and any(r["id"]=="artwork-outline-opening" for r in t))
         input_(desk,"artwork-outline-size","35")
         input_(desk,"artwork-outline-rotation","40")
         input_(desk,"artwork-outline-opening","110")
@@ -372,6 +379,11 @@ with tempfile.TemporaryDirectory(prefix="campaign-outlines-x11-") as private:
         assert c["maps"][0]["templates"]==[legacy,created]
         c["maps"][0]["templates"]=baseline["maps"][0]["templates"];c["updatedAt"]=baseline["updatedAt"]
         assert c==baseline and result[-1] is None
+    except Exception:
+        try:
+            photo(desk,"Campaign Manager","failure-gm")
+        except Exception:pass
+        raise
     finally:
         desk.close()
 print(f"Actual native decorative artwork preview/cancel/create/edit/remove/undo/reopen, held pixels and malformed acknowledgement recovery: {out}")

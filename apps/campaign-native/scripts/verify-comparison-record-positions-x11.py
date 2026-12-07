@@ -213,11 +213,11 @@ def proof():
     # Private temporary XDG dirs and bus; no global accessibility setting or user profile changes.
     with tempfile.TemporaryDirectory(prefix="campaign-a11y-",ignore_cleanup_errors=True) as private:
         runtime = Path(private)
-        for name in ("runtime", "cache", "config", "data"):
+        for name in ("runtime", "cache", "config", "data", "state", "home"):
             (runtime / name).mkdir(mode=0o700)
         env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime / "runtime"),
                    XDG_CACHE_HOME=str(runtime / "cache"), XDG_CONFIG_HOME=str(runtime / "config"),
-                   XDG_DATA_HOME=str(runtime / "data"), GSETTINGS_BACKEND="memory", NO_AT_BRIDGE="0")
+                   XDG_DATA_HOME=str(runtime / "data"), XDG_STATE_HOME=str(runtime / "state"), HOME=str(runtime / "home"), GSETTINGS_BACKEND="memory", NO_AT_BRIDGE="0")
         for name in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XAUTHORITY",
                      "AT_SPI_BUS_ADDRESS", "DBUS_SESSION_BUS_ADDRESS", "DBUS_STARTER_ADDRESS",
                      "DBUS_STARTER_BUS_TYPE", "CAMPAIGN_DEVELOPMENT_FIXTURE_PATH"):
@@ -410,9 +410,38 @@ def proof():
             screenshot("both-scrolled-dirty")
             for pane in (SP,TP):
                 assert ImageChops.difference(pane_crop("before-effective-scroll",pane),pane_crop("both-scrolled-dirty",pane)).getbbox() is not None,pane
-            click("discard");wait(lambda:enabled("npc-edit"))
+            # Focus reveal has moved the private NPC editor locally to
+            # its note, while its accepted position remains zero. Reveal
+            # the clipped Edit header with actual wheel input rather than
+            # an AT-SPI action targeting a nonvisible Discard button.
+            clean_scope=copy.deepcopy(last_ws());clean_count=len(actions())
+            assert position(NT)["scrollY"]==0
+            xdo("mousemove","--window",gm_wid,650,800,"click","--repeat",8,"--delay",35,4)
+            screenshot("visible-discard-header")
+            before_heartbeat=wire_count("presentation.heartbeat")
+            wait(lambda:wire_count("presentation.heartbeat")>before_heartbeat
+                 and wire_count("presentation.heartbeat",sent=True)==wire_count("presentation.heartbeat"),10)
+            wait(lambda:enabled("discard") and wire_count("workspace.apply")==len(actions())
+                 and position(NT)["scrollY"]==0)
+            x,y,w,h=extents("discard")
+            assert w>0 and h>0 and 268<=x+w/2<=1080 and 475<=y+h/2<=1650,(x,y,w,h)
+            # Only the explicit focused-wheel reveal may add these writes.
+            # It must finish at original accepted zero, with exact complete
+            # scope unchanged after normalizing only revision increments.
+            reveals=actions()[clean_count:]
+            assert len(reveals)<=8
+            assert all(a["kind"]=="setPosition" and a["tabId"]==NT and a["position"]["scrollX"]==0 for a in reveals)
+            assert position(NT)["scrollY"]==0
+            revealed=copy.deepcopy(last_ws())
+            assert revealed["workspaceRevision"]==clean_scope["workspaceRevision"]+len(reveals)
+            revealed["workspaceRevision"]=clean_scope["workspaceRevision"]
+            assert revealed==clean_scope
+            revealed_scope=copy.deepcopy(last_ws());revealed_count=len(actions())
+            xdo("mousemove","--window",gm_wid,int(x+w/2),int(y+h/2),"click","1")
+            wait(lambda:enabled("npc-edit"))
+            assert last_ws()==revealed_scope and len(actions())==revealed_count
             promote_and_return(ST,SP,17.)
-            assert len(scroll_actions())==2 and position(ST)["scrollY"]==sy and position(TT)["scrollY"]==ty
+            assert len(scroll_actions())==2+len(reveals) and position(ST)["scrollY"]==sy and position(TT)["scrollY"]==ty
             screenshot("comparison-role-restored")
             for pane in (SP,TP,QP):same("both-scrolled-dirty","comparison-role-restored",pane)
             select_mode("shell-mode-presenter");select_mode("shell-mode-gm")
@@ -434,7 +463,7 @@ def proof():
             wait(lambda:enabled("npc-edit"));time.sleep(1.4)
             screenshot("fresh-reopened")
             for pane in (SP,TP,QP):same("mode-restored","fresh-reopened",pane)
-            (OUT/"measurements.json").write_text(json.dumps(dict(session=dict(tab=ST,x=17,y=sy),thread=dict(tab=TT,x=23,y=ty),short=dict(tab=QT,x=31,y=HIGH),focused=NT,focusedPane=NP,high_accepted_y=HIGH,no_motion_preserved=True,continued_focused_input=True,held_player_AE=0,role_mode_and_fresh_reopen_crop_AE=0,delayed_first_ack_release="explicit bounded 15s",host_check_rect=host_check_rect,pane_tab_ys={str(pane):points[pane][1] for pane in (SP,TP,QP)},**HASHES),indent=2))
+            (OUT/"measurements.json").write_text(json.dumps(dict(session=dict(tab=ST,x=17,y=sy),thread=dict(tab=TT,x=23,y=ty),short=dict(tab=QT,x=31,y=HIGH),focused=NT,focusedPane=NP,high_accepted_y=HIGH,focusedRevealWrites=len(reveals),no_motion_preserved=True,continued_focused_input=True,held_player_AE=0,role_mode_and_fresh_reopen_crop_AE=0,delayed_first_ack_release="explicit bounded 15s",host_check_rect=host_check_rect,pane_tab_ys={str(pane):points[pane][1] for pane in (SP,TP,QP)},**HASHES),indent=2))
         finally:
             for p in reversed(PROCESSES):
                 if p.poll() is None:p.terminate()
@@ -461,9 +490,13 @@ trace=[json.loads(l) for l in WIRE.read_text().splitlines()]
 assert all(r["ok"] for r in trace if r["phase"]=="ack")
 sent=[r for r in trace if r["phase"]=="sent"]
 actions=[r["params"]["action"] for r in sent if r["method"]=="workspace.apply"]
-assert [a["kind"] for a in actions]==["focus","focus","setPosition","setPosition","focus","focus","saveLayout"],actions
+reveals=m["focusedRevealWrites"];assert 0<=reveals<=8
+assert [a["kind"] for a in actions]==["focus","focus","setPosition","setPosition"]+["setPosition"]*reveals+["focus","focus","saveLayout"],actions
 assert [a["tabId"] for a in actions if a["kind"]=="focus"]==[QT,NT,ST,NT]
-assert [a["tabId"] for a in actions if a["kind"]=="setPosition"]==[ST,TT]
+assert [a["tabId"] for a in actions if a["kind"]=="setPosition"]==[ST,TT]+[NT]*reveals
+if reveals:
+    assert actions[3+reveals]["position"]["scrollY"]==0
+    assert all(a["position"]["scrollX"]==0 for a in actions[4:4+reveals])
 for i,row in enumerate(trace):
     if row["phase"]=="sent" and row["method"]=="workspace.apply" and row["params"]["action"]["kind"]=="setPosition":
         assert trace[i-2]["method"]==trace[i-1]["method"]==trace[i+2]["method"]==trace[i+3]["method"]=="workspace.status"
@@ -476,7 +509,7 @@ for i,row in enumerate(trace):
             if node["kind"]=="pane":return next(((node["id"],tab) for tab in node["tabs"] if tab["id"]==target),None)
             return tab_in_tree(node["first"]) or tab_in_tree(node["second"])
         pane,tab=tab_in_tree(expected["state"]["working"]["tree"])
-        assert pane in (SP,TP) and tab["position"]==dict(a["position"],scrollY=tab["position"]["scrollY"])
+        assert pane in (SP,TP,NP) and (pane!=NP or target==NT) and tab["position"]==dict(a["position"],scrollY=tab["position"]["scrollY"])
         tab["position"]=copy.deepcopy(a["position"])
         for key in ("history","recentlyClosed"):
             for visit in expected["state"][key]:

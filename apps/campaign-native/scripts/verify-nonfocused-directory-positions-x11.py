@@ -480,30 +480,44 @@ def proof():
             def clean_ready():
                 return enabled("npc-edit") and 20 in keyed("shell-mode-gm")["states"] and enabled(f"directory-{SP}-story-0")
             def clean_capture(name,reference=None,sync_elapsed=False):
+                # The synthetic Session interior has actual Ghost-button
+                # foreground RGB(239,240,242) when enabled versus
+                # RGB(133,139,143) in the disabled phase. Waiting for an
+                # ACK/AT-SPI Enabled is insufficient to know that its
+                # raster has painted. Use the positive exact enabled
+                # foreground as a phase witness only; compare every RGB
+                # pixel of the same full pane crop without any mask below.
+                sample=0
                 for attempt in range(8):
                     wait(clean_ready)
                     if sync_elapsed:
-                        # Compare enabled, painted rows in the same geometry
-                        # immediately after a completed elapsed checkpoint. A
-                        # parent's AT-SPI Enabled may update ahead of its last
-                        # rendered frame, so exclude any intervening heartbeat
-                        # in the entire actual capture, not just its final state.
                         fresh_elapsed_ack()
                     heartbeat_count=wire_count("presentation.heartbeat",sent=True)
                     if sync_elapsed and heartbeat_count!=wire_count("presentation.heartbeat"):continue
-                    candidate=name if attempt==0 else f"{name}-retry-{attempt}"
-                    screenshot(candidate)
-                    if sync_elapsed and (heartbeat_count!=wire_count("presentation.heartbeat",sent=True)
-                                         or heartbeat_count!=wire_count("presentation.heartbeat")):continue
-                    if not clean_ready():continue
-                    # Same exact pane crop geometry and zero pixel difference.
-                    if reference is not None and any(
-                        ImageChops.difference(pane_crop(reference,pane),pane_crop(candidate,pane)).getbbox() is not None for pane in (SP,CP)):
-                        continue
-                    if attempt:
-                        (OUT/(name+"-attempt-0.png")).write_bytes((OUT/(name+".png")).read_bytes())
-                        (OUT/(name+".png")).write_bytes((OUT/(candidate+".png")).read_bytes())
-                    return
+                    # Allow later paints in this *same* acknowledged phase.
+                    # No repeated clicks, wheel, mode or host write.
+                    for _ in range(3 if sync_elapsed else 1):
+                        if sync_elapsed and (heartbeat_count!=wire_count("presentation.heartbeat",sent=True)
+                                             or heartbeat_count!=wire_count("presentation.heartbeat")):break
+                        candidate=name if sample==0 else f"{name}-retry-{sample}"
+                        sample+=1
+                        screenshot(candidate)
+                        if sync_elapsed and (heartbeat_count!=wire_count("presentation.heartbeat",sent=True)
+                                             or heartbeat_count!=wire_count("presentation.heartbeat")):break
+                        if not clean_ready():continue
+                        if sync_elapsed:
+                            art=pane_crop(candidate,SP)
+                            colors=art.getcolors(art.width*art.height)
+                            assert colors is not None
+                            if next((n for n,rgb in colors if rgb==(239,240,242)),0)<1000:
+                                continue
+                        if reference is not None and any(
+                            ImageChops.difference(pane_crop(reference,pane),pane_crop(candidate,pane)).getbbox() is not None for pane in (SP,CP)):
+                            continue
+                        if candidate!=name:
+                            (OUT/(name+"-attempt-0.png")).write_bytes((OUT/(name+".png")).read_bytes())
+                            (OUT/(name+".png")).write_bytes((OUT/(candidate+".png")).read_bytes())
+                        return
                 raise AssertionError((name,"no exact clean viewport capture"))
             unchanged_scope();clean_capture("clean-before-mode",sync_elapsed=True);unchanged_scope()
             def select_mode(key):

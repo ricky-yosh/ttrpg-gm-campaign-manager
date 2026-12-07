@@ -391,10 +391,27 @@ def proof():
             assert page_click("record-search-next",200,212)==c
             # Actual focus and keyboard action, duplicate names resolved by exact ID.
             def focus(key):
-                r=keyed(key)
-                assert ENABLED in r["states"] and FOCUSABLE in r["states"],r
-                assert call(access,tuple(r["ref"]),COMPONENT,"GrabFocus")[0]
-                wait(lambda:FOCUSED in keyed(key)["states"])
+                # Results are authority-gated during elapsed work. Acquire
+                # focus immediately behind a fresh successful heartbeat, and
+                # verify this exact page/identity without sending any command.
+                search_before=wire_count("record.search",sent=True)
+                ws_before=wire_count("workspace.apply",sent=True)
+                for attempt in range(2):
+                    heartbeat=wire_count("presentation.heartbeat")
+                    wait(lambda:wire_count("presentation.heartbeat")>heartbeat
+                         and wire_count("presentation.heartbeat",sent=True)==wire_count("presentation.heartbeat"))
+                    r=wait(lambda:r if (r:=keyed(key)) and ENABLED in r["states"] and FOCUSABLE in r["states"] else None)
+                    assert active()["destination"]==search_dir and latest_page()==c
+                    assert call(access,tuple(r["ref"]),COMPONENT,"GrabFocus")[0]
+                    try:
+                        wait(lambda:FOCUSED in keyed(key)["states"] and ENABLED in keyed(key)["states"],3)
+                        break
+                    except AssertionError:
+                        screenshot("focus-not-admitted-"+str(attempt))
+                        (OUT/("focus-not-admitted-"+str(attempt)+".json")).write_text(json.dumps(keyed(key),indent=2))
+                        assert attempt==0 and active()["destination"]==search_dir and latest_page()==c
+                        assert wire_count("record.search",sent=True)==search_before and wire_count("workspace.apply",sent=True)==ws_before
+                assert wire_count("record.search",sent=True)==search_before and wire_count("workspace.apply",sent=True)==ws_before
             focus("record-search-result-0")
             xdo("key","Down")
             wait(lambda:FOCUSED in keyed("record-search-result-1")["states"])
