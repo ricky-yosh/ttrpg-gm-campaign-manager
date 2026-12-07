@@ -2,6 +2,7 @@
 """Real Rune session beat editing and acknowledged-result recovery on synthetic packages only."""
 import json,os,subprocess,sys,tempfile,copy,uuid
 from pathlib import Path
+from workspace_scroll_audit import audit_session_scrolls
 app=Path(__file__).resolve().parent.parent
 host=os.environ.get("CAMPAIGN_REAL_HOST",os.environ.get("CAMPAIGN_HOST",str(app.parent.parent/"target/debug/campaign")))
 if os.environ.get("CAMPAIGN_BEAT_WIRE"):
@@ -10,7 +11,7 @@ if os.environ.get("CAMPAIGN_BEAT_WIRE"):
         with open(os.environ["CAMPAIGN_BEAT_WIRE"],"w",buffering=1) as log:
             for line in sys.stdin:
                 req=json.loads(line); method=req["method"]
-                log.write(json.dumps({"method":method,"phase":"sent","params":req["params"] if method=="session.update" else None})+"\n")
+                log.write(json.dumps({"method":method,"phase":"sent","params":req["params"] if method in {"session.update","workspace.status","workspace.apply"} else None})+"\n")
                 child.stdin.write(line);child.stdin.flush()
                 response=child.stdout.readline()
                 if not response:break
@@ -18,7 +19,7 @@ if os.environ.get("CAMPAIGN_BEAT_WIRE"):
                 if method=="session.update" and "result" in reply and os.environ.get("CAMPAIGN_BEAT_BAD_ACK"):
                     reply["result"]={"unsupportedSyntheticAck":True};response=json.dumps(reply)+"\n"
                 sys.stdout.write(response);sys.stdout.flush()
-                log.write(json.dumps({"method":method,"phase":"ack","ok":"result" in reply})+"\n")
+                log.write(json.dumps({"method":method,"phase":"ack","ok":"result" in reply,**({"result":reply.get("result")} if method in {"workspace.status","workspace.apply"} else {})})+"\n")
     finally:
         child.stdin.close();child.wait()
     sys.exit()
@@ -111,7 +112,7 @@ wire=out/"wire.jsonl"
 env=dict(os.environ,CAMPAIGN_HOST=str(Path(__file__).resolve()),CAMPAIGN_REAL_HOST=host,CAMPAIGN_BEAT_WIRE=str(wire))
 if recovery:env["CAMPAIGN_BEAT_BAD_ACK"]="1"
 checkpoints=[24.9,30.2,retained] if recovery else [24.9,30.2,33.2,35.2]
-args=[binary,"--realtime","--window","gm","--size","1600x1900","--scale","1","--fps","15","--script",str(script),"--at",str(t),"--tree-at",",".join(map(str,checkpoints)),"--tree",str(out/"final.json"),"--snap",str(out/"final.png")]
+args=[binary,"--realtime","--window","gm","--size","1600x2100","--scale","1","--fps","15","--script",str(script),"--at",str(t),"--tree-at",",".join(map(str,checkpoints)),"--tree",str(out/"final.json"),"--snap",str(out/"final.png")]
 with (out/"gui.log").open("w") as log:subprocess.run(args,env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
 rows=[json.loads(l) for l in wire.read_text().splitlines()]
 sent=[r for r in rows if r["phase"]=="sent"]
@@ -120,7 +121,8 @@ assert count("session.update")==1 and count("campaign.save")==1
 assert count("history.undo")==int(not recovery) and count("history.redo")==int(not recovery)
 # Discovery allowlist rejects implicit publication, navigation, visibility or movement.
 methods=[json.loads(l)["result"] for l in subprocess.check_output([host,"run"],input=json.dumps({"method":"system.describe","params":{}})+"\n",text=True).splitlines()][0]
-allowed=set(methods["queries"])|{"campaign.open","session.update","campaign.save","history.undo","history.redo"}
+scrolls=audit_session_scrolls(rows,baseline["id"],a["id"])
+allowed=set(methods["queries"])|{"campaign.open","session.update","campaign.save","history.undo","history.redo","workspace.apply"}
 assert all(r["method"] in allowed for r in sent),sent
 assert all(r["ok"] for r in rows if r["phase"]=="ack"),rows
 params=next(r["params"] for r in sent if r["method"]=="session.update")
@@ -152,4 +154,4 @@ if recovery:
 else:
  assert "1. Retained beat · planned ·  keep " in texts(2) and "2. Reviewed removal · planned ·  remove " in texts(2)
  assert f"1. New private beat · happened · {fresh}" in texts(3) and "2. Retained beat revised · skipped ·  keep " in texts(3)
-print("PASS", "recovery" if recovery else "normal", out)
+print("PASS", "recovery" if recovery else "normal", f"{scrolls} exact position-only checkpoints", out)

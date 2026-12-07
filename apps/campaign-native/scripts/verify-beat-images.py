@@ -11,6 +11,7 @@ import sys
 import tempfile
 from pathlib import Path
 from PIL import Image
+from workspace_scroll_audit import audit_session_scrolls
 
 # Test-only proxy: real host receives each synthetic request exactly once;
 # the recovery mode replaces only the already-accepted session.update result.
@@ -23,7 +24,7 @@ if os.environ.get("CAMPAIGN_BEAT_IMAGE_WIRE"):
                 request = json.loads(line)
                 method = request["method"]
                 log.write(json.dumps(dict(method=method, phase="sent",
-                                          params=request["params"] if method=="session.update" else None))+"\n")
+                                          params=request["params"] if method in {"session.update","workspace.status","workspace.apply"} else None))+"\n")
                 child.stdin.write(line); child.stdin.flush()
                 response = child.stdout.readline()
                 if not response: break
@@ -32,7 +33,7 @@ if os.environ.get("CAMPAIGN_BEAT_IMAGE_WIRE"):
                     reply["result"] = {"unsupportedSyntheticAck": True}
                     response = json.dumps(reply)+"\n"
                 sys.stdout.write(response); sys.stdout.flush()
-                log.write(json.dumps(dict(method=method, phase="ack", ok="result" in reply))+"\n")
+                log.write(json.dumps(dict(method=method, phase="ack", ok="result" in reply, **({"result":reply.get("result")} if method in {"workspace.status","workspace.apply"} else {})))+"\n")
     finally:
         child.stdin.close()
         try: child.wait(timeout=5)
@@ -277,7 +278,8 @@ sent=[r["method"] for r in wire if r["phase"]=="sent"]
 assert sent.count("session.update")==1 and sent.count("campaign.save")==1
 assert sent.count("history.undo")==int(not RECOVERY) and sent.count("history.redo")==int(not RECOVERY)
 methods,=rpc(("system.describe",{}))
-assert set(sent)<=set(methods["queries"])|{"campaign.open","session.update","campaign.save","history.undo","history.redo"},sent
+scrolls=audit_session_scrolls(wire,baseline["id"],session["id"])
+assert set(sent)<=set(methods["queries"])|{"campaign.open","session.update","campaign.save","history.undo","history.redo","workspace.apply"},sent
 assert not any(m.startswith("asset.") for m in sent)
 expected=copy.deepcopy(session)
 expected["beats"][0]["notes"][0]["url"]=new_url
@@ -307,4 +309,4 @@ pixels(reopened,OUT/"reopen.png",PREFIX+"-image-0",asset_color)
 pixels(reopened,OUT/"reopen.png",PREFIX+"-image-1",asset_color)
 assert element(reopened,PREFIX+"-leaf-0-p0")["text"]=="PRIVATE_REPLACED_CAPTION"
 assert element(reopened,PREFIX+"-leaf-1-p0")["text"]=="PRIVATE_INSERTED_CAPTION"
-print(f"PASS selected private beat image replacement/insertion/Undo/Redo, exact saved composite owner and fresh raster ({'recovery' if RECOVERY else 'normal'}): {OUT}")
+print(f"PASS selected private beat image replacement/insertion/Undo/Redo, exact saved composite owner and fresh raster ({'recovery' if RECOVERY else 'normal'}), {scrolls} exact position-only checkpoints: {OUT}")
