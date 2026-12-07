@@ -87,6 +87,7 @@ CASES = {
     "public-cards": Case("verify-public-cards.py", timeout=900, group="presenter"),
     "player-links": Case("verify-player-links.py", "system-python", timeout=900, group="presenter"),
     "presenter-layers": Case("verify-presenter-layers.py", timeout=900, group="presenter"),
+    "hint-fade": Case("verify-hint-fade-x11.py", "system-python", timeout=900, group="presenter"),
     "scene-editor": Case("verify-scene-editor.py", group="presenter"),
     "worker": Case("verify-worker.py", group="recovery"),
     "host-restart": Case("verify-host-restart.py", group="recovery"),

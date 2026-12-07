@@ -10,6 +10,7 @@ mod command_palette;
 mod creature_catalog_view;
 mod faction_members_view;
 mod file_picker;
+mod hint_animation;
 mod host_reconciliation;
 mod host_transport;
 mod host_worker;
@@ -366,6 +367,7 @@ fn frame_view(
     images: &PublicCardImages,
     key: &str,
     full: bool,
+    hint_opacity: f32,
 ) -> El {
     match frame {
         Some(PublicFrame::Composition(composition)) => player_layers_view::composition_view(
@@ -381,6 +383,7 @@ fn frame_view(
             images,
             key,
             full,
+            hint_opacity,
         ),
         _ => base_frame_view(
             frame.map(PublicFrame::base),
@@ -404,6 +407,10 @@ pub(crate) fn player_view(state: &PlayerWindow, _: &mut Cx<PlayerWindow>) -> El 
     // No campaign name, GM selectors or status structure is available here.
     col()
         .key("player-window")
+        // The public frame is an atomic authoritative update, not a UI
+        // navigation animation; only the explicit hint alpha is animated.
+        .instant_changes()
+        .instant_entrances()
         .w_full()
         .h_full()
         .padding(40.0)
@@ -416,6 +423,7 @@ pub(crate) fn player_view(state: &PlayerWindow, _: &mut Cx<PlayerWindow>) -> El 
             &state.card_images,
             "public",
             true,
+            state.hint_opacity(),
         ))
 }
 
@@ -1576,6 +1584,7 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
                     },
                     "gm-preview",
                     false,
+                    state.preview_hint_opacity(),
                 )),
         );
     }

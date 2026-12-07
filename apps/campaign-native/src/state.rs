@@ -3,6 +3,7 @@
 
 use crate::command_palette as palette;
 use crate::creature_catalog_view as creatures;
+use crate::hint_animation::{Target as HintTarget, Visual as HintVisual};
 use crate::host_reconciliation as reconciliation;
 use crate::map_annotation_view as decorations;
 use crate::map_pin_location_view as compound;
@@ -102,7 +103,7 @@ use std::{
     rc::Rc,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -140,6 +141,7 @@ struct PlayerConnection {
     published: Arc<AtomicBool>,
     placement_lost: Arc<AtomicBool>,
     full_size_blank_drawn: Arc<AtomicBool>,
+    drawn_hint_alpha: Arc<AtomicU32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -186,6 +188,8 @@ pub struct PlayerWindow {
     pub frame: Option<PublicFrame>,
     pub map_image: Option<Pixels>,
     pub card_images: PublicCardImages,
+    hint_visual: HintVisual,
+    drawn_hint_alpha: Option<Arc<AtomicU32>>,
     closed: Option<Arc<AtomicBool>>,
     wake_gm: Option<Waker>,
     projector_target: Option<Monitor>,
@@ -197,6 +201,87 @@ pub struct PlayerWindow {
 }
 
 impl PlayerWindow {
+    pub(crate) fn hint_opacity(&self) -> f32 {
+        self.hint_visual.opacity()
+    }
+
+    fn drawn_hint(&self) -> Option<f32> {
+        self.drawn_hint_alpha.as_ref().and_then(|alpha| {
+            let value = f32::from_bits(alpha.load(Ordering::Acquire));
+            value.is_finite().then_some(value)
+        })
+    }
+
+    fn adopt_projection(
+        &mut self,
+        frame: Option<PublicFrame>,
+        raster: Option<Pixels>,
+        images: PublicCardImages,
+        hint: HintTarget,
+    ) {
+        let same_hint = match (&self.frame, &frame) {
+            (Some(PublicFrame::Composition(old)), Some(PublicFrame::Composition(next))) => {
+                old.hint.is_some() && old.hint == next.hint
+            }
+            _ => false,
+        };
+        let hint = if frame.as_ref().is_some_and(PublicFrame::has_hint) {
+            hint
+        } else {
+            HintTarget::Absent
+        };
+        self.hint_visual
+            .adopt(hint, same_hint, self.drawn_hint(), Instant::now());
+        self.frame = frame;
+        self.map_image = raster;
+        self.card_images = images;
+    }
+
+    fn poll_hint(&mut self, _: f64, tx: &mut Tx) -> bool {
+        // Both ordinary windowed and projector output are revoked before a
+        // queued presentation callback can publish. Do not keep a stale
+        // animation alive after revocation (even if its wake was queued).
+        if self
+            .output_valid
+            .as_ref()
+            .is_some_and(|v| !v.load(Ordering::Acquire))
+            || self.projector_blank()
+        {
+            return false;
+        }
+        let (changed, wake) = self.hint_visual.poll(Instant::now());
+        if let Some(delay) = wake {
+            tx.wake_after(delay);
+        }
+        changed
+    }
+
+    fn record_drawn(rt: &rune::Runtime<Self>) {
+        let state = &rt.state;
+        if state
+            .output_valid
+            .as_ref()
+            .is_some_and(|v| !v.load(Ordering::Acquire))
+            || state.projector_blank()
+        {
+            return;
+        }
+        let Some(shared) = &state.drawn_hint_alpha else {
+            return;
+        };
+        let alpha = rt
+            .elements()
+            .iter()
+            .find(|el| !el.exiting && el.key.as_deref() == Some("public-hint"))
+            .map_or(0., |el| el.opacity)
+            .clamp(0., 1.);
+        if shared.swap(alpha.to_bits(), Ordering::AcqRel) != alpha.to_bits()
+            && let Some(wake) = &state.wake_gm
+        {
+            wake();
+        }
+    }
+
     pub(crate) fn projector_blank(&self) -> bool {
         self.projector_target.is_some()
             && (!self
@@ -225,6 +310,10 @@ impl PlayerWindow {
         self.frame = None;
         self.map_image = None;
         self.card_images = PublicCardImages::default();
+        self.hint_visual = HintVisual::default();
+        if let Some(alpha) = &self.drawn_hint_alpha {
+            alpha.store(0f32.to_bits(), Ordering::Release);
+        }
     }
     fn projector_placement(&mut self, placement: rune::WindowPlacement, tx: &mut Tx) -> bool {
         let Some(target) = &self.projector_target else {
@@ -286,6 +375,7 @@ struct PlayerProjection {
     frame: Option<PublicFrame>,
     raster: Option<PublicMapRaster>,
     images: PublicCardImages,
+    hint: HintTarget,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -6042,9 +6132,12 @@ impl Model {
             self.blank_player();
             return Err("Unexpected Presenter layer acknowledgement; refresh explicitly.".into());
         }
-        self.adopt_presenter(status, false).map_err(|error| {
-            format!("Presenter layer accepted; output refresh incomplete: {error}")
-        })?;
+        self.adopt_presenter_with_hint(
+            status,
+            false,
+            matches!(request.action, LayerAction::ShowHint {}),
+        )
+        .map_err(|error| format!("Presenter layer accepted; output refresh incomplete: {error}"))?;
         self.status = if matches!(request.action, LayerAction::TickHint {}) {
             "Available views cue updated.".into()
         } else {
@@ -6200,6 +6293,15 @@ impl Model {
         status: PresenterStatus,
         open_window: bool,
     ) -> Result<(), String> {
+        self.adopt_presenter_with_hint(status, open_window, false)
+    }
+
+    fn adopt_presenter_with_hint(
+        &mut self,
+        status: PresenterStatus,
+        open_window: bool,
+        explicit_show: bool,
+    ) -> Result<(), String> {
         if self.campaign.as_ref().map(|campaign| &campaign.id) != Some(&status.campaign_id) {
             self.presenter = None;
             self.presenter_live_map = None;
@@ -6231,6 +6333,8 @@ impl Model {
             .valid(&status.next_selection, status.next.viewport())
             || status.live.has_hint() != status.live_hint_remaining_ms.is_some()
             || status.next.has_hint() != status.next_hint_remaining_ms.is_some()
+            || status.live_hint_remaining_ms.is_some_and(|ms| ms > 4_000)
+            || status.next_hint_remaining_ms.is_some_and(|ms| ms > 4_000)
         {
             self.presenter = Some(status);
             self.presenter_live_map = None;
@@ -6241,6 +6345,13 @@ impl Model {
             self.blank_player();
             return Err("Inconsistent Presenter tab/hint metadata; output cleared.".into());
         }
+        let fresh_visual_hint = status.status == Playback::Live
+            && (explicit_show
+                || self.presenter.as_ref().is_none_or(|prior| {
+                    prior.status != Playback::Live
+                        || prior.live_selection != status.live_selection
+                        || !prior.live.has_hint()
+                }));
         self.hint_deadline = if status.status == Playback::Live {
             status
                 .live_hint_remaining_ms
@@ -6301,7 +6412,7 @@ impl Model {
             return Err("Inconsistent live frame; player output cleared.".into());
         }
         if let Some(frame) = frame {
-            self.publish_player(frame, open_window)?;
+            self.publish_player(frame, open_window, fresh_visual_hint)?;
         } else {
             self.close_player();
         }
@@ -6758,7 +6869,12 @@ impl Model {
         Ok(())
     }
 
-    fn publish_player(&mut self, frame: PublicFrame, open_window: bool) -> Result<(), String> {
+    fn publish_player(
+        &mut self,
+        frame: PublicFrame,
+        open_window: bool,
+        fresh_hint: bool,
+    ) -> Result<(), String> {
         if self.player.is_none() && !open_window {
             return Ok(());
         }
@@ -6775,6 +6891,22 @@ impl Model {
                 "Player endpoint differs from accepted public Live; output cleared.".into(),
             );
         }
+        // Only the independently verified public frame and its bounded
+        // visual clock cross to PlayerWindow. Never send PresenterStatus.
+        let incoming_hint = if frame.has_hint() {
+            let status = self.presenter.as_ref().expect("checked exact status");
+            match status.status {
+                Playback::Live => self
+                    .hint_deadline
+                    .map_or(HintTarget::Absent, HintTarget::Live),
+                Playback::Paused => status
+                    .live_hint_remaining_ms
+                    .map_or(HintTarget::Absent, HintTarget::Held),
+                Playback::Stopped => HintTarget::Absent,
+            }
+        } else {
+            HintTarget::Absent
+        };
         let reuse: Vec<_> = self.presenter_live_map.as_ref().into_iter().collect();
         let projection = self.player.get_or_insert_with(PlayerProjection::default);
         if let Err(error) =
@@ -6782,9 +6914,11 @@ impl Model {
         {
             projection.frame = None;
             projection.images = PublicCardImages::default();
+            projection.hint = HintTarget::Absent;
             return Err(error);
         }
         projection.images.update(&frame);
+        projection.hint = projection.hint.accept(incoming_hint, fresh_hint);
         projection.frame = Some(frame);
         self.raise_player |= open_window;
         Ok(())
@@ -6798,6 +6932,7 @@ impl Model {
             projection.frame = None;
             projection.raster = None;
             projection.images = PublicCardImages::default();
+            projection.hint = HintTarget::Absent;
         }
     }
     fn close_player(&mut self) {
@@ -6947,6 +7082,7 @@ pub struct State {
     dock_geometry_generation: u64,
     dock_measurements: HashMap<Id, ([f32; 4], f32)>,
     pub(crate) shell_mode: shell::Mode,
+    preview_hint_bits: u32,
     mode_generation: u64,
     sidebar_drag: Option<sidebar::DragState>,
     pub(crate) show_keyboard_help: bool,
@@ -7280,6 +7416,7 @@ impl State {
             dock_geometry_generation: 1,
             dock_measurements: HashMap::new(),
             shell_mode: shell::Mode::Gm,
+            preview_hint_bits: 1f32.to_bits(),
             mode_generation: 1,
             sidebar_drag: None,
             show_keyboard_help: false,
@@ -17185,9 +17322,12 @@ impl State {
         let player_drawn = full_size_blank_drawn.clone();
         let drawn_target = target.clone();
         let drawn_wake = self.waker.clone();
+        let drawn_hint_alpha = Arc::new(AtomicU32::new(f32::NAN.to_bits()));
+        let player_hint_alpha = drawn_hint_alpha.clone();
         let size = (target.size.0.min(720), target.size.1.min(520));
         let spec = AppSpec {
             on_key: Some(PlayerWindow::escape),
+            poll: Some(PlayerWindow::poll_hint),
             ..AppSpec::new(
                 "Player projector",
                 (720., 520.),
@@ -17205,6 +17345,7 @@ impl State {
                 ..Default::default()
             })
             .init(move || PlayerWindow {
+                drawn_hint_alpha: Some(player_hint_alpha),
                 projector_target: Some(player_target),
                 output_valid: Some(player_valid),
                 output_authorized: Some(player_authorized),
@@ -17216,6 +17357,7 @@ impl State {
                 ..Default::default()
             })
             .on_frame_drawn(move |rt| {
+                PlayerWindow::record_drawn(rt);
                 // Rune has submitted a real opaque blank frame covering the
                 // complete target at its actual scale. A resize observation
                 // alone may precede swapchain repaint on X11.
@@ -17253,6 +17395,7 @@ impl State {
             published,
             placement_lost,
             full_size_blank_drawn,
+            drawn_hint_alpha,
         });
     }
 
@@ -17442,6 +17585,7 @@ impl State {
         let frame = projection.frame.clone();
         let raster = projection.raster.as_ref().map(|r| r.pixels().clone());
         let images = projection.images.clone();
+        let hint = projection.hint;
         if let Some(connection) = &self.player_window {
             if connection.ticket != ticket
                 || connection.closed.load(Ordering::Acquire)
@@ -17454,9 +17598,7 @@ impl State {
             let published = connection.published.clone();
             connection.app.update(move |p, _| {
                 if valid.load(Ordering::Acquire) && authorized.load(Ordering::Acquire) {
-                    p.frame = frame;
-                    p.map_image = raster;
-                    p.card_images = images;
+                    p.adopt_projection(frame, raster, images, hint);
                     published.store(true, Ordering::Release);
                 }
             });
@@ -17478,23 +17620,31 @@ impl State {
         let player_authorized = authorized.clone();
         let player_published = published.clone();
         let wake_gm = self.waker.clone();
-        let app = App::new(AppSpec::new(
-            "Player preview",
-            (720., 520.),
-            PlayerWindow::default,
-            player_view,
-        ))
-        .init(move || PlayerWindow {
-            frame,
-            map_image: raster,
-            card_images: images,
-            closed: Some(player_closed),
-            wake_gm,
-            output_valid: Some(player_valid),
-            output_authorized: Some(player_authorized),
-            output_published: Some(player_published),
-            ..Default::default()
+        let drawn_hint_alpha = Arc::new(AtomicU32::new(f32::NAN.to_bits()));
+        let player_hint_alpha = drawn_hint_alpha.clone();
+        let app = App::new(AppSpec {
+            poll: Some(PlayerWindow::poll_hint),
+            ..AppSpec::new(
+                "Player preview",
+                (720., 520.),
+                PlayerWindow::default,
+                player_view,
+            )
         })
+        .init(move || {
+            let mut player = PlayerWindow {
+                drawn_hint_alpha: Some(player_hint_alpha),
+                closed: Some(player_closed),
+                wake_gm,
+                output_valid: Some(player_valid),
+                output_authorized: Some(player_authorized),
+                output_published: Some(player_published),
+                ..Default::default()
+            };
+            player.adopt_projection(frame, raster, images, hint);
+            player
+        })
+        .on_frame_drawn(PlayerWindow::record_drawn)
         .on_close(|p, _| p.signal_close());
         let handle = app.handle();
         let window = rune::open_window(WindowSpec::from_app("player", app));
@@ -17508,8 +17658,22 @@ impl State {
             published,
             placement_lost,
             full_size_blank_drawn: Arc::new(AtomicBool::new(false)),
+            drawn_hint_alpha,
         });
     }
+
+    pub(crate) fn preview_hint_opacity(&self) -> f32 {
+        if self.preview_mode != PreviewMode::Live || !self.model.active() {
+            return 1.;
+        }
+        self.player_window
+            .as_ref()
+            .filter(|p| p.valid.load(Ordering::Acquire) && p.published.load(Ordering::Acquire))
+            .map(|p| f32::from_bits(p.drawn_hint_alpha.load(Ordering::Acquire)))
+            .filter(|v| v.is_finite())
+            .unwrap_or(1.)
+    }
+
     fn fail_closed(&mut self, error: String) {
         self.visible_records.clear();
         self.comparison_pending = None;
@@ -18762,6 +18926,12 @@ impl State {
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         self.model.workspace_clock = now;
         let mut changed = self.check_projector(tx);
+        let preview_bits = self.preview_hint_opacity().to_bits();
+        if self.preview_hint_bits != preview_bits {
+            self.preview_hint_bits = preview_bits;
+            changed |=
+                self.shell_mode == shell::Mode::Presenter && self.preview_mode == PreviewMode::Live;
+        }
         if self
             .sidebar_drag
             .as_ref()
@@ -19046,6 +19216,72 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn actual_rune_player_hint_draws_only_public_subtree_and_holds_last_pixels() {
+        let frame: PublicFrame = serde_json::from_value(serde_json::json!({
+            "kind":"composition","base":{"kind":"blank"},
+            "spotlight":null,"presence":null,
+            "hint":{"views":["inventory","characters"],"current":"inventory"}
+        }))
+        .unwrap();
+        let drawn = Arc::new(AtomicU32::new(f32::NAN.to_bits()));
+        let mut player = PlayerWindow {
+            drawn_hint_alpha: Some(drawn.clone()),
+            ..Default::default()
+        };
+        player.adopt_projection(
+            Some(frame.clone()),
+            None,
+            PublicCardImages::default(),
+            HintTarget::Held(240),
+        );
+        let mut rt = rune::Runtime::new(
+            player,
+            crate::player_view,
+            (900., 700.),
+            rune::Env::new(true, 1.),
+        );
+        for _ in 0..20 {
+            rt.frame(1. / 60.);
+        }
+        PlayerWindow::record_drawn(&rt);
+        assert_eq!(rt.state.drawn_hint(), Some(0.5));
+        let element = |rt: &rune::Runtime<PlayerWindow>, key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+                .unwrap()
+        };
+        assert_eq!(element(&rt, "public-hint-Inventory").opacity, 0.5);
+        assert_eq!(element(&rt, "public-stage").opacity, 1.);
+        assert!(!element(&rt, "public-hint-Inventory").focusable);
+        rt.state.adopt_projection(
+            Some(frame),
+            None,
+            PublicCardImages::default(),
+            HintTarget::Held(4000),
+        );
+        rt.invalidate();
+        for _ in 0..20 {
+            rt.frame(1. / 60.);
+        }
+        PlayerWindow::record_drawn(&rt);
+        assert_eq!(rt.state.drawn_hint(), Some(0.5));
+        rt.state
+            .adopt_projection(None, None, PublicCardImages::default(), HintTarget::Absent);
+        rt.invalidate();
+        rt.frame(1. / 60.);
+        PlayerWindow::record_drawn(&rt);
+        assert_eq!(rt.state.drawn_hint(), Some(0.));
+        assert!(
+            rt.elements()
+                .iter()
+                .all(|e| e.key.as_deref() != Some("public-hint"))
+        );
+        rt.state.clear();
+        assert_eq!(rt.state.hint_opacity(), 0.);
+    }
 
     #[test]
     fn launch_candidate_prefill_requires_verified_initial_empty_host_and_never_restarts() {

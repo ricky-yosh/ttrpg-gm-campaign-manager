@@ -462,9 +462,14 @@ fn presence_view(presence: &Presence, images: &PublicCardImages, key: &str, full
         .scroll(ScrollSpec::default())
 }
 
-fn hint_view(hint: &ViewHint, key: &str, full: bool) -> El {
+fn hint_view(hint: &ViewHint, key: &str, full: bool, opacity: f32) -> El {
     let mut cue = col()
         .key(format!("{key}-hint"))
+        .opacity(opacity)
+        .opacity_motion(rune::Anim::INSTANT)
+        .transition_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
+        .instant_changes()
+        .instant_entrances()
         .w_full()
         .min_w(0.0)
         .gap(3.0)
@@ -501,6 +506,7 @@ pub(crate) fn composition_view<B>(
     images: &PublicCardImages,
     key: &str,
     full: bool,
+    hint_opacity: f32,
 ) -> El {
     let mut stage = col()
         .key(format!("{key}-stage"))
@@ -509,9 +515,12 @@ pub(crate) fn composition_view<B>(
         .min_w(0.0)
         .min_h(if full { 260.0 } else { 180.0 })
         .child(base);
-    if layers.spotlight.is_some() || layers.hint.is_some() {
+    let hint = layers.hint.as_ref().filter(|_| hint_opacity > 0.);
+    if layers.spotlight.is_some() || hint.is_some() {
         let mut overlay = col()
             .key(format!("{key}-overlays"))
+            .instant_changes()
+            .transition_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
             .w_frac(if layers.spotlight.is_some() {
                 0.65
             } else {
@@ -523,8 +532,8 @@ pub(crate) fn composition_view<B>(
         if let Some(spotlight) = &layers.spotlight {
             overlay = overlay.child(spotlight_view(spotlight, images, key, full));
         }
-        if let Some(hint) = &layers.hint {
-            overlay = overlay.child(hint_view(hint, key, full));
+        if let Some(hint) = hint {
+            overlay = overlay.child(hint_view(hint, key, full, hint_opacity.clamp(0., 1.)));
         }
         stage = stage.child(overlay);
     }
@@ -647,6 +656,7 @@ mod tests {
                 &PublicCardImages::default(),
                 "fixture",
                 true,
+                1.,
             ))
     }
 
