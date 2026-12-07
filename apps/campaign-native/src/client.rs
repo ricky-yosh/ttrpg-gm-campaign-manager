@@ -730,6 +730,10 @@ impl Client {
     pub fn take_rejection(&mut self) -> Option<RpcError> {
         self.rejection.take()
     }
+    pub(crate) fn last_rejection(&self) -> Option<&RpcError> {
+        self.rejection.as_ref()
+    }
+
     pub(crate) fn require_reconcile(&mut self, method: &str) {
         self.unrecognized_ack = Some(method.to_owned());
     }

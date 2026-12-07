@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod artwork_editor;
+mod camera_checkpoint;
 mod client;
 mod faction_members_view;
 mod file_picker;
@@ -1547,7 +1548,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                 } else {
                     recovery
                 }
-            } else if state.workspace_input_blocked() {
+            } else if state.workspace_input_blocked() && !state.camera_only_input() {
                 workspace_view::workspace(state, &kit).inert()
             } else {
                 workspace_view::workspace(state, &kit)

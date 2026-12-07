@@ -2,6 +2,10 @@
 //! validation, persistence and Presenter semantics remain in the CLI host.
 
 use crate::{
+    camera_checkpoint::{
+        self, Accepted as CameraAccepted, Attempt as CameraAttempt, Queue as CameraQueue,
+        Scope as CameraScope,
+    },
     client::{
         CampaignOverview, CampaignState, Client, EditorRecord, NpcRecord, Playback,
         PresenterAction, PresenterStatus, PublicFrame, StageSelection,
@@ -158,9 +162,8 @@ struct PendingResize {
 
 #[derive(Clone)]
 struct PendingCamera {
-    tab_id: Id,
+    scope: CameraScope,
     camera: Camera,
-    due: f64,
 }
 
 #[derive(Default)]
@@ -729,6 +732,7 @@ pub struct Model {
     saved_sources: Option<SavedSourceCatalog>,
     hint_deadline: Option<Instant>,
     heartbeat_ack: Option<crate::presenter_heartbeat::Ack>,
+    camera_ack: Option<WorkspaceStatus>,
     pub workspace: Option<WorkspaceStatus>,
     pub layout_name: TextEdit,
     pub pending_workspace: Option<WorkspaceAction>,
@@ -791,6 +795,7 @@ impl Model {
             saved_sources: None,
             hint_deadline: None,
             heartbeat_ack: None,
+            camera_ack: None,
             workspace: None,
             layout_name: TextEdit::new(""),
             pending_workspace: None,
@@ -853,6 +858,7 @@ impl Model {
             saved_sources: self.saved_sources.clone(),
             hint_deadline: self.hint_deadline,
             heartbeat_ack: None,
+            camera_ack: None,
             workspace: self.workspace.clone(),
             layout_name: self.layout_name.clone(),
             pending_workspace: self.pending_workspace.clone(),
@@ -3783,7 +3789,7 @@ impl Model {
             if self
                 .pending_camera
                 .as_ref()
-                .is_none_or(|pending| pending.tab_id != tab.id)
+                .is_none_or(|pending| pending.scope.tab_id != tab.id)
                 && let Some(map) = self.active_map.as_mut()
             {
                 // Null is a meaningful reset to fit, not an instruction to keep stale zoom.
@@ -3859,17 +3865,38 @@ impl Model {
         }
     }
 
+    fn map_camera_scope(&self, host_generation: u64) -> Option<CameraScope> {
+        let map = self.active_map.as_ref()?;
+        let campaign = self.campaign.as_ref()?;
+        let workspace = self.workspace.as_ref()?;
+        if map.canvas.scene().revision() != self.revision
+            || campaign.is_archived("map", &map.record.id)
+            || workspace.campaign_id != campaign.id
+            || workspace.state.active_layout != map.layout_id
+            || !workspace.focused_tab().is_some_and(|tab| {
+                tab.id == map.tab_id && tab.destination.map_id() == Some(map.record.id.as_str())
+            })
+        {
+            return None;
+        }
+        Some(CameraScope {
+            host_generation,
+            package_path: self.active_path.clone(),
+            campaign_id: campaign.id.clone(),
+            campaign_revision: self.revision,
+            layout_id: map.layout_id,
+            tab_id: map.tab_id,
+            map_id: map.record.id.clone(),
+            mount_epoch: map.mount_epoch,
+        })
+    }
     pub fn map_event(&mut self, event: CanvasEvent) -> Result<(), String> {
         match event {
             CanvasEvent::CameraChanged(camera) => {
-                let tab_id = self.active_map.as_ref().ok_or("No active map.")?.tab_id;
-                self.pending_camera = Some(PendingCamera {
-                    tab_id,
-                    camera,
-                    due: self.workspace_clock + 0.15,
-                });
-                // Rune polls again after the UI event; the timer coalesces
-                // wheel/pan updates before a semantic workspace checkpoint.
+                // Only Model-level tests/helpers use this path. State owns
+                // the live latest-only queue and exact host generation.
+                let scope = self.map_camera_scope(0).ok_or("No accepted focused map.")?;
+                self.pending_camera = Some(PendingCamera { scope, camera });
                 Ok(())
             }
             CanvasEvent::SelectionChanged(_) => {
@@ -3919,19 +3946,7 @@ impl Model {
         }
     }
 
-    pub fn fit_map(&mut self) -> Result<(), String> {
-        if let Some(event) = self
-            .active_map
-            .as_mut()
-            .ok_or("No active map.")?
-            .canvas
-            .fit()
-        {
-            self.map_event(event)?;
-        }
-        Ok(())
-    }
-
+    #[cfg(test)]
     pub fn zoom_map(&mut self, factor: f64) -> Result<(), String> {
         let map = self.active_map.as_mut().ok_or("No active map.")?;
         let mut camera = map.canvas.camera();
@@ -3946,31 +3961,61 @@ impl Model {
         let Some(pending) = self.pending_camera.take() else {
             return Ok(());
         };
-        let tab = self
-            .workspace
-            .as_ref()
-            .and_then(WorkspaceStatus::focused_tab)
-            .filter(|tab| tab.id == pending.tab_id)
-            .ok_or("Map camera tab is no longer focused.")?;
-        let mut position = tab.position.clone();
-        if position.camera == Some(pending.camera) {
-            return Ok(());
-        }
-        position.camera = Some(pending.camera);
-        let result = self.apply_workspace(WorkspaceAction::SetPosition {
-            tab_id: pending.tab_id,
-            position,
-        });
+        let result = (|| {
+            if self
+                .map_camera_scope(pending.scope.host_generation)
+                .as_ref()
+                != Some(&pending.scope)
+            {
+                return Err("Map camera mount changed before checkpoint.".into());
+            }
+            let prior = self.workspace.clone().ok_or("No accepted workspace.")?;
+            let accepted = CameraAccepted::from_status(pending.scope.clone(), &prior)?;
+            let mut queue = CameraQueue::new(accepted.clone());
+            let now = Instant::now();
+            queue.record(&pending.scope, pending.camera, now)?;
+            let Some(attempt) = queue.begin(&accepted, now, true)? else {
+                return Ok(());
+            };
+            let ack = match self.host()?.workspace_apply(&prior, attempt.action()) {
+                Ok(ack) => ack,
+                Err(error) => {
+                    let host = self.host()?;
+                    if host.last_rejection().is_some_and(|e| {
+                        !matches!(
+                            e.data
+                                .as_ref()
+                                .and_then(|d| d.get("code"))
+                                .and_then(serde_json::Value::as_str),
+                            Some("validation" | "storage")
+                        )
+                    }) {
+                        host.require_reconcile("workspace.apply camera checkpoint conflict");
+                    }
+                    return Err(error);
+                }
+            };
+            if let Err(error) = attempt.validate_ack(&prior, &ack) {
+                self.host()?
+                    .require_reconcile("workspace.apply camera checkpoint");
+                return Err(error);
+            }
+            self.camera_ack = Some(ack.clone());
+            self.workspace = Some(ack);
+            Ok(())
+        })();
         if result.is_err() {
-            // Revert optimistic visuals to the accepted checkpoint, including
-            // a default fit after RevertLayout or a stale camera write.
+            // Roll back to the accepted exact tab camera, not a speculative
+            // worker result. Invalid success requires explicit reconciliation.
             if let Some(tab) = self
                 .workspace
                 .as_ref()
                 .and_then(WorkspaceStatus::focused_tab)
                 && let Some(map) = self.active_map.as_mut()
                 && tab.id == map.tab_id
+                && map.mount_epoch == pending.scope.mount_epoch
             {
+                map.canvas.cancel();
                 map.canvas
                     .set_camera(tab.position.camera.unwrap_or_default());
             }
@@ -5029,6 +5074,8 @@ pub struct State {
     hint_tick_failed: Option<LayerGuard>,
     heartbeat: crate::presenter_heartbeat::Scheduler,
     heartbeat_pending: Option<crate::presenter_heartbeat::Attempt>,
+    camera_queue: Option<CameraQueue>,
+    camera_pending: Option<CameraAttempt>,
     pub inventory_editor: InventoryEditor,
     pub new_dossier_name: TextEdit,
     loaded_editor: Option<AcceptedEditor>,
@@ -5146,6 +5193,8 @@ impl State {
             hint_tick_failed: None,
             heartbeat: crate::presenter_heartbeat::Scheduler::default(),
             heartbeat_pending: None,
+            camera_queue: None,
+            camera_pending: None,
             inventory_editor: InventoryEditor::default(),
             new_dossier_name: TextEdit::new(""),
             loaded_editor: None,
@@ -7156,6 +7205,129 @@ impl State {
             map.canvas.cancel();
         }
     }
+    pub(crate) fn camera_scope(&self) -> Option<CameraScope> {
+        self.model.map_camera_scope(self.generation)
+    }
+    /// Only this focused canvas remains interactive during its own compact
+    /// checkpoint; every authoring/host/other pane control is still blocked.
+    pub(crate) fn camera_only_input(&self) -> bool {
+        self.camera_pending
+            .as_ref()
+            .is_some_and(|a| self.camera_scope().as_ref() == Some(&a.accepted.scope))
+            && !self.starting
+            && !self.failed
+            && !self.stop_requested
+            && !self.dialog_pending()
+            && self.reconcile_required.is_none()
+            && self.editor_conflict.is_none()
+            && self.recovery_draft.is_none()
+    }
+    fn camera_input_allowed(&self) -> bool {
+        !self.model.map_label_dirty()
+            && (!self.blocked()
+                || self.camera_only_input()
+                || (self.heartbeat_pending.is_some() && !self.workspace_input_blocked()))
+    }
+    pub(crate) fn camera_canvas_lens(&mut self, scope: &CameraScope) -> &mut MapCanvas {
+        if self.camera_input_allowed() && self.camera_scope().as_ref() == Some(scope) {
+            return &mut self
+                .model
+                .active_map
+                .as_mut()
+                .expect("accepted map scope")
+                .canvas;
+        }
+        &mut self.stale_canvas
+    }
+    pub(crate) fn camera_canvas_event(&mut self, scope: &CameraScope, event: CanvasEvent) {
+        if let CanvasEvent::CameraChanged(camera) = event
+            && self.camera_input_allowed()
+            && self.camera_scope().as_ref() == Some(scope)
+        {
+            self.cancel_display_pointer();
+            if let Err(error) = self.record_camera(scope, camera, Instant::now()) {
+                self.model.status = error;
+            }
+        }
+    }
+    fn record_camera(
+        &mut self,
+        scope: &CameraScope,
+        camera: Camera,
+        now: Instant,
+    ) -> Result<(), String> {
+        if self.camera_scope().as_ref() != Some(scope) {
+            return Err("Stale camera mount.".into());
+        }
+        self.sync_camera_queue()?;
+        let queue = self
+            .camera_queue
+            .as_mut()
+            .ok_or("No accepted camera queue.")?;
+        queue.record(scope, camera, now)?;
+        if let Some(map) = self.model.active_map.as_mut() {
+            map.canvas.set_camera(camera);
+        }
+        self.model.pending_camera = queue.pending_camera().map(|camera| PendingCamera {
+            scope: scope.clone(),
+            camera,
+        });
+        if let Some(wake) = &self.waker {
+            wake();
+        }
+        Ok(())
+    }
+    /// Ordinary worker adoption may have preflushed the mirrored latest
+    /// camera or changed scope. Never carry intent across a mount/revision.
+    fn sync_camera_queue(&mut self) -> Result<(), String> {
+        let Some(scope) = self.camera_scope() else {
+            self.camera_queue = None;
+            self.model.pending_camera = None;
+            return Ok(());
+        };
+        let status = self
+            .model
+            .workspace
+            .as_ref()
+            .ok_or("No accepted camera workspace.")?;
+        let accepted = CameraAccepted::from_status(scope.clone(), status)?;
+        if let Some(queue) = self
+            .camera_queue
+            .as_mut()
+            .filter(|q| q.accepted().scope == scope)
+        {
+            if queue.in_flight() {
+                return Ok(());
+            }
+            if queue.needs_reconcile() && !self.reconciling {
+                return Err("Camera checkpoint needs explicit reconciliation.".into());
+            }
+            if queue.pending_camera().is_some() && self.model.pending_camera.is_none() {
+                // Ordinary exact preflush succeeded, or known rejection
+                // rolled the worker canvas back. Validate changed position
+                // before permitting a fresh checkpoint.
+                if accepted != *queue.accepted() {
+                    return Err("Ordinary result lacks the exact camera preflush receipt.".into());
+                }
+                *queue = CameraQueue::new(accepted.clone());
+            } else if accepted != *queue.accepted() || queue.needs_reconcile() {
+                if queue.pending_camera().is_some() {
+                    return Err("Workspace changed with an unacknowledged camera desire.".into());
+                }
+                queue.rebase_clean(accepted.clone())?;
+            }
+        } else {
+            // An independent copy may retain same IDs: mount includes path,
+            // host generation and unique renderer epoch, not only map ID.
+            self.camera_queue = Some(CameraQueue::new(accepted.clone()));
+            self.model.pending_camera = None;
+            if let Some(map) = self.model.active_map.as_mut() {
+                map.canvas.cancel_pan();
+                map.canvas.set_camera(accepted.camera());
+            }
+        }
+        Ok(())
+    }
     pub fn map_canvas_lens(
         &mut self,
         identity: &map_authoring::EditIdentity,
@@ -7210,9 +7382,13 @@ impl State {
             } => {
                 self.display_gesture(display_scope, gesture_id, phase, point, cancelled);
             }
-            CanvasEvent::CameraChanged(_) => {
+            CanvasEvent::CameraChanged(camera) => {
                 self.cancel_display_pointer();
-                self.map_event(event);
+                if let Some(scope) = self.camera_scope()
+                    && let Err(error) = self.record_camera(&scope, camera, Instant::now())
+                {
+                    self.model.status = error;
+                }
             }
             CanvasEvent::PlacementClicked(point) => {
                 if self.map_label_dirty() {
@@ -8407,10 +8583,27 @@ impl State {
         } else {
             vec![]
         };
-        let operation: Operation = if pending.is_empty() {
+        let flush_camera = checkpoint_scroll
+            && !stopping
+            && !self.reconciling
+            && self.model.pending_camera.is_some();
+        if !checkpoint_scroll
+            && !stopping
+            && !self.reconciling
+            && self.model.pending_camera.is_some()
+        {
+            return Err(
+                "Wait for the local camera checkpoint to settle before this separate operation."
+                    .into(),
+            );
+        }
+        let operation: Operation = if pending.is_empty() && !flush_camera {
             operation
         } else {
             Box::new(move |m| {
+                if flush_camera {
+                    m.flush_map_camera()?;
+                }
                 for scroll in pending {
                     m.checkpoint_catalog_scroll(scroll)?;
                 }
@@ -8486,6 +8679,11 @@ impl State {
         }
         let previous = self.reconcile_required.take();
         self.reconciling = true;
+        self.camera_queue = None;
+        self.model.pending_camera = None;
+        if let Some(map) = self.model.active_map.as_mut() {
+            map.canvas.cancel_pan();
+        }
         // Preserve text even if the acknowledged mutation switched campaigns.
         if self.model.npc_draft_dirty() {
             self.recovery_draft = Some(self.model.description.text.clone());
@@ -8575,6 +8773,220 @@ impl State {
         })
         .flatten();
         self.heartbeat.sync(active, now);
+    }
+
+    fn submit_camera(&mut self, now: Instant) -> bool {
+        if self.blocked()
+            || self
+                .model
+                .active_map
+                .as_ref()
+                .is_some_and(|map| map.canvas.gesture_active())
+        {
+            return false;
+        }
+        if let Err(error) = self.sync_camera_queue() {
+            self.reconcile_required = Some(error.clone());
+            self.model.status = error;
+            self.model.blank_player();
+            self.close_player_ui();
+            return false;
+        }
+        let Some(prior) = self.model.workspace.clone() else {
+            return false;
+        };
+        let Some(scope) = self.camera_scope() else {
+            return false;
+        };
+        let Ok(accepted) = CameraAccepted::from_status(scope.clone(), &prior) else {
+            return false;
+        };
+        let Some(queue) = self.camera_queue.as_mut() else {
+            return false;
+        };
+        let attempt = match queue.begin(&accepted, now, false) {
+            Ok(Some(attempt)) => attempt,
+            Ok(None) => {
+                self.model.pending_camera = None;
+                return false;
+            }
+            Err(error) => {
+                self.reconcile_required = Some(error.clone());
+                self.model.status = error;
+                self.model.blank_player();
+                self.close_player_ui();
+                return false;
+            }
+        };
+        let sent = attempt.clone();
+        let guard = self.guard();
+        // Workspace-only serial write: no clone of campaign, map, canvas,
+        // GM/player raster or draft. Return only exact WorkspaceStatus.
+        let task = Task {
+            model: Model::empty(),
+            operation: Box::new(move |m| {
+                let ack = m.host()?.workspace_apply(&prior, sent.action())?;
+                if let Err(error) = sent.validate_ack(&prior, &ack) {
+                    m.host()?
+                        .require_reconcile("workspace.apply camera checkpoint");
+                    return Err(error);
+                }
+                m.camera_ack = Some(ack);
+                Ok(())
+            }),
+            stopping: false,
+            submitted_preview: self.model.preview_mode,
+        };
+        let result = self.worker.as_mut().map(|w| w.submit(guard, task));
+        if matches!(result, Some(Ok(_))) {
+            if let Some(map) = self.model.active_map.as_mut() {
+                map.canvas.cancel_non_camera_gesture();
+            }
+            self.camera_pending = Some(attempt);
+            self.model.status =
+                "Checkpointing GM map camera… continue zooming or middle-dragging.".into();
+            true
+        } else {
+            if let Some(queue) = self.camera_queue.as_mut() {
+                let _ = queue.not_admitted(&scope, &attempt);
+            }
+            if !matches!(result, Some(Err(SubmitError::Busy | SubmitError::Starting))) {
+                self.fail_closed("Camera host worker unavailable; no request retried.".into());
+            }
+            false
+        }
+    }
+    fn rollback_camera(&mut self, scope: &CameraScope, camera: Camera) {
+        self.model.pending_camera = None;
+        if self.camera_scope().as_ref() == Some(scope)
+            && let Some(map) = self.model.active_map.as_mut()
+        {
+            map.canvas.cancel();
+            map.canvas.set_camera(camera);
+        }
+    }
+    fn camera_fault(&mut self, attempt: &CameraAttempt, error: String, dead: bool) {
+        let scope = &attempt.accepted.scope;
+        let camera = self
+            .camera_queue
+            .as_mut()
+            .and_then(|q| q.fault(scope, attempt).ok())
+            .map_or(attempt.accepted.camera(), |r| r.camera);
+        self.rollback_camera(scope, camera);
+        if dead {
+            self.fail_closed(error);
+        } else {
+            self.reconcile_required = Some(error.clone());
+            self.model.status = error;
+            self.model.blank_player();
+            self.close_player_ui();
+        }
+    }
+    fn adopt_camera(
+        &mut self,
+        attempt: CameraAttempt,
+        ticket: crate::host_worker::Ticket,
+        mut outcome: Outcome,
+    ) {
+        let mut submitted = ticket.guard;
+        let current = self.guard();
+        submitted.draft_generation = current.draft_generation;
+        let scope = attempt.accepted.scope.clone();
+        if submitted != current || self.camera_scope().as_ref() != Some(&scope) {
+            self.camera_fault(
+                &attempt,
+                "Stale camera host/mount guard; no automatic retry.".into(),
+                true,
+            );
+            return;
+        }
+        if outcome.uncertain.is_some() || outcome.unavailable.is_some() {
+            self.camera_fault(
+                &attempt,
+                "Camera checkpoint outcome uncertain; no automatic retry.".into(),
+                true,
+            );
+            return;
+        }
+        let unknown_rejection = outcome.rejection.as_ref().is_some_and(|e| {
+            !matches!(
+                e.data
+                    .as_ref()
+                    .and_then(|d| d.get("code"))
+                    .and_then(serde_json::Value::as_str),
+                Some("validation" | "storage")
+            )
+        });
+        if outcome.unrecognized_ack.is_some() || unknown_rejection {
+            self.camera_fault(&attempt,"Camera checkpoint acknowledgement or revision differs; refresh explicitly, no retry.".into(),false);
+        } else if let Some(error) = outcome.error {
+            // Known unchanged rejection/before-send error. Roll back even
+            // newer queued desire, never automatically replay it.
+            let rolled = self
+                .camera_queue
+                .as_mut()
+                .and_then(|q| q.rejected(&scope, &attempt).ok());
+            if let Some(rolled) = rolled {
+                self.rollback_camera(&scope, rolled.camera);
+                self.model.status =
+                    format!("Camera checkpoint rejected; restored accepted view. {error}");
+            } else {
+                self.camera_fault(
+                    &attempt,
+                    "Camera rejection no longer matches the exact attempt.".into(),
+                    false,
+                );
+            }
+        } else if let (Some(prior), Some(ack)) = (
+            self.model.workspace.as_ref(),
+            outcome.model.camera_ack.take(),
+        ) {
+            match self
+                .camera_queue
+                .as_mut()
+                .ok_or("Missing camera queue.".to_owned())
+                .and_then(|q| q.accept(&scope, &attempt, prior, &ack))
+            {
+                Ok(adoption) => {
+                    let queue = self.camera_queue.as_ref().expect("accepted camera queue");
+                    self.model.workspace = Some(ack);
+                    self.model.pending_camera =
+                        queue.pending_camera().map(|camera| PendingCamera {
+                            scope: scope.clone(),
+                            camera,
+                        });
+                    // Never replace/reset the local canvas, even a pan whose
+                    // release hasn't emitted another desired generation yet.
+                    self.model.status = match adoption {
+                        camera_checkpoint::Adoption::KeepLiveCanvas => {
+                            "GM camera checkpoint accepted."
+                        }
+                        camera_checkpoint::Adoption::KeepLiveCanvasAndPending => {
+                            "GM camera accepted; latest local view queued."
+                        }
+                    }
+                    .into();
+                }
+                Err(error) => self.camera_fault(&attempt, error, false),
+            }
+        } else {
+            self.camera_fault(
+                &attempt,
+                "Missing exact camera acknowledgement; refresh explicitly.".into(),
+                false,
+            );
+        }
+        if self.stop_requested {
+            self.submit_stop();
+            return;
+        }
+        if !self.busy() {
+            if let Some(decision) = self.deferred_confirm.take() {
+                self.confirm_pending(decision);
+            } else if let Some(quit) = self.deferred_exit.take() {
+                self.request_exit(quit);
+            }
+        }
     }
 
     fn submit_heartbeat(&mut self, now: Instant) -> bool {
@@ -8871,6 +9283,9 @@ impl State {
         }
     }
     fn request_stop(&mut self) {
+        if let Some(map) = self.model.active_map.as_mut() {
+            map.canvas.cancel_pan();
+        }
         self.recovery_view.invalidate();
         self.cancel_display_pointer();
         self.heartbeat.sync(None, Instant::now());
@@ -9050,18 +9465,35 @@ impl State {
             return;
         }
         match event {
+            CanvasEvent::CameraChanged(camera) => {
+                if let Some(scope) = self.camera_scope()
+                    && let Err(error) = self.record_camera(&scope, camera, Instant::now())
+                {
+                    self.model.status = error;
+                }
+            }
             CanvasEvent::TokenPreviewRequested(_) => self.report(move |m| m.map_event(event)),
             _ => self.model.report(|m| m.map_event(event)),
         }
     }
     pub fn fit_map(&mut self) {
-        if !self.blocked() {
-            self.model.report(Model::fit_map);
+        if self.camera_input_allowed()
+            && let Some(scope) = self.camera_scope()
+            && let Some(event) = self.model.active_map.as_mut().and_then(|m| m.canvas.fit())
+        {
+            self.camera_canvas_event(&scope, event);
         }
     }
     pub fn zoom_map(&mut self, factor: f64) {
-        if !self.blocked() {
-            self.model.report(|m| m.zoom_map(factor));
+        if self.camera_input_allowed()
+            && let Some(scope) = self.camera_scope()
+            && let Some(map) = self.model.active_map.as_mut()
+        {
+            let mut camera = map.canvas.camera();
+            camera.zoom *= factor;
+            if let Some(event) = map.canvas.set_camera(camera) {
+                self.camera_canvas_event(&scope, event);
+            }
         }
     }
     pub fn preview_split_resize(&mut self, split_id: Id, ratio: f32, tx: &mut Tx) {
@@ -9438,6 +9870,11 @@ impl State {
         });
     }
     fn fail_closed(&mut self, error: String) {
+        if let Some(q) = self.camera_queue.take() {
+            self.rollback_camera(&q.accepted().scope, q.accepted().camera());
+        }
+        self.camera_pending = None;
+        self.model.pending_camera = None;
         if let Some(ticket) = self.pending_artwork_prepare.take() {
             self.artwork_editor.cancel_prepare(&ticket);
         }
@@ -9467,6 +9904,10 @@ impl State {
         }
     }
     fn adopt(&mut self, ticket: crate::host_worker::Ticket, mut outcome: Outcome) {
+        if let Some(attempt) = self.camera_pending.take() {
+            self.adopt_camera(attempt, ticket, outcome);
+            return;
+        }
         if let Some(attempt) = self.heartbeat_pending.take() {
             self.adopt_heartbeat(attempt, ticket, outcome);
             return;
@@ -9604,7 +10045,26 @@ impl State {
             .as_ref()
             .and_then(|scope| scope.tab(&self.model))
             .map(|t| t.position.filter.clone());
+        let preflushed = outcome.model.camera_ack.take();
+        let camera_result = if let Some(ack) = preflushed {
+            (|| {
+                let queue = self
+                    .camera_queue
+                    .as_mut()
+                    .ok_or("Missing ordinary camera preflush queue.")?;
+                let accepted = CameraAccepted::from_status(queue.accepted().scope.clone(), &ack)?;
+                queue.rebase_preflushed(accepted)
+            })()
+        } else {
+            Ok(())
+        };
         self.model = outcome.model;
+        if let Err(error) = camera_result.and_then(|()| self.sync_camera_queue()) {
+            self.reconcile_required = Some(error.clone());
+            self.model.status = error;
+            self.model.blank_player();
+            self.close_player_ui();
+        }
         // An independent saved copy can retain the same campaign/map IDs.
         // Remount a clean map editor on package identity changes even if a
         // future host returns equal revisions/raw records; old canvas events
@@ -10430,12 +10890,25 @@ impl State {
                 }
                 tx.wake_after(Duration::from_secs_f64((p.due - now).max(0.001)));
             }
-            if let Some(p) = &self.model.pending_camera {
-                if now >= p.due {
-                    self.report(Model::flush_map_camera);
-                    return true;
+            if let Some(remaining) = self
+                .camera_queue
+                .as_ref()
+                .and_then(|q| q.remaining(Instant::now()))
+            {
+                // While a local pointer gesture is in progress, its release
+                // will wake the UI and may supersede the prior desire. Do
+                // not dispatch an intermediate checkpoint or spin a timer.
+                if self
+                    .model
+                    .active_map
+                    .as_ref()
+                    .is_none_or(|map| !map.canvas.gesture_active())
+                {
+                    if remaining.is_zero() && self.submit_camera(Instant::now()) {
+                        return true;
+                    }
+                    tx.wake_after(remaining.max(Duration::from_millis(1)));
                 }
-                tx.wake_after(Duration::from_secs_f64((p.due - now).max(0.001)));
             }
         }
         // Active, independently validated output may checkpoint time even
@@ -11899,11 +12372,8 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn rejected_camera_checkpoint_reverts_and_null_position_resets_fit() {
+    fn camera_model_fixture() -> (Model, Camera) {
         use crate::maps::{MapRecord, MapVisibility, RasterImage, TokenList};
-        use crate::workspace::ViewPosition;
         use serde_json::json;
         let mut state = Model::empty();
         state.campaign = Some(CampaignOverview {
@@ -11938,7 +12408,6 @@ mod tests {
             "activeTab":3,"tabs":[{"id":3,"destination":{"kind":"record","recordKind":"map","recordId":"test-map"},
             "position":{"camera":camera}}]}}}
         })).unwrap();
-        let tab = status.focused_tab().unwrap().clone();
         state.workspace = Some(status);
         state.active_map = Some(
             ActiveMap::new(
@@ -11972,6 +12441,21 @@ mod tests {
             )
             .unwrap(),
         );
+        (state, camera)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejected_camera_checkpoint_reverts_and_null_position_resets_fit() {
+        use crate::workspace::ViewPosition;
+        let (mut state, camera) = camera_model_fixture();
+        let tab = state
+            .workspace
+            .as_ref()
+            .unwrap()
+            .focused_tab()
+            .unwrap()
+            .clone();
         state.host = Some(Client::scripted_test_host(
             r#"IFS= read -r line
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Rejected synthetic position","data":{"code":"validation"}}}'
@@ -11991,6 +12475,95 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Rejecte
             state.active_map.as_ref().unwrap().canvas.camera(),
             Camera::default()
         );
+    }
+
+    #[test]
+    fn compact_camera_ack_keeps_newer_desire_and_in_progress_middle_pan() {
+        use crate::map_canvas::{PointerMode, Viewport};
+        use crate::workspace::Node;
+        let (model, initial) = camera_model_fixture();
+        let mut ui = State::new();
+        ui.starting = false;
+        ui.model = model;
+        ui.sync_camera_queue().unwrap();
+        let scope = ui.camera_scope().unwrap();
+        let now = Instant::now();
+        let first = Camera {
+            zoom: 2.,
+            ..initial
+        };
+        let second = Camera {
+            zoom: 3.,
+            ..initial
+        };
+        ui.record_camera(&scope, first, now).unwrap();
+        let queue = ui.camera_queue.as_mut().unwrap();
+        let attempt = queue
+            .begin(&queue.accepted().clone(), now, true)
+            .unwrap()
+            .unwrap();
+        ui.camera_pending = Some(attempt.clone());
+        let ticket = crate::host_worker::Ticket {
+            id: 1,
+            guard: ui.guard(),
+        };
+        assert!(ui.camera_only_input());
+        ui.record_camera(&scope, second, now + Duration::from_millis(10))
+            .unwrap();
+        let canvas = ui.camera_canvas_lens(&scope);
+        canvas.set_viewport(Viewport::new(400., 300.));
+        let start = Point::new(200., 150.);
+        let at = Point::new(245., 170.);
+        canvas.begin_drag(start, PointerMode::Pan);
+        canvas.update_drag(at);
+        let mid = canvas.camera();
+        assert_ne!(mid, second);
+        let mut ack = ui.model.workspace.clone().unwrap();
+        ack.workspace_revision += 1;
+        let Node::Pane { tabs, .. } = &mut ack.state.working.tree else {
+            panic!("fixture pane")
+        };
+        tabs[0].position.camera = Some(first);
+        let mut model = Model::empty();
+        model.camera_ack = Some(ack);
+        ui.adopt(ticket, success_outcome(model));
+        assert_eq!(ui.model.active_map.as_ref().unwrap().canvas.camera(), mid);
+        assert_eq!(ui.workspace.as_ref().unwrap().workspace_revision, 2);
+        assert_eq!(
+            ui.camera_queue.as_ref().unwrap().pending_camera(),
+            Some(second)
+        );
+        let release = Point::new(260., 180.);
+        let event = ui
+            .camera_canvas_lens(&scope)
+            .finish_drag(release, false)
+            .unwrap();
+        ui.camera_canvas_event(&scope, event);
+        let latest = ui.model.active_map.as_ref().unwrap().canvas.camera();
+        assert_ne!(latest, mid);
+        assert_eq!(
+            ui.camera_queue.as_ref().unwrap().pending_camera(),
+            Some(latest)
+        );
+        let queue = ui.camera_queue.as_mut().unwrap();
+        let attempt = queue
+            .begin(&queue.accepted().clone(), now, true)
+            .unwrap()
+            .unwrap();
+        ui.camera_pending = Some(attempt);
+        let ticket = crate::host_worker::Ticket {
+            id: 2,
+            guard: ui.guard(),
+        };
+        let mut outcome = success_outcome(Model::empty());
+        outcome.error = Some("Rejected".into());
+        ui.adopt(ticket, outcome);
+        assert_eq!(ui.model.active_map.as_ref().unwrap().canvas.camera(), first);
+        assert!(
+            ui.camera_queue.as_ref().unwrap().pending_camera().is_none()
+                && ui.model.pending_camera.is_none()
+        );
+        assert!(ui.reconcile_required.is_none());
     }
 
     #[cfg(unix)]

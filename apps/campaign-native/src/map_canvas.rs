@@ -461,6 +461,7 @@ enum Gesture {
     Pan {
         original: Camera,
         start: Point,
+        camera_only: bool,
         original_selection: Option<AnchorKey>,
     },
     Anchor {
@@ -642,6 +643,7 @@ impl MapCanvas {
         self.gesture = Some(Gesture::Pan {
             original: self.camera,
             start: pointer,
+            camera_only: mode == PointerMode::Pan,
             original_selection,
         });
     }
@@ -776,6 +778,30 @@ impl MapCanvas {
     pub fn cancel(&mut self) {
         self.cancel_gesture();
         self.pending = None;
+    }
+    pub(crate) fn cancel_pan(&mut self) {
+        if matches!(self.gesture, Some(Gesture::Pan { .. })) {
+            self.cancel_gesture();
+        }
+    }
+    /// Primary selection/placement/drag cannot cross a compact checkpoint
+    /// admission boundary. Only an already active dedicated middle pan may
+    /// continue while the serial camera acknowledgement is outstanding.
+    pub(crate) fn gesture_active(&self) -> bool {
+        self.gesture.is_some()
+    }
+    pub(crate) fn cancel_non_camera_gesture(&mut self) {
+        if self.gesture.as_ref().is_some_and(|g| {
+            !matches!(
+                g,
+                Gesture::Pan {
+                    camera_only: true,
+                    ..
+                }
+            )
+        }) {
+            self.cancel_gesture();
+        }
     }
 
     /// Accept only the exact outstanding proposal's host response. Stale or
@@ -1005,13 +1031,20 @@ pub fn map_canvas_view<S: 'static>(
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut MapCanvas + 'static,
     on_event: impl Fn(&mut S, CanvasEvent) + 'static,
 ) -> El {
+    let lens = Rc::new(lens);
+    let camera_lens = lens.clone();
+    let on_event = Rc::new(on_event);
+    let on_camera = on_event.clone();
     map_canvas_authoring_view(
         state,
         image,
         key,
         CanvasDecorations::default(),
-        lens,
-        on_event,
+        (move |app| lens(app), move |app, event| on_event(app, event)),
+        (
+            move |app| camera_lens(app),
+            move |app, event| on_camera(app, event),
+        ),
     )
 }
 
@@ -1028,9 +1061,17 @@ pub fn map_canvas_authoring_view<S: 'static>(
     image: Option<&Pixels>,
     key: &str,
     decorations: CanvasDecorations<'_>,
-    lens: impl for<'a> Fn(&'a mut S) -> &'a mut MapCanvas + 'static,
-    on_event: impl Fn(&mut S, CanvasEvent) + 'static,
+    primary: (
+        impl for<'a> Fn(&'a mut S) -> &'a mut MapCanvas + 'static,
+        impl Fn(&mut S, CanvasEvent) + 'static,
+    ),
+    camera: (
+        impl for<'a> Fn(&'a mut S) -> &'a mut MapCanvas + 'static,
+        impl Fn(&mut S, CanvasEvent) + 'static,
+    ),
 ) -> El {
+    let (lens, on_event) = primary;
+    let (camera_lens, on_camera) = camera;
     let CanvasDecorations {
         placement_armed,
         authoring_ghost,
@@ -1039,12 +1080,14 @@ pub fn map_canvas_authoring_view<S: 'static>(
         fog_overlay,
     } = decorations;
     let lens = Rc::new(lens);
+    let camera_lens = Rc::new(camera_lens);
     let on_event = Rc::new(on_event);
-    let layout_lens = lens.clone();
-    let wheel_lens = lens.clone();
-    let wheel_output = on_event.clone();
-    let magnify_lens = lens.clone();
-    let magnify_output = on_event.clone();
+    let on_camera = Rc::new(on_camera);
+    let layout_lens = camera_lens.clone();
+    let wheel_lens = camera_lens.clone();
+    let wheel_output = on_camera.clone();
+    let magnify_lens = camera_lens.clone();
+    let magnify_output = on_camera.clone();
     let mut view = el()
         .key(key)
         .label("GM map canvas")
@@ -1080,8 +1123,9 @@ pub fn map_canvas_authoring_view<S: 'static>(
                 );
                 return;
             }
+            let middle = tx.button() == PointerButton::Middle;
             let event = {
-                let canvas = lens(app);
+                let canvas = if middle { camera_lens(app) } else { lens(app) };
                 match drag.phase {
                     Phase::Down => {
                         canvas.begin_drag(
@@ -1104,7 +1148,11 @@ pub fn map_canvas_authoring_view<S: 'static>(
                 }
             };
             if let Some(event) = event {
-                on_event(app, event);
+                if middle {
+                    on_camera(app, event);
+                } else {
+                    on_event(app, event);
+                }
             }
         })
         .on_wheel(move |app: &mut S, event: WheelEvent, _| {

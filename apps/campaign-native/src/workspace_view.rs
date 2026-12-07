@@ -863,7 +863,11 @@ fn pane_content(state: &State, kit: &Kit, pane_id: Id, active: Option<&Tab>, foc
                 .w_full()
                 .min_w(0.)
                 .gap(8.)
-                .child(control)
+                .child(if state.camera_only_input() {
+                    control.inert()
+                } else {
+                    control
+                })
                 .child(content);
             if let Some(record) = state.read_only_record.as_ref().filter(|r| r.scope == scope) {
                 view = view.child(crate::record_lifecycle_view::read_only_record_view(record));
@@ -1472,7 +1476,8 @@ fn pane(
         }
     }
 
-    col()
+    let camera_only = state.camera_only_input();
+    let pane = col()
         .key(format!("workspace-pane-{pane_id}"))
         .w_full()
         .h_full()
@@ -1490,9 +1495,13 @@ fn pane(
         )
         .radius(7.0)
         .fill(tint("#1c262d"))
-        .child(strip)
+        .child(if camera_only { strip.inert() } else { strip })
         .child(focus_label)
-        .child(controls)
+        .child(if camera_only {
+            controls.inert()
+        } else {
+            controls
+        })
         .child({
             let viewport = col()
                 .key(format!("pane-{pane_id}-viewport"))
@@ -1513,7 +1522,12 @@ fn pane(
                 viewport.scroll(ScrollSpec::default())
             };
             viewport.child(pane_content(state, kit, pane_id, active, focused))
-        })
+        });
+    if camera_only && !focused {
+        pane.inert()
+    } else {
+        pane
+    }
 }
 
 fn render_node(state: &State, kit: &Kit, node: &Node, focused: Id, panes: &[Id]) -> El {
@@ -1546,7 +1560,7 @@ fn render_node(state: &State, kit: &Kit, node: &Node, focused: Id, panes: &[Id])
             .min_sizes(90.0, 90.0)
             .divider_width(2.0)
             .label("Resize GM workspace panes")
-            .tab_stop(true)
+            .tab_stop(!state.camera_only_input())
             .on_change_tx(move |state: &mut State, ratio, tx| {
                 state.preview_split_resize(split_id, ratio, tx)
             })

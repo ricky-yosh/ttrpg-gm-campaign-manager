@@ -19,7 +19,10 @@ use std::{
     fs::File,
     io::{Cursor, Read},
     path::Path,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
@@ -222,8 +225,11 @@ impl From<&AnchorKey> for VisibilityTarget {
     }
 }
 
+static MAP_MOUNT_EPOCH: AtomicU64 = AtomicU64::new(1);
+
 #[derive(Clone)]
 pub struct ActiveMap {
+    pub mount_epoch: u64,
     pub tab_id: u32,
     pub layout_id: u32,
     pub record: MapRecord,
@@ -249,7 +255,13 @@ impl ActiveMap {
             Ok(pixels) => (Some(pixels), None),
             Err(error) => (None, Some(error)),
         };
+        let mount_epoch = MAP_MOUNT_EPOCH
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
+                old.checked_add(1)
+            })
+            .map_err(|_| "Map mount identity exhausted.")?;
         Ok(Self {
+            mount_epoch,
             tab_id,
             layout_id,
             record: response.map,

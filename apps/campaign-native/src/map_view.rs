@@ -23,12 +23,13 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
         action_button(kit, key, label, false, move |s| s.report(callback))
     };
     let camera = map.canvas.camera();
+    let camera_only = state.camera_only_input();
     let mut pane = col()
         .w_full()
         .gap(6.0)
         .padding(8.0)
-        .child(
-            row()
+        .child({
+            let header = row()
                 .gap(5.)
                 .center_y()
                 .child(heading(&map.record.name).grow(1.))
@@ -53,8 +54,9 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                     },
                     false,
                     State::toggle_map_tools,
-                )),
-        )
+                ));
+            if camera_only { header.inert() } else { header }
+        })
         .child(muted(format!(
             "{} · {:.2}× · public title: {}",
             map.record.kind,
@@ -80,24 +82,22 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                 .child(
                     Button::new("Confirm movement")
                         .variant(ButtonVariant::Contrast)
-                        .disabled(!map.canvas.can_commit())
+                        .disabled(camera_only || !map.canvas.can_commit())
                         .on_press(|s: &mut State| s.report(Model::commit_map_move))
                         .build(kit)
                         .key("map-commit"),
                 )
-                .child(action_button(
-                    kit,
-                    "map-cancel",
-                    "Cancel",
-                    false,
-                    State::cancel_map_move,
-                )),
+                .child(
+                    action_button(kit, "map-cancel", "Cancel", false, State::cancel_map_move)
+                        .disabled(camera_only),
+                ),
         );
     if let Some(error) = &map.image_error {
         pane = pane.child(muted(error));
     }
     if map.image.is_some()
         && let Some(identity) = state.map_editor.identity().cloned()
+        && let Some(camera_scope) = state.camera_scope()
     {
         let scope = state
             .map_editor
@@ -123,13 +123,17 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
             || !state.map_tools.points().is_empty()
             || !state.map_tools.stroke_preview().is_empty();
         let lens_identity = identity.clone();
+        let camera_lens_scope = camera_scope.clone();
         let tab = map.tab_id;
         let layout = map.layout_id;
         let placement_armed = state.map_editor.mode() != PlacementMode::Select;
         // Each accepted map tab owns a distinct surface mount. Reusing a
         // same-size canvas key across map-to-map navigation can skip Rune's
         // layout callback and leave the new renderer without a viewport.
-        let mount = format!("gm-map-scope-{layout}-{tab}-{}", identity.map_id);
+        let mount = format!(
+            "gm-map-scope-{layout}-{tab}-{}-{}",
+            identity.map_id, map.mount_epoch
+        );
         pane = pane.child(
             col()
                 .key(mount)
@@ -157,17 +161,23 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                                 None
                             },
                         },
-                        move |s: &mut State| s.map_canvas_lens(&lens_identity, tab, layout),
-                        move |s, event| {
-                            s.map_canvas_event(
-                                &identity,
-                                tab,
-                                layout,
-                                scope.as_ref(),
-                                display_scope.as_ref(),
-                                event,
-                            )
-                        },
+                        (
+                            move |s: &mut State| s.map_canvas_lens(&lens_identity, tab, layout),
+                            move |s, event| {
+                                s.map_canvas_event(
+                                    &identity,
+                                    tab,
+                                    layout,
+                                    scope.as_ref(),
+                                    display_scope.as_ref(),
+                                    event,
+                                )
+                            },
+                        ),
+                        (
+                            move |s: &mut State| s.camera_canvas_lens(&camera_lens_scope),
+                            move |s, event| s.camera_canvas_event(&camera_scope, event),
+                        ),
                     )
                     .h(270.0)
                     .min_h(270.0)
@@ -178,8 +188,9 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
             pane = pane.child(muted(error));
         }
     }
+    let mut details = col().w_full().gap(6.);
     if state.show_map_tools {
-        return pane
+        details = details
             .child(action_button(
                 kit,
                 "map-toggle-gm-fog",
@@ -202,6 +213,11 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                     discard: State::discard_map_tools,
                 },
             ));
+        return pane.child(if camera_only {
+            details.inert()
+        } else {
+            details
+        });
     }
     if let Some(pin) = state.map_editor.selected_pin()
         && let Some(identity) = state.map_editor.identity().cloned()
@@ -241,10 +257,10 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                 },
             ));
         }
-        pane = pane.child(links);
+        details = details.child(links);
     }
     if state.show_map_authoring {
-        pane = pane.child(
+        details = details.child(
             row()
                 .gap(5.)
                 .scroll_x()
@@ -261,7 +277,7 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                     .disabled(state.draft_dirty()),
                 ),
         );
-        return pane.child(map_authoring::edit_view(
+        details = details.child(map_authoring::edit_view(
             &state.map_editor,
             &state.map_catalog(),
             kit,
@@ -273,8 +289,13 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                 cancel_placement: State::cancel_map_placement,
             },
         ));
+        return pane.child(if camera_only {
+            details.inert()
+        } else {
+            details
+        });
     }
-    pane = pane.child(
+    details = details.child(
         row()
             .w_full()
             .gap(3.0)
@@ -293,7 +314,7 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
             })),
     );
     if let Some(label) = map.selected_label() {
-        pane = pane
+        details = details
             .child(muted(format!(
                 "Selected: {label} · {}",
                 if map
@@ -338,7 +359,11 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                     ),
             );
     }
-    pane
+    pane.child(if camera_only {
+        details.inert()
+    } else {
+        details
+    })
 }
 
 pub fn create_map_panel(state: &State, kit: &Kit) -> El {

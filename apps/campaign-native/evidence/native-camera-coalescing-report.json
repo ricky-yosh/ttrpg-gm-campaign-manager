@@ -1,0 +1,29 @@
+{
+  "nativeSha256": "ffa5966ec1ce3b185208c8320946516a5d65d3b9c493a7c47f4c40cbe81ecbc1",
+  "hostSha256": "60b1556d0ddc605c1c8a72acab81bcc884f090765868226e72d7d17602178880",
+  "firstCamera": {
+    "x": 0.5,
+    "y": 0.5,
+    "zoom": 1.44
+  },
+  "latestCamera": {
+    "x": 0.461238660106437,
+    "y": 0.4827727378250831,
+    "zoom": 4.299816959999999
+  },
+  "finalCamera": {
+    "x": 0.461238660106437,
+    "y": 0.4827727378250831,
+    "zoom": 2.9859839999999997
+  },
+  "midPanPixelEqual": true,
+  "logicalWheelGesturesBeforePan": 4,
+  "cameraRequestsBeforePanRelease": 1,
+  "acceptedCheckpointsAfterPan": 2,
+  "knownRejectedRollback": true,
+  "stopToLocalCloseMs": 277.7876870095497,
+  "closedBeforeCameraAckMs": 3847.6374069869053,
+  "stopBeforeLatestCheckpoint": true,
+  "independentReadbackExact": true,
+  "stoppedPlayerEndpointNull": true
+}
