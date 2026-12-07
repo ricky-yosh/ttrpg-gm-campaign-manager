@@ -130,6 +130,15 @@ only.
   and applicable MPL source-availability/attribution obligations. The
   inventory and stage manifest are not legal clearance, a completed NOTICE,
   signing, an SBOM, or authorization to redistribute.
+  The expanded local inventory also reads bounded publisher-supplied
+  `.cargo_vcs_info.json` commit/path/dirty metadata and scans crate-local
+  nested notice filenames without following symlinks. A repeated locked
+  Linux run found 446 packaged VCS commit pointers, eight packages with
+  nested notice candidates and eleven truncated scans. `libwebp-sys` had a
+  vendored `vendor/COPYING` candidate but no top-level wrapper notice: this
+  does not resolve the missing wrapper/license obligation. The 34 missing
+  top-level candidates and 15 MPL-identified packages still require upstream
+  source/notice review; publisher metadata is not independent authentication.
 - Verify optimized builds, graphics/file-picker/projector behavior, clean
   installation and startup on representative Linux hosts; define supported
   CPU/OS targets, runtime libraries, packaging, signing, rollback and update

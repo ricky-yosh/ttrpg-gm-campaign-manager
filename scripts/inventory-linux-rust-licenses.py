@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Report Cargo dependency license metadata and top-level notice candidates.
+"""Report Cargo license metadata, bounded local notice candidates and source pointers.
 
 This is an inventory for manual redistribution review, not a license clearance,
 SBOM, or the actual third-party notices file. No dependency code is executed.
@@ -9,11 +9,19 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-from pathlib import Path
+import os
+import re
+from urllib.parse import urlsplit
+from pathlib import Path, PureWindowsPath
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+NOTICE_PREFIXES = ("LICENSE", "LICENCE", "COPYING", "NOTICE", "COPYRIGHT")
+MAX_NOTICE_FILE = 4 * 1024 * 1024
+MAX_NESTED_ENTRIES = 10_000
+MAX_NESTED_DEPTH = 5
+MAX_NESTED_CANDIDATES = 100
 
 
 def metadata(manifest: Path, target: str) -> dict:
@@ -56,7 +64,7 @@ def notice_candidates(package: dict) -> list[tuple[str, str]]:
     candidates = set()
     for base in (directory, upstream):
         for path in base.iterdir():
-            if path.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE", "COPYRIGHT")):
+            if path.name.upper().startswith(NOTICE_PREFIXES):
                 candidates.add(path)
     if package["license_file"]:
         candidates.add(directory / package["license_file"])
@@ -66,11 +74,104 @@ def notice_candidates(package: dict) -> list[tuple[str, str]]:
         if not resolved.is_relative_to(upstream) or not resolved.is_file():
             continue
         # Avoid leaking cache paths or reading arbitrarily large unexpected files.
-        if resolved.stat().st_size > 4 * 1024 * 1024:
+        if resolved.stat().st_size > MAX_NOTICE_FILE:
             continue
-        results.append({"path": str(resolved.relative_to(upstream)),
-                        "sha256": hashlib.sha256(resolved.read_bytes()).hexdigest()})
+        with resolved.open("rb") as file:
+            content = file.read(MAX_NOTICE_FILE + 1)
+        if len(content) <= MAX_NOTICE_FILE:
+            results.append({"path": str(resolved.relative_to(upstream)),
+                            "sha256": hashlib.sha256(content).hexdigest()})
     return sorted({(r["path"], r["sha256"]) for r in results})
+
+
+def source_provenance(package: dict) -> dict:
+    """Local publisher metadata, not independently authenticated upstream source."""
+    repository = package.get("repository")
+    if repository is not None and (not isinstance(repository, str) or len(repository) > 4096
+                                   or any(ord(ch) < 32 or ord(ch) == 127 for ch in repository)):
+        repository = None
+    if repository:
+        try:
+            parsed = urlsplit(repository)
+            if (parsed.scheme not in ("http", "https") or not parsed.hostname
+                    or parsed.username or parsed.password or parsed.query or parsed.fragment):
+                repository = None
+        except ValueError:
+            repository = None
+    directory = Path(package["manifest_path"]).parent.resolve()
+    vcs = directory / ".cargo_vcs_info.json"
+    commit = vcs_path = dirty = None
+    if package.get("source", "") and package["source"].startswith("registry+"):
+        if (not vcs.is_symlink() and vcs.is_file() and vcs.stat().st_size <= 64 * 1024):
+            try:
+                with vcs.open("rb") as file:
+                    content = file.read(64 * 1024 + 1)
+                if len(content) > 64 * 1024:
+                    raise ValueError("packaged VCS metadata too large")
+                obj = json.loads(content.decode("utf-8"))
+                git = obj.get("git", {})
+                candidate = git.get("sha1")
+                if isinstance(git.get("dirty"), bool):
+                    dirty = git["dirty"]
+                path = obj.get("path_in_vcs")
+                if isinstance(candidate, str) and re.fullmatch(r"[0-9a-f]{40}", candidate):
+                    commit = candidate
+                if (isinstance(path, str) and len(path) <= 4096 and not Path(path).is_absolute()
+                        and ".." not in Path(path).parts and "\\" not in path
+                        and not PureWindowsPath(path).drive
+                        and not any(ord(ch) < 32 or ord(ch) == 127 for ch in path)):
+                    vcs_path = path
+            except (OSError, ValueError, AttributeError, TypeError):
+                pass
+    return {"repository": repository, "packagedVcsCommit": commit, "packagedVcsPath": vcs_path,
+            "packagedVcsDirty": dirty}
+
+
+def nested_notice_candidates(package: dict) -> tuple[list[dict], bool]:
+    """Bounded local scan of crate package subdirectories; no symlink traversal."""
+    if package.get("source") is None:
+        return [], False  # Workspaces contain build outputs and the first-party license.
+    root = Path(package["manifest_path"]).parent.resolve()
+    stack = [root]
+    entries = 0
+    found = []
+    truncated = False
+    while stack:
+        directory = stack.pop()
+        with os.scandir(directory) as iterator:
+            # Bound entries before sorting so a large untrusted directory cannot grow the list.
+            batch = []
+            for entry in iterator:
+                entries += 1
+                if entries > MAX_NESTED_ENTRIES:
+                    return sorted(found, key=lambda row: row["path"]), True
+                batch.append(entry)
+        for entry in sorted(batch, key=lambda row: row.name):
+            path = Path(entry.path)
+            relative = path.relative_to(root)
+            if entry.is_symlink():
+                continue
+            if entry.is_dir(follow_symlinks=False) and entry.name not in ("target", ".git", "node_modules"):
+                if len(relative.parts) >= MAX_NESTED_DEPTH:
+                    truncated = True
+                else:
+                    stack.append(path)
+            elif (len(relative.parts) > 1 and entry.is_file(follow_symlinks=False)
+                  and entry.name.upper().startswith(NOTICE_PREFIXES)):
+                if len(found) >= MAX_NESTED_CANDIDATES:
+                    return sorted(found, key=lambda row: row["path"]), True
+                if path.resolve().is_relative_to(root):
+                    if path.stat().st_size > MAX_NOTICE_FILE:
+                        truncated = True
+                        continue
+                    with path.open("rb") as file:
+                        content = file.read(MAX_NOTICE_FILE + 1)
+                    if len(content) > MAX_NOTICE_FILE:
+                        truncated = True
+                        continue
+                    found.append({"path": str(relative),
+                                  "sha256": hashlib.sha256(content).hexdigest()})
+    return sorted(found, key=lambda row: row["path"]), truncated
 
 
 def inventory(target: str) -> dict:
@@ -90,17 +191,22 @@ def inventory(target: str) -> dict:
             if declared_file and Path(declared_file).is_absolute():
                 raise ValueError(f"unexpected absolute license file for {package['name']}")
             if key not in rows:
+                nested, nested_truncated = nested_notice_candidates(package)
                 rows[key] = {"name": key[0], "version": key[1], "source": key[2],
                              "declaredLicense": package["license"],
                              "declaredLicenseFile": declared_file,
+                             "sourceProvenance": source_provenance(package),
                              "noticeCandidates": [{"path": p, "sha256": h}
                                                   for p, h in notice_candidates(package)],
+                             "nestedNoticeCandidates": nested,
+                             "nestedSearchTruncated": nested_truncated,
                              "reachableFrom": []}
             rows[key]["reachableFrom"].append(binary)
     return {"target": target, "method": "locked offline Cargo metadata; non-dev dependency edges",
             "limitations": ["License metadata and candidate hashes are not legal clearance or a notice bundle.",
                             "Cargo resolution may overinclude dependencies; build inputs need not ship in binaries.",
-                            "Embedded assets, nested notices, system libraries and source/redistribution obligations require separate review."],
+                            "Nested notice scan is bounded and non-exhaustive; packaged VCS metadata is publisher-supplied, not independently authenticated.",
+                            "Embedded assets, system libraries and source/redistribution obligations require separate review."],
             "packages": [rows[key] for key in sorted(rows)]}
 
 
