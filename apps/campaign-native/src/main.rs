@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod client;
+mod faction_members_view;
 mod file_picker;
 mod host_transport;
 mod host_worker;

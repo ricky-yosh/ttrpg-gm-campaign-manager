@@ -505,7 +505,33 @@ fn title(state: &State, destination: &Destination) -> String {
 }
 
 pub fn recovery_editor(state: &State, kit: &Kit) -> El {
-    let content = if state.public_card_dirty() {
+    let content = if state.faction_dirty() {
+        let mut panel=col().w_full().gap(6.).child(muted("Retained private canonical faction draft. A submitted edit may already be acknowledged; never retry automatically."));
+        if let Some(editor) = state.faction_panel.as_ref() {
+            for (label, value, preedit) in editor.retained_fields() {
+                panel = panel
+                    .child(muted(label))
+                    .child(text(value).selectable(true).wrap());
+                if let Some(s) = preedit {
+                    panel = panel
+                        .child(muted("Uncommitted composition"))
+                        .child(text(s).selectable(true).wrap());
+                }
+            }
+        }
+        let (late, preedit) = state.retained_faction_input();
+        if !late.is_empty() {
+            panel = panel
+                .child(muted("Detached late input"))
+                .child(text(late).selectable(true).wrap());
+        }
+        if let Some(s) = preedit {
+            panel = panel
+                .child(muted("Detached composition"))
+                .child(text(s).selectable(true).wrap());
+        }
+        panel
+    } else if state.public_card_dirty() {
         let mut panel=col().w_full().gap(6.).child(muted("Retained separate public-card draft (GM only). A submitted edit may already be acknowledged; never retry automatically."));
         if let Some(editor) = state.public_card_editor.as_ref() {
             for (name, field) in [
@@ -787,6 +813,65 @@ fn pane_content(state: &State, kit: &Kit, pane_id: Id, active: Option<&Tab>, foc
     pane_record_content(state, kit, pane_id, active, focused)
 }
 
+pub(crate) fn faction_record_panel(state: &State, kit: &Kit, regular: impl FnOnce() -> El) -> El {
+    if state.show_faction_panel {
+        let body = match (
+            &state.faction_panel,
+            &state.faction_panel_catalog,
+            state.faction_guard(),
+        ) {
+            (Some(panel), Some(catalog), Some(g)) => crate::faction_members_view::faction_view(
+                panel,
+                &g,
+                catalog,
+                kit,
+                "faction",
+                State::faction_input,
+                State::faction_event,
+            ),
+            _ => muted("Accepted faction panel unavailable; refresh explicitly."),
+        };
+        col()
+            .key("canonical-faction-mode")
+            .w_full()
+            .gap(5.)
+            .padding(8.)
+            .child(
+                action_button(
+                    kit,
+                    "faction-back",
+                    "Back to dossier",
+                    false,
+                    State::toggle_faction_panel,
+                )
+                .disabled(state.blocked() || state.draft_dirty()),
+            )
+            .child(body)
+    } else {
+        let panel = col()
+            .key("private-faction-owner-mode")
+            .w_full()
+            .gap(5.)
+            .child(
+                action_button(
+                    kit,
+                    "faction-open",
+                    "Faction affiliations / structure…",
+                    false,
+                    State::toggle_faction_panel,
+                )
+                .disabled(
+                    state.blocked() || state.draft_dirty() || state.faction_guard().is_none(),
+                ),
+            )
+            .child(regular());
+        if state.faction_guard().is_none() {
+            panel.child(muted("Canonical faction editing unavailable for this accepted record; ordinary dossier unchanged."))
+        } else {
+            panel
+        }
+    }
+}
 fn public_card_record_panel(state: &State, kit: &Kit, regular: impl FnOnce() -> El) -> El {
     if state.show_public_card {
         let body = state.public_card_editor.as_ref().map_or_else(
@@ -893,7 +978,7 @@ fn pane_record_content(
         Destination::Record { .. } if tab.destination.npc_id().is_some() => {
             let id = tab.destination.npc_id().unwrap();
             if focused && state.editor_ready(&tab.destination) && state.selected.as_ref().is_some_and(|npc| npc.id == id) {
-                editor(state, kit)
+                faction_record_panel(state,kit,||editor(state, kit))
             } else {
                 let npc = state.campaign.as_ref().and_then(|campaign| campaign.npcs.iter().find(|npc| npc.id == id));
                 let mut panel = col().w_full().padding(16.0).gap(12.0)
@@ -914,7 +999,8 @@ fn pane_record_content(
         }
         Destination::Record {record_kind:RecordKind::Location|RecordKind::Faction,..} => {
             if focused && state.editor_ready(&tab.destination) {
-                dossier_view(&state.dossier,&state.dossier_index(),kit,"dossier",State::dossier_lens,State::apply_external_draft,State::discard_external_draft)
+                if matches!(&tab.destination,Destination::Record{record_kind:RecordKind::Faction,..}){faction_record_panel(state,kit,||dossier_view(&state.dossier,&state.dossier_index(),kit,"dossier",State::dossier_lens,State::apply_external_draft,State::discard_external_draft))}
+                 else{dossier_view(&state.dossier,&state.dossier_index(),kit,"dossier",State::dossier_lens,State::apply_external_draft,State::discard_external_draft)}
             } else {
                 col().w_full().padding(16.).gap(12.).child(heading(&title(state,&tab.destination)))
                     .child(if state.editor_archived(&tab.destination) {muted("Archived record (read only). Restore it explicitly before editing.")} else if focused {muted("Accepted record unavailable; open or refresh explicitly.")} else {button(kit,&format!("focus-pane-{pane_id}"),"Focus to edit",true,true,Action::Focus{tab_id:tab.id})})

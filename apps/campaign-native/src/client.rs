@@ -139,7 +139,7 @@ pub struct CampaignOverview {
     #[serde(default)]
     pub locations: Vec<LocationSummary>,
     #[serde(default)]
-    pub factions: Vec<NamedSummary>,
+    pub factions: Vec<FactionRegistryEntry>,
     #[serde(default, rename = "recordLifecycle")]
     pub record_lifecycle: LifecycleOverview,
     #[serde(default)]
@@ -156,6 +156,15 @@ pub struct CampaignOverview {
     pub creature_instances: Vec<NamedSummary>,
     #[serde(default)]
     pub scenes: Vec<SceneRegistryEntry>,
+}
+/// GM-only complete retained faction identities and hierarchy. No public projection.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FactionRegistryEntry {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub(crate) structure: Option<Value>,
 }
 /// Accepted GM metadata; public card remains an explicitly authored typed field.
 #[derive(Clone, Debug, Deserialize)]
@@ -745,6 +754,8 @@ impl Client {
                 | "location.update"
                 | "faction.create"
                 | "faction.update"
+                | "faction.affiliation.set"
+                | "faction.structure.set"
                 | "inventory.update"
                 | "session.create"
                 | "session.update"

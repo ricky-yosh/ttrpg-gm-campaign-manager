@@ -6,6 +6,7 @@ use crate::{
         CampaignOverview, CampaignState, Client, EditorRecord, NpcRecord, Playback,
         PresenterAction, PresenterStatus, PublicFrame, StageSelection,
     },
+    faction_members_view as affiliations,
     file_picker::{self, FilePicker, Purpose},
     host_worker::{Event, Guard, SubmitError, Worker},
     inventory_editor::{InventoryEditor, InventorySubmission},
@@ -624,6 +625,22 @@ struct CatalogScroll {
     due: Instant,
 }
 
+#[derive(Clone, Debug)]
+enum FactionAck {
+    Members(affiliations::MemberRequest, affiliations::MemberPage),
+    Npc(affiliations::LoadNpc, serde_json::Value),
+    Mutation(Box<affiliations::Mutation>, serde_json::Value, bool),
+}
+fn faction_target(target: &EditorTarget) -> Option<(affiliations::Kind, &str)> {
+    match target {
+        EditorTarget::Npc { id } => Some((affiliations::Kind::Npc, id)),
+        EditorTarget::Dossier {
+            kind: DossierKind::Faction,
+            id,
+        } => Some((affiliations::Kind::Faction, id)),
+        _ => None,
+    }
+}
 pub struct Model {
     host: Option<Client>,
     pub campaign: Option<CampaignOverview>,
@@ -645,6 +662,7 @@ pub struct Model {
     search_ack: Option<(SearchCommand, SearchPage)>,
     recovery_ack: Option<(RecoveryRequest, PathBuf, RecoverySummary)>,
     card_ack: Option<(CardSubmission, CardInspection, bool)>,
+    faction_ack: Option<FactionAck>,
     editor_ack: Option<EditorAck>,
     map_measure_ack: Option<(RulerRequest, RulerResult)>,
     map_prepared: Option<(PrepareTicket, PreparedImage)>,
@@ -702,6 +720,7 @@ impl Model {
             search_ack: None,
             recovery_ack: None,
             card_ack: None,
+            faction_ack: None,
             editor_ack: None,
             map_measure_ack: None,
             map_prepared: None,
@@ -759,6 +778,7 @@ impl Model {
             search_ack: None,
             recovery_ack: None,
             card_ack: None,
+            faction_ack: None,
             editor_ack: None,
             map_measure_ack: None,
             map_prepared: None,
@@ -2094,6 +2114,270 @@ impl Model {
         self.card_ack = Some((submission, ack, true));
         self.status =
             "Public card working record updated. Save separately; no stage or publication.".into();
+        Ok(())
+    }
+    fn faction_catalog(&self, g: &affiliations::Guard) -> Result<affiliations::Catalog, String> {
+        let c = self
+            .campaign
+            .as_ref()
+            .filter(|c| c.id == g.campaign_id)
+            .ok_or("Faction catalog campaign changed.")?;
+        if self.revision != g.revision || self.active_path != g.package_path {
+            return Err("Faction catalog revision/package changed.".into());
+        }
+        affiliations::Catalog::new(
+            affiliations::CatalogOrigin::from_guard(g),
+            c.npcs
+                .iter()
+                .map(|n| affiliations::Choice {
+                    id: n.id.clone(),
+                    name: n.name.clone(),
+                    archived: c.is_archived("npc", &n.id),
+                })
+                .collect(),
+            c.factions
+                .iter()
+                .map(|f| affiliations::Choice {
+                    id: f.id.clone(),
+                    name: f.name.clone(),
+                    archived: c.is_archived("faction", &f.id),
+                })
+                .collect(),
+            c.factions
+                .iter()
+                .map(|f| {
+                    // Keep the ordinary campaign registry readable even if a
+                    // newer host's private canonical structure isn't supported.
+                    let structure: Option<affiliations::Structure> = f
+                        .structure
+                        .as_ref()
+                        .map(|raw| serde_json::from_value(raw.clone()))
+                        .transpose()
+                        .map_err(|e| e.to_string())?;
+                    Ok((f.id.clone(), structure.and_then(|s| s.parent_id)))
+                })
+                .collect::<Result<HashMap<_, _>, String>>()?,
+        )
+    }
+    fn faction_owner(&self, g: &affiliations::Guard) -> Result<AcceptedEditor, String> {
+        let r = self
+            .editor_record
+            .as_ref()
+            .filter(|r| {
+                r.campaign_id == g.campaign_id
+                    && r.revision == g.revision
+                    && faction_target(&r.target) == Some((g.owner_kind, g.owner_id.as_str()))
+                    && self.focused_editor_target().as_ref() == Some(&r.target)
+                    && self
+                        .campaign
+                        .as_ref()
+                        .is_some_and(|c| c.id == g.campaign_id && !r.target.is_archived(c))
+            })
+            .ok_or("Faction panel requires the exact focused active accepted dossier.")?;
+        if self.active_path != g.package_path || self.revision != g.revision {
+            return Err("Faction panel package/revision changed.".into());
+        }
+        Ok(r.clone())
+    }
+    fn faction_raw_get(
+        &mut self,
+        kind: affiliations::Kind,
+        id: &str,
+        revision: u64,
+    ) -> Result<serde_json::Value, String> {
+        let (method, key, params) = match kind {
+            affiliations::Kind::Npc => ("npc.get", "npc", serde_json::json!({"npcId":id})),
+            affiliations::Kind::Faction => (
+                "faction.get",
+                "faction",
+                serde_json::json!({"factionId":id}),
+            ),
+        };
+        let raw: serde_json::Value = self.host()?.call(method, params)?;
+        if raw.as_object().is_none_or(|o| o.len() != 2)
+            || raw.get("revision").and_then(serde_json::Value::as_u64) != Some(revision)
+            || raw
+                .get(key)
+                .and_then(|r| r.get("id"))
+                .and_then(serde_json::Value::as_str)
+                != Some(id)
+        {
+            return Err("Faction record readback identity/revision differs.".into());
+        }
+        Ok(raw)
+    }
+    fn faction_intent(&mut self, intent: affiliations::Intent) -> Result<(), String> {
+        match intent {
+            affiliations::Intent::Query(request) => {
+                self.faction_owner(&request.guard)?;
+                let c = self.faction_catalog(&request.guard)?;
+                let page: affiliations::MemberPage = self
+                    .host()?
+                    .call(affiliations::MemberRequest::METHOD, &request.query)?;
+                request.validate(&page, &c)?;
+                self.faction_ack = Some(FactionAck::Members(request, page));
+                self.status = "Computed faction member page refreshed (GM only).".into();
+                Ok(())
+            }
+            affiliations::Intent::LoadNpc(request) => {
+                self.faction_owner(&request.guard)?;
+                let c = self.campaign.as_ref().ok_or("Campaign closed.")?;
+                let n = c
+                    .npcs
+                    .iter()
+                    .find(|n| n.id == request.npc_id && !c.is_archived("npc", &n.id))
+                    .ok_or("Selected NPC is unavailable or archived.")?;
+                let expected = serde_json::to_value(n).map_err(|e| e.to_string())?;
+                let raw: serde_json::Value = self.host()?.call("npc.get", request.params())?;
+                if raw.as_object().is_none_or(|o| o.len() != 2)
+                    || raw.get("revision").and_then(serde_json::Value::as_u64)
+                        != Some(request.guard.revision)
+                    || raw["npc"] != expected
+                {
+                    return Err("NPC affiliation readback differs from accepted registry.".into());
+                }
+                self.faction_ack = Some(FactionAck::Npc(request, raw));
+                self.status = "Exact NPC affiliation loaded (GM only).".into();
+                Ok(())
+            }
+            affiliations::Intent::Mutation(m) => self.apply_faction(m),
+        }
+    }
+    fn apply_faction(&mut self, mutation: Box<affiliations::Mutation>) -> Result<(), String> {
+        let g = &mutation.guard;
+        let original_owner = self.faction_owner(g)?;
+        if g.dirty || g.blocked {
+            return Err("Faction edit requires clean other drafts.".into());
+        }
+        let changed_kind = mutation.changed_kind();
+        let changed_id = mutation.changed_id().to_owned();
+        let expected_before = if changed_kind == g.owner_kind && changed_id == g.owner_id {
+            original_owner.record.clone()
+        } else {
+            let c = self.campaign.as_ref().ok_or("Campaign closed.")?;
+            let n = c
+                .npcs
+                .iter()
+                .find(|n| n.id == changed_id && !c.is_archived("npc", &n.id))
+                .ok_or("Selected NPC unavailable.")?;
+            serde_json::to_value(n).map_err(|e| e.to_string())?
+        };
+        if &expected_before != mutation.before_record() {
+            return Err("Canonical faction source differs from accepted raw record.".into());
+        }
+        let method = mutation.method();
+        let raw: serde_json::Value = self.host()?.call(method, mutation.params())?;
+        if let Err(e) = mutation.validate_ack(&raw) {
+            self.host()?.require_reconcile(method);
+            return Err(e);
+        }
+        let rev = mutation.revision();
+        let expected = mutation.expected_record().clone();
+        // Mutation accepted: retain exact revision/dirty and changed owner
+        // even if independent follow-up readback fails.
+        self.campaign_dirty |= self.revision != rev;
+        self.revision = rev;
+        self.external_draft_dirty = false;
+        self.faction_ack = Some(FactionAck::Mutation(mutation.clone(), raw.clone(), false));
+        let mut owner = original_owner.clone();
+        owner.revision = rev;
+        if changed_kind == g.owner_kind && changed_id == g.owner_id {
+            owner.record = expected.clone();
+        }
+        self.editor_record = Some(owner.clone());
+        let check: Result<(), String> = (|| {
+            // Accept changed registry record from the strict exact ack first.
+            let c = self.campaign.as_mut().ok_or("Campaign closed.")?;
+            match changed_kind {
+                affiliations::Kind::Npc => {
+                    let n: NpcRecord =
+                        serde_json::from_value(expected.clone()).map_err(|e| e.to_string())?;
+                    let slot = c
+                        .npcs
+                        .iter_mut()
+                        .find(|r| r.id == changed_id)
+                        .ok_or("Acknowledged NPC disappeared.")?;
+                    *slot = n.clone();
+                    if self.selected.as_ref().is_some_and(|r| r.id == n.id) {
+                        self.selected = Some(n);
+                    }
+                }
+                affiliations::Kind::Faction => {
+                    let f: crate::client::FactionRegistryEntry =
+                        serde_json::from_value(expected.clone()).map_err(|e| e.to_string())?;
+                    let slot = c
+                        .factions
+                        .iter_mut()
+                        .find(|r| r.id == changed_id)
+                        .ok_or("Acknowledged faction disappeared.")?;
+                    *slot = f;
+                }
+            }
+            let snapshot = self.host()?.inspect()?;
+            if snapshot.revision != rev
+                || snapshot.path != g.package_path
+                || snapshot.dirty != self.campaign_dirty
+                || snapshot
+                    .campaign
+                    .as_ref()
+                    .is_none_or(|c| c.id != g.campaign_id || owner.target.is_archived(c))
+            {
+                return Err("Canonical faction campaign readback differs.".into());
+            }
+            let changed = self.faction_raw_get(changed_kind, &changed_id, rev)?;
+            let key = if changed_kind == affiliations::Kind::Npc {
+                "npc"
+            } else {
+                "faction"
+            };
+            if changed[key] != expected {
+                return Err("Changed record raw readback differs.".into());
+            }
+            if changed_kind != g.owner_kind || changed_id != g.owner_id {
+                let raw_owner = self.faction_raw_get(g.owner_kind, &g.owner_id, rev)?;
+                if raw_owner["faction"] != owner.record {
+                    return Err("Unchanged faction owner readback differs.".into());
+                }
+            }
+            let registry = snapshot.campaign.as_ref().ok_or("Campaign closed.")?;
+            match changed_kind {
+                affiliations::Kind::Npc => {
+                    let n = registry
+                        .npcs
+                        .iter()
+                        .find(|n| n.id == changed_id && !registry.is_archived("npc", &n.id))
+                        .ok_or("Acknowledged NPC registry missing.")?;
+                    if serde_json::to_value(n).map_err(|e| e.to_string())? != expected {
+                        return Err("Acknowledged NPC registry differs.".into());
+                    }
+                }
+                affiliations::Kind::Faction => {
+                    let f = registry
+                        .factions
+                        .iter()
+                        .find(|f| f.id == changed_id && !registry.is_archived("faction", &f.id))
+                        .ok_or("Acknowledged faction registry missing.")?;
+                    let expected_structure =
+                        expected.get("structure").filter(|v| !v.is_null()).cloned();
+                    if f.name.as_str() != expected["name"].as_str().unwrap_or("")
+                        || f.structure != expected_structure
+                    {
+                        return Err("Acknowledged faction registry differs.".into());
+                    }
+                }
+            }
+            self.accept_snapshot(snapshot, false);
+            self.refresh_record_controls()?;
+            Ok(())
+        })();
+        if let Err(e) = check {
+            self.host()?.require_reconcile(method);
+            return Err(format!(
+                "Canonical faction mutation acknowledged; readback incomplete: {e}. Reconcile without retry."
+            ));
+        }
+        self.faction_ack = Some(FactionAck::Mutation(mutation, raw, true));
+        self.status="Private canonical faction relationship updated. Save separately; no stage or publication.".into();
         Ok(())
     }
     fn sync_editor_focus(&mut self) -> Result<(), String> {
@@ -4314,6 +4598,11 @@ pub struct State {
     pub(crate) session_places: Option<PlaceComposer>,
     pub(crate) session_places_catalog: Option<Arc<PlaceCatalog>>,
     pub(crate) show_session_places: bool,
+    pub(crate) faction_panel: Option<affiliations::Panel>,
+    pub(crate) faction_panel_catalog: Option<affiliations::Catalog>,
+    pub(crate) show_faction_panel: bool,
+    faction_pending: Option<Box<affiliations::Mutation>>,
+    stale_faction_input: TextEdit,
     pub(crate) public_card_editor: Option<PublicCardEditor>,
     pub(crate) show_public_card: bool,
     card_epoch: u64,
@@ -4416,6 +4705,11 @@ impl State {
             session_places: None,
             session_places_catalog: None,
             show_session_places: false,
+            faction_panel: None,
+            faction_panel_catalog: None,
+            show_faction_panel: false,
+            faction_pending: None,
+            stale_faction_input: TextEdit::new(""),
             public_card_editor: None,
             show_public_card: false,
             card_epoch: 0,
@@ -4669,7 +4963,23 @@ impl State {
             .is_some_and(PlaceComposer::is_dirty)
     }
     fn record_editor_dirty(&self) -> bool {
-        self.public_card_dirty() || self.session_places_dirty() || self.other_record_editor_dirty()
+        self.faction_dirty()
+            || self.public_card_dirty()
+            || self.session_places_dirty()
+            || self.other_record_editor_dirty()
+    }
+    pub(crate) fn faction_dirty(&self) -> bool {
+        self.faction_panel
+            .as_ref()
+            .is_some_and(affiliations::Panel::is_dirty)
+            || !self.stale_faction_input.text.is_empty()
+            || self.stale_faction_input.is_composing()
+    }
+    pub(crate) fn retained_faction_input(&self) -> (&str, Option<&str>) {
+        (
+            &self.stale_faction_input.text,
+            self.stale_faction_input.preedit().map(|(s, _)| s),
+        )
     }
     pub(crate) fn public_card_dirty(&self) -> bool {
         self.public_card_editor
@@ -4848,6 +5158,146 @@ impl State {
         }
     }
 
+    fn other_faction_dirty(&self) -> bool {
+        self.other_record_editor_dirty()
+            || self.session_places_dirty()
+            || self.public_card_dirty()
+            || self.session_editor.capture_dirty()
+            || self.model.npc_draft_dirty()
+            || self.model.map_label_dirty()
+            || self.recovery_draft.is_some()
+            || !self.stale_faction_input.text.is_empty()
+            || self.stale_faction_input.is_composing()
+    }
+    fn faction_guard_for(&self, r: &AcceptedEditor) -> Option<affiliations::Guard> {
+        let (kind, id) = faction_target(&r.target)?;
+        if self
+            .model
+            .campaign
+            .as_ref()
+            .is_none_or(|c| c.id != r.campaign_id || r.target.is_archived(c))
+            || self.model.revision != r.revision
+            || self.model.focused_editor_target().as_ref() != Some(&r.target)
+        {
+            return None;
+        }
+        Some(affiliations::Guard {
+            host_generation: self.generation,
+            package_path: self.active_path.clone(),
+            campaign_id: r.campaign_id.clone(),
+            revision: r.revision,
+            owner_kind: kind,
+            owner_id: id.to_owned(),
+            draft_generation: self.guard().draft_generation,
+            blocked: self.blocked(),
+            input_blocked: self.workspace_input_blocked(),
+            dirty: self.other_faction_dirty(),
+        })
+    }
+    pub(crate) fn faction_guard(&self) -> Option<affiliations::Guard> {
+        let r = self.loaded_editor.as_ref()?;
+        let mut g = self.faction_guard_for(r)?;
+        let p = self.faction_panel.as_ref()?;
+        // Stable panel generation: the exact form epoch/fingerprint guards
+        // local edits, while overall State generation still detects late
+        // edits for ordinary Close/Discard. Focus/blur must not stale a
+        // button from the same panel render.
+        g.draft_generation = p.guard().draft_generation;
+        if p.same_context(&g) && p.raw_owner() == &r.record {
+            Some(g)
+        } else {
+            None
+        }
+    }
+    fn mount_faction_panel(&mut self, r: &AcceptedEditor) -> Result<(), String> {
+        let Some(g) = self.faction_guard_for(r) else {
+            self.faction_panel = None;
+            self.faction_panel_catalog = None;
+            self.show_faction_panel = false;
+            return Ok(());
+        };
+        let catalog = self.model.faction_catalog(&g)?;
+        self.faction_panel = Some(affiliations::Panel::open(g, r.record.clone())?);
+        self.faction_panel_catalog = Some(catalog);
+        Ok(())
+    }
+    pub(crate) fn toggle_faction_panel(&mut self) {
+        if self.blocked() || self.draft_dirty() {
+            return;
+        }
+        let Some(r) = self.loaded_editor.clone() else {
+            return;
+        };
+        if self.faction_guard_for(&r).is_none() || self.model.editor_record.as_ref() != Some(&r) {
+            return;
+        }
+        let entering = !self.show_faction_panel;
+        // Rotate ordinary scoped lenses as the dedicated mode takes over.
+        if matches!(r.target, EditorTarget::Npc { .. }) {
+            self.npc_epoch = self.npc_epoch.wrapping_add(1);
+        } else if let Err(e) =
+            self.dossier
+                .rebase_clean(&r.campaign_id, r.revision, r.record.clone())
+        {
+            self.status = e;
+            return;
+        }
+        if let Err(e) = self.mount_faction_panel(&r) {
+            self.status = e;
+            return;
+        }
+        self.show_faction_panel = entering && self.faction_panel.is_some();
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+    }
+    pub(crate) fn faction_input(
+        &mut self,
+        e: &affiliations::Event,
+        input: affiliations::Input,
+    ) -> &mut TextEdit {
+        let g = self.faction_guard();
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        if self.show_faction_panel
+            && let Some(g) = g
+            && self
+                .faction_panel
+                .as_ref()
+                .is_some_and(|p| p.input_matches(e, &g, input))
+        {
+            return self.faction_panel.as_mut().unwrap().input(e, &g, input);
+        }
+        &mut self.stale_faction_input
+    }
+    pub(crate) fn faction_event(&mut self, event: affiliations::Event) {
+        if self.blocked() || !self.show_faction_panel {
+            return;
+        }
+        let Some(g) = self.faction_guard() else {
+            return;
+        };
+        let Some(c) = self.faction_panel_catalog.as_ref() else {
+            return;
+        };
+        let result = self.faction_panel.as_mut().unwrap().activate(&event, &g, c);
+        match result {
+            Ok(Some(intent)) => {
+                let pending = match &intent {
+                    affiliations::Intent::Mutation(m) => Some(m.clone()),
+                    _ => None,
+                };
+                match self.submit_inner(Box::new(move |m| m.faction_intent(intent)), false, false) {
+                    Ok(()) => self.faction_pending = pending,
+                    Err(e) => {
+                        self.faction_panel.as_mut().unwrap().rejected();
+                        self.status = e;
+                    }
+                }
+            }
+            Ok(None) => {
+                self.editor_generation = self.editor_generation.wrapping_add(1);
+            }
+            Err(e) => self.status = e,
+        }
+    }
     fn next_card_epoch(&mut self) -> Result<u64, String> {
         self.card_epoch = self
             .card_epoch
@@ -4965,6 +5415,7 @@ impl State {
     }
     fn other_card_draft_dirty(&self) -> bool {
         self.other_record_editor_dirty()
+            || self.faction_dirty()
             || self.session_places_dirty()
             || self.session_editor.capture_dirty()
             || self.model.npc_draft_dirty()
@@ -5134,6 +5585,8 @@ impl State {
     }
     fn other_session_place_draft_dirty(&self) -> bool {
         self.other_record_editor_dirty()
+            || self.faction_dirty()
+            || self.public_card_dirty()
             || self.session_editor.capture_dirty()
             || self.model.npc_draft_dirty()
             || self.model.map_label_dirty()
@@ -5358,7 +5811,14 @@ impl State {
                 .filter(|record| campaign.is_archived("location", &record.id))
                 .map(|record| record.id.clone())
                 .collect(),
-            factions: campaign.factions.clone(),
+            factions: campaign
+                .factions
+                .iter()
+                .map(|f| crate::location_faction::NamedSummary {
+                    id: f.id.clone(),
+                    name: f.name.clone(),
+                })
+                .collect(),
             npcs: campaign
                 .npcs
                 .iter()
@@ -5940,6 +6400,9 @@ impl State {
     }
 
     fn candidate_editor(&self) -> Result<Option<EditorSubmission>, String> {
+        if self.faction_dirty() {
+            return Err("Apply or cancel canonical faction draft explicitly before Save, Apply or switching.".into());
+        }
         if self.public_card_dirty() {
             return Err("Apply or discard the separate public card draft explicitly before Save, Apply or switching.".into());
         }
@@ -6103,6 +6566,11 @@ impl State {
         self.session_places_catalog = None;
         self.places_pending = None;
         self.show_session_places = false;
+        self.faction_panel = None;
+        self.faction_panel_catalog = None;
+        self.show_faction_panel = false;
+        self.faction_pending = None;
+        self.stale_faction_input = TextEdit::new("");
         self.public_card_editor = None;
         self.show_public_card = false;
         self.card_pending = None;
@@ -6458,6 +6926,28 @@ impl State {
                 self.show_public_card = false;
             }
             self.mount_public_card(record)?;
+        }
+        if let Some(record) = &accepted
+            && faction_target(&record.target).is_some()
+        {
+            if !same {
+                self.show_faction_panel = false;
+            }
+            if let Err(error) = self.mount_faction_panel(record) {
+                // A legacy/unsupported canonical relationship shape must
+                // disable this optional editor, not make the unchanged
+                // private dossier or ordinary notes unavailable.
+                self.faction_panel = None;
+                self.faction_panel_catalog = None;
+                if self.show_faction_panel {
+                    self.model.status = format!("Canonical faction editor unavailable: {error}");
+                }
+                self.show_faction_panel = false;
+            }
+        } else {
+            self.faction_panel = None;
+            self.faction_panel_catalog = None;
+            self.show_faction_panel = false;
         }
         self.loaded_editor = accepted;
         Ok(())
@@ -8040,6 +8530,10 @@ impl State {
         {
             outcome.model.preview_mode = prior_preview;
         }
+        let prior_faction_guard = self.faction_guard();
+        let prior_faction_catalog = self.faction_panel_catalog.clone();
+        let faction_ack = outcome.model.faction_ack.take();
+        let had_faction_mutation_ack = matches!(&faction_ack, Some(FactionAck::Mutation(..)));
         let recovery_ack = outcome.model.recovery_ack.take();
         let card_ack = outcome.model.card_ack.take();
         let ack = outcome.model.editor_ack.take();
@@ -8113,6 +8607,23 @@ impl State {
                 self.session_places = None;
                 self.session_places_catalog = None;
                 self.show_session_places = false;
+                self.loaded_editor = None;
+            }
+        }
+        if prior_path != self.model.active_path
+            && self
+                .loaded_editor
+                .as_ref()
+                .is_some_and(|r| faction_target(&r.target).is_some())
+        {
+            if self.faction_dirty() && !discarded {
+                self.editor_conflict = Some(
+                    "Faction draft belongs to earlier package; copy or discard explicitly.".into(),
+                );
+            } else if !self.faction_dirty() {
+                self.faction_panel = None;
+                self.faction_panel_catalog = None;
+                self.show_faction_panel = false;
                 self.loaded_editor = None;
             }
         }
@@ -8214,6 +8725,94 @@ impl State {
         } else {
             Ok(())
         };
+        let mut faction_result: Result<(), String> = Ok(());
+        let pending_faction = self.faction_pending.take();
+        if let Some(result) = faction_ack {
+            faction_result = (|| {
+                let mut prior = prior_faction_guard
+                    .clone()
+                    .ok_or("Faction panel context no longer available.")?;
+                let catalog = prior_faction_catalog
+                    .as_ref()
+                    .ok_or("Faction panel catalog no longer available.")?;
+                let panel = self
+                    .faction_panel
+                    .as_mut()
+                    .ok_or("Faction panel no longer available.")?;
+                match result {
+                    FactionAck::Members(request, page) => {
+                        prior.blocked = request.guard.blocked;
+                        prior.input_blocked = request.guard.input_blocked;
+                        panel.adopt_page(&request, &prior, catalog, page)
+                    }
+                    FactionAck::Npc(request, raw) => {
+                        prior.blocked = request.guard.blocked;
+                        prior.input_blocked = request.guard.input_blocked;
+                        panel.adopt_npc(&request, &prior, catalog, raw)
+                    }
+                    FactionAck::Mutation(sent, raw, verified) => {
+                        if pending_faction.as_ref() != Some(&sent) || !verified || prior.dirty {
+                            return Err("Canonical faction mutation acknowledged but draft or readback differs; reconcile without retry.".into());
+                        }
+                        // Ignore transient busy and generation changes only
+                        // when the exact local form fingerprint still matches.
+                        prior.blocked = sent.guard.blocked;
+                        prior.input_blocked = sent.guard.input_blocked;
+                        prior.draft_generation = sent.guard.draft_generation;
+                        if !panel.still_matches(&sent, &prior, catalog) {
+                            return Err("Accepted canonical faction edit but local text changed; retain and reconcile.".into());
+                        }
+                        let owner = self
+                            .model
+                            .editor_record
+                            .as_ref()
+                            .ok_or("Acknowledged faction owner missing.")?
+                            .clone();
+                        let next = self
+                            .faction_guard_for(&owner)
+                            .ok_or("Accepted faction context changed.")?;
+                        let next_catalog = self.model.faction_catalog(&next)?;
+                        self.faction_panel.as_mut().unwrap().remount_after_ack(
+                            &sent,
+                            &prior,
+                            catalog,
+                            next,
+                            owner.record,
+                            &raw,
+                        )?;
+                        self.faction_panel_catalog = Some(next_catalog);
+                        Ok(())
+                    }
+                }
+            })();
+        } else if let Some(panel) = self.faction_panel.as_mut() {
+            panel.rejected();
+        }
+        if pending_faction.is_some()
+            && faction_result.is_ok()
+            && outcome.error.is_none()
+            && outcome.uncertain.is_none()
+            && outcome.unavailable.is_none()
+            && outcome.unrecognized_ack.is_none()
+            && !had_faction_mutation_ack
+        {
+            faction_result =
+                Err("Missing canonical faction acknowledgement; retain and reconcile.".into());
+        }
+        if let Err(error) = &faction_result {
+            if pending_faction.is_some() {
+                self.reconcile_required =
+                    Some("Canonical faction acknowledgement or readback inconsistent".into());
+                self.model.blank_player();
+                self.close_player_ui();
+            } else {
+                if let Some(p) = self.faction_panel.as_mut() {
+                    p.rejected();
+                }
+                self.model.status = error.clone();
+                faction_result = Ok(());
+            }
+        }
         let mut card_result: Result<(), String> = Ok(());
         if let Some(pending) = self.card_pending.take() {
             if let Some((sent, card, verified)) = card_ack {
@@ -8327,7 +8926,8 @@ impl State {
         } else {
             Ok(())
         };
-        if let Err(error) = card_result
+        if let Err(error) = faction_result
+            .and(card_result)
             .and(editor_result)
             .and(create_result)
             .and(scene_result)
@@ -8506,6 +9106,17 @@ impl State {
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         self.model.workspace_clock = now;
         let mut changed = self.check_projector(tx);
+        if (!self.stale_faction_input.text.is_empty() || self.stale_faction_input.is_composing())
+            && self.editor_conflict.is_none()
+        {
+            self.editor_conflict = Some(
+                "Late faction input belongs to an older editor. Copy or discard explicitly.".into(),
+            );
+            if !self.failed && !self.stop_requested && self.reconcile_required.is_none() {
+                self.model.status = "Retained detached faction input; no automatic write.".into();
+            }
+            changed = true;
+        }
         if (!self.stale_card_input.text.is_empty() || self.stale_card_input.is_composing())
             && self.editor_conflict.is_none()
         {
@@ -9506,6 +10117,135 @@ mod tests {
             rt.state.pending,
             Some(PendingAction::Exit { quit: true })
         ));
+    }
+
+    #[test]
+    fn unsupported_optional_faction_catalog_does_not_block_ordinary_npc_editor() {
+        use serde_json::json;
+        let mut ui = npc_editor_fixture();
+        let mut record = ui.loaded_editor.clone().unwrap();
+        record.record["presentation"]["factions"] = json!([]);
+        let npc: NpcRecord = serde_json::from_value(record.record.clone()).unwrap();
+        ui.model.selected = Some(npc.clone());
+        ui.model.campaign.as_mut().unwrap().npcs[0] = npc;
+        ui.model.campaign.as_mut().unwrap().factions = vec![
+            serde_json::from_value(
+                json!({"id":"future","name":"Future faction","structure":{"futureHierarchy":true}}),
+            )
+            .unwrap(),
+        ];
+        ui.model.editor_record = Some(record);
+        ui.loaded_editor = None;
+        ui.sync_editors(false).unwrap();
+        assert!(ui.faction_panel.is_none());
+        assert!(ui.editor_ready(&Destination::Record {
+            record_kind: RecordKind::Npc,
+            record_id: "npc-1".into()
+        }));
+        ui.description.text.push_str(" ordinary draft");
+        assert!(ui.candidate_editor().unwrap().is_some());
+    }
+    #[test]
+    fn canonical_faction_late_input_retains_draft_after_acknowledged_mutation() {
+        use serde_json::json;
+        let mut ui = npc_editor_fixture();
+        let mut record = ui.loaded_editor.clone().unwrap();
+        record.record["presentation"]["factions"] =
+            json!([{"targetId":" faction ","label":"Member"}]);
+        let npc: NpcRecord = serde_json::from_value(record.record.clone()).unwrap();
+        ui.model.selected = Some(npc.clone());
+        ui.model.campaign.as_mut().unwrap().npcs[0] = npc;
+        ui.model.campaign.as_mut().unwrap().factions = vec![crate::client::FactionRegistryEntry {
+            id: " faction ".into(),
+            name: "Guild".into(),
+            structure: None,
+        }];
+        ui.model.editor_record = Some(record.clone());
+        ui.loaded_editor = None;
+        ui.sync_editors(false).unwrap();
+        ui.toggle_faction_panel();
+        assert!(ui.show_faction_panel);
+        let g = ui.faction_guard().unwrap();
+        let e = ui
+            .faction_panel
+            .as_ref()
+            .unwrap()
+            .event(&g, affiliations::Action::SelectFaction(" faction ".into()));
+        ui.faction_event(e);
+        let g = ui.faction_guard().unwrap();
+        let e = ui.faction_panel.as_ref().unwrap().event(
+            &g,
+            affiliations::Action::Classify(affiliations::ClassificationChoice::Member),
+        );
+        ui.faction_event(e);
+        let g = ui.faction_guard().unwrap();
+        let e = ui
+            .faction_panel
+            .as_ref()
+            .unwrap()
+            .event(&g, affiliations::Action::ApplyAffiliation);
+        ui.faction_input(&e, affiliations::Input::MemberRole).text = "submitted role".into();
+        let g = ui.faction_guard().unwrap();
+        let e = ui
+            .faction_panel
+            .as_ref()
+            .unwrap()
+            .event(&g, affiliations::Action::ApplyAffiliation);
+        let Some(affiliations::Intent::Mutation(m)) = ui
+            .faction_panel
+            .as_mut()
+            .unwrap()
+            .activate(&e, &g, ui.faction_panel_catalog.as_ref().unwrap())
+            .unwrap()
+        else {
+            panic!()
+        };
+        ui.faction_pending = Some(m.clone());
+        ui.submitted_editor_generation = ui.editor_generation;
+        let worker_guard = ui.guard();
+        let mut model = ui.model.snapshot();
+        model.revision = m.revision();
+        model.campaign_dirty = true;
+        let mut accepted = record;
+        accepted.revision = m.revision();
+        accepted.record = m.expected_record().clone();
+        let npc: NpcRecord = serde_json::from_value(accepted.record.clone()).unwrap();
+        model.selected = Some(npc.clone());
+        model.campaign.as_mut().unwrap().npcs[0] = npc;
+        model.editor_record = Some(accepted);
+        model.faction_ack = Some(FactionAck::Mutation(
+            m.clone(),
+            json!({"revision":m.revision(),"npc":m.expected_record()}),
+            true,
+        ));
+        ui.faction_input(&e, affiliations::Input::MemberRole)
+            .text
+            .push_str(" late");
+        ui.adopt(
+            crate::host_worker::Ticket {
+                id: 1,
+                guard: worker_guard,
+            },
+            success_outcome(model),
+        );
+        assert_eq!(ui.revision, m.revision());
+        assert!(ui.reconcile_required.is_some());
+        assert!(ui.editor_conflict.is_some());
+        assert!(ui.faction_dirty());
+        assert!(
+            ui.faction_panel
+                .as_ref()
+                .unwrap()
+                .retained_fields()
+                .iter()
+                .any(|(label, text, _)| *label == "Member role" && *text == "submitted role late")
+        );
+        assert!(ui.candidate_editor().is_err());
+        ui.discard_external_draft();
+        assert!(!ui.faction_dirty());
+        ui.faction_input(&e, affiliations::Input::MemberRole).text = "detached late".into();
+        assert!(ui.faction_dirty());
+        assert_eq!(ui.retained_faction_input().0, "detached late");
     }
 
     fn npc_editor_fixture() -> State {
