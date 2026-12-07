@@ -30,7 +30,7 @@ The immutable development pair is recorded in [independent audit](native-require
 | scene-editor | PASS | Current pinned-pair actual verifier passed. | — |
 | shell-modes | PASS | Current pinned-pair actual verifier passed. | — |
 | sidebar | FAIL | Stale schema 27 assertion after actual v30 journey. | PASS — `/tmp/native-audit-rerun-1/sidebar` |
-| nonfocused-directory-positions | FAIL | Strict RGB comparison between different passive-worker paint phases; first revised verifier also had missing GetText method argument. | FAIL — `/tmp/native-audit-rerun-2/nonfocused-directory-positions` |
+| nonfocused-directory-positions | FAIL | Strict RGB comparison between different passive-worker paint phases; first revised verifier also had missing GetText method argument. | FAIL — `/tmp/native-audit-rerun-2/nonfocused-directory-positions`; strict same-phase rerun PASS — `/tmp/native-audit-nonfocused-sync-proof-v2` (zero pane differences and exact saved positions). |
 | records | PASS | Current pinned-pair actual verifier passed. | — |
 | search | FAIL | New dirty-navigation prompt blocked legacy next action. | PASS — `/tmp/native-migration-corrected-1/search` |
 | search-pagination | FAIL | New dirty-navigation prompt blocked dossier Cancel. | PASS — `/tmp/native-audit-rerun-0/search-pagination` |
@@ -41,12 +41,12 @@ The immutable development pair is recorded in [independent audit](native-require
 | session-places | FAIL | New prompt prevented subsequent form confirmation. | PASS — `/tmp/native-audit-rerun-2/session-places` |
 | connected-sessions | PASS | Current pinned-pair actual verifier passed. | — |
 | session-beats-recovery | FAIL | Scheduled path did not reach expected confirmed recovery. | PASS — `/tmp/native-audit-rerun-0/session-beats-recovery` |
-| beat-images | FAIL | Private autoCheckpoint omitted from historical allowlist; subsequent retrospective actual fresh reopen passed. | Retrospective PASS — preserved original edit, exact postconditions and fresh reopen (`/tmp/native-beat-retrospective.log`); complete new rerun pending. |
+| beat-images | FAIL | Private autoCheckpoint omitted from historical allowlist; subsequent retrospective actual fresh reopen passed. | PASS — `/tmp/native-audit-rerun-1/beat-images` |
 | artwork-knowledge | FAIL | Scheduled Browse action not admitted; file dialog absent. | FAIL — `/tmp/native-audit-rerun-2/artwork-knowledge`; separate seven-slot actual X11 PASS using text paths, not native picker (see below). |
 | note-range-replace | PASS | Current pinned-pair actual verifier passed. | — |
 | creature-markers | PASS | Current pinned-pair actual verifier passed. | — |
 | creature-recovery | PASS | Current pinned-pair actual verifier passed. | — |
-| decorative-outlines | FAIL | Actual UI wait timeout; unresolved pending rerun. | Pending exact rerun |
+| decorative-outlines | FAIL | Actual UI wait timeout; unresolved pending rerun. | PASS — `/tmp/native-audit-rerun-0/decorative-outlines` |
 | pin-session-history | PASS | Current pinned-pair actual verifier passed. | — |
 | image-jobs | PASS | Current pinned-pair actual verifier passed. | — |
 | public-cards | PASS | Current pinned-pair actual verifier passed. | — |
@@ -65,21 +65,23 @@ The immutable development pair is recorded in [independent audit](native-require
 | deferred-gm-navigation | PASS | Current pinned-pair actual verifier passed. | — |
 | session-navigation | PASS | Current pinned-pair actual verifier passed. | — |
 | session-beats | FAIL | New disposition prompt blocked remaining editor actions. | PASS — `/tmp/native-audit-rerun-2/session-beats` |
-| relationships | FAIL | Relationship control clipped by outdated fixed viewport. | Pending exact rerun |
+| relationships | FAIL | Relationship control clipped by outdated fixed viewport. | PASS — `/tmp/native-audit-rerun-0/relationships` |
 | dossier-art | PASS | Current pinned-pair actual verifier passed. | — |
 | npc-dossier-page | PASS | Current pinned-pair actual verifier passed. | — |
 | location-atlas-navigation | PASS | Current pinned-pair actual verifier passed. | — |
-| location-faction-dossier-page | FAIL | Redo gesture not dispatched during passive-worker timing. | Pending exact rerun |
-| npc-dossier-art-page | FAIL | Prepared portrait action not admitted; exact result not verified. | Pending exact rerun |
-| note-clipboard-art-bearing | FAIL | Both images not simultaneously visible in old viewport during expanded confirmation UI. | Pending exact rerun |
+| location-faction-dossier-page | FAIL | Redo gesture not dispatched during passive-worker timing. | PASS — `/tmp/native-audit-rerun-1/location-faction-dossier-page` |
+| npc-dossier-art-page | FAIL | Prepared portrait action not admitted; exact result not verified. | PASS — `/tmp/native-audit-rerun-2/npc-dossier-art-page` |
+| note-clipboard-art-bearing | FAIL | Both images not simultaneously visible in old viewport during expanded confirmation UI. | PASS — `/tmp/native-audit-rerun-0/note-clipboard-art-bearing` |
 | note-range-delete | PASS | Current pinned-pair actual verifier passed. | — |
-| map-display | FAIL | Ruler expected exact value did not appear; actual current workflow pending. | Pending exact rerun |
+| map-display | FAIL | Ruler expected exact value did not appear; actual current workflow pending. | PASS — `/tmp/native-audit-rerun-1/map-display` |
 | player-links | PASS | Current pinned-pair actual verifier passed. | — |
 | worker | PASS | Current pinned-pair actual verifier passed. | — |
-| recovery | FAIL | Second deliberate immutable checkpoint rejection missing from trace. | Pending exact rerun |
+| recovery | FAIL | Second deliberate immutable checkpoint rejection missing from trace. | PASS — `/tmp/native-audit-rerun-2/recovery` |
 
 The historical failure rows must remain visible even when superseded. No mutation count, exact record equality, held pixel assertion or privacy check is discarded merely to achieve a passing test. A fresh whole suite on any changed application binary is another gate.
 
 ### Separate artwork acceptance
 
 Independent readiness-driven X11 on the immutable baseline pair applied all seven distinct managed artwork slots, three knowledge classifications, exactly one owner update each for NPC, Location, Faction, Item, and one Save. Fresh independent reopen matched whole saved records; private canaries and GM-only artwork stayed out of public payloads. Evidence `/tmp/native-audit-artwork-seven-x11/wire.jsonl` (SHA-256 `2a392887a581581b7118c85176cd22b5c2bd3b334d16854fbb469a0e833fc524`), `saved.png` (`6c55658fa6daa9aaeff65ee93dbe98549f5c694f7da3fe3ee02c6c2dd0eb0fcc`). This alternate path used explicit file paths rather than the native picker; the original picker regression **remains FAIL**. Twenty-four passive recovery checkpoint rejection pairs were observed and are not counted as recovery acceptance.
+
+The corrected official rerun of the 24 remaining original failures completed **20 PASS / 4 FAIL** (all three reports `/tmp/native-audit-rerun-{0,1,2}/report.json`). Five earlier corrected cases passed independently. Thus 69 of the original 73 have an official successful case run on the immutable baseline pair; the later strict nonfocused position proof raises separate exact acceptance coverage to 70. Never interpret this as a single all-green 73-case run.
