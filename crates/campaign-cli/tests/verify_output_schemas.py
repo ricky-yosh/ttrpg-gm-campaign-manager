@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sqlite3
 import tempfile
 
 from jsonschema import Draft202012Validator, ValidationError
@@ -32,6 +33,7 @@ EXPECTED = {
     "presentation.status", "presentation.stage", "presentation.layers.apply",
     "presentation.tabs.apply", "presentation.play", "presentation.pause",
     "presentation.resume", "presentation.discard", "presentation.stop", "presentation.new",
+    "campaign.inspect", "campaign.new", "campaign.open", "campaign.save", "recovery.restore",
 }
 
 
@@ -58,6 +60,7 @@ class Client:
         )
         self.request_id = 0
         self.validators = {}
+        self.inputs = {}
         self.seen = set()
         self.validated = 0
 
@@ -84,10 +87,11 @@ class Client:
         description = self.call("system.describe")
         assert description["protocolVersion"] == 1
         schemas = description["outputSchemas"]
+        self.inputs = description["methods"]
         assert set(schemas) == EXPECTED
         assert set(schemas) <= set(description["methods"])
         assert set(description["methods"]) == set(description["queries"]) | set(description["mutations"])
-        for name in ("campaign.inspect", "campaign.save", "recovery.restore"):
+        for name in ("npc.list", "workspace.status", "workspace.apply"):
             assert name in description["methods"] and name not in schemas
         for name, schema in schemas.items():
             local_refs(schema)
@@ -118,6 +122,11 @@ def main():
         c = Client()
         try:
             c.discover()
+            empty_inspect = c.call("campaign.inspect")
+            assert empty_inspect == {"revision": 0, "dirty": False, "path": None, "campaign": None}
+            malformed = copy.deepcopy(empty_inspect)
+            del malformed["path"]
+            c.reject("campaign.inspect", malformed)
             empty = c.call("campaign.close", expectedRevision=0)
             assert empty == {"revision": 0, "dirty": False, "path": None, "campaign": None}
             malformed = copy.deepcopy(empty)
@@ -133,9 +142,28 @@ def main():
 
             new = c.call("campaign.new", name="Output schema fixture", expectedRevision=0)
             rev = new["revision"]
+            assert new["path"] is None and new["dirty"] and "scenes" not in new["campaign"]
+            assert new["campaign"]["workspace"] is None and new["campaign"]["section"] is None
+            for mutate in (
+                lambda v: v["campaign"].pop("npcs"),
+                lambda v: v["campaign"].pop("workspace"),
+                lambda v: v["campaign"].update(rawCampaign="not typed"),
+                lambda v: v["campaign"].update(scenes=None),
+                lambda v: v["campaign"].update(scenes=[]),
+            ):
+                malformed = copy.deepcopy(new)
+                mutate(malformed)
+                c.reject("campaign.new", malformed)
             first = c.call("npc.create", name="Guide A", expectedRevision=rev)
             rev = first["revision"]
             npc = first["npc"]["id"]
+            raw_notes = [{"type": "extension-node", "pluginState": {"arbitrary": [0, False, None]},
+                          "children": [{"text": "Fixture leaf", "customMark": {"x": 1}}]}]
+            dossier = first["npc"]["presentation"]
+            raw_statblock = {"custom": {"array": [1, None, "raw"], "flags": [True, False]}}
+            dossier["statblock"]["data"] = raw_statblock
+            rev = c.call("npc.update", npcId=npc, notes=raw_notes, presentation=dossier,
+                         expectedRevision=rev)["revision"]
             second = c.call("npc.create", name="Guide B", expectedRevision=rev)
             rev = second["revision"]
             session = c.call(
@@ -151,10 +179,25 @@ def main():
             thread_id = thread["thread"]["id"]
             absent = c.call("thread.origin.get", threadId=thread_id)
             assert absent["originRef"] is None and absent["resolved"] is None
+            inspection = c.call("campaign.inspect")
+            assert "originRef" not in inspection["campaign"]["threads"][0]
+            malformed = copy.deepcopy(inspection)
+            malformed["campaign"]["threads"][0]["originRef"] = None
+            c.reject("campaign.inspect", malformed)
             thread["thread"]["originRef"] = {"kind": "beat", "sessionId": session_id, "beatId": "beat"}
             rev = c.call("thread.update", thread=thread["thread"], expectedRevision=rev)["revision"]
             origin = c.call("thread.origin.get", threadId=thread_id)
             assert origin["resolved"]["beatAvailable"]
+            # The separate deserialization contract still accepts explicit
+            # null clear and omitted preserve in the existing update method.
+            thread_input = c.inputs["thread.update"]
+            local_refs(thread_input)
+            input_validator = Draft202012Validator(thread_input, registry=Registry(retrieve=no_retrieval))
+            clear = copy.deepcopy(thread["thread"])
+            clear["originRef"] = None
+            input_validator.validate({"thread": clear, "expectedRevision": rev})
+            del clear["originRef"]
+            input_validator.validate({"thread": clear, "expectedRevision": rev})
 
             page = c.call("record.search", query="Guide", kind="npc", limit=1)
             assert page["nextOffset"] == 1
@@ -211,13 +254,56 @@ def main():
             rev = c.call("knowledge.set", target=target, state="known",
                          expectedRevision=rev)["revision"]
 
+            item_fixture = c.call("item.create", name="Typed custom item", expectedRevision=rev)
+            item_value = item_fixture["item"]
+            item_value["values"] = {"fixture-text": "Raw field text", "fixture-number": 0,
+                                    "fixture-flag": False}
+            item_fields = [
+                {"id": "fixture-text", "label": "Text", "kind": "text", "options": []},
+                {"id": "fixture-number", "label": "Number", "kind": "number", "options": []},
+                {"id": "fixture-flag", "label": "Flag", "kind": "checkbox", "options": []}]
+            rev = c.call("item.update", item=item_value, newFields=item_fields,
+                         expectedRevision=item_fixture["revision"])["revision"]
+            rev = c.call("record.archive", target={"kind": "item", "id": item_value["id"]},
+                         expectedRevision=rev)["revision"]
+            definition = c.call("creature.definition.create", sourceId="fixture-catalog",
+                                sourceVersion="1", name="Catalog fixture",
+                                statblock={"fieldSetId": "dnd-5.5e", "fieldSetVersion": 1,
+                                           "data": {"custom": ["fixture"]}}, expectedRevision=rev)
+            instance = c.call("creature.instance.create", definitionId=definition["definition"]["id"],
+                              name="Local fixture", expectedRevision=definition["revision"])
+            rev = instance["revision"]
+
             draft = c.call("recovery.checkpoint", path=draft_path, expectedRevision=rev)
             assert draft["source"] is None
             assert c.call("recovery.inspect", path=draft_path) == draft
             malformed = copy.deepcopy(draft)
             del malformed["source"]
             c.reject("recovery.checkpoint", malformed)
-            rev = c.call("campaign.save", path=source, expectedRevision=rev)["revision"]
+            saved = c.call("campaign.save", path=source, expectedRevision=rev)
+            rev = saved["revision"]
+            assert saved["path"] == str(Path(source).resolve()) and not saved["dirty"]
+            assert saved["campaign"]["npcs"][0]["notes"] == raw_notes
+            assert saved["campaign"]["npcs"][0]["presentation"]["statblock"]["data"] == raw_statblock
+            assert saved["campaign"]["threads"][0]["originRef"] == thread["thread"]["originRef"]
+            assert saved["campaign"]["scenes"][0]["gmName"] == "PRIVATE_SCENE_CUE"
+            assert saved["campaign"]["items"][0]["values"] == item_value["values"]
+            assert saved["campaign"]["itemFields"] == item_fields
+            assert saved["campaign"]["recordLifecycle"]["archived"] == [
+                {"kind": "item", "id": item_value["id"]}]
+            assert saved["campaign"]["creatureDefinitions"][0]["id"] == definition["definition"]["id"]
+            assert saved["campaign"]["creatureInstances"][0]["id"] == instance["instance"]["id"]
+            for mutate in (
+                lambda v: v["campaign"]["npcs"][0].update(extraField=True),
+                lambda v: v["campaign"]["npcs"][0]["presentation"].pop("portrait"),
+                lambda v: v["campaign"]["scenes"][0].pop("publicTitle"),
+                lambda v: v["campaign"]["threads"][0].update(originRef=None),
+                lambda v: v["campaign"]["sessions"][0]["beats"][0].pop("place"),
+                lambda v: v["campaign"]["npcs"][0].update(notes={}),
+            ):
+                malformed = copy.deepcopy(saved)
+                mutate(malformed)
+                c.reject("campaign.save", malformed)
             c.call("asset.import", data=image["dataUrl"])
             c.call("campaign.saveCopy", path=copy_path, expectedRevision=rev)
             def action(method, **extra):
@@ -383,7 +469,50 @@ def main():
             rev = c.call("map.delete", mapId=map_record["map"]["id"],
                          expectedRevision=map_record["revision"], confirmed=True)["revision"]
             c.call("history.status")
-            c.call("campaign.close", expectedRevision=rev, discardChanges=True)
+            closed = c.call("campaign.close", expectedRevision=rev, discardChanges=True)
+            # The copy is an isolated synthetic package. Add an authentic legacy
+            # Dockview row, including tolerated old history and opaque renderer data.
+            # The CLI—not Python—loads and serializes its normalized aggregate.
+            root_grid = {"root": {"type": "branch", "data": []}, "height": 600,
+                         "width": 800, "orientation": "HORIZONTAL"}
+            layout = {"grid": root_grid, "panels": {}, "customRendererState": {"raw": [0, None, False]}}
+            panels = {"legacy-unreferenced": {"opaquePluginData": [True, 7, "retained"]}}
+            legacy = {"layout": layout, "panels": panels, "nextId": 3,
+                      "sidebarWidth": 192, "collapsed": False, "history": {"entries": [
+                          {"workspaceId": "legacy-tab", "name": npc, "legacyPreview": "ignored"},
+                          {"kind": "map", "workspaceId": "legacy-tab", "section": None, "mapId": None,
+                           "legacyPreview": "ignored"},
+                          {"kind": "map", "workspaceId": "legacy-tab", "section": None, "mapId": map_id},
+                          {"kind": "settings"}, {"kind": "section", "section": None}],
+                          "index": 4}}
+            with sqlite3.connect(Path(copy_path) / "campaign.sqlite") as db:
+                db.execute("INSERT INTO workspace_state(state_key,value_json) VALUES('workspace',?)",
+                           (json.dumps(legacy),))
+            db.close()
+            opened = c.call("campaign.open", path=copy_path, expectedRevision=closed["revision"])
+            workspace = opened["campaign"]["workspace"]
+            assert workspace["layout"] == layout and workspace["panels"] == panels
+            assert workspace["history"]["entries"] == [
+                {"kind": "character", "workspaceId": "legacy-tab", "characterId": npc, "section": None},
+                {"kind": "map", "workspaceId": "legacy-tab", "section": None},
+                {"kind": "map", "workspaceId": "legacy-tab", "section": None, "mapId": map_id},
+                {"kind": "settings"}, {"kind": "section", "section": None}]
+            for mutate in (
+                lambda v: v["campaign"]["workspace"]["history"]["entries"][1].update(mapId=None),
+                lambda v: v["campaign"]["workspace"]["history"]["entries"][0].update(legacyPreview="not emitted"),
+                lambda v: v["campaign"]["workspace"].pop("panels"),
+            ):
+                malformed = copy.deepcopy(opened)
+                mutate(malformed)
+                c.reject("campaign.open", malformed)
+            closed = c.call("campaign.close", expectedRevision=opened["revision"])
+            restored = c.call("recovery.restore", path=draft_path, expectedRevision=closed["revision"],
+                              expectedIntegritySha256=draft["integritySha256"])
+            assert restored["path"] is None and restored["dirty"]
+            assert restored["campaign"]["id"] != saved["campaign"]["id"]
+            assert restored["campaign"]["npcs"][0]["notes"] == raw_notes
+            assert restored["campaign"]["npcs"][0]["presentation"]["statblock"]["data"] == raw_statblock
+            c.call("campaign.close", expectedRevision=restored["revision"], discardChanges=True)
             assert c.seen == EXPECTED, EXPECTED - c.seen
             print(f"Validated {c.validated} actual successful CLI results against all {len(c.seen)} advertised Draft 2020-12 schemas (local-only).")
         finally:

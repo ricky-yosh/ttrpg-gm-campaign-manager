@@ -226,6 +226,17 @@ struct CampaignCopyResult {
 
 /// Successful result DTOs are serialized by the same structures advertised
 /// in discovery; transport still owns the JSON-RPC envelope and errors.
+/// Complete GM-only campaign inspection, including deliberately opaque raw
+/// editor/statblock/custom-field JSON carried by the actual domain records.
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CampaignInspection<'a> {
+    revision: u64,
+    dirty: bool,
+    path: Option<&'a PathBuf>,
+    campaign: Option<&'a Campaign>,
+}
+
 #[derive(Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ClosedCampaignResult {
@@ -1083,15 +1094,15 @@ impl Session {
             };
         }
         method!("system.describe" => Empty);
-        method!("campaign.inspect" => Empty);
-        method!("campaign.new" => NewCampaign);
-        method!("campaign.open" => OpenCampaign);
+        method!("campaign.inspect" => Empty, CampaignInspection<'static>);
+        method!("campaign.new" => NewCampaign, CampaignInspection<'static>);
+        method!("campaign.open" => OpenCampaign, CampaignInspection<'static>);
         method!("campaign.close" => CloseCampaign, ClosedCampaignResult);
-        method!("campaign.save" => SaveCampaign);
+        method!("campaign.save" => SaveCampaign, CampaignInspection<'static>);
         method!("campaign.saveCopy" => SaveCampaignCopy, CampaignCopyResult);
         method!("recovery.checkpoint" => RecoveryCheckpointInput, recovery::RecoverySummary);
         method!("recovery.inspect" => RecoveryInspectInput, recovery::RecoverySummary);
-        method!("recovery.restore" => RecoveryRestoreInput);
+        method!("recovery.restore" => RecoveryRestoreInput, CampaignInspection<'static>);
         method!("workspace.status" => Empty);
         method!("workspace.apply" => WorkspaceInput);
         method!("asset.import" => AssetImport, AssetImportResult);
@@ -1262,12 +1273,13 @@ impl Session {
     }
 
     pub fn inspect(&self) -> Value {
-        json!({
-            "revision": self.revision,
-            "dirty": self.dirty,
-            "path": self.storage.as_ref().map(|s| &s.folder),
-            "campaign": self.campaign,
+        serde_json::to_value(CampaignInspection {
+            revision: self.revision,
+            dirty: self.dirty,
+            path: self.storage.as_ref().map(|storage| &storage.folder),
+            campaign: self.campaign.as_ref(),
         })
+        .expect("campaign inspection serializes")
     }
 
     /// Builds a display card for a GM-selected NPC from the current working campaign.
@@ -7025,6 +7037,11 @@ mod discovery_tests {
             "presentation.discard",
             "presentation.stop",
             "presentation.new",
+            "campaign.inspect",
+            "campaign.new",
+            "campaign.open",
+            "campaign.save",
+            "recovery.restore",
         ];
         assert_eq!(outputs.len(), expected.len());
         for method in expected {
@@ -7038,13 +7055,7 @@ mod discovery_tests {
                 assert_eq!(outputs[method]["additionalProperties"], false);
             }
         }
-        for untyped in [
-            "campaign.inspect",
-            "campaign.new",
-            "campaign.open",
-            "campaign.save",
-            "recovery.restore",
-        ] {
+        for untyped in ["npc.list", "workspace.status", "workspace.apply"] {
             assert!(methods.contains_key(untyped));
             assert!(
                 !outputs.contains_key(untyped),
@@ -7060,6 +7071,59 @@ mod discovery_tests {
                 "{field}: {schema}"
             );
         };
+        let aggregate = &outputs["campaign.inspect"];
+        for method in [
+            "campaign.new",
+            "campaign.open",
+            "campaign.save",
+            "recovery.restore",
+        ] {
+            assert_eq!(&outputs[method], aggregate);
+        }
+        for field in ["revision", "dirty", "path", "campaign"] {
+            assert_required(aggregate, field);
+        }
+        assert!(aggregate["properties"]["path"]["type"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("null")));
+        assert!(aggregate["properties"]["campaign"]["anyOf"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"type":"null"})));
+        let campaign = &aggregate["$defs"]["Campaign"];
+        assert_eq!(campaign["additionalProperties"], false);
+        for field in [
+            "workspace",
+            "section",
+            "npcs",
+            "recordLifecycle",
+            "partyKnowledge",
+            "sessions",
+            "creatureDefinitions",
+        ] {
+            assert_required(campaign, field);
+        }
+        assert!(!campaign["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("scenes")));
+        assert_eq!(campaign["properties"]["scenes"]["minItems"], 1);
+        let thread = &aggregate["$defs"]["StoryThread"];
+        assert!(!thread["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("originRef")));
+        assert_eq!(
+            thread["properties"]["originRef"],
+            json!({"$ref":"#/$defs/ThreadOriginRef"})
+        );
+        assert!(
+            methods["thread.update"]["$defs"]["StoryThread"]["properties"]["originRef"]["anyOf"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({"type":"null"}))
+        );
         let status = &outputs["presentation.status"];
         for method in [
             "presentation.stage",

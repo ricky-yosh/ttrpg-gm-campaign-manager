@@ -1354,9 +1354,26 @@ and spotlight selector are required nullable. Configured layer controls
 always include both hint timers, nullable if no hint is active. These
 schemas describe result structure; cross-field timing/selection and
 checkpoint invariants remain enforced by the core. This GM status envelope
-must not be sent to a player. Unmigrated methods are absent rather than
-advertising permissive placeholder schemas. Full campaign aggregates and
-other results remain subsequent typed-DTO work. No database or result wire shape changes are introduced.
+must not be sent to a player. The fourth batch advertises the actual
+complete `CampaignInspection` result used by `campaign.inspect`,
+`campaign.new`, `campaign.open`, `campaign.save` and `recovery.restore`.
+The envelope always has required revision, dirty, path and campaign fields;
+path and campaign are nullable according to the active/saved state.
+The complete GM-only campaign records use their existing typed
+serialization, with strict object keys, required default-backed fields,
+required nullable fields, and omission of unassigned `originRef`, old
+workspace map `mapId`, and the empty `scenes` collection (nonempty when
+present). The existing update input schema still accepts an explicit null
+origin to clear it; legacy destination deserialization is unchanged.
+Only intentional opaque JSON fields remain opaque: Plate rich-note nodes
+(NPC notes, thread notes and session/beat note arrays), statblock
+`data`, dynamic item `values`, and legacy Dockview `layout` and `panels`
+values. The surrounding typed record/array/map structures are described,
+but the schema does not invent closed schemas for raw extension data or
+cross-record domain invariants. These complete aggregates include private
+GM data and must not be forwarded to a player. Unmigrated methods remain
+absent rather than advertising permissive placeholders. No database or
+result wire shape changes are introduced.
 
 The Cargo registry regression checks exact coverage and required-nullable
 fields. For standards-based consumer validation against a real default CLI
@@ -1376,9 +1393,13 @@ kinds, nonempty directory and inventory, both viewport kinds, spotlight,
 anonymous/revealed presence, visible hint and exact paused hold/resume.
 It also validates equivalent GM status and all semantic Presenter mutation
 results, default omission versus configured nullable timers, tab controls,
-and the nested shared public boundary. Malformed consumer mutations remove required nullable fields, add private
-data, change closed discriminants, use non-card spotlight or insert a null
-viewport. The discovery map remains a partial contract until the
+and the nested shared public boundary. Campaign aggregate fixtures cover
+no active campaign, New, Save, Open and detached Restore, preserving actual
+opaque extension nodes and statblock JSON, plus an independently inserted
+synthetic legacy Dockview row normalized by the real CLI on open. Malformed
+consumer mutations remove required nullable fields, add private data,
+change closed discriminants, use non-card spotlight, insert a null viewport
+or introduce forbidden null/empty omitted aggregate properties. The discovery map remains a partial contract until the
 remaining actual output DTOs are migrated.
 
 ### Storage and compatibility

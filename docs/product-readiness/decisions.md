@@ -18,6 +18,14 @@ new requirement.
 > authoring, lifecycle, and presentation surfaces; D3 remains open for
 > cross-record ownership, archive, and deletion.
 
+**Owner-approved initial platform gate (2026-12-06):** Linux first for the
+native release; Windows and macOS follow later. This scopes the initial
+release acceptance, not a claim that other platforms are verified or a
+permanent exclusion. Actual Linux packaging, accessibility and hardware
+monitor targeting remain to be verified; virtual displays do not establish
+physical multi-monitor acceptance. This decision supersedes any historical
+cross-platform assumption in the assessment below.
+
 Priority order:
 
 1. **D1** and **D3** block the recommended next bounded goal.

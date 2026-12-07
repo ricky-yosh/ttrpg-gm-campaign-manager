@@ -47,7 +47,7 @@ pub use repository::CampaignRepository;
 use repository::{read_campaign, write_campaign};
 pub use session::{Clock, CoreError, IdSource, Session};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Campaign {
     format: String,
@@ -78,6 +78,7 @@ pub struct Campaign {
     #[serde(default)]
     creature_instances: Vec<CreatureInstance>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(schema_with = "omittable_vec_schema::<scene::SceneCue>")]
     scenes: Vec<scene::SceneCue>,
     #[serde(default)]
     inventory: PartyInventory,
@@ -90,7 +91,7 @@ pub struct Campaign {
     sidebar: Sidebar,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Npc {
     id: String,
@@ -100,7 +101,7 @@ pub struct Npc {
     presentation: NpcPresentation,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StatblockFieldSet {
     id: String,
@@ -391,6 +392,7 @@ struct StoryThread {
     player_reminder: String,
     origin: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "omittable_option_schema::<thread_origin::ThreadOriginRef>")]
     origin_ref: Option<thread_origin::ThreadOriginRef>,
     source_label: String,
     current_situation: Vec<Value>,
@@ -467,13 +469,13 @@ struct InventoryEntry {
     note: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Sidebar {
     width: f64,
     open: bool,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Workspace {
     layout: Value,
@@ -483,19 +485,20 @@ struct Workspace {
     collapsed: bool,
     history: NavigationHistory,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct NavigationHistory {
     #[serde(deserialize_with = "deserialize_destinations")]
     entries: Vec<Destination>,
     index: i32,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
     rename_all_fields = "camelCase"
 )]
+#[schemars(deny_unknown_fields)]
 enum Destination {
     Character {
         workspace_id: String,
@@ -536,6 +539,7 @@ enum Destination {
     },
     Map {
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(schema_with = "omittable_option_schema::<String>")]
         map_id: Option<String>,
         workspace_id: String,
         section: Option<String>,
@@ -548,6 +552,29 @@ enum Destination {
     Section {
         section: Option<String>,
     },
+}
+
+/// Serde accepts an explicit null on these existing input fields, but the
+/// serializer never emits null: it omits absent options. Keep both contracts.
+fn omittable_option_schema<T: schemars::JsonSchema>(
+    generator: &mut schemars::SchemaGenerator,
+) -> schemars::Schema {
+    if generator.contract().is_serialize() {
+        generator.subschema_for::<T>()
+    } else {
+        generator.subschema_for::<Option<T>>()
+    }
+}
+
+/// Empty collections with this storage convention are omitted on output.
+fn omittable_vec_schema<T: schemars::JsonSchema>(
+    generator: &mut schemars::SchemaGenerator,
+) -> schemars::Schema {
+    let mut schema = generator.subschema_for::<Vec<T>>();
+    if generator.contract().is_serialize() {
+        schema.insert("minItems".into(), 1.into());
+    }
+    schema
 }
 
 // Existing campaign packages used untyped NPC destinations. Normalize on read so

@@ -15,7 +15,7 @@ const MAX_SCENE_URL_BYTES: usize = 4 * (10 * 1024 * 1024_usize).div_ceil(3) + 64
 const MAX_LIBRARY_BYTES: usize = 64 * 1024 * 1024;
 const HEADER: &str = "data:image/webp;base64,";
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct SceneCue {
     pub(super) id: String,
