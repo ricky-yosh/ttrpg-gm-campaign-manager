@@ -12479,13 +12479,17 @@ impl State {
             self.discard_draft();
         }
     }
-    pub(crate) fn cancel_npc_edit(&mut self, expected: &ReferenceScope) {
-        if self.npc_editing()
-            && self.npc_edit_scope.as_ref() == Some(expected)
-            && !self.blocked()
+    pub(crate) fn npc_cancel_allowed(&self) -> bool {
+        self.npc_editing()
+            && self.draft_transition.is_none()
+            && (!self.blocked() || self.elapsed_heartbeat_only())
             && self.npc_reference_panel_allowed()
-        {
-            self.discard_draft();
+    }
+    pub(crate) fn cancel_npc_edit(&mut self, expected: &ReferenceScope) {
+        if self.npc_edit_scope.as_ref() == Some(expected) && self.npc_cancel_allowed() {
+            // The exact elapsed-only receipt adopts time, never the draft.
+            // Cancel is local and must not be swallowed by a passive tick.
+            self.reset_local_editors();
         }
     }
     pub(crate) fn npc_focal(
@@ -17922,6 +17926,9 @@ impl State {
         if self.busy() {
             return;
         }
+        self.reset_local_editors();
+    }
+    fn reset_local_editors(&mut self) {
         self.editor_generation = self.editor_generation.wrapping_add(1);
         self.discard_all_editors();
         self.editor_conflict = if self.retired_host_texts.is_empty() {
@@ -28310,6 +28317,26 @@ mod tests {
         ui.apply_npc_edit(&scope);
         assert_eq!(ui.worker.as_ref().unwrap().outstanding(), Some(&ticket));
         assert_eq!(ui.model.description.text, "PRIVATE local during checkpoint");
+        // Passive local Cancel has exact owner admission, never sends a new
+        // task, and cannot be borrowed by a stale ticket or sticky Stop.
+        let mut stale = scope.clone();
+        stale.npc_epoch += 1;
+        ui.cancel_npc_edit(&stale);
+        assert!(ui.draft_dirty());
+        ui.stop_requested = true;
+        ui.cancel_npc_edit(&scope);
+        assert!(ui.draft_dirty());
+        ui.stop_requested = false;
+        ui.heartbeat_pending.as_mut().unwrap().ticket.id += 1;
+        ui.cancel_npc_edit(&scope);
+        assert!(ui.draft_dirty());
+        ui.heartbeat_pending.as_mut().unwrap().ticket.id -= 1;
+        assert!(ui.npc_cancel_allowed());
+        ui.discard_external_draft();
+        assert!(ui.draft_dirty(), "generic discard must remain blocked");
+        ui.cancel_npc_edit(&scope);
+        assert!(!ui.draft_dirty() && !ui.npc_editing());
+        assert_eq!(ui.worker.as_ref().unwrap().outstanding(), Some(&ticket));
         ui.heartbeat_pending = None;
         release_test_worker(&mut ui, release);
     }

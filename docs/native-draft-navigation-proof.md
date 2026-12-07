@@ -74,3 +74,24 @@ The host is unchanged. Additional focused unit tests verify unmatched
 tickets cannot advance either phase and unsuccessful receipts return to the
 prompt. Root v30 all-feature suite 309/309 and strict Clippy pass; nested
 default/all-feature strict Clippy and format pass.
+
+### Follow-up: local NPC Cancel during passive heartbeat
+
+The exact NPC edit mount may now perform its explicit local Cancel while
+the serial worker is processing an accepted elapsed-only presentation
+heartbeat. No Apply/history/authoritative command gains this admission.
+The generic discard helper retains its busy guard; only the scoped NPC
+Cancel uses the private reset helper. Unit coverage holds the worker and
+checks stale owner/ticket and sticky Stop rejection, generic discard
+rejection, exact local Cancel, and no second task. Independent review
+passed.
+
+The v30 native candidate
+`5f3ff9b2594f99603c823e99d1c5e582e1cdea1e3a31b48c54a75f0b373db6f6`
+passed 446 tests each in nested default/all-feature configurations, strict
+Clippy in both and formatting. The strict nonfocused scroll rerun
+`/tmp/v30-nonfocused-cancel-reveal` verified the retained dirty draft,
+real independent scroll and held playback, physically revealing and
+clicking Cancel, exact clean mode round-trip and identical directory
+pixels. Its subsequent instantaneous layout-confirm enabled assertion
+failed; the complete scroll journey is not claimed as passing.

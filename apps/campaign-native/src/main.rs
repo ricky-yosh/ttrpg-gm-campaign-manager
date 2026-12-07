@@ -1052,7 +1052,7 @@ fn editor(state: &State, kit: &Kit, pane_id: workspace::Id, controls: El) -> El 
                     action_button(kit, "discard", "Cancel", false, move |s| {
                         s.cancel_npc_edit(&cancel_scope)
                     })
-                    .disabled(state.blocked()),
+                    .disabled(!state.npc_cancel_allowed()),
                 ),
         );
     } else {
