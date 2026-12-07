@@ -317,7 +317,7 @@ fn place_display(p: &PlaceResolution) -> String {
 fn valid_id(id: &str) -> bool {
     !id.trim().is_empty() && id.len() <= MAX_ID_BYTES
 }
-fn place_matches(p: &PlaceResolution, c: &CampaignOverview) -> bool {
+pub(crate) fn place_matches(p: &PlaceResolution, c: &CampaignOverview) -> bool {
     if !p.valid() {
         return false;
     }

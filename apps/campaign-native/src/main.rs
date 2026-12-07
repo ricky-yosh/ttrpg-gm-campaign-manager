@@ -55,6 +55,7 @@ mod rich_notes_view;
 mod scene_editor;
 mod session_beats_view;
 mod session_editor;
+mod session_navigation;
 mod session_places_view;
 mod shell_shortcuts;
 mod state;

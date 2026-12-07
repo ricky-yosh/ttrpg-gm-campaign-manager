@@ -14,6 +14,7 @@ use crate::npc_private_reference::{
     PrivateReferenceDraft, ReferenceEvent, ReferenceInput, ReferenceScope,
 };
 use crate::rich_notes_view::ImageRequest;
+use crate::session_navigation as session_nav;
 use crate::story_directory as story_browser;
 use crate::{
     camera_checkpoint::{
@@ -1228,6 +1229,7 @@ pub struct Model {
     editor_record: Option<AcceptedEditor>,
     item_created: Option<ItemCreateReceipt>,
     connected_cache: Option<Arc<connected::Cache>>,
+    session_nav_cache: Option<Arc<session_nav::Cache>>,
     pub item_catalog: Option<crate::client::ItemCatalog>,
     creature_loaded: Option<(CreatureMount, creatures::Registry)>,
     creature_ack: Option<(creatures::CreatureSubmission, creatures::CreatureAck)>,
@@ -1309,6 +1311,7 @@ impl Model {
             editor_record: None,
             item_created: None,
             connected_cache: None,
+            session_nav_cache: None,
             item_catalog: None,
             creature_loaded: None,
             creature_ack: None,
@@ -1390,6 +1393,7 @@ impl Model {
             editor_record: self.editor_record.clone(),
             item_created: None,
             connected_cache: self.connected_cache.clone(),
+            session_nav_cache: self.session_nav_cache.clone(),
             item_catalog: self.item_catalog.clone(),
             creature_loaded: self.creature_loaded.clone(),
             creature_ack: None,
@@ -2333,6 +2337,146 @@ impl Model {
         self.status = "Located accepted pin privately; Presenter output unchanged.".into();
         Ok(())
     }
+    fn session_nav_scope_matches(&self, scope: &session_nav::Scope) -> bool {
+        scope.owner.target.kind == LifecycleKind::Session
+            && self.focused_record_scope().as_ref() == Some(&scope.owner)
+            && self.active_path == scope.path
+            && self.revision == scope.owner.revision
+            && self.workspace.as_ref().and_then(|w| {
+                Some((
+                    w.state.active_layout,
+                    w.state.working.focused_pane,
+                    w.focused_tab()?.id,
+                ))
+            }) == Some(scope.mount)
+            && self.editor_record.as_ref().is_some_and(|r| {
+                r.campaign_id == scope.owner.campaign_id
+                    && r.revision == scope.owner.revision
+                    && self.focused_editor_target().as_ref() == Some(&r.target)
+                    && r.record["id"].as_str() == Some(scope.owner.target.id.as_str())
+            })
+            && self
+                .campaign
+                .as_ref()
+                .is_some_and(|c| !c.is_archived("session", &scope.owner.target.id))
+            && self
+                .lifecycle_panel
+                .as_ref()
+                .is_some_and(|p| p.may_edit(&scope.owner))
+            && self.pending.is_none()
+            && self.pending_workspace.is_none()
+            && !self.draft_dirty()
+            && !self.map_label_dirty()
+    }
+    fn query_session_nav(
+        &mut self,
+        scope: session_nav::Scope,
+    ) -> Result<session_nav::Cache, String> {
+        if !self.session_nav_scope_matches(&scope) {
+            return Err("Session navigation owner changed.".into());
+        }
+        let id = &scope.owner.target.id;
+        let accepted = self
+            .editor_record
+            .as_ref()
+            .ok_or("Accepted Session unavailable.")?
+            .clone();
+        let fresh = self.host()?.session(id)?;
+        if fresh.revision != scope.owner.revision || fresh.record != accepted.record {
+            return Err("Session navigation source differs from accepted owner.".into());
+        }
+        let refs: session_nav::References = self
+            .host()?
+            .call("session.references", serde_json::json!({"sessionId":id}))?;
+        let places = self
+            .host()?
+            .session_places(id)?
+            .ok_or("Accepted Session place inspection unavailable.")?;
+        if accepted.places_inspection.as_ref() != Some(&places)
+            || !self.session_nav_scope_matches(&scope)
+        {
+            return Err("Session place inspection differs from accepted source.".into());
+        }
+        session_nav::Cache::accept(
+            scope,
+            self.campaign.as_ref().ok_or("Campaign unavailable.")?,
+            &accepted.record,
+            refs,
+            places,
+        )
+    }
+    fn load_session_nav(&mut self, scope: session_nav::Scope) -> Result<(), String> {
+        self.session_nav_cache = None;
+        let cache = self.query_session_nav(scope)?;
+        self.session_nav_cache = Some(Arc::new(cache));
+        self.status = "Accepted private Session related records, plans and visits loaded.".into();
+        Ok(())
+    }
+    fn open_session_nav(&mut self, request: session_nav::Open) -> Result<(), String> {
+        if !self.session_nav_scope_matches(&request.scope)
+            || !self
+                .session_nav_cache
+                .as_ref()
+                .is_some_and(|c| c.active_action(&request).is_some())
+        {
+            return Err("Session navigation row changed; reload private links.".into());
+        }
+        let fresh = self.query_session_nav(request.scope.clone())?;
+        if self.session_nav_cache.as_deref() != Some(&fresh) {
+            return Err("Session navigation exact readback differs; reload.".into());
+        }
+        let action = fresh
+            .active_action(&request)
+            .ok_or("Exact Session link no longer available.")?;
+        if let Some(pin_id) = action.pin_id.as_ref() {
+            let map = self.host()?.map(&action.target.id)?;
+            if map.revision != request.scope.owner.revision || map.map.id != action.target.id {
+                return Err("Session map provenance revision changed.".into());
+            }
+            let c = self.campaign.as_ref().ok_or("Campaign unavailable.")?;
+            let expected = c
+                .maps
+                .iter()
+                .find(|m| m.id == action.target.id)
+                .and_then(|m| m.pins.iter().find(|p| &p.id == pin_id))
+                .ok_or("Exact accepted pin unavailable.")?;
+            let pins = map.raw_map["pins"]
+                .as_array()
+                .ok_or("Accepted map pins unavailable.")?;
+            let mut rows = pins
+                .iter()
+                .filter(|p| p["id"].as_str() == Some(pin_id.as_str()));
+            if !rows.next().is_some_and(|p| {
+                p["locationId"].as_str() == Some(expected.location_id.as_str())
+                    && p["label"].as_str() == Some(expected.label.as_str())
+            }) || rows.next().is_some()
+            {
+                return Err("Session pin provenance differs from exact map readback.".into());
+            }
+        }
+        let destination = Destination::from_target(action.target.clone());
+        let prior = self.workspace.as_ref().ok_or("Workspace unavailable.")?;
+        let existing = prior.state.working.tree.destination_tab(&destination);
+        let expected_pane = existing.map_or(request.scope.mount.1, |(pane, _)| pane);
+        let expected_tab = existing.map(|(_, tab)| tab.id);
+        self.workspace_action(WorkspaceAction::Open {
+            destination: destination.clone(),
+            pane_id: Some(request.scope.mount.1),
+        })?;
+        if !self.workspace.as_ref().is_some_and(|w| {
+            w.state.active_layout == request.scope.mount.0
+                && w.state.working.focused_pane == expected_pane
+                && w.focused_tab().is_some_and(|t| {
+                    t.destination == destination && expected_tab.is_none_or(|id| id == t.id)
+                })
+        }) {
+            self.host()?
+                .require_reconcile("workspace.apply session related destination");
+            return Err("Opened Session link differs from exact destination.".into());
+        }
+        Ok(())
+    }
+
     fn connected_scope_matches(&self, scope: &connected::Scope) -> bool {
         self.focused_record_scope().as_ref() == Some(&scope.owner)
             && self.active_path == scope.path
@@ -8091,6 +8235,7 @@ enum GmNavigation {
     Location(hierarchy::OpenLink),
     LocationMap(hierarchy::OpenMapLink),
     Connected(connected::Scope, usize, Box<connected::Row>),
+    SessionNav(Box<session_nav::Open>),
 }
 struct DeferredGmNavigation {
     scope: GmNavigationScope,
@@ -8335,6 +8480,8 @@ pub struct State {
     loaded_editor: Option<AcceptedEditor>,
     connected_epoch: u64,
     connected_offset: usize,
+    session_nav_epoch: u64,
+    session_nav_offsets: [usize; 3],
     editor_generation: u64,
     submitted_editor_generation: u64,
     pub editor_conflict: Option<String>,
@@ -8972,6 +9119,8 @@ impl State {
             loaded_editor: None,
             connected_epoch: 0,
             connected_offset: 0,
+            session_nav_epoch: 0,
+            session_nav_offsets: [0; 3],
             editor_generation: 0,
             submitted_editor_generation: 0,
             editor_conflict: None,
@@ -14878,6 +15027,129 @@ impl State {
         }
         self.dossier_scope_for_record(r)
     }
+    pub(crate) fn session_nav_scope(&self) -> Option<session_nav::Scope> {
+        let owner = self.focused_record_scope()?;
+        if owner.target.kind != LifecycleKind::Session
+            || self.shell_mode != shell::Mode::Gm
+            || self.failed
+            || self.stop_requested
+            || self.reconciling
+            || self.reconcile_required.is_some()
+            || self.editor_conflict.is_some()
+            || self.recovery_draft.is_some()
+            || self.show_recovery
+            || self.show_keyboard_help
+            || self.palette.is_some()
+            || self.settings.is_some()
+            || self.model.pending.is_some()
+            || self.model.pending_workspace.is_some()
+            || self.show_relationships
+            || self.show_faction_panel
+            || self.show_public_card
+            || self.show_session_places
+            || self.session_editor.editing()
+            || self.artwork_editor.guard().is_some()
+            || !self
+                .lifecycle_panel
+                .as_ref()
+                .is_some_and(|p| p.may_edit(&owner))
+        {
+            return None;
+        }
+        let w = self.workspace.as_ref()?;
+        let r = self.loaded_editor.as_ref()?;
+        let tab = w.focused_tab()?;
+        if self.model.editor_record.as_ref() != Some(r)
+            || self.model.focused_editor_target().as_ref() != Some(&r.target)
+            || r.campaign_id != owner.campaign_id
+            || r.revision != owner.revision
+            || r.record["id"].as_str() != Some(owner.target.id.as_str())
+            || r.places_inspection.is_none()
+            || !self.editor_ready(&tab.destination)
+            || self
+                .campaign
+                .as_ref()
+                .is_none_or(|c| c.is_archived("session", &owner.target.id))
+        {
+            return None;
+        }
+        let mount = (w.state.active_layout, w.state.working.focused_pane, tab.id);
+        Some(session_nav::Scope {
+            owner,
+            generation: self.generation,
+            mode_generation: self.mode_generation,
+            path: self.active_path.clone(),
+            mount,
+            pane_epoch: self.directory_epoch_for(mount.1),
+            draft_generation: self.guard().draft_generation,
+            browser_epoch: self.session_nav_epoch,
+        })
+    }
+    fn session_nav_scope_current(&self, expected: &session_nav::Scope) -> bool {
+        self.directory_pane_epochs.borrow().get(&expected.mount.1) == Some(&expected.pane_epoch)
+            && self.session_nav_scope().as_ref() == Some(expected)
+    }
+    pub(crate) fn session_nav_cache(
+        &self,
+        scope: &session_nav::Scope,
+    ) -> Option<&session_nav::Cache> {
+        self.model
+            .session_nav_cache
+            .as_deref()
+            .filter(|c| &c.scope == scope)
+    }
+    pub(crate) fn session_nav_offset(&self, section: session_nav::Section) -> usize {
+        self.session_nav_offsets[section.index()]
+    }
+    pub(crate) fn session_nav_page(
+        &mut self,
+        scope: &session_nav::Scope,
+        section: session_nav::Section,
+        previous: usize,
+        next: usize,
+    ) {
+        if !self.blocked()
+            && self.session_nav_scope_current(scope)
+            && !self.draft_dirty()
+            && self.session_nav_offset(section) == previous
+            && self.session_nav_cache(scope).is_some_and(|c| {
+                next < c.rows[section.index()].len() && next.is_multiple_of(session_nav::PAGE)
+            })
+        {
+            self.session_nav_offsets[section.index()] = next;
+        }
+    }
+    pub(crate) fn load_session_nav(&mut self, expected: &session_nav::Scope) {
+        if self.blocked()
+            || !self.gm_navigation_available()
+            || !self.session_nav_scope_current(expected)
+            || self.draft_dirty()
+        {
+            return;
+        }
+        self.session_nav_epoch = self.session_nav_epoch.wrapping_add(1);
+        self.session_nav_offsets = [0; 3];
+        let Some(scope) = self.session_nav_scope() else {
+            return;
+        };
+        self.report(move |m| m.load_session_nav(scope));
+    }
+    fn session_nav_current(&self, request: &session_nav::Open) -> bool {
+        let offset = self.session_nav_offset(request.section);
+        !self.draft_dirty()
+            && !self.model.map_label_dirty()
+            && self.session_nav_scope_current(&request.scope)
+            && request.index >= offset
+            && request.index < offset + session_nav::PAGE
+            && self
+                .session_nav_cache(&request.scope)
+                .is_some_and(|c| c.active_action(request).is_some())
+    }
+    pub(crate) fn open_session_nav(&mut self, request: session_nav::Open) {
+        if let Some(nav) = self.gm_navigation_scope() {
+            self.request_gm_navigation(nav, GmNavigation::SessionNav(Box::new(request)));
+        }
+    }
     pub(crate) fn connected_scope(&self) -> Option<connected::Scope> {
         let owner = self.focused_record_scope()?;
         if !connected::supported(owner.target.kind)
@@ -18308,6 +18580,7 @@ impl State {
                 GmNavigation::Connected(scope, index, row) => {
                     self.connected_current(scope, *index, row)
                 }
+                GmNavigation::SessionNav(request) => self.session_nav_current(request),
             }
     }
     pub(crate) fn gm_shell_nav(
@@ -18369,6 +18642,7 @@ impl State {
                     m.open_location_map(request, scope.campaign.generation)
                 }
                 GmNavigation::Connected(owner, index, row) => m.open_connected(owner, index, *row),
+                GmNavigation::SessionNav(request) => m.open_session_nav(*request),
             }
         });
     }
@@ -24407,6 +24681,51 @@ mod tests {
                 .open_hierarchy_record(scope, "missing".into())
                 .is_err()
         );
+    }
+
+    #[test]
+    fn session_navigation_exact_read_scope_and_stale_epoch_are_fail_closed() {
+        let mut model = Model::connect();
+        model.campaign_name = TextEdit::new("Synthetic Session navigation");
+        model.request_new().unwrap();
+        model
+            .create_story(RecordKind::Session, "Synthetic source".into())
+            .unwrap();
+        model.refresh_record_controls().unwrap();
+        let mut ui = State::new();
+        ui.starting = false;
+        ui.model = model;
+        ui.sync_editors(false).unwrap();
+        ui.begin_directory_scroll_render();
+        let scope = ui.session_nav_scope().unwrap();
+        let revision = ui.revision;
+        let workspace = ui.workspace.as_ref().unwrap().workspace_revision;
+        ui.model.load_session_nav(scope.clone()).unwrap();
+        assert!(ui.session_nav_cache(&scope).is_some());
+        assert!(ui.session_nav_scope_current(&scope));
+        assert_eq!(ui.revision, revision);
+        assert_eq!(ui.workspace.as_ref().unwrap().workspace_revision, workspace);
+        ui.show_faction_panel = true;
+        assert!(!ui.session_nav_scope_current(&scope));
+        ui.show_faction_panel = false;
+        ui.show_public_card = true;
+        assert!(!ui.session_nav_scope_current(&scope));
+        ui.show_public_card = false;
+        ui.directory_pane_epochs.borrow_mut().remove(&scope.mount.1);
+        assert!(!ui.session_nav_scope_current(&scope));
+        assert!(
+            !ui.directory_pane_epochs
+                .borrow()
+                .contains_key(&scope.mount.1)
+        );
+        ui.load_session_nav(&scope);
+        assert!(
+            !ui.directory_pane_epochs
+                .borrow()
+                .contains_key(&scope.mount.1)
+        );
+        assert_eq!(ui.revision, revision);
+        assert_eq!(ui.workspace.as_ref().unwrap().workspace_revision, workspace);
     }
 
     #[test]

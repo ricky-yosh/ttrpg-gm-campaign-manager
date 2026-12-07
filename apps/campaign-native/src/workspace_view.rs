@@ -1746,6 +1746,130 @@ fn hierarchy_directory(
     body
 }
 
+fn session_nav_cards(state: &State, kit: &Kit) -> El {
+    use crate::session_navigation::{self as nav, Status};
+    let mut body=col().key("session-read-navigation").w_full().min_w(0.).gap(6.)
+        .child(heading("Related records, planned places and recorded visits"))
+        .child(muted("Private accepted Session facts. Opening a map preserves its view; pin provenance is not a new visit."));
+    let Some(scope) = state.session_nav_scope() else {
+        return body.child(muted("Accepted Session navigation unavailable."));
+    };
+    let load = scope.clone();
+    body = body.child(
+        Button::new("Load / refresh private Session links")
+            .variant(ButtonVariant::Ghost)
+            .disabled(state.blocked() || state.draft_dirty() || !state.gm_navigation_available())
+            .on_press(move |s: &mut State| s.load_session_nav(&load))
+            .build(kit)
+            .key("session-nav-load"),
+    );
+    let Some(cache) = state.session_nav_cache(&scope) else {
+        return body;
+    };
+    for section in nav::Section::ALL {
+        let rows = &cache.rows[section.index()];
+        let offset = state.session_nav_offset(section);
+        let end = (offset + nav::PAGE).min(rows.len());
+        let mut card = col()
+            .key(format!("session-nav-{}", section.key()))
+            .w_full()
+            .min_w(0.)
+            .gap(4.)
+            .child(heading(&format!("{} · {}", section.title(), rows.len())));
+        if rows.is_empty() {
+            card = card.child(muted("None"));
+        }
+        for (index, entry) in rows.iter().enumerate().skip(offset).take(nav::PAGE) {
+            let mut line = col()
+                .key(format!("session-nav-{}-row-{index}", section.key()))
+                .w_full()
+                .min_w(0.)
+                .gap(3.)
+                .child(muted(entry.caption.clone()))
+                .child(muted(entry.provenance.clone()));
+            for (action_index, action) in entry.actions.iter().enumerate() {
+                let req = nav::Open {
+                    scope: scope.clone(),
+                    section,
+                    index,
+                    action_index,
+                    row: entry.clone(),
+                };
+                let key_req = req.clone();
+                let disabled = action.status != Status::Active
+                    || state.draft_dirty()
+                    || !state.gm_navigation_available();
+                line = line
+                    .child(
+                        Button::new(action.caption.clone())
+                            .variant(ButtonVariant::Ghost)
+                            .disabled(disabled)
+                            .on_press(move |s: &mut State| s.open_session_nav(req.clone()))
+                            .build(kit)
+                            .key(format!(
+                                "session-nav-{}-{index}-{action_index}",
+                                section.key()
+                            ))
+                            .on_key_preview(move |s: &mut State, event, tx| {
+                                if event.key != rune::Key::Enter
+                                    || event.mods.cmd
+                                    || event.mods.ctrl
+                                    || event.mods.alt
+                                    || event.mods.logo
+                                    || event.mods.shift
+                                    || tx.key_modifier_state().alt_graph()
+                                {
+                                    return false;
+                                }
+                                s.open_session_nav(key_req.clone());
+                                true
+                            }),
+                    )
+                    .child(muted(action.status.label()));
+            }
+            card = card.child(line);
+        }
+        if rows.len() > nav::PAGE {
+            let prev = scope.clone();
+            let next = scope.clone();
+            card = card.child(
+                row()
+                    .gap(4.)
+                    .center_y()
+                    .child(
+                        action_button(
+                            kit,
+                            &format!("session-nav-{}-prev", section.key()),
+                            "Previous page",
+                            false,
+                            move |s| {
+                                s.session_nav_page(
+                                    &prev,
+                                    section,
+                                    offset,
+                                    offset.saturating_sub(nav::PAGE),
+                                )
+                            },
+                        )
+                        .disabled(state.blocked() || state.draft_dirty() || offset == 0),
+                    )
+                    .child(muted(format!("{}–{} of {}", offset + 1, end, rows.len())))
+                    .child(
+                        action_button(
+                            kit,
+                            &format!("session-nav-{}-next", section.key()),
+                            "Next page",
+                            false,
+                            move |s| s.session_nav_page(&next, section, offset, end),
+                        )
+                        .disabled(state.blocked() || state.draft_dirty() || end >= rows.len()),
+                    ),
+            );
+        }
+        body = body.child(card);
+    }
+    body
+}
 fn location_link_cards(state: &State, kit: &Kit, owner: &crate::location_faction::PageScope) -> El {
     use crate::hierarchy_directory::{self as hierarchy, Status};
     let epoch = state.location_link_epoch(owner);
@@ -2059,7 +2183,7 @@ fn pane_record_content(
                         col().w_full().gap(4.)
                             .child(action_button(kit,"session-places-open","Planned places / recorded visits",false,State::toggle_session_places)
                                 .disabled(state.draft_dirty()||state.blocked()||state.session_places_catalog.is_none()))
-                            .child(session_read_view(&state.session_editor,kit,"session",State::session_lens,State::capture_session_note,State::edit_session_mode,State::discard_capture))
+                            .child(session_read_view(&state.session_editor,kit,"session",State::session_lens,State::capture_session_note,State::edit_session_mode,State::discard_capture)).child(session_nav_cards(state,kit))
                     }
                 }else{
                     public_card_record_panel(state,kit,||{
