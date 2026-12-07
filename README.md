@@ -33,6 +33,7 @@ as a backup.
 - [Headless development](docs/headless-development.md): general CLI, typed JSON-RPC, campaign packages and verified capabilities.
 - [Native GUI development](apps/campaign-native/README.md): implemented native workflows and actual interaction verification.
 - [Native Rust migration checklist](docs/rust-migration-checklist.md): requirements, evidence and outstanding gates. This is the current parity ledger.
+- [Native cutover readiness](docs/native-cutover-readiness.md): verified current local Linux candidate, retained regression failures and outstanding owner decisions/release gates.
 - [Headless core, CLI, and Rune plan](docs/headless-core-plan.md): active migration architecture and historical context.
 - [Linux distribution staging](docs/linux-native-distribution.md): staging-only package proof and remaining release/notice checks.
 - [Puzzle runtime feasibility](docs/puzzle-runtime-feasibility.md): research for the still-undecided optional TypeScript mini-game runtime and GM interaction architecture.
