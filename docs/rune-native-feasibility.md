@@ -802,3 +802,54 @@ beats and physical projector display placement remain separate work.
 - [Exact Scene search](../apps/campaign-native/evidence/scene-native-search-results.png)
 - [Fresh process reopen](../apps/campaign-native/evidence/scene-native-fresh-reopen.png)
 - [Exact restored player Scene](../apps/campaign-native/evidence/scene-native-reopened-player.png)
+
+### Verified native projector output (Linux/X11)
+
+Windowed player preview remains the deliberate default. The Presenter now
+offers a session-local output selection while stopped: each usable native
+display is identified by its platform identity, name, physical bounds and
+scale. Unknown and overlapping/mirrored display targets are unavailable;
+a removed or changed selected display is never replaced with the primary
+monitor. Output preferences are not persisted in campaign packages.
+
+Explicit projector Play creates an opaque black native window first, with
+no public frame payload. A bounded startup handshake observes actual
+placement on the selected display, requests fullscreen once, and requires
+exact actual fullscreen identity, content bounds, scale and a complete
+blank draw at the target size before submitting Play to the serial host
+worker. Late acknowledgements cannot revive a revoked output generation.
+Placement changes and display notifications are checked during startup
+and playback, including while host work is pending. A mismatch clears and
+closes output and uses the sticky Stop path; a new explicit selection is
+required after target loss. Escape on the projector also Stops. No
+automatic windowed fallback is used. Saved public projections remain the
+only source of player pixels.
+
+The native policy is tested deterministically with synthetic monitor
+inventories, negative origins, duplicate identities, overlapping bounds,
+scale changes, invalidation and bounded startup. Actual X11 verification
+uses an isolated Xvfb display with xfwm4 supporting EWMH fullscreen, a
+delayed real host acknowledgement, native window geometry and screenshots.
+This establishes a single-screen Linux/X11 path, not physical hotplug,
+mixed-DPI or multi-monitor hardware certification. The compositor may
+change or expose desktop contents before delivering a notification;
+there is no guarantee about transient desktop pixels outside this app.
+Wayland cannot currently certify placement and is deliberately unavailable
+for projector output. Windows and macOS platform validation remain open.
+
+- [Explicit monitor selection](../apps/campaign-native/evidence/projector-native-projector-monitor-list.png)
+- [Default windowed preview](../apps/campaign-native/evidence/projector-native-local-windowed.png)
+- [Blank confirmed fullscreen before Play acknowledgement](../apps/campaign-native/evidence/projector-native-blank-before-play-ack.png)
+- [Actual fullscreen public Scene](../apps/campaign-native/evidence/projector-native-verified-fullscreen.png)
+- [Fullscreen loss requires deliberate new selection](../apps/campaign-native/evidence/projector-native-fullscreen-lost.png)
+- [Blank during delayed Play](../apps/campaign-native/evidence/projector-native-pending-play-blank.png)
+- [Stopped after delayed Play acknowledgement and Escape](../apps/campaign-native/evidence/projector-native-delayed-stop-complete.png)
+- [Blank before deliberate fullscreen loss during delayed Play](../apps/campaign-native/evidence/projector-native-pending-placement-blank.png)
+
+The real verifier `apps/campaign-native/scripts/verify-projector-x11.py`
+checks default windowed geometry and Stop, actual fullscreen geometry and
+blank-before-ack, public presentation, fullscreen loss both before and
+after delayed Play acknowledgment, Escape while acknowledgment is pending,
+exactly one eventual host Stop, and no late/fallback window. Each scenario
+independently reopens the synthetic campaign through the CLI and checks a
+stopped public checkpoint with no private Scene identity in its frame.

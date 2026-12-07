@@ -29,6 +29,10 @@ use crate::{
     presenter_controls::{
         LayerAction, LayerGuard, LayerRequest, SavedSource, SavedSourceCatalog, SpotlightSelection,
     },
+    projector_policy::{
+        Decision as OutputDecision, Monitor, MonitorId, Observation, Output, Placement, Policy,
+        Startup, StartupAction, Ticket as OutputTicket,
+    },
     public_card_images::PublicCardImages,
     record_lifecycle_view::{
         ConnectionPage, DirectoryEvent, DirectoryIntent, LifecycleCommand, LifecycleDirectory,
@@ -90,6 +94,39 @@ struct PlayerConnection {
     app: AppHandle<PlayerWindow>,
     window: WindowHandle,
     closed: Arc<AtomicBool>,
+    ticket: OutputTicket,
+    // Revoked immediately; queued UI updates must check this before filling pixels.
+    valid: Arc<AtomicBool>,
+    authorized: Arc<AtomicBool>,
+    published: Arc<AtomicBool>,
+    placement_lost: Arc<AtomicBool>,
+    full_size_blank_drawn: Arc<AtomicBool>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DisplayChoice {
+    pub monitor: Monitor,
+    name: String,
+    primary: bool,
+}
+impl DisplayChoice {
+    pub(crate) fn label(&self) -> String {
+        format!(
+            "{}{} · {}×{} · ({},{}) · {:.2}×",
+            self.name,
+            if self.primary { " (primary)" } else { "" },
+            self.monitor.size.0,
+            self.monitor.size.1,
+            self.monitor.origin.0,
+            self.monitor.origin.1,
+            self.monitor.scale
+        )
+    }
+}
+struct ProjectorStart {
+    ticket: OutputTicket,
+    guard: Guard,
+    startup: Startup,
 }
 
 #[derive(Clone)]
@@ -113,9 +150,89 @@ pub struct PlayerWindow {
     pub card_images: PublicCardImages,
     closed: Option<Arc<AtomicBool>>,
     wake_gm: Option<Waker>,
+    projector_target: Option<Monitor>,
+    output_valid: Option<Arc<AtomicBool>>,
+    output_authorized: Option<Arc<AtomicBool>>,
+    output_published: Option<Arc<AtomicBool>>,
+    placement_lost: Option<Arc<AtomicBool>>,
+    full_size_blank_drawn: Option<Arc<AtomicBool>>,
 }
 
 impl PlayerWindow {
+    pub(crate) fn projector_blank(&self) -> bool {
+        self.projector_target.is_some()
+            && (!self
+                .output_valid
+                .as_ref()
+                .is_some_and(|v| v.load(Ordering::Acquire))
+                || !self
+                    .output_authorized
+                    .as_ref()
+                    .is_some_and(|v| v.load(Ordering::Acquire))
+                || !self
+                    .output_published
+                    .as_ref()
+                    .is_some_and(|v| v.load(Ordering::Acquire)))
+    }
+    fn clear(&mut self) {
+        if let Some(valid) = &self.output_valid {
+            valid.store(false, Ordering::Release);
+        }
+        if let Some(authorized) = &self.output_authorized {
+            authorized.store(false, Ordering::Release);
+        }
+        if let Some(published) = &self.output_published {
+            published.store(false, Ordering::Release);
+        }
+        self.frame = None;
+        self.map_image = None;
+        self.card_images = PublicCardImages::default();
+    }
+    fn projector_placement(&mut self, placement: rune::WindowPlacement, tx: &mut Tx) -> bool {
+        let Some(target) = &self.projector_target else {
+            return false;
+        };
+        // Before authorization this is only an observation for the GM's
+        // bounded startup handshake. Once visible, any settled mismatch
+        // revokes queued updates locally before waking the GM.
+        let authorized = self
+            .output_authorized
+            .as_ref()
+            .is_some_and(|v| v.load(Ordering::Acquire));
+        let matches = target.matches_placement(Placement {
+            monitor: target.id,
+            content_origin: placement.content_position,
+            content_size: placement.content_size,
+            full_screen: placement.full_screen,
+            minimized: placement.minimized,
+        }) && placement.display == Some((target.origin, target.size))
+            && placement.scale == target.scale;
+        if !matches && let Some(drawn) = &self.full_size_blank_drawn {
+            drawn.store(false, Ordering::Release);
+        }
+        if authorized && !matches {
+            if let Some(lost) = &self.placement_lost {
+                lost.store(true, Ordering::Release);
+            }
+            self.clear();
+            self.signal_close();
+            tx.close_window();
+            return true;
+        }
+        if let Some(wake) = &self.wake_gm {
+            wake();
+        }
+        false
+    }
+    fn escape(&mut self, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
+        if self.projector_target.is_some() && event.key == rune::Key::Escape {
+            self.clear();
+            self.signal_close();
+            tx.close_window();
+            return true;
+        }
+        false
+    }
     fn signal_close(&self) {
         if let Some(closed) = &self.closed {
             closed.store(true, Ordering::Release);
@@ -3543,6 +3660,12 @@ pub struct State {
     host_rejection: Option<crate::host_transport::RpcError>,
     pub tab_drag: HashMap<Id, TabDragState>,
     player_window: Option<PlayerConnection>,
+    output_policy: Policy,
+    output_ticket: Option<OutputTicket>,
+    projector_start: Option<ProjectorStart>,
+    output_displays: Vec<DisplayChoice>,
+    pub(crate) show_output_controls: bool,
+    output_notice: Option<String>,
     waker: Option<Waker>,
 }
 impl Deref for State {
@@ -3623,6 +3746,12 @@ impl State {
             host_rejection: None,
             tab_drag: HashMap::new(),
             player_window: None,
+            output_policy: Policy::default(),
+            output_ticket: None,
+            projector_start: None,
+            output_displays: vec![],
+            show_output_controls: false,
+            output_notice: None,
             waker: None,
         }
     }
@@ -3757,6 +3886,7 @@ impl State {
     }
     pub fn setup(&mut self, waker: Waker) {
         self.waker = Some(waker.clone());
+        self.output_displays = Self::display_choices(&rune::displays());
         let worker = Worker::start(
             || Client::start().map(Some),
             |host, task: Task| {
@@ -3803,7 +3933,8 @@ impl State {
         }
     }
     pub fn busy(&self) -> bool {
-        self.starting
+        self.projector_start.is_some()
+            || self.starting
             || self
                 .worker
                 .as_ref()
@@ -5580,7 +5711,14 @@ impl State {
         let active = (!self.stop_requested
             && !self.failed
             && self.reconcile_required.is_none()
-            && self.player_window.is_some()
+            && self.player_window.as_ref().is_some_and(|p| {
+                p.valid.load(Ordering::Acquire)
+                    && p.authorized.load(Ordering::Acquire)
+                    && p.published.load(Ordering::Acquire)
+            })
+            && self
+                .output_ticket
+                .is_some_and(|t| self.output_policy.publication(t) == OutputDecision::Show)
             && self.model.has_accepted_player_frame())
         .then(|| {
             let status = self.model.presenter.as_ref()?;
@@ -5724,11 +5862,173 @@ impl State {
         }
     }
 
+    pub(crate) fn monitor_identity(display: &rune::Display) -> MonitorId {
+        match display.native_id() {
+            Some(rune::NativeDisplayId::X11Crtc(id)) => MonitorId::X11Crtc(id),
+            Some(rune::NativeDisplayId::X11Output(id)) => MonitorId::X11Output(id),
+            Some(rune::NativeDisplayId::Windows(id)) => MonitorId::Windows(id),
+            Some(rune::NativeDisplayId::MacOS(id)) => MonitorId::MacOs(id),
+            Some(rune::NativeDisplayId::Wayland(id)) => MonitorId::Wayland(id),
+            None => MonitorId::Unknown,
+        }
+    }
+    pub(crate) fn display_choices(displays: &[rune::Display]) -> Vec<DisplayChoice> {
+        displays
+            .iter()
+            .map(|d| DisplayChoice {
+                monitor: Monitor {
+                    id: Self::monitor_identity(d),
+                    origin: d.position,
+                    size: d.size,
+                    scale: d.scale,
+                },
+                name: d.name.clone().unwrap_or_else(|| "Unnamed display".into()),
+                primary: d.primary,
+            })
+            .collect()
+    }
+    fn monitor_inventory(&self) -> Vec<Monitor> {
+        self.output_displays
+            .iter()
+            .map(|d| d.monitor.clone())
+            .collect()
+    }
+    pub(crate) fn output_displays(&self) -> &[DisplayChoice] {
+        &self.output_displays
+    }
+    pub(crate) fn output_policy(&self) -> &Output {
+        self.output_policy.output()
+    }
+    pub(crate) fn output_label(&self) -> &'static str {
+        match self.output_policy.output() {
+            Output::Windowed => "Output: Windowed",
+            Output::Projector(_) => "Output: Projector",
+            Output::Unavailable => "Output: Unavailable",
+        }
+    }
+    pub(crate) fn output_notice(&self) -> Option<&str> {
+        self.output_notice.as_deref()
+    }
+    pub(crate) fn output_selectable(&self) -> bool {
+        !self.blocked() && !self.model.active() && self.output_ticket.is_none()
+    }
+    pub(crate) fn can_choose_monitor(&self, target: &Monitor) -> bool {
+        self.output_selectable() && Policy::matches_unique(target, &self.monitor_inventory())
+    }
+    pub(crate) fn toggle_output_controls(&mut self) {
+        self.refresh_displays();
+        self.show_output_controls = !self.show_output_controls;
+    }
+    pub(crate) fn choose_windowed_output(&mut self) {
+        if !self.output_selectable() {
+            return;
+        }
+        if let Err(e) = self.output_policy.choose_windowed() {
+            self.model.status = e.into();
+            return;
+        }
+        self.show_output_controls = false;
+        self.output_notice = None;
+        self.model.status = "Windowed preview selected explicitly.".into();
+    }
+    pub(crate) fn choose_projector_output(&mut self, target: Monitor) {
+        if !self.output_selectable() {
+            return;
+        }
+        self.refresh_displays();
+        let monitors = self.monitor_inventory();
+        if let Err(e) = self.output_policy.choose_projector(target, &monitors) {
+            self.model.status = e.into();
+            return;
+        }
+        self.show_output_controls = false;
+        self.output_notice = None;
+        self.model.status="Projector selected. Actual placement must verify before Play. Press Escape on projector to Stop.".into();
+    }
+    pub(crate) fn display_event(
+        &mut self,
+        choices: Vec<DisplayChoice>,
+        removed: Option<MonitorId>,
+    ) {
+        let before = self.output_policy.output().clone();
+        self.output_displays = choices;
+        let removal = removed.map(|id| self.output_policy.removed(id));
+        let decision = self.output_policy.topology(&self.monitor_inventory());
+        if removal == Some(OutputDecision::Stop) || decision == OutputDecision::Stop {
+            self.projector_failure(
+                "Selected projector disconnected or changed. Choose output again.",
+            );
+        } else if before != *self.output_policy.output()
+            && matches!(self.output_policy.output(), Output::Unavailable)
+        {
+            self.output_notice =
+                Some("Selected projector is unavailable; choose output again.".into());
+        }
+    }
+    fn refresh_displays(&mut self) {
+        self.display_event(Self::display_choices(&rune::displays()), None);
+    }
+    fn projector_failure(&mut self, message: &str) {
+        let _ = self.output_policy.fail_target();
+        self.output_notice = Some(message.into());
+        self.request_stop();
+    }
+
     pub fn present(&mut self, action: PresenterAction) {
         if matches!(action, PresenterAction::Stop) {
             self.request_stop();
-        } else {
+            return;
+        }
+        if self.blocked() {
+            return;
+        }
+        if !matches!(action, PresenterAction::Play) || self.output_ticket.is_some() {
             self.report(move |m| m.present(action));
+            return;
+        }
+        self.refresh_displays();
+        if matches!(self.output_policy.output(), Output::Projector(_))
+            && (self.active_path.is_none() || self.model.presenter.is_none())
+        {
+            self.model.status="Save/open a campaign with an accepted Presenter checkpoint before starting projector output.".into();
+            return;
+        }
+        let monitors = self.monitor_inventory();
+        let ticket = match self.output_policy.start(&monitors) {
+            Ok(t) => t,
+            Err(e) => {
+                self.model.status = e.into();
+                return;
+            }
+        };
+        self.output_ticket = Some(ticket);
+        let target = match self.output_policy.output() {
+            Output::Projector(target) => Some(target.clone()),
+            _ => None,
+        };
+        if let Some(target) = target {
+            // No public frame or cache is supplied until actual placement
+            // verifies and the subsequent guarded Play is acknowledged.
+            let startup = match Startup::new(target.clone(), Instant::now()) {
+                Ok(s) => s,
+                Err(e) => {
+                    self.projector_failure(e);
+                    return;
+                }
+            };
+            self.create_projector_window(ticket, target);
+            self.projector_start = Some(ProjectorStart {
+                ticket,
+                guard: self.guard(),
+                startup,
+            });
+            self.model.status = "Verifying selected projector (blank output)…".into();
+            if let Some(wake) = &self.waker {
+                wake();
+            }
+        } else if let Err(error) = self.submit(Box::new(move |m| m.present(action)), false) {
+            self.close_player_ui();
+            self.model.status = error;
         }
     }
     fn request_stop(&mut self) {
@@ -5934,45 +6234,329 @@ impl State {
         tx.wake_after(Duration::from_millis(150));
     }
     fn close_player_ui(&mut self) {
+        self.output_policy.stop();
+        self.output_ticket = None;
+        self.projector_start = None;
         if let Some(connection) = self.player_window.take() {
-            connection.app.update(|p, _| {
-                p.frame = None;
-                p.map_image = None;
-                p.card_images = PublicCardImages::default();
-            });
+            connection.valid.store(false, Ordering::Release);
+            connection.authorized.store(false, Ordering::Release);
+            connection.published.store(false, Ordering::Release);
+            connection.app.update(|p, _| p.clear());
+            connection.window.hide_now();
             connection.window.close();
         }
     }
+
+    fn create_projector_window(&mut self, ticket: OutputTicket, target: Monitor) {
+        let closed = Arc::new(AtomicBool::new(false));
+        let valid = Arc::new(AtomicBool::new(true));
+        let authorized = Arc::new(AtomicBool::new(false));
+        let published = Arc::new(AtomicBool::new(false));
+        let placement_lost = Arc::new(AtomicBool::new(false));
+        let player_closed = closed.clone();
+        let player_valid = valid.clone();
+        let player_authorized = authorized.clone();
+        let player_published = published.clone();
+        let player_lost = placement_lost.clone();
+        let wake_gm = self.waker.clone();
+        let player_target = target.clone();
+        let full_size_blank_drawn = Arc::new(AtomicBool::new(false));
+        let drawn = full_size_blank_drawn.clone();
+        let player_drawn = full_size_blank_drawn.clone();
+        let drawn_target = target.clone();
+        let drawn_wake = self.waker.clone();
+        let size = (target.size.0.min(720), target.size.1.min(520));
+        let spec = AppSpec {
+            on_key: Some(PlayerWindow::escape),
+            ..AppSpec::new(
+                "Player projector",
+                (720., 520.),
+                PlayerWindow::default,
+                player_view,
+            )
+        };
+        let app = App::new(spec)
+            .window_options(rune::WindowOptions {
+                borderless: true,
+                position: Some(target.origin),
+                physical_size: Some(size),
+                min_size: Some((0., 0.)),
+                resizable: false,
+                ..Default::default()
+            })
+            .init(move || PlayerWindow {
+                projector_target: Some(player_target),
+                output_valid: Some(player_valid),
+                output_authorized: Some(player_authorized),
+                output_published: Some(player_published),
+                placement_lost: Some(player_lost),
+                full_size_blank_drawn: Some(player_drawn),
+                closed: Some(player_closed),
+                wake_gm,
+                ..Default::default()
+            })
+            .on_frame_drawn(move |rt| {
+                // Rune has submitted a real opaque blank frame covering the
+                // complete target at its actual scale. A resize observation
+                // alone may precede swapchain repaint on X11.
+                let full = rt.elements().iter().any(|el| {
+                    el.key.as_deref() == Some("projector-black")
+                        && el.rect[0].abs() < 0.5
+                        && el.rect[1].abs() < 0.5
+                        && (f64::from(el.rect[2]) * drawn_target.scale
+                            - f64::from(drawn_target.size.0))
+                        .abs()
+                            <= 1.0
+                        && (f64::from(el.rect[3]) * drawn_target.scale
+                            - f64::from(drawn_target.size.1))
+                        .abs()
+                            <= 1.0
+                });
+                if full
+                    && !drawn.swap(true, Ordering::AcqRel)
+                    && let Some(wake) = &drawn_wake
+                {
+                    wake();
+                }
+            })
+            .on_placement(PlayerWindow::projector_placement)
+            .on_close(|p, _| p.signal_close());
+        let handle = app.handle();
+        let window = rune::open_window(WindowSpec::from_app("player", app));
+        self.player_window = Some(PlayerConnection {
+            app: handle,
+            window,
+            closed,
+            ticket,
+            valid,
+            authorized,
+            published,
+            placement_lost,
+            full_size_blank_drawn,
+        });
+    }
+
+    fn actual_placement(&self) -> Observation {
+        let Some(connection) = &self.player_window else {
+            return Observation::Unavailable;
+        };
+        if connection.closed.load(Ordering::Acquire) {
+            return Observation::Unavailable;
+        }
+        let (Some(display), Some(placement)) =
+            (connection.window.display(), connection.window.placement())
+        else {
+            return Observation::Pending;
+        };
+        if display.scale != placement.scale
+            || placement.display != Some((display.position, display.size))
+        {
+            return Observation::Unavailable;
+        }
+        Observation::Placed(Placement {
+            monitor: Self::monitor_identity(&display),
+            content_origin: placement.content_position,
+            content_size: placement.content_size,
+            full_screen: placement.full_screen,
+            minimized: placement.minimized,
+        })
+    }
+
+    /// Called before worker adoption and on bounded native wake-ups, including
+    /// while the serial worker is busy. No requested position is trusted.
+    fn check_projector(&mut self, tx: &mut Tx) -> bool {
+        if !matches!(self.output_policy.output(), Output::Projector(_)) {
+            return false;
+        }
+        self.refresh_displays();
+        if !matches!(self.output_policy.output(), Output::Projector(_)) {
+            return true;
+        }
+        let Some(ticket) = self.output_ticket else {
+            return false;
+        };
+        tx.wake_after(Duration::from_millis(150));
+        if self
+            .player_window
+            .as_ref()
+            .is_some_and(|p| p.placement_lost.load(Ordering::Acquire))
+        {
+            self.projector_failure(
+                "Projector fullscreen or placement was lost. Choose output again.",
+            );
+            return true;
+        }
+        if self
+            .player_window
+            .as_ref()
+            .is_some_and(|p| p.closed.load(Ordering::Acquire))
+        {
+            // Escape/system close is an intentional Stop, not monitor invalidation.
+            self.stop_from_player_close = true;
+            self.request_stop();
+            return true;
+        }
+        let actual = self.actual_placement();
+        if let Some(mut pending) = self.projector_start.take() {
+            if pending.ticket != ticket || pending.guard != self.guard() {
+                self.projector_failure("Projector start guard changed; output cleared.");
+                return true;
+            }
+            let drawn = self
+                .player_window
+                .as_ref()
+                .is_some_and(|p| p.full_size_blank_drawn.load(Ordering::Acquire));
+            match pending.startup.observe(actual, Instant::now(), drawn) {
+                StartupAction::Wait => {
+                    self.projector_start = Some(pending);
+                    false
+                }
+                StartupAction::EnterFullscreen => {
+                    if let Some(connection) = &self.player_window {
+                        connection.app.update(|_, tx| tx.set_full_screen(true));
+                    }
+                    self.projector_start = Some(pending);
+                    true
+                }
+                StartupAction::Confirmed => {
+                    if self
+                        .output_policy
+                        .observe(ticket, actual, &self.monitor_inventory())
+                        != OutputDecision::Show
+                    {
+                        self.projector_failure("Projector placement could not be verified.");
+                        return true;
+                    }
+                    // Monitor authorization precedes the first public pixels.
+                    // A placement callback during the Play acknowledgement
+                    // interval must revoke the gate even while still blank.
+                    let Some(connection) = &self.player_window else {
+                        self.projector_failure("Projector window closed during startup.");
+                        return true;
+                    };
+                    if !connection.valid.load(Ordering::Acquire) {
+                        self.projector_failure("Projector authorization expired during startup.");
+                        return true;
+                    }
+                    connection.authorized.store(true, Ordering::Release);
+                    // No handshake remains to mark the UI busy. Submit the
+                    // original explicit Play with the still-current guard.
+                    if let Err(error) =
+                        self.submit(Box::new(|m| m.present(PresenterAction::Play)), false)
+                    {
+                        self.projector_failure(&format!(
+                            "Projector Play could not be submitted: {error}"
+                        ));
+                    }
+                    true
+                }
+                StartupAction::Failed => {
+                    self.projector_failure(
+                        "Projector placement timed out. No content published; choose output again.",
+                    );
+                    true
+                }
+            }
+        } else if self
+            .output_policy
+            .observe(ticket, actual, &self.monitor_inventory())
+            != OutputDecision::Show
+        {
+            self.projector_failure(
+                "Projector fullscreen or placement was lost. Choose output again.",
+            );
+            true
+        } else {
+            false
+        }
+    }
+
     fn adopt_player_ui(&mut self) {
         if self.stop_requested || self.failed || self.reconcile_required.is_some() {
             self.close_player_ui();
             return;
         }
-        let Some(projection) = self.model.player.as_ref() else {
+        if self.projector_start.is_some() {
+            return;
+        }
+        let Some(ticket) = self.output_ticket else {
+            // Only a deliberate Play can authorize an independent window.
             self.close_player_ui();
             return;
         };
+        if matches!(self.output_policy.output(), Output::Projector(_)) {
+            self.refresh_displays();
+            if self.stop_requested || self.output_ticket != Some(ticket) {
+                return;
+            }
+            let actual = self.actual_placement();
+            if self
+                .output_policy
+                .observe(ticket, actual, &self.monitor_inventory())
+                != OutputDecision::Show
+            {
+                self.projector_failure(
+                    "Projector placement changed before publication. Choose output again.",
+                );
+                return;
+            }
+        }
+        let Some(projection) = self.model.player.as_ref() else {
+            let active = self.model.active();
+            self.close_player_ui();
+            if active {
+                self.request_stop();
+            }
+            return;
+        };
+        if self.output_policy.publication(ticket) != OutputDecision::Show {
+            return;
+        }
+        if matches!(self.output_policy.output(), Output::Projector(_)) && projection.frame.is_none()
+        {
+            self.projector_failure(
+                "Player projection unavailable; projector cleared. Choose output again.",
+            );
+            return;
+        }
         let frame = projection.frame.clone();
-        let image = projection.raster.as_ref().map(|r| r.pixels.clone());
-        let card_images = projection.images.clone();
+        let raster = projection.raster.as_ref().map(|r| r.pixels.clone());
+        let images = projection.images.clone();
         if let Some(connection) = &self.player_window {
-            if !connection.closed.load(Ordering::Acquire) {
-                connection.app.update(move |p, _| {
+            if connection.ticket != ticket
+                || connection.closed.load(Ordering::Acquire)
+                || !connection.valid.load(Ordering::Acquire)
+            {
+                return;
+            }
+            let valid = connection.valid.clone();
+            let authorized = connection.authorized.clone();
+            let published = connection.published.clone();
+            connection.app.update(move |p, _| {
+                if valid.load(Ordering::Acquire) && authorized.load(Ordering::Acquire) {
                     p.frame = frame;
-                    p.map_image = image;
-                    p.card_images = card_images;
-                });
-                if self.model.raise_player {
-                    connection.window.focus();
+                    p.map_image = raster;
+                    p.card_images = images;
+                    published.store(true, Ordering::Release);
                 }
+            });
+            if self.model.raise_player {
+                connection.window.focus();
             }
             return;
         }
-        if !self.model.raise_player {
+        if !self.model.raise_player || !matches!(self.output_policy.output(), Output::Windowed) {
             return;
         }
         let closed = Arc::new(AtomicBool::new(false));
-        let player_closed = Arc::clone(&closed);
+        let valid = Arc::new(AtomicBool::new(true));
+        let authorized = Arc::new(AtomicBool::new(true));
+        let published = Arc::new(AtomicBool::new(true));
+        let placement_lost = Arc::new(AtomicBool::new(false));
+        let player_closed = closed.clone();
+        let player_valid = valid.clone();
+        let player_authorized = authorized.clone();
+        let player_published = published.clone();
         let wake_gm = self.waker.clone();
         let app = App::new(AppSpec::new(
             "Player preview",
@@ -5982,10 +6566,14 @@ impl State {
         ))
         .init(move || PlayerWindow {
             frame,
-            map_image: image,
-            card_images,
+            map_image: raster,
+            card_images: images,
             closed: Some(player_closed),
             wake_gm,
+            output_valid: Some(player_valid),
+            output_authorized: Some(player_authorized),
+            output_published: Some(player_published),
+            ..Default::default()
         })
         .on_close(|p, _| p.signal_close());
         let handle = app.handle();
@@ -5994,6 +6582,12 @@ impl State {
             app: handle,
             window,
             closed,
+            ticket,
+            valid,
+            authorized,
+            published,
+            placement_lost,
+            full_size_blank_drawn: Arc::new(AtomicBool::new(false)),
         });
     }
     fn fail_closed(&mut self, error: String) {
@@ -6450,7 +7044,7 @@ impl State {
     }
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         self.model.workspace_clock = now;
-        let mut changed = false;
+        let mut changed = self.check_projector(tx);
         if self
             .display_pointer
             .as_ref()
@@ -6469,7 +7063,6 @@ impl State {
             .as_ref()
             .is_some_and(|p| p.closed.load(Ordering::Acquire))
         {
-            self.player_window = None;
             self.stop_from_player_close = true;
             self.request_stop();
             changed = true;
@@ -6592,6 +7185,82 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn projector_disconnect_revokes_pending_generation_and_requires_explicit_reselection() {
+        let target = Monitor {
+            id: MonitorId::X11Crtc(1),
+            origin: (0, 0),
+            size: (1600, 1000),
+            scale: 1.0,
+        };
+        let mut ui = State::new();
+        ui.starting = false;
+        ui.output_displays = vec![DisplayChoice {
+            monitor: target.clone(),
+            name: "Synthetic".into(),
+            primary: true,
+        }];
+        ui.output_policy
+            .choose_projector(target.clone(), std::slice::from_ref(&target))
+            .unwrap();
+        let ticket = ui
+            .output_policy
+            .start(std::slice::from_ref(&target))
+            .unwrap();
+        ui.output_ticket = Some(ticket);
+        ui.projector_start = Some(ProjectorStart {
+            ticket,
+            guard: ui.guard(),
+            startup: Startup::new(target.clone(), Instant::now()).unwrap(),
+        });
+        assert!(ui.busy() && ui.blocked());
+        ui.display_event(vec![], Some(target.id));
+        assert!(ui.stop_requested);
+        assert!(ui.projector_start.is_none() && ui.output_ticket.is_none());
+        assert_eq!(ui.output_policy.output(), &Output::Unavailable);
+        assert_eq!(ui.output_policy.publication(ticket), OutputDecision::Stale);
+        ui.display_event(
+            vec![DisplayChoice {
+                monitor: target,
+                name: "Synthetic".into(),
+                primary: true,
+            }],
+            None,
+        );
+        assert_eq!(ui.output_policy.output(), &Output::Unavailable);
+    }
+    #[test]
+    fn player_projector_gate_is_blank_until_both_placement_and_pixels_and_revoke_clears() {
+        let valid = Arc::new(AtomicBool::new(true));
+        let authorized = Arc::new(AtomicBool::new(false));
+        let published = Arc::new(AtomicBool::new(false));
+        let mut player = PlayerWindow {
+            projector_target: Some(Monitor {
+                id: MonitorId::X11Crtc(1),
+                origin: (0, 0),
+                size: (1600, 1000),
+                scale: 1.0,
+            }),
+            output_valid: Some(valid.clone()),
+            output_authorized: Some(authorized.clone()),
+            output_published: Some(published.clone()),
+            ..Default::default()
+        };
+        assert!(player.projector_blank());
+        authorized.store(true, Ordering::Release);
+        assert!(player.projector_blank());
+        player.frame = Some(PublicFrame::Base(crate::client::PublicBaseFrame::Blank {}));
+        published.store(true, Ordering::Release);
+        assert!(!player.projector_blank());
+        player.clear();
+        assert!(player.projector_blank() && player.frame.is_none());
+        assert!(
+            !valid.load(Ordering::Acquire)
+                && !authorized.load(Ordering::Acquire)
+                && !published.load(Ordering::Acquire)
+        );
+    }
 
     #[test]
     fn heartbeat_needs_accepted_projection_and_adopts_elapsed_only() {

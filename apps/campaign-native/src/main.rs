@@ -19,6 +19,7 @@ mod player_layers_view;
 mod presenter_controls;
 mod presenter_heartbeat;
 mod presenter_tabs;
+mod projector_policy;
 mod public_card_images;
 mod record_lifecycle_view;
 mod record_search_view;
@@ -322,6 +323,13 @@ fn frame_view(
 }
 
 pub(crate) fn player_view(state: &PlayerWindow, _: &mut Cx<PlayerWindow>) -> El {
+    if state.projector_blank() {
+        return rune::el()
+            .key("projector-black")
+            .w_full()
+            .h_full()
+            .fill(tint("#000000"));
+    }
     // No campaign name, GM selectors or status structure is available here.
     col()
         .key("player-window")
@@ -1022,7 +1030,20 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
     let mut body = col()
         .w_full()
         .gap(10.0)
-        .child(heading("Presenter"))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(5.)
+                .child(heading("Presenter").grow(1.0))
+                .child(action_button(
+                    kit,
+                    "presenter-output-toggle",
+                    state.output_label(),
+                    false,
+                    State::toggle_output_controls,
+                )),
+        )
         .child(muted(label).key("presenter-status"))
         .child(
             muted(format!(
@@ -1145,6 +1166,23 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
                     |s| s.show_layer_controls = true,
                 )),
         );
+    if state.show_output_controls {
+        let mut outputs=col().key("presenter-output-controls").w_full().gap(5.)
+            .child(muted("Choose output explicitly while stopped. A projector stays blank until its actual monitor and fullscreen are verified. Fullscreen may cover this GM window; Escape stops the projector."))
+            .child(action_button(kit,"presenter-output-windowed","Windowed preview",matches!(state.output_policy(),projector_policy::Output::Windowed),State::choose_windowed_output).disabled(!state.output_selectable()));
+        for (index, display) in state.output_displays().iter().enumerate() {
+            let target = display.monitor.clone();
+            let label = display.label();
+            let supported = state.can_choose_monitor(&target);
+            outputs=outputs.child(action_button(kit,&format!("presenter-output-monitor-{index}"),&label,
+                matches!(state.output_policy(),projector_policy::Output::Projector(chosen) if chosen==&target),
+                move|s|s.choose_projector_output(target.clone())).disabled(!supported));
+        }
+        body = body.child(outputs);
+    }
+    if let Some(notice) = state.output_notice() {
+        body = body.child(muted(notice).key("presenter-output-notice"));
+    }
     body = body.child(presenter_tab_panel(state, kit));
     if state.heartbeat_suppressed() {
         body = body.child(
@@ -1403,8 +1441,18 @@ fn main() {
             poll: Some(|state, now, tx| state.poll(now, tx)),
             ..AppSpec::new("Campaign Manager", (1200.0, 760.0), State::new, view)
         };
+        let app = rune::App::new(spec);
+        let handle = app.handle();
+        let app = app.on_displays(move |event, displays| {
+            let choices = State::display_choices(displays);
+            let removed = match event {
+                rune::DisplayEvent::Removed(display) => Some(State::monitor_identity(display)),
+                _ => None,
+            };
+            handle.update(move |state, _| state.display_event(choices, removed));
+        });
         vec![
-            WindowSpec::new("gm", spec)
+            WindowSpec::from_app("gm", app)
                 .on_close_request(|state, _| {
                     if state.request_exit(false) {
                         CloseResponse::Close
