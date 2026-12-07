@@ -110,6 +110,43 @@ manifest; it uses Rune scripted headless tooling and is **not evidence of
 a release build**. The supported staging command builds release binaries
 only.
 
+## Optional local Linux launcher and launch-folder candidate
+
+The native application accepts one literal local campaign folder at startup:
+
+```sh
+./campaign-native "/absolute/path/My campaign.campaign"
+./campaign-native --open "../My campaign.campaign"
+```
+
+The path is only a **candidate**: the GM window prefills the existing Open
+field after its newly owned host has proven an empty, stopped startup baseline.
+Choose **Open** explicitly to acquire the campaign writer lock. The launcher
+does not load, stage, save, restore, or publish anything automatically.
+Multiple paths, file/remote URIs, database files inside a package, invalid
+UTF-8/control characters, and non-`.campaign` paths are rejected before any
+host starts. Relative paths are joined to the caller's working directory;
+there is no URL decoding or canonicalization by the launch parser.
+
+An optional, path-bound freedesktop launcher can be generated outside the
+staged artifact (which keeps its original exact file allowlist) and outside
+standard installation locations:
+
+```sh
+python3 scripts/generate-linux-launcher.py \
+  --executable /tmp/campaign-linux-artifacts/campaign-manager/campaign-native \
+  --output /tmp/campaign-manager-local.desktop
+gio launch /tmp/campaign-manager-local.desktop "/absolute/path/My campaign.campaign"
+```
+
+The generator never overwrites a destination, never registers a MIME type or
+default application, and never installs into launcher discovery or autostart
+directories. A `.campaign` package is an ordinary Linux directory; do not
+associate this launcher with `inode/directory`. If the staged executable moves,
+generate a new local launcher at a new path. This is explicit local launch
+support, **not** system file association, installer, or Windows/macOS
+integration. See [actual Linux launch-candidate proof](native-linux-launch-candidate-proof.md).
+
 ## Remaining release gates
 
 - The owner has selected **Apache-2.0**, matching the root `LICENSE`.

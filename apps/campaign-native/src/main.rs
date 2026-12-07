@@ -14,6 +14,7 @@ mod host_worker;
 mod inventory_editor;
 mod item_catalog_view;
 mod item_editor;
+mod launch_candidate;
 mod location_faction;
 mod map_authoring;
 mod map_canvas;
@@ -2052,7 +2053,25 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
 }
 
 fn main() {
-    rune::run_windows(|_| {
+    // Never pass application path tokens through Rune's CLI parser. Its
+    // enabled flag list is empty in a normal optimized release; debug
+    // headless AND real-window tooling still use their exact own arguments.
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let cwd = std::env::current_dir().ok();
+    let invocation = launch_candidate::route(&args, cwd.as_deref(), |arg| {
+        rune::tooling::flags()
+            .iter()
+            .any(|flag| arg == flag.name || flag.short == Some(arg))
+    });
+    let (candidate, tooling_args) = match invocation {
+        Ok(launch_candidate::Invocation::Application(candidate)) => (candidate, Vec::new()),
+        Ok(launch_candidate::Invocation::Tooling(args)) => (None, args),
+        Err(error) => {
+            eprintln!("Campaign Manager: {error}");
+            std::process::exit(2);
+        }
+    };
+    rune::run_windows_with_args(rune::RunOptions::default(), tooling_args, move |_| {
         let spec = AppSpec::<State> {
             min_size: Some((980.0, 620.0)),
             setup: Some(State::setup),
@@ -2060,7 +2079,7 @@ fn main() {
             on_key: Some(State::shell_key),
             ..AppSpec::new("Campaign Manager", (1200.0, 760.0), State::new, view)
         };
-        let app = rune::App::new(spec);
+        let app = rune::App::new(spec).init(move || State::with_launch_candidate(candidate));
         let handle = app.handle();
         let app = app.on_displays(move |event, displays| {
             let choices = State::display_choices(displays);

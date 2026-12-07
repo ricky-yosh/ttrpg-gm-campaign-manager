@@ -6402,6 +6402,7 @@ pub struct State {
     failed_host: Option<reconciliation::FailedHost>,
     startup_intent: Option<reconciliation::FreshHost>,
     startup_pending: bool,
+    launch_candidate: Option<crate::launch_candidate::Candidate>,
     cursor_check_pending: bool,
     host_baseline: Option<reconciliation::Baseline>,
     restart_armed: bool,
@@ -6440,6 +6441,13 @@ impl DerefMut for State {
     }
 }
 impl State {
+    pub(crate) fn with_launch_candidate(
+        candidate: Option<crate::launch_candidate::Candidate>,
+    ) -> Self {
+        let mut state = Self::new();
+        state.launch_candidate = candidate;
+        state
+    }
     pub fn new() -> Self {
         Self {
             model: Model::empty(),
@@ -6567,6 +6575,7 @@ impl State {
             failed_host: None,
             startup_intent: None,
             startup_pending: false,
+            launch_candidate: None,
             cursor_check_pending: false,
             host_baseline: None,
             restart_armed: false,
@@ -7535,6 +7544,8 @@ impl State {
         };
         let generation = self.generation;
         let guard = self.guard();
+        #[cfg(feature = "development-fixture")]
+        let allow_fixture = self.launch_candidate.is_none();
         let task = Task {
             model: Model::empty(),
             operation: Box::new(move |m| {
@@ -7568,6 +7579,7 @@ impl State {
                 m.status = "Ready. Create or open a campaign.".into();
                 #[cfg(feature = "development-fixture")]
                 if generation == 1
+                    && allow_fixture
                     && let Some(path) = std::env::var_os("CAMPAIGN_DEVELOPMENT_FIXTURE_PATH")
                 {
                     m.seed_fixture(std::path::Path::new(&path))?;
@@ -7760,7 +7772,7 @@ impl State {
             self.fail_closed("Fresh host missing verified baseline.".into());
             return;
         };
-        if self.generation > 1
+        if (self.generation > 1 || self.launch_candidate.is_some())
             && (baseline.validate().is_err()
                 || baseline.cursor.sequence != 0
                 || baseline.state != reconciliation::Vector::default()
@@ -7776,7 +7788,7 @@ impl State {
                 || outcome.model.presenter.is_some()
                 || outcome.model.player.is_some())
         {
-            self.fail_closed("Replacement host acknowledgement was not empty and stopped.".into());
+            self.fail_closed("Fresh host acknowledgement was not empty and stopped.".into());
             return;
         }
         if self.generation > 1 {
@@ -7845,6 +7857,16 @@ impl State {
             self.mode_generation = self.mode_generation.wrapping_add(1);
             self.navigation_attempt = None;
             outcome.model.close_player();
+        }
+        // Consume once after the initial strict empty host bracket. A
+        // launch path is UI-local text, not a host request or a retry.
+        let candidate = self.launch_candidate.take();
+        if self.generation == 1
+            && let Some(candidate) = candidate
+        {
+            outcome.model.open_path = TextEdit::new(candidate.text());
+            outcome.model.status =
+                "Launch folder selected. Choose Open to confirm; no campaign opened.".into();
         }
         self.model = outcome.model;
         self.host_baseline = Some(baseline);
@@ -15416,6 +15438,50 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_candidate_prefill_requires_verified_initial_empty_host_and_never_restarts() {
+        use crate::launch_candidate;
+        fn candidate() -> launch_candidate::Candidate {
+            launch_candidate::parse(&["/synthetic/ exact 旅 %.campaign".into()], None, false)
+                .unwrap()
+                .unwrap()
+        }
+        fn empty_ack(sequence: u64) -> Model {
+            let mut model = Model::empty();
+            model.host_baseline_ack = Some(reconciliation::Baseline {
+                cursor: reconciliation::Cursor {
+                    host_epoch: "00000000-0000-0000-0000-000000000001".into(),
+                    sequence,
+                },
+                state: reconciliation::Vector::default(),
+            });
+            model
+        }
+        let mut ui = State::with_launch_candidate(Some(candidate()));
+        assert!(ui.open_path.text.is_empty() && ui.starting && ui.campaign.is_none());
+        ui.adopt_fresh_snapshot(success_outcome(empty_ack(0)));
+        assert_eq!(ui.open_path.text, "/synthetic/ exact 旅 %.campaign");
+        assert!(ui.campaign.is_none() && ui.active_path.is_none() && ui.model.player.is_none());
+        assert!(
+            !ui.starting
+                && ui.launch_candidate.is_none()
+                && ui.model.host.is_none()
+                && ui.worker.is_none()
+        );
+
+        let mut rejected = State::with_launch_candidate(Some(candidate()));
+        rejected.adopt_fresh_snapshot(success_outcome(empty_ack(1)));
+        assert!(rejected.failed && rejected.open_path.text.is_empty());
+        assert!(rejected.launch_candidate.is_some());
+        // Explicit replacement starts empty, not a replay/prefill of the
+        // initial failed launch selection.
+        rejected.generation = 2;
+        rejected.failed = false;
+        rejected.adopt_fresh_snapshot(success_outcome(empty_ack(0)));
+        assert!(rejected.launch_candidate.is_none() && rejected.open_path.text.is_empty());
+        assert!(rejected.campaign.is_none() && rejected.active_path.is_none());
+    }
 
     #[test]
     fn fresh_replacement_keeps_local_text_and_rejects_nonempty_or_reused_epoch() {
