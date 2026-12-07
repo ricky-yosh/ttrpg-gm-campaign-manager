@@ -2121,7 +2121,7 @@ fn session_creation_and_update_share_normalization_and_noop_behavior() {
                 "id":"beat-1","title":"  Meet Niya  ","status":"planned",
                 "notes":[{"type":"p","children":[{"text":"  Preserve note whitespace  "}]}]
             }],
-            "links":[{"kind":"npc","targetId":format!(" {npc_id} "),"label":"  Contact  "}],
+            "links":[{"kind":"npc","targetId":npc_id,"label":"  Contact  "}],
             "expectedRevision":2
         }),
     );
@@ -2129,7 +2129,7 @@ fn session_creation_and_update_share_normalization_and_noop_behavior() {
     assert_eq!(created["session"]["date"], "2026-11-14");
     assert_eq!(created["session"]["beats"][0]["title"], "Meet Niya");
     assert_eq!(created["session"]["links"][0]["targetId"], npc_id);
-    assert_eq!(created["session"]["links"][0]["label"], "Contact");
+    assert_eq!(created["session"]["links"][0]["label"], "  Contact  ");
     assert_eq!(
         created["session"]["beats"][0]["notes"][0]["children"][0]["text"],
         "  Preserve note whitespace  "
@@ -2150,7 +2150,6 @@ fn session_creation_and_update_share_normalization_and_noop_behavior() {
     padded["title"] = json!("  The Low Tide  ");
     padded["date"] = json!("  2026-11-14  ");
     padded["beats"][0]["title"] = json!("  Meet Niya  ");
-    padded["links"][0]["targetId"] = json!(format!(" {npc_id} "));
     padded["links"][0]["label"] = json!("  Contact  ");
     let normalized = client.ok(
         "session.update",
@@ -2160,24 +2159,40 @@ fn session_creation_and_update_share_normalization_and_noop_behavior() {
     assert_eq!(client.ok("campaign.inspect", json!({})), before);
     assert_eq!(client.ok("history.status", json!({})), history);
 
-    // References that differ only in surrounding whitespace are duplicates on
-    // both creation and update; rejection must preserve the accepted state.
+    // Identity is exact, not normalized to a different record. A padded
+    // spelling of this generated ID is an unavailable new target.
+    let mut altered = created["session"].clone();
+    altered["links"][0]["targetId"] = json!(format!(" {npc_id} "));
+    for (method, params) in [
+        (
+            "session.create",
+            json!({"title":"Unknown exact ID","links":altered["links"],"expectedRevision":3}),
+        ),
+        (
+            "session.update",
+            json!({"session":altered,"expectedRevision":3}),
+        ),
+    ] {
+        assert_eq!(error_code(&client.request(method, params)), "not_found");
+    }
     let links = json!([
         {"kind":"npc","targetId":npc_id,"label":"First"},
-        {"kind":"npc","targetId":format!(" {npc_id} "),"label":"Second"}
+        {"kind":"npc","targetId":npc_id,"label":"Second"}
     ]);
     let rejected_create = client.request(
         "session.create",
-        json!({"title":"Duplicate links","links":links,"expectedRevision":3}),
+        json!({"title":"Duplicate exact links","links":links,"expectedRevision":3}),
     );
     assert_eq!(error_code(&rejected_create), "validation");
     let mut duplicate = created["session"].clone();
     duplicate["links"] = links;
-    let rejected_update = client.request(
-        "session.update",
-        json!({"session":duplicate,"expectedRevision":3}),
+    assert_eq!(
+        error_code(&client.request(
+            "session.update",
+            json!({"session":duplicate,"expectedRevision":3})
+        )),
+        "validation"
     );
-    assert_eq!(error_code(&rejected_update), "validation");
     assert_eq!(client.ok("campaign.inspect", json!({})), before);
     assert_eq!(client.ok("history.status", json!({})), history);
     client.close();
@@ -2239,6 +2254,12 @@ fn session_preparation_and_review_persist_through_the_cli() {
     );
     revision = self::revision(&thread);
     let thread_id = thread["thread"]["id"].as_str().unwrap().to_owned();
+    let item = client.ok(
+        "item.create",
+        json!({"name":"Historical clue","expectedRevision":revision}),
+    );
+    revision = self::revision(&item);
+    let historical_item = item["item"]["id"].clone();
 
     let session = client.ok(
         "session.create",
@@ -2278,7 +2299,7 @@ fn session_preparation_and_review_persist_through_the_cli() {
         {"kind":"location","targetId":location_id,"label":"Last seen"},
         {"kind":"faction","targetId":faction_id,"label":"Involved"},
         {"kind":"thread","targetId":thread_id,"label":"Related thread"},
-        {"kind":"item","targetId":"missing-item","label":"Missing target retained"}
+        {"kind":"item","targetId":historical_item,"label":"Missing target retained"}
     ]);
     let updated = client.ok(
         "session.update",
@@ -2287,7 +2308,7 @@ fn session_preparation_and_review_persist_through_the_cli() {
     revision = self::revision(&updated);
     assert_eq!(updated["session"]["beats"][1]["status"], "happened");
     assert_eq!(updated["session"]["prep"][1]["type"], "custom-block");
-    assert_eq!(updated["session"]["links"][4]["targetId"], "missing-item");
+    assert_eq!(updated["session"]["links"][4]["targetId"], historical_item);
     assert_eq!(updated["revision"], revision);
     assert_eq!(
         client.ok("session.list", json!({}))["sessions"]
@@ -2373,6 +2394,15 @@ fn session_preparation_and_review_persist_through_the_cli() {
         3
     );
 
+    let deleted = json!({"kind":"item","id":historical_item});
+    revision = self::revision(&client.ok("record.deletePermanent",json!({
+        "target":deleted,"confirmation":{"target":deleted,"confirmed":true},"expectedRevision":revision
+    })));
+    assert_eq!(
+        client.ok("session.references", json!({"sessionId":session_id}))["references"][4]
+            ["available"],
+        false
+    );
     let saved = client.ok(
         "campaign.save",
         json!({"path":path,"expectedRevision":revision}),
@@ -2403,7 +2433,7 @@ fn session_preparation_and_review_persist_through_the_cli() {
     assert_eq!(loaded_session["session"]["links"][0]["targetId"], npc_id);
     assert_eq!(
         loaded_session["session"]["links"][4]["targetId"],
-        "missing-item"
+        historical_item
     );
     assert_eq!(loaded_session["session"]["summary"][1]["type"], "img");
     assert!(
@@ -2502,6 +2532,12 @@ fn session_references_and_backlinks_resolve_through_the_cli() {
     );
     revision = self::revision(&thread);
     let thread_id = thread["thread"]["id"].as_str().unwrap().to_owned();
+    let lost = client.ok(
+        "thread.create",
+        json!({"title":"Lost thread","expectedRevision":revision}),
+    );
+    revision = self::revision(&lost);
+    let lost_id = lost["thread"]["id"].clone();
     let unused = client.ok(
         "npc.create",
         json!({"name":"Unused","expectedRevision":revision}),
@@ -2517,7 +2553,7 @@ fn session_references_and_backlinks_resolve_through_the_cli() {
                 {"kind":"npc","targetId":npc_id,"label":"Witness"},
                 {"kind":"location","targetId":location_id,"label":"Last seen"},
                 {"kind":"item","targetId":item_id,"label":"Clue"},
-                {"kind":"thread","targetId":"never-existed","label":"Lost thread"}
+                {"kind":"thread","targetId":lost_id,"label":"Lost thread"}
             ],
             "expectedRevision":revision
         }),
@@ -2550,6 +2586,12 @@ fn session_references_and_backlinks_resolve_through_the_cli() {
     let third_id = third["session"]["id"].as_str().unwrap().to_owned();
     revision = self::revision(&third);
 
+    let lost_target = json!({"kind":"thread","id":lost_id});
+    revision = self::revision(&client.ok(
+        "record.deletePermanent",
+        json!({"target":lost_target,
+        "confirmation":{"target":lost_target,"confirmed":true},"expectedRevision":revision}),
+    ));
     let before_query = client.ok("campaign.inspect", json!({}));
     let history_before_query = client.ok("history.status", json!({}));
     assert_eq!(before_query["dirty"], true);
@@ -2561,7 +2603,7 @@ fn session_references_and_backlinks_resolve_through_the_cli() {
             {"kind":"npc","targetId":npc_id,"label":"Witness","available":true,"name":"Niya Jade"},
             {"kind":"location","targetId":location_id,"label":"Last seen","available":true,"name":"Eastern Seawall"},
             {"kind":"item","targetId":item_id,"label":"Clue","available":true,"name":"Tide Chart"},
-            {"kind":"thread","targetId":"never-existed","label":"Lost thread","available":false,"name":null}
+            {"kind":"thread","targetId":lost_id,"label":"Lost thread","available":false,"name":null}
         ])
     );
     let backlinks = client.ok("session.backlinks", json!({"kind":"npc","targetId":npc_id}));
@@ -11870,4 +11912,265 @@ fn presenter_navigation_uses_saved_eligible_destinations_and_latest_viewports() 
         assert_eq!(fresh.ok("presentation.live", json!({})), Value::Null);
         fresh.close();
     }
+}
+
+#[test]
+fn legacy_session_links_preserve_exact_ids_labels_and_historical_targets() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("v24-exact-session-links.campaign");
+    let mut host = Client::new();
+    let mut rev = revision(&host.ok(
+        "campaign.new",
+        json!({"name":"Legacy exact links","expectedRevision":0}),
+    ));
+    for name in ["Unpadded item", "Padded item"] {
+        let item = host.ok("item.create", json!({"name":name,"expectedRevision":rev}));
+        rev = revision(&item);
+    }
+    let session = host.ok(
+        "session.create",
+        json!({"title":"Historical session","expectedRevision":rev}),
+    );
+    rev = revision(&session);
+    let session_id = session["session"]["id"].clone();
+    // Build an actual old on-disk fixture whose historic exact identities would
+    // previously collapse to the same trimmed ID on generic metadata update.
+    let saved = host.ok("campaign.save", json!({"path":path,"expectedRevision":rev}));
+    let campaign_id = saved["campaign"]["id"].as_str().unwrap().to_owned();
+    let mut items = saved["campaign"]["items"].clone();
+    items[0]["id"] = json!("same");
+    items[1]["id"] = json!(" same ");
+    let mut historical = saved["campaign"]["sessions"][0].clone();
+    let links = json!([
+        {"kind":"item","targetId":"same","label":"  Plain label  "},
+        {"kind":"item","targetId":" same ","label":"\t Padded label \n"},
+        {"kind":"item","targetId":" removed ","label":"  Historical missing  "}
+    ]);
+    historical["links"] = links.clone();
+    host.close();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let database = turso::Builder::new_local(path.join("campaign.sqlite").to_str().unwrap())
+            .build()
+            .await
+            .unwrap();
+        let connection = database.connect().unwrap();
+        connection
+            .execute(
+                "UPDATE item_catalog SET items_json=?1 WHERE campaign_id=?2",
+                turso::params![items.to_string(), campaign_id.clone()],
+            )
+            .await
+            .unwrap();
+        connection
+            .execute(
+                "UPDATE session_record SET record_json=?1 WHERE id=?2",
+                turso::params![
+                    historical.to_string(),
+                    session_id.as_str().unwrap().to_owned()
+                ],
+            )
+            .await
+            .unwrap();
+        connection
+            .execute("PRAGMA user_version=24", ())
+            .await
+            .unwrap();
+    });
+
+    let mut host = Client::new();
+    rev = revision(&host.ok("campaign.open", json!({"path":path,"expectedRevision":0})));
+    let before = host.ok("campaign.inspect", json!({}));
+    let history = host.ok("history.status", json!({}));
+    let workspace = host.ok("workspace.status", json!({}));
+    let presenter = host.ok("presentation.status", json!({}));
+    let refs = host.ok("session.references", json!({"sessionId":session_id}));
+    assert_eq!(
+        refs["references"],
+        json!([
+            {"kind":"item","targetId":"same","label":"  Plain label  ","available":true,"name":"Unpadded item"},
+            {"kind":"item","targetId":" same ","label":"\t Padded label \n","available":true,"name":"Padded item"},
+            {"kind":"item","targetId":" removed ","label":"  Historical missing  ","available":false,"name":null}
+        ])
+    );
+    for (exact, label) in [
+        ("same", "  Plain label  "),
+        (" same ", "\t Padded label \n"),
+        (" removed ", "  Historical missing  "),
+    ] {
+        let backlinks = host.ok("session.backlinks", json!({"kind":"item","targetId":exact}));
+        assert_eq!(backlinks["targetId"], exact);
+        assert_eq!(backlinks["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(backlinks["sessions"][0]["id"], session_id);
+        assert_eq!(backlinks["sessions"][0]["label"], label);
+    }
+    assert_eq!(
+        host.ok(
+            "session.backlinks",
+            json!({"kind":"item","targetId":"same "})
+        )["sessions"],
+        json!([])
+    );
+    assert_eq!(
+        error_code(&host.request(
+            "session.backlinks",
+            json!({"kind":"item","targetId":" \t "})
+        )),
+        "validation"
+    );
+    assert_eq!(host.ok("campaign.inspect", json!({})), before);
+    assert_eq!(host.ok("history.status", json!({})), history);
+    assert_eq!(host.ok("workspace.status", json!({})), workspace);
+    assert_eq!(host.ok("presentation.status", json!({})), presenter);
+
+    let mut edited = host.ok("session.get", json!({"sessionId":session_id}))["session"].clone();
+    edited["title"] = json!("  Revised historical title  ");
+    let updated = host.ok(
+        "session.update",
+        json!({"session":edited,"expectedRevision":rev}),
+    );
+    rev = revision(&updated);
+    assert_eq!(updated["session"]["title"], "Revised historical title");
+    assert_eq!(updated["session"]["links"], links);
+    let original_links = updated["session"]["links"].clone();
+    edited = updated["session"].clone();
+    edited["links"][2]["label"] = json!("  Relabeled missing \t");
+    let updated = host.ok(
+        "session.update",
+        json!({"session":edited,"expectedRevision":rev}),
+    );
+    rev = revision(&updated);
+    let changed_links = updated["session"]["links"].clone();
+    assert_eq!(changed_links[2]["label"], "  Relabeled missing \t");
+    rev = revision(&host.ok("history.undo", json!({"expectedRevision":rev})));
+    assert_eq!(
+        host.ok("session.get", json!({"sessionId":session_id}))["session"]["links"],
+        original_links
+    );
+    rev = revision(&host.ok("history.redo", json!({"expectedRevision":rev})));
+    assert_eq!(
+        host.ok("session.get", json!({"sessionId":session_id}))["session"]["links"],
+        changed_links
+    );
+
+    // Both exact distinct identities can be authored as active targets.
+    let new = host.ok(
+        "session.create",
+        json!({"title":"Current session","links":[
+        {"kind":"item","targetId":"same","label":" Plain "},
+        {"kind":"item","targetId":" same ","label":" Padded "}
+    ],"expectedRevision":rev}),
+    );
+    rev = revision(&new);
+    assert_eq!(new["session"]["links"][1]["targetId"], " same ");
+    assert_eq!(new["session"]["links"][1]["label"], " Padded ");
+    rev = revision(&host.ok(
+        "record.archive",
+        json!({"target":{"kind":"item","id":" same "},"expectedRevision":rev}),
+    ));
+    // Existing exact archived association can be retained/relabelled.
+    edited = host.ok("session.get", json!({"sessionId":session_id}))["session"].clone();
+    edited["links"][1]["label"] = json!("  Archived label  ");
+    let updated = host.ok(
+        "session.update",
+        json!({"session":edited,"expectedRevision":rev}),
+    );
+    rev = revision(&updated);
+    assert_eq!(updated["session"]["links"][1]["targetId"], " same ");
+    assert_eq!(
+        updated["session"]["links"][1]["label"],
+        "  Archived label  "
+    );
+
+    let stable = host.ok("campaign.inspect", json!({}));
+    let stable_history = host.ok("history.status", json!({}));
+    for (links, code) in [
+        (
+            json!([{"kind":"item","targetId":" same ","label":"new archived"}]),
+            "archived_record",
+        ),
+        (
+            json!([{"kind":"item","targetId":" removed ","label":"new missing"}]),
+            "not_found",
+        ),
+        (
+            json!([{"kind":"item","targetId":"same ","label":"different missing"}]),
+            "not_found",
+        ),
+        (
+            json!([{"kind":"item","targetId":" \t ","label":"empty target"}]),
+            "validation",
+        ),
+        (
+            json!([{"kind":"item","targetId":"same","label":"one"},{"kind":"item","targetId":"same","label":"two"}]),
+            "validation",
+        ),
+    ] {
+        assert_eq!(
+            error_code(&host.request(
+                "session.create",
+                json!({"title":"Rejected","links":links,"expectedRevision":rev})
+            )),
+            code
+        );
+    }
+    let mut other = updated["session"].clone();
+    other["links"][2]["targetId"] = json!("removed");
+    assert_eq!(
+        error_code(&host.request(
+            "session.update",
+            json!({"session":other,"expectedRevision":rev})
+        )),
+        "not_found"
+    );
+    assert_eq!(host.ok("campaign.inspect", json!({})), stable);
+    assert_eq!(host.ok("history.status", json!({})), stable_history);
+    // Historical removal succeeds, but that missing ID cannot be newly authored.
+    let mut removed = updated["session"].clone();
+    removed["links"].as_array_mut().unwrap().pop();
+    let removed_result = host.ok(
+        "session.update",
+        json!({"session":removed,"expectedRevision":rev}),
+    );
+    rev = revision(&removed_result);
+    assert_eq!(
+        error_code(&host.request(
+            "session.update",
+            json!({"session":updated["session"],"expectedRevision":rev})
+        )),
+        "not_found"
+    );
+    rev = revision(&host.ok("history.undo", json!({"expectedRevision":rev})));
+    assert_eq!(
+        host.ok("session.get", json!({"sessionId":session_id}))["session"]["links"],
+        updated["session"]["links"]
+    );
+    let final_links = updated["session"]["links"].clone();
+    host.ok("campaign.save", json!({"expectedRevision":rev}));
+    host.close();
+    let mut fresh = Client::new();
+    fresh.ok("campaign.open", json!({"path":path,"expectedRevision":0}));
+    assert_eq!(
+        fresh.ok("session.get", json!({"sessionId":session_id}))["session"]["links"],
+        final_links
+    );
+    assert_eq!(
+        fresh.ok(
+            "session.backlinks",
+            json!({"kind":"item","targetId":" same "})
+        )["sessions"][0]["label"],
+        "  Archived label  "
+    );
+    assert_eq!(
+        fresh.ok(
+            "session.backlinks",
+            json!({"kind":"item","targetId":" removed "})
+        )["sessions"][0]["label"],
+        "  Relabeled missing \t"
+    );
+    assert_eq!(fresh.ok("presentation.live", json!({})), Value::Null);
+    fresh.close();
 }

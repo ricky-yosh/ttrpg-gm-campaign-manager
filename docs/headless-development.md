@@ -117,9 +117,8 @@ authored order and labels, resolves live names, and keeps missing targets as
 ]}
 ```
 
-Find sessions that reference an exact kind + stable ID (with the same
-surrounding-whitespace normalization used on authoring) with
-`session.backlinks`. Results are deduplicated per session and returned in
+Find sessions that reference an exact kind + stable ID (including any
+surrounding whitespace in an existing ID) with `session.backlinks`. Results are deduplicated per session and returned in
 campaign session-list order; an unknown but valid target returns an empty list:
 
 ```json
@@ -131,9 +130,17 @@ campaign session-list order; an unknown but valid target returns an empty list:
 ```
 
 Kinds are `npc`, `location`, `faction`, `thread`, and `item`. Unsupported kinds
-and empty target IDs return `validation`; an unknown session ID returns
-`not_found`. Target IDs use the same surrounding-whitespace normalization as
-session authoring; stored IDs and labels are never rewritten by a query. Both
+and empty/whitespace-only target IDs return `validation`; an unknown session
+ID returns `not_found`. Target ID lookup is byte-exact (the existing
+kind-discriminator whitespace compatibility is unchanged). Session
+create/update now preserve target ID and label bytes rather than trimming;
+title/date and beat title normalization is unchanged. A newly authored
+exact target must exist and be active; missing targets return `not_found`,
+archived targets `archived_record`. Existing historical links can be kept,
+relabeled or removed without resolving a new target. Duplicate exact pair
+or whitespace-only ID returns `validation`. This deliberately corrects
+former authoring normalization and new missing target acceptance; legacy
+stored missing IDs remain intact. Both
 queries read the current in-memory campaign, including unsaved edits and
 undo/redo state, and do not change revision, dirty state, history, or saved
 data. They are GM inspection endpoints, not player-safe projections. Current
@@ -1687,7 +1694,9 @@ projection/save requests exceeded the prior native 30s deadline in the
 debug large-atlas study. Native source 488cd0f adds a bounded exact-method
 policy (30s ordinary/90s frame/120s package), with one deadline spanning
 write and response; focused delayed-child tests and independent review
-passed. Full native/extended GUI performance proof remains separate. The
+passed. Actual X11 delayed Resume/Stop proof (42c9458) reports 35s reply
+delay, immediate local closure and eventual authoritative stopped/null;
+full current native regression and performance budgets remain separate. The
 core job API itself does not change transport deadlines. No mutation, job start or one-time take is automatically
 replayed; reconcile through authoritative read-only state or explicitly
 request new pure preparation after a dead host is deliberately replaced.

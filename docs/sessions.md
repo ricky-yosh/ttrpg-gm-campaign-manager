@@ -26,9 +26,14 @@ record-link behavior. Session note images use the campaign asset pipeline.
 The JSON-RPC actions are `session.list`, `session.get`, `session.references`,
 `session.backlinks`, `session.create`, `session.update`, and `session.capture`; mutations require
 `expectedRevision`, and creation/update enter the shared edit history. Creation
-and update both trim surrounding whitespace from the session title/date, beat
-titles, and reference target IDs/labels before validation. Rich-note content is
-left unchanged. Sending an accepted session back unchanged is a no-op and does
+and update both trim surrounding whitespace from the session title/date and
+beat titles before validation. Reference target IDs and labels are preserved
+byte-for-byte, like rich-note content. A kind + exact non-whitespace-only
+target ID uniquely identifies a link. New links must reference an existing
+active record; retained links to missing or archived records can be kept,
+relabeled or removed. A different ID is a new link, never a normalized alias.
+This corrects the former surrounding-whitespace target/label normalization
+and allowance of new missing targets; historic packages remain readable. Sending an accepted session back unchanged is a no-op and does
 not advance revision or history. SQLite version 8 adds `session_record`. Versions
 1–7 open with no sessions and upgrade on Save. The desktop Sessions UI remains a
 memory-only prototype and has not yet been migrated to read or write these saved
@@ -147,8 +152,8 @@ target ID are preserved. A nonexistent session returns the structured
 ### Find connected sessions
 
 `session.backlinks` returns every game session whose stored links reference the
-exact `kind` + `targetId` pair, after the same surrounding-whitespace
-normalization used when sessions are authored. It computes from session-owned
+exact `kind` + `targetId` pair without trimming target IDs. The existing
+kind-discriminator whitespace compatibility is unchanged; it computes from session-owned
 links; no reciprocal IDs are written to target records.
 
 ```json
@@ -173,7 +178,7 @@ Each matching session appears once, in campaign session-list order, with the
 authored link label for that target. A valid pair with no references returns an
 empty list. Lookup is allowed when the target record no longer exists, so
 references survive item deletion; resolution then reports `available: false`.
-Unsupported kinds and empty target IDs return `validation`. The kind must be
+Unsupported kinds and empty or whitespace-only target IDs return `validation`. The kind must be
 `npc`, `location`, `faction`, `thread`, or `item`.
 
 Both queries are **GM inspection endpoints**, not player-safe projections. They

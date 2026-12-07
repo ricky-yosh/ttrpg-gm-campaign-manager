@@ -4079,8 +4079,8 @@ impl Session {
                 "Unsupported session reference kind.",
             ));
         }
-        let target_id = input.target_id.trim();
-        if target_id.is_empty() {
+        let target_id = input.target_id.as_str();
+        if target_id.trim().is_empty() {
             return Err(CoreError::new(
                 "validation",
                 "Session reference target ID must not be empty.",
@@ -4094,7 +4094,7 @@ impl Session {
                 session
                     .links
                     .iter()
-                    .find(|link| link.kind == kind && link.target_id.trim() == target_id)
+                    .find(|link| link.kind == kind && link.target_id == target_id)
                     .map(|link| SessionBacklinkRow {
                         id: &session.id,
                         title: &session.title,
@@ -5752,11 +5752,25 @@ fn require_new_session_links(
         .iter()
         .map(|link| (link.kind.as_str(), link.target_id.as_str()))
         .collect();
+    let mut seen = std::collections::HashSet::new();
     for link in after {
-        if !existing.contains(&(link.kind.as_str(), link.target_id.as_str())) {
-            if let Some(kind) = LifecycleKind::from_session_link(&link.kind) {
-                require_active(campaign, kind, &link.target_id)?;
+        let kind = LifecycleKind::from_session_link(&link.kind)
+            .ok_or_else(|| CoreError::new("validation", "Unsupported session reference kind."))?;
+        let identity = (link.kind.as_str(), link.target_id.as_str());
+        if link.target_id.trim().is_empty() || !seen.insert(identity) {
+            return Err(CoreError::new(
+                "validation",
+                "Session links need unique, nonempty exact target IDs within each kind.",
+            ));
+        }
+        if !existing.contains(&identity) {
+            if record_lifecycle::record_name(campaign, kind, &link.target_id).is_none() {
+                return Err(CoreError::new(
+                    "not_found",
+                    "Session reference target not found.",
+                ));
             }
+            require_active(campaign, kind, &link.target_id)?;
         }
     }
     Ok(())
@@ -6033,7 +6047,6 @@ fn blank_notes() -> Vec<Value> {
 }
 
 fn session_link_name(campaign: &Campaign, kind: &str, target_id: &str) -> Option<String> {
-    let target_id = target_id.trim();
     match kind {
         "npc" => campaign
             .npcs
@@ -6089,10 +6102,6 @@ fn normalize_session(session: &mut CampaignSession) {
     session.date = session.date.trim().into();
     for beat in &mut session.beats {
         beat.title = beat.title.trim().into();
-    }
-    for link in &mut session.links {
-        link.target_id = link.target_id.trim().into();
-        link.label = link.label.trim().into();
     }
 }
 
@@ -6558,11 +6567,11 @@ mod tests {
             )
             .await
             .unwrap();
-        session
+        let npc = session
             .execute("npc.create", json!({"name":"Niya","expectedRevision":1}))
             .await
             .unwrap();
-        session
+        let location = session
             .execute(
                 "location.create",
                 json!({"name":"Eastern Seawall","expectedRevision":2}),
@@ -6606,8 +6615,8 @@ mod tests {
             {"id":"beat-2","title":"Follow the lantern","notes":[{"type":"p","children":[{"text":"One route."}]}],"status":"happened"}
         ]);
         draft["links"] = json!([
-            {"kind":"npc","targetId":"missing-npc","label":"Witness"},
-            {"kind":"location","targetId":"missing-place","label":"Last seen"}
+            {"kind":"npc","targetId":npc["npc"]["id"],"label":"Witness"},
+            {"kind":"location","targetId":location["location"]["id"],"label":"Last seen"}
         ]);
         let updated = session
             .execute(
@@ -6816,6 +6825,14 @@ mod tests {
             .unwrap();
         let unused_id = unused["npc"]["id"].as_str().unwrap().to_owned();
 
+        let lost = state
+            .execute(
+                "thread.create",
+                json!({"title":"Lost thread","expectedRevision":7}),
+            )
+            .await
+            .unwrap();
+        let lost_id = lost["thread"]["id"].as_str().unwrap().to_owned();
         let first = state
             .execute(
                 "session.create",
@@ -6825,9 +6842,9 @@ mod tests {
                         {"kind":"npc","targetId":npc_id,"label":"Witness"},
                         {"kind":"location","targetId":location_id,"label":"Last seen"},
                         {"kind":"item","targetId":item_id,"label":"Clue"},
-                        {"kind":"thread","targetId":"never-existed","label":"Lost thread"}
+                        {"kind":"thread","targetId":lost_id,"label":"Lost thread"}
                     ],
-                    "expectedRevision":7
+                    "expectedRevision":8
                 }),
             )
             .await
@@ -6843,7 +6860,7 @@ mod tests {
                         {"kind":"faction","targetId":faction_id,"label":"Employer"},
                         {"kind":"thread","targetId":thread_id,"label":"Origin"}
                     ],
-                    "expectedRevision":8
+                    "expectedRevision":9
                 }),
             )
             .await
@@ -6855,13 +6872,22 @@ mod tests {
                 json!({
                     "title":"Bells at Dusk","number":5,
                     "links":[{"kind":"location","targetId":location_id,"label":"Visited"}],
-                    "expectedRevision":9
+                    "expectedRevision":10
                 }),
             )
             .await
             .unwrap();
         let third_id = third["session"]["id"].as_str().unwrap().to_owned();
 
+        let lost_target = json!({"kind":"thread","id":lost_id});
+        state
+            .execute(
+                "record.deletePermanent",
+                json!({"target":lost_target,
+            "confirmation":{"target":lost_target,"confirmed":true},"expectedRevision":11}),
+            )
+            .await
+            .unwrap();
         let before_query = state.execute("campaign.inspect", json!({})).await.unwrap();
         let history_before_query = state.execute("history.status", json!({})).await.unwrap();
         assert_eq!(before_query["dirty"], true);
@@ -6869,14 +6895,14 @@ mod tests {
             .execute("session.references", json!({"sessionId":first_id}))
             .await
             .unwrap();
-        assert_eq!(references["revision"], 10);
+        assert_eq!(references["revision"], 12);
         assert_eq!(
             references["references"],
             json!([
                 {"kind":"npc","targetId":npc_id,"label":"Witness","available":true,"name":"Niya Jade"},
                 {"kind":"location","targetId":location_id,"label":"Last seen","available":true,"name":"Niya Jade"},
                 {"kind":"item","targetId":item_id,"label":"Clue","available":true,"name":"Tide Chart"},
-                {"kind":"thread","targetId":"never-existed","label":"Lost thread","available":false,"name":null}
+                {"kind":"thread","targetId":lost_id,"label":"Lost thread","available":false,"name":null}
             ])
         );
         let backlinks = state
@@ -6951,7 +6977,7 @@ mod tests {
         state
             .execute(
                 "npc.update",
-                json!({"npcId":npc_id,"name":"Niya Jade Renamed","expectedRevision":10}),
+                json!({"npcId":npc_id,"name":"Niya Jade Renamed","expectedRevision":12}),
             )
             .await
             .unwrap();
@@ -6963,10 +6989,10 @@ mod tests {
         assert_eq!(renamed["references"][0]["label"], "Witness");
         assert_eq!(renamed["references"][1]["name"], "Niya Jade");
         let undo = state
-            .execute("history.undo", json!({"expectedRevision":11}))
+            .execute("history.undo", json!({"expectedRevision":13}))
             .await
             .unwrap();
-        assert_eq!(undo["revision"], 12);
+        assert_eq!(undo["revision"], 14);
         assert_eq!(
             state
                 .execute("session.references", json!({"sessionId":first_id}))
@@ -6975,10 +7001,10 @@ mod tests {
             "Niya Jade"
         );
         let redo = state
-            .execute("history.redo", json!({"expectedRevision":12}))
+            .execute("history.redo", json!({"expectedRevision":14}))
             .await
             .unwrap();
-        assert_eq!(redo["revision"], 13);
+        assert_eq!(redo["revision"], 15);
         assert_eq!(
             state
                 .execute("session.references", json!({"sessionId":first_id}))
@@ -7000,7 +7026,7 @@ mod tests {
         state
             .execute(
                 "session.update",
-                json!({"session":second_record,"expectedRevision":13}),
+                json!({"session":second_record,"expectedRevision":15}),
             )
             .await
             .unwrap();
@@ -7015,7 +7041,7 @@ mod tests {
             1
         );
         state
-            .execute("history.undo", json!({"expectedRevision":14}))
+            .execute("history.undo", json!({"expectedRevision":16}))
             .await
             .unwrap();
         assert_eq!(
@@ -7029,7 +7055,7 @@ mod tests {
             2
         );
         state
-            .execute("history.redo", json!({"expectedRevision":15}))
+            .execute("history.redo", json!({"expectedRevision":17}))
             .await
             .unwrap();
         assert_eq!(
@@ -7046,7 +7072,7 @@ mod tests {
         // Deleting a target makes it unavailable but preserves the reference.
         state
             .execute(
-                "record.deletePermanent", json!({"target":{"kind":"item","id":item_id},"expectedRevision":16,"confirmation":{"target":{"kind":"item","id":item_id},"confirmed":true}}),
+                "record.deletePermanent", json!({"target":{"kind":"item","id":item_id},"expectedRevision":18,"confirmation":{"target":{"kind":"item","id":item_id},"confirmed":true}}),
             )
             .await
             .unwrap();
@@ -7068,7 +7094,7 @@ mod tests {
             first_id
         );
         state
-            .execute("history.undo", json!({"expectedRevision":17}))
+            .execute("history.undo", json!({"expectedRevision":19}))
             .await
             .unwrap();
         assert_eq!(
@@ -7145,12 +7171,15 @@ mod tests {
                 "workspace": null,
                 "npcs": [{"id": "shared", "name": "Shared NPC",
                     "notes": [{"type": "p", "children": [{"text": ""}]}]}],
-                "locations": [{"id": "shared", "name": "Shared Location",
-                    "image": null, "publicDescription": "", "gmNotes": ""}],
+                "locations": [
+                    {"id": " shared ", "name": "Padded Location", "image": null, "publicDescription": "", "gmNotes": ""},
+                    {"id": "shared", "name": "Shared Location", "image": null, "publicDescription": "", "gmNotes": ""}
+                ],
                 "sessions": [{"id": "session-1", "title": "One", "number": 1,
                     "links": [
                         {"kind": "npc", "targetId": "shared", "label": "NPC role"},
-                        {"kind": "location", "targetId": " shared ", "label": "Place role"}
+                        {"kind": "location", "targetId": " shared ", "label": "Padded place role"},
+                        {"kind": "location", "targetId": "shared", "label": "Place role"}
                     ]}]
             }))
             .unwrap(),
@@ -7164,7 +7193,8 @@ mod tests {
             references["references"],
             json!([
                 {"kind":"npc","targetId":"shared","label":"NPC role","available":true,"name":"Shared NPC"},
-                {"kind":"location","targetId":" shared ","label":"Place role","available":true,"name":"Shared Location"}
+                {"kind":"location","targetId":" shared ","label":"Padded place role","available":true,"name":"Padded Location"},
+                {"kind":"location","targetId":"shared","label":"Place role","available":true,"name":"Shared Location"}
             ])
         );
         assert_eq!(
@@ -7195,7 +7225,17 @@ mod tests {
                 )
                 .await
                 .unwrap()["sessions"][0]["label"],
-            "Place role"
+            "Padded place role"
+        );
+        assert_eq!(
+            state
+                .execute(
+                    "session.backlinks",
+                    json!({"kind":"location","targetId":"shared "})
+                )
+                .await
+                .unwrap()["sessions"],
+            json!([])
         );
         assert_eq!(
             state
