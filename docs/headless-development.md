@@ -1494,9 +1494,29 @@ Only intentional opaque JSON fields remain opaque: Plate rich-note nodes
 values. The surrounding typed record/array/map structures are described,
 but the schema does not invent closed schemas for raw extension data or
 cross-record domain invariants. These complete aggregates include private
-GM data and must not be forwarded to a player. Unmigrated methods remain
-absent rather than advertising permissive placeholders. No database or
-result wire shape changes are introduced.
+GM data and must not be forwarded to a player.
+
+The fifth batch advertises actual record list/get DTOs for NPC, location,
+faction, item, story thread, session, map, scene, creature definition and
+creature instance; inventory get; workspace status/apply; knowledge
+list/get/set; existing stateless NPC/location/faction/inventory previews;
+and global history Undo/Redo. The record results reuse the complete typed
+domain records, preserving their intentional opaque fields, archive-filtered
+list versus exact historical getter behavior, and item fields on item list.
+Scene list is its existing metadata-only summary (required nullable public
+title; never scene image bytes); Scene get has the full scene record.
+Workspace status/apply share the actual recursive typed State, including
+pane/split tree, named arrangements, visits/recently closed, nullable
+selection/index and full position defaults. The previews use actual strict
+public serialization types with singleton discriminators; no raw dossier,
+ID or private data is added. Knowledge is a GM-only inspection/mutation
+result; global Undo/Redo includes label and actual typed history status.
+
+Unmigrated methods remain absent rather than advertising permissive
+placeholders. Direct record mutation acknowledgements, session-reference
+and place projections, token/geometry/overlay query and edit results,
+NPC-specific edit history, and the discovery envelope remain subsequent
+typed-result work. No database or result wire shape changes are introduced.
 
 The Cargo registry regression checks exact coverage and required-nullable
 fields. For standards-based consumer validation against a real default CLI
@@ -1522,7 +1542,12 @@ opaque extension nodes and statblock JSON, plus an independently inserted
 synthetic legacy Dockview row normalized by the real CLI on open. Malformed
 consumer mutations remove required nullable fields, add private data,
 change closed discriminants, use non-card spotlight, insert a null viewport
-or introduce forbidden null/empty omitted aggregate properties. The discovery map remains a partial contract until the
+or introduce forbidden null/empty omitted aggregate properties. The latest
+fixtures also exercise empty/nonempty record lists, exact archived getter
+versus active list, scene metadata-only summaries, strict domain keys,
+working-copy stateless public previews, knowledge state and history actions,
+and recursive workspace split/pane/position/history serialization through
+actual status/apply calls. The discovery map remains a partial contract until the
 remaining actual output DTOs are migrated.
 
 ### Storage and compatibility

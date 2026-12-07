@@ -237,6 +237,100 @@ struct CampaignInspection<'a> {
     campaign: Option<&'a Campaign>,
 }
 
+// Record queries serialize the same domain structs used by the actual
+// campaign aggregate. Lists retain their existing field names and ordering;
+// no broad Value envelope is advertised as a typed result.
+macro_rules! record_reply {
+    ($name:ident, $field:ident, $record:path) => {
+        #[derive(Serialize, JsonSchema)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct $name<'a> {
+            revision: u64,
+            $field: &'a $record,
+        }
+    };
+}
+macro_rules! record_list_reply {
+    ($name:ident, $field:ident, $record:path) => {
+        #[derive(Serialize, JsonSchema)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct $name<'a> {
+            revision: u64,
+            $field: Vec<&'a $record>,
+        }
+    };
+}
+
+record_reply!(NpcResult, npc, Npc);
+record_list_reply!(NpcListResult, npcs, Npc);
+record_reply!(LocationResult, location, Location);
+record_list_reply!(LocationListResult, locations, Location);
+record_reply!(FactionResult, faction, Faction);
+record_list_reply!(FactionListResult, factions, Faction);
+record_reply!(ItemResult, item, CampaignItem);
+record_reply!(ThreadResult, thread, StoryThread);
+record_list_reply!(ThreadListResult, threads, StoryThread);
+record_reply!(SessionResult, session, CampaignSession);
+record_list_reply!(SessionListResult, sessions, CampaignSession);
+record_reply!(MapResult, map, CampaignMap);
+record_list_reply!(MapListResult, maps, CampaignMap);
+record_reply!(SceneResult, scene, scene::SceneCue);
+record_reply!(DefinitionResult, definition, CreatureDefinition);
+record_list_reply!(DefinitionListResult, definitions, CreatureDefinition);
+record_reply!(InstanceResult, instance, CreatureInstance);
+record_list_reply!(InstanceListResult, instances, CreatureInstance);
+record_reply!(InventoryResult, inventory, PartyInventory);
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ItemListResult<'a> {
+    revision: u64,
+    items: Vec<&'a CampaignItem>,
+    item_fields: &'a [ItemFieldDefinition],
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SceneListResult<'a> {
+    revision: u64,
+    scenes: Vec<scene::SceneSummary<'a>>,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorkspaceResult<'a> {
+    campaign_id: &'a str,
+    workspace_revision: u64,
+    persisted: bool,
+    layout_dirty: bool,
+    can_go_back: bool,
+    can_go_forward: bool,
+    state: &'a native_workspace::State,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct KnowledgeResult {
+    revision: u64,
+    target: KnowledgeTarget,
+    state: KnowledgeState,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct KnowledgeListResult<'a> {
+    revision: u64,
+    records: Vec<party_knowledge::KnowledgeRecord<'a>>,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HistoryActionResult {
+    revision: u64,
+    label: String,
+    history: HistoryStatus,
+}
+
 #[derive(Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ClosedCampaignResult {
@@ -1179,35 +1273,35 @@ impl Session {
         method!("recovery.checkpoint" => RecoveryCheckpointInput, recovery::RecoverySummary);
         method!("recovery.inspect" => RecoveryInspectInput, recovery::RecoverySummary);
         method!("recovery.restore" => RecoveryRestoreInput, CampaignInspection<'static>);
-        method!("workspace.status" => Empty);
-        method!("workspace.apply" => WorkspaceInput);
+        method!("workspace.status" => Empty, WorkspaceResult<'static>);
+        method!("workspace.apply" => WorkspaceInput, WorkspaceResult<'static>);
         method!("asset.import" => AssetImport, AssetImportResult);
         method!("asset.prepareImage" => PrepareImage, PreparedImageResult);
-        method!("npc.list" => Empty);
-        method!("npc.get" => GetNpc);
-        method!("presentation.npc" => GetNpc);
+        method!("npc.list" => Empty, NpcListResult<'static>);
+        method!("npc.get" => GetNpc, NpcResult<'static>);
+        method!("presentation.npc" => GetNpc, presentation::NpcCard<'static>);
         method!("npc.create" => CreateNpc);
         method!("npc.update" => EditNpc);
         method!("npc.undo" => HistoryStep);
         method!("npc.redo" => HistoryStep);
-        method!("knowledge.list" => KnowledgeList);
-        method!("knowledge.get" => KnowledgeGet);
-        method!("knowledge.set" => KnowledgeSet);
-        method!("location.list" => Empty);
-        method!("location.get" => GetLocation);
-        method!("presentation.location" => GetLocation);
+        method!("knowledge.list" => KnowledgeList, KnowledgeListResult<'static>);
+        method!("knowledge.get" => KnowledgeGet, KnowledgeResult);
+        method!("knowledge.set" => KnowledgeSet, KnowledgeResult);
+        method!("location.list" => Empty, LocationListResult<'static>);
+        method!("location.get" => GetLocation, LocationResult<'static>);
+        method!("presentation.location" => GetLocation, presentation::LocationCard<'static>);
         method!("location.create" => CreateLocation);
         method!("location.update" => UpdateLocation);
-        method!("faction.list" => Empty);
-        method!("faction.get" => GetFaction);
-        method!("presentation.faction" => GetFaction);
+        method!("faction.list" => Empty, FactionListResult<'static>);
+        method!("faction.get" => GetFaction, FactionResult<'static>);
+        method!("presentation.faction" => GetFaction, presentation::FactionCard<'static>);
         method!("faction.create" => CreateFaction);
         method!("faction.update" => UpdateFaction);
         method!("faction.members" => faction_relationships::MemberQuery, faction_relationships::MemberPage<'static>);
         method!("faction.affiliation.set" => SetFactionAffiliation, AffiliationResult);
         method!("faction.structure.set" => SetFactionStructure, FactionStructureResult);
-        method!("inventory.get" => Empty);
-        method!("presentation.inventory" => Empty);
+        method!("inventory.get" => Empty, InventoryResult<'static>);
+        method!("presentation.inventory" => Empty, presentation::InventoryView<'static>);
         method!("presentation.status" => Empty, presenter::PresenterStatus<'static>);
         method!("presentation.live" => Empty, presenter::LiveResult<'static>);
         method!("presentation.stage" => StagePresenter, presenter::PresenterStatus<'static>);
@@ -1221,21 +1315,21 @@ impl Session {
         method!("presentation.new" => PresenterInput, presenter::PresenterStatus<'static>);
         method!("presentation.heartbeat" => PresenterInput, HeartbeatResult<'static>);
         method!("inventory.update" => UpdateInventory);
-        method!("item.list" => Empty);
-        method!("item.get" => GetItem);
+        method!("item.list" => Empty, ItemListResult<'static>);
+        method!("item.get" => GetItem, ItemResult<'static>);
         method!("item.create" => CreateItem);
         method!("item.update" => UpdateItem);
         method!("item.delete" => DeleteItem, DeleteAck);
-        method!("thread.list" => Empty);
-        method!("thread.get" => GetThread);
+        method!("thread.list" => Empty, ThreadListResult<'static>);
+        method!("thread.get" => GetThread, ThreadResult<'static>);
         method!("thread.origin.get" => GetThread, thread_origin::OriginInspection<'static>);
         method!("record.publicCard.get" => PublicCardTargetInput, PublicCardResult);
         method!("record.publicCard.set" => SetPublicCard, PublicCardResult);
         method!("record.publicCard.reveal" => RevealPublicCard, PublicCardResult);
         method!("thread.create" => CreateThread);
         method!("thread.update" => UpdateThread);
-        method!("session.list" => Empty);
-        method!("session.get" => GetSession);
+        method!("session.list" => Empty, SessionListResult<'static>);
+        method!("session.get" => GetSession, SessionResult<'static>);
         method!("record.search" => record_search::SearchQuery, record_search::SearchPage);
         method!("record.references" => record_connections::ReferenceQuery, record_connections::ConnectionPage);
         method!("record.backlinks" => record_connections::BacklinkQuery, record_connections::ConnectionPage);
@@ -1257,8 +1351,8 @@ impl Session {
         method!("session.visit.remove" => RemoveSessionVisit);
         method!("session.visit.reorder" => ReorderSessionVisit);
         method!("session.beat.setPlace" => SetSessionBeatPlace);
-        method!("map.list" => Empty);
-        method!("map.get" => GetMap);
+        method!("map.list" => Empty, MapListResult<'static>);
+        method!("map.get" => GetMap, MapResult<'static>);
         method!("template.preview" => PreviewTemplate);
         method!("template.list" => GetMap);
         method!("template.get" => GetTemplate);
@@ -1276,15 +1370,15 @@ impl Session {
         method!("map.visibility.set" => SetMapVisibility);
         method!("map.visibility.setTitle" => SetMapPublicTitle);
         method!("map.visibility.reset" => ResetMapVisibility);
-        method!("creature.definition.list" => Empty);
-        method!("creature.definition.get" => GetCreatureDefinition);
+        method!("creature.definition.list" => Empty, DefinitionListResult<'static>);
+        method!("creature.definition.get" => GetCreatureDefinition, DefinitionResult<'static>);
         method!("creature.definition.create" => CreateCreatureDefinition);
-        method!("scene.list" => Empty);
-        method!("scene.get" => GetScene);
+        method!("scene.list" => Empty, SceneListResult<'static>);
+        method!("scene.get" => GetScene, SceneResult<'static>);
         method!("scene.create" => CreateScene);
         method!("scene.update" => UpdateScene);
-        method!("creature.instance.list" => Empty);
-        method!("creature.instance.get" => GetCreatureInstance);
+        method!("creature.instance.list" => Empty, InstanceListResult<'static>);
+        method!("creature.instance.get" => GetCreatureInstance, InstanceResult<'static>);
         method!("creature.instance.create" => CreateCreatureInstance);
         method!("creature.instance.update" => UpdateCreatureInstance);
         method!("token.list" => ListTokens);
@@ -1294,8 +1388,8 @@ impl Session {
         method!("token.move" => MoveToken);
         method!("token.remove" => RemoveToken);
         method!("history.status" => Empty, HistoryStatusResult);
-        method!("history.undo" => HistoryInput);
-        method!("history.redo" => HistoryInput);
+        method!("history.undo" => HistoryInput, HistoryActionResult);
+        method!("history.redo" => HistoryInput, HistoryActionResult);
         json!({
             "protocolVersion": 1,
             "transport": "json-rpc-2.0-ndjson",
@@ -1377,6 +1471,7 @@ impl Session {
             .as_ref()
             .map(|storage| storage.folder.as_path());
         Ok(presentation::NpcCard {
+            kind: presentation::NpcCardKind::Npc,
             name: &npc.name,
             description: &npc.presentation.player_description,
             portrait_url: npc
@@ -1408,6 +1503,7 @@ impl Session {
             .as_ref()
             .map(|storage| storage.folder.as_path());
         Ok(presentation::LocationCard {
+            kind: presentation::LocationCardKind::Location,
             name: &location.name,
             description: &location.public_description,
             image_url: location
@@ -1437,6 +1533,7 @@ impl Session {
             .as_ref()
             .map(|storage| storage.folder.as_path());
         Ok(presentation::FactionCard {
+            kind: presentation::FactionCardKind::Faction,
             name: &faction.name,
             description: &faction.description,
             image_url: faction
@@ -1453,6 +1550,7 @@ impl Session {
     pub fn inventory_view(&self) -> Result<presentation::InventoryView<'_>, CoreError> {
         let inventory = &self.campaign()?.inventory;
         Ok(presentation::InventoryView {
+            kind: presentation::InventoryViewKind::Inventory,
             inventory: presentation::PublicInventory {
                 gold: inventory.gold,
                 entries: inventory
@@ -1716,14 +1814,23 @@ impl Session {
             "npc.list" => {
                 parse::<Empty>(params)?;
                 let campaign = self.campaign()?;
-                Ok(
-                    json!({"revision": self.revision, "npcs": campaign.npcs.iter().filter(|r| !campaign.record_lifecycle.is_archived(LifecycleKind::Npc, &r.id)).collect::<Vec<_>>()}),
-                )
+                encode_output(NpcListResult {
+                    revision: self.revision,
+                    npcs: campaign
+                        .npcs
+                        .iter()
+                        .filter(|r| {
+                            !campaign
+                                .record_lifecycle
+                                .is_archived(LifecycleKind::Npc, &r.id)
+                        })
+                        .collect(),
+                })
             }
             "npc.get" => self.npc_get(parse::<GetNpc>(params)?),
             "presentation.npc" => {
                 let input = parse::<GetNpc>(params)?;
-                serde_json::to_value(self.npc_card(&input.npc_id)?).map_err(json_error)
+                encode_output(self.npc_card(&input.npc_id)?)
             }
             "npc.create" => self.npc_create(parse::<CreateNpc>(params)?),
             "npc.update" => self.npc_update(parse::<EditNpc>(params)?),
@@ -1736,7 +1843,10 @@ impl Session {
                     .party_knowledge
                     .records(campaign, input.kind)
                     .map_err(knowledge_error)?;
-                Ok(json!({"revision":self.revision,"records":records}))
+                encode_output(KnowledgeListResult {
+                    revision: self.revision,
+                    records,
+                })
             }
             "knowledge.get" => {
                 let input = parse::<KnowledgeGet>(params)?;
@@ -1745,34 +1855,56 @@ impl Session {
                     .party_knowledge
                     .state(campaign, &input.target)
                     .map_err(knowledge_error)?;
-                Ok(json!({"revision":self.revision,"target":input.target,"state":state}))
+                encode_output(KnowledgeResult {
+                    revision: self.revision,
+                    target: input.target,
+                    state,
+                })
             }
             "knowledge.set" => self.knowledge_set(parse::<KnowledgeSet>(params)?),
             "location.list" => {
                 parse::<Empty>(params)?;
                 let campaign = self.campaign()?;
-                Ok(
-                    json!({"revision": self.revision, "locations": campaign.locations.iter().filter(|r| !campaign.record_lifecycle.is_archived(LifecycleKind::Location, &r.id)).collect::<Vec<_>>()}),
-                )
+                encode_output(LocationListResult {
+                    revision: self.revision,
+                    locations: campaign
+                        .locations
+                        .iter()
+                        .filter(|r| {
+                            !campaign
+                                .record_lifecycle
+                                .is_archived(LifecycleKind::Location, &r.id)
+                        })
+                        .collect(),
+                })
             }
             "location.get" => self.location_get(parse::<GetLocation>(params)?),
             "presentation.location" => {
                 let input = parse::<GetLocation>(params)?;
-                serde_json::to_value(self.location_card(&input.location_id)?).map_err(json_error)
+                encode_output(self.location_card(&input.location_id)?)
             }
             "location.create" => self.location_create(parse::<CreateLocation>(params)?),
             "location.update" => self.location_update(parse::<UpdateLocation>(params)?),
             "faction.list" => {
                 parse::<Empty>(params)?;
                 let campaign = self.campaign()?;
-                Ok(
-                    json!({"revision": self.revision, "factions": campaign.factions.iter().filter(|r| !campaign.record_lifecycle.is_archived(LifecycleKind::Faction, &r.id)).collect::<Vec<_>>()}),
-                )
+                encode_output(FactionListResult {
+                    revision: self.revision,
+                    factions: campaign
+                        .factions
+                        .iter()
+                        .filter(|r| {
+                            !campaign
+                                .record_lifecycle
+                                .is_archived(LifecycleKind::Faction, &r.id)
+                        })
+                        .collect(),
+                })
             }
             "faction.get" => self.faction_get(parse::<GetFaction>(params)?),
             "presentation.faction" => {
                 let input = parse::<GetFaction>(params)?;
-                serde_json::to_value(self.faction_card(&input.faction_id)?).map_err(json_error)
+                encode_output(self.faction_card(&input.faction_id)?)
             }
             "faction.create" => self.faction_create(parse::<CreateFaction>(params)?),
             "faction.update" => self.faction_update(params),
@@ -1787,21 +1919,32 @@ impl Session {
             }
             "inventory.get" => {
                 parse::<Empty>(params)?;
-                Ok(json!({"revision": self.revision, "inventory": self.campaign()?.inventory}))
+                encode_output(InventoryResult {
+                    revision: self.revision,
+                    inventory: &self.campaign()?.inventory,
+                })
             }
             "presentation.inventory" => {
                 parse::<Empty>(params)?;
-                serde_json::to_value(self.inventory_view()?).map_err(json_error)
+                encode_output(self.inventory_view()?)
             }
             "inventory.update" => self.inventory_update(parse::<UpdateInventory>(params)?),
             "item.list" => {
                 parse::<Empty>(params)?;
                 let campaign = self.campaign()?;
-                Ok(json!({
-                    "revision": self.revision,
-                    "items": campaign.items.iter().filter(|r| !campaign.record_lifecycle.is_archived(LifecycleKind::Item, &r.id)).collect::<Vec<_>>(),
-                    "itemFields": campaign.item_fields,
-                }))
+                encode_output(ItemListResult {
+                    revision: self.revision,
+                    items: campaign
+                        .items
+                        .iter()
+                        .filter(|r| {
+                            !campaign
+                                .record_lifecycle
+                                .is_archived(LifecycleKind::Item, &r.id)
+                        })
+                        .collect(),
+                    item_fields: &campaign.item_fields,
+                })
             }
             "item.get" => self.item_get(parse::<GetItem>(params)?),
             "item.create" => self.item_create(parse::<CreateItem>(params)?),
@@ -1817,9 +1960,18 @@ impl Session {
             "thread.list" => {
                 parse::<Empty>(params)?;
                 let campaign = self.campaign()?;
-                Ok(
-                    json!({"revision": self.revision, "threads": campaign.threads.iter().filter(|r| !campaign.record_lifecycle.is_archived(LifecycleKind::Thread, &r.id)).collect::<Vec<_>>()}),
-                )
+                encode_output(ThreadListResult {
+                    revision: self.revision,
+                    threads: campaign
+                        .threads
+                        .iter()
+                        .filter(|r| {
+                            !campaign
+                                .record_lifecycle
+                                .is_archived(LifecycleKind::Thread, &r.id)
+                        })
+                        .collect(),
+                })
             }
             "thread.get" => self.thread_get(parse::<GetThread>(params)?),
             "thread.create" => self.thread_create(parse::<CreateThread>(params)?),
@@ -1831,9 +1983,18 @@ impl Session {
             "session.list" => {
                 parse::<Empty>(params)?;
                 let campaign = self.campaign()?;
-                Ok(
-                    json!({"revision": self.revision, "sessions": campaign.sessions.iter().filter(|r| !campaign.record_lifecycle.is_archived(LifecycleKind::Session, &r.id)).collect::<Vec<_>>()}),
-                )
+                encode_output(SessionListResult {
+                    revision: self.revision,
+                    sessions: campaign
+                        .sessions
+                        .iter()
+                        .filter(|r| {
+                            !campaign
+                                .record_lifecycle
+                                .is_archived(LifecycleKind::Session, &r.id)
+                        })
+                        .collect(),
+                })
             }
             "session.get" => self.session_get(parse::<GetSession>(params)?),
             "record.search" => {
@@ -1884,9 +2045,18 @@ impl Session {
             "map.list" => {
                 parse::<Empty>(params)?;
                 let campaign = self.campaign()?;
-                Ok(
-                    json!({"revision": self.revision, "maps": campaign.maps.iter().filter(|r| !campaign.record_lifecycle.is_archived(LifecycleKind::Map, &r.id)).collect::<Vec<_>>()}),
-                )
+                encode_output(MapListResult {
+                    revision: self.revision,
+                    maps: campaign
+                        .maps
+                        .iter()
+                        .filter(|r| {
+                            !campaign
+                                .record_lifecycle
+                                .is_archived(LifecycleKind::Map, &r.id)
+                        })
+                        .collect(),
+                })
             }
             "map.get" => self.map_get(parse::<GetMap>(params)?),
             "template.preview" => self.template_preview(parse::<PreviewTemplate>(params)?),
@@ -1957,19 +2127,35 @@ impl Session {
             "creature.definition.list" => {
                 parse::<Empty>(params)?;
                 let campaign = self.campaign()?;
-                Ok(json!({
-                    "revision": self.revision,
-                    "definitions": campaign.creature_definitions.iter().filter(|r| !campaign.record_lifecycle.is_archived(LifecycleKind::CreatureDefinition, &r.id)).collect::<Vec<_>>(),
-                }))
+                encode_output(DefinitionListResult {
+                    revision: self.revision,
+                    definitions: campaign
+                        .creature_definitions
+                        .iter()
+                        .filter(|r| {
+                            !campaign
+                                .record_lifecycle
+                                .is_archived(LifecycleKind::CreatureDefinition, &r.id)
+                        })
+                        .collect(),
+                })
             }
             "scene.list" => {
                 parse::<Empty>(params)?;
                 let campaign = self.campaign()?;
-                Ok(
-                    json!({"revision":self.revision,"scenes":campaign.scenes.iter()
-                    .filter(|scene| !campaign.record_lifecycle.is_archived(LifecycleKind::Scene,&scene.id))
-                    .map(scene::SceneCue::summary).collect::<Vec<_>>() }),
-                )
+                encode_output(SceneListResult {
+                    revision: self.revision,
+                    scenes: campaign
+                        .scenes
+                        .iter()
+                        .filter(|scene| {
+                            !campaign
+                                .record_lifecycle
+                                .is_archived(LifecycleKind::Scene, &scene.id)
+                        })
+                        .map(scene::SceneCue::summary)
+                        .collect(),
+                })
             }
             "scene.get" => {
                 let input = parse::<GetScene>(params)?;
@@ -1979,7 +2165,10 @@ impl Session {
                     .iter()
                     .find(|scene| scene.id == input.scene_id)
                     .ok_or_else(|| CoreError::new("not_found", "Scene not found."))?;
-                Ok(json!({"revision":self.revision,"scene":scene}))
+                encode_output(SceneResult {
+                    revision: self.revision,
+                    scene,
+                })
             }
             "scene.create" => self.scene_create(parse::<CreateScene>(params)?),
             "scene.update" => self.scene_update(parse::<UpdateScene>(params)?),
@@ -1992,10 +2181,18 @@ impl Session {
             "creature.instance.list" => {
                 parse::<Empty>(params)?;
                 let campaign = self.campaign()?;
-                Ok(json!({
-                    "revision": self.revision,
-                    "instances": campaign.creature_instances.iter().filter(|r| !campaign.record_lifecycle.is_archived(LifecycleKind::CreatureInstance, &r.id)).collect::<Vec<_>>(),
-                }))
+                encode_output(InstanceListResult {
+                    revision: self.revision,
+                    instances: campaign
+                        .creature_instances
+                        .iter()
+                        .filter(|r| {
+                            !campaign
+                                .record_lifecycle
+                                .is_archived(LifecycleKind::CreatureInstance, &r.id)
+                        })
+                        .collect(),
+                })
             }
             "creature.instance.get" => {
                 self.creature_instance_get(parse::<GetCreatureInstance>(params)?)
@@ -2282,15 +2479,19 @@ impl Session {
         let available = |destination: &native_workspace::Destination| {
             workspace_destination_available(campaign, destination)
         };
-        Ok(json!({
-            "campaignId": campaign.id,
-            "workspaceRevision": self.workspace_revision,
-            "persisted": self.workspace_persisted,
-            "layoutDirty": self.native_workspace.layout_dirty(),
-            "canGoBack": self.native_workspace.can_navigate(native_workspace::Direction::Back, &available),
-            "canGoForward": self.native_workspace.can_navigate(native_workspace::Direction::Forward, &available),
-            "state": self.native_workspace,
-        }))
+        encode_output(WorkspaceResult {
+            campaign_id: &campaign.id,
+            workspace_revision: self.workspace_revision,
+            persisted: self.workspace_persisted,
+            layout_dirty: self.native_workspace.layout_dirty(),
+            can_go_back: self
+                .native_workspace
+                .can_navigate(native_workspace::Direction::Back, &available),
+            can_go_forward: self
+                .native_workspace
+                .can_navigate(native_workspace::Direction::Forward, &available),
+            state: &self.native_workspace,
+        })
     }
 
     async fn workspace_apply(&mut self, input: WorkspaceInput) -> Result<Value, CoreError> {
@@ -2480,7 +2681,10 @@ impl Session {
 
     fn npc_get(&self, input: GetNpc) -> Result<Value, CoreError> {
         let npc = self.find_npc(&input.npc_id)?;
-        Ok(json!({"revision": self.revision, "npc": npc}))
+        encode_output(NpcResult {
+            revision: self.revision,
+            npc,
+        })
     }
 
     fn npc_create(&mut self, input: CreateNpc) -> Result<Value, CoreError> {
@@ -2651,7 +2855,11 @@ impl Session {
             .ok_or_else(|| CoreError::new("internal", "Knowledge change missing."))?;
             self.commit(current, next, "Set party knowledge", vec![change])?;
         }
-        Ok(json!({"revision":self.revision,"target":input.target,"state":input.state}))
+        encode_output(KnowledgeResult {
+            revision: self.revision,
+            target: input.target,
+            state: input.state,
+        })
     }
 
     fn location_get(&self, input: GetLocation) -> Result<Value, CoreError> {
@@ -2660,9 +2868,11 @@ impl Session {
             .locations
             .iter()
             .find(|location| location.id == input.location_id)
-            .cloned()
             .ok_or_else(|| CoreError::new("not_found", "Location not found."))?;
-        Ok(json!({"revision": self.revision, "location": location}))
+        encode_output(LocationResult {
+            revision: self.revision,
+            location,
+        })
     }
 
     fn location_create(&mut self, input: CreateLocation) -> Result<Value, CoreError> {
@@ -2747,9 +2957,11 @@ impl Session {
             .factions
             .iter()
             .find(|faction| faction.id == input.faction_id)
-            .cloned()
             .ok_or_else(|| CoreError::new("not_found", "Faction not found."))?;
-        Ok(json!({"revision": self.revision, "faction": faction}))
+        encode_output(FactionResult {
+            revision: self.revision,
+            faction,
+        })
     }
 
     fn faction_create(&mut self, input: CreateFaction) -> Result<Value, CoreError> {
@@ -2991,9 +3203,11 @@ impl Session {
             .items
             .iter()
             .find(|item| item.id == input.item_id)
-            .cloned()
             .ok_or_else(|| CoreError::new("not_found", "Item not found."))?;
-        Ok(json!({"revision": self.revision, "item": item}))
+        encode_output(ItemResult {
+            revision: self.revision,
+            item,
+        })
     }
 
     fn item_create(&mut self, input: CreateItem) -> Result<Value, CoreError> {
@@ -3256,9 +3470,11 @@ impl Session {
             .threads
             .iter()
             .find(|thread| thread.id == input.thread_id)
-            .cloned()
             .ok_or_else(|| CoreError::new("not_found", "Story thread not found."))?;
-        Ok(json!({"revision": self.revision, "thread": thread}))
+        encode_output(ThreadResult {
+            revision: self.revision,
+            thread,
+        })
     }
 
     fn thread_create(&mut self, input: CreateThread) -> Result<Value, CoreError> {
@@ -3369,9 +3585,11 @@ impl Session {
             .sessions
             .iter()
             .find(|session| session.id == input.session_id)
-            .cloned()
             .ok_or_else(|| CoreError::new("not_found", "Game session not found."))?;
-        Ok(json!({"revision": self.revision, "session": session}))
+        encode_output(SessionResult {
+            revision: self.revision,
+            session,
+        })
     }
 
     fn session_references(&self, input: GetSessionReferences) -> Result<Value, CoreError> {
@@ -3780,9 +3998,11 @@ impl Session {
             .maps
             .iter()
             .find(|map| map.id == input.map_id)
-            .cloned()
             .ok_or_else(|| CoreError::new("not_found", "Map not found."))?;
-        Ok(json!({"revision": self.revision, "map": map}))
+        encode_output(MapResult {
+            revision: self.revision,
+            map,
+        })
     }
 
     fn map_create(&mut self, input: CreateMap) -> Result<Value, CoreError> {
@@ -4438,9 +4658,11 @@ impl Session {
             .creature_definitions
             .iter()
             .find(|definition| definition.id == input.definition_id)
-            .cloned()
             .ok_or_else(|| CoreError::new("not_found", "Creature definition not found."))?;
-        Ok(json!({"revision": self.revision, "definition": definition}))
+        encode_output(DefinitionResult {
+            revision: self.revision,
+            definition,
+        })
     }
 
     fn creature_definition_create(
@@ -4493,9 +4715,11 @@ impl Session {
             .creature_instances
             .iter()
             .find(|instance| instance.id == input.instance_id)
-            .cloned()
             .ok_or_else(|| CoreError::new("not_found", "Creature instance not found."))?;
-        Ok(json!({"revision": self.revision, "instance": instance}))
+        encode_output(InstanceResult {
+            revision: self.revision,
+            instance,
+        })
     }
 
     fn creature_instance_create(
@@ -4897,11 +5121,11 @@ impl Session {
         };
         self.campaign = Some(outcome.campaign);
         self.changed();
-        Ok(json!({
-            "revision": self.revision,
-            "label": outcome.label,
-            "history": outcome.status,
-        }))
+        encode_output(HistoryActionResult {
+            revision: self.revision,
+            label: outcome.label,
+            history: outcome.status,
+        })
     }
 }
 
@@ -7441,6 +7665,38 @@ mod discovery_tests {
             "record.publicCard.get",
             "record.publicCard.set",
             "record.publicCard.reveal",
+            "workspace.status",
+            "workspace.apply",
+            "npc.list",
+            "npc.get",
+            "location.list",
+            "location.get",
+            "faction.list",
+            "faction.get",
+            "item.list",
+            "item.get",
+            "thread.list",
+            "thread.get",
+            "session.list",
+            "session.get",
+            "map.list",
+            "map.get",
+            "scene.list",
+            "scene.get",
+            "creature.definition.list",
+            "creature.definition.get",
+            "creature.instance.list",
+            "creature.instance.get",
+            "inventory.get",
+            "knowledge.list",
+            "knowledge.get",
+            "knowledge.set",
+            "presentation.npc",
+            "presentation.location",
+            "presentation.faction",
+            "presentation.inventory",
+            "history.undo",
+            "history.redo",
         ];
         assert_eq!(outputs.len(), expected.len());
         for method in expected {
@@ -7454,7 +7710,7 @@ mod discovery_tests {
                 assert_eq!(outputs[method]["additionalProperties"], false);
             }
         }
-        for untyped in ["npc.list", "workspace.status", "workspace.apply"] {
+        for untyped in ["system.describe", "session.references", "token.get"] {
             assert!(methods.contains_key(untyped));
             assert!(
                 !outputs.contains_key(untyped),
@@ -7523,6 +7779,58 @@ mod discovery_tests {
                 .unwrap()
                 .contains(&json!({"type":"null"}))
         );
+        let workspace = &outputs["workspace.status"];
+        assert_eq!(&outputs["workspace.apply"], workspace);
+        for field in [
+            "campaignId",
+            "workspaceRevision",
+            "persisted",
+            "layoutDirty",
+            "canGoBack",
+            "canGoForward",
+            "state",
+        ] {
+            assert_required(workspace, field);
+        }
+        let state = &workspace["$defs"]["State"];
+        assert_required(state, "historyIndex");
+        assert!(state["properties"]["historyIndex"]["type"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("null")));
+        let position = &workspace["$defs"]["ViewPosition"];
+        for field in [
+            "camera",
+            "selectedPinId",
+            "selectedRecordId",
+            "inspector",
+            "catalog",
+        ] {
+            assert_required(position, field);
+        }
+        let node = &workspace["$defs"]["Node"];
+        let variants = node["oneOf"].as_array().unwrap();
+        assert_required(&variants[0], "activeTab");
+        for field in ["first", "second"] {
+            assert_required(&variants[1], field);
+            assert_eq!(
+                variants[1]["properties"][field],
+                json!({"$ref":"#/$defs/Node"})
+            );
+        }
+        assert_eq!(outputs["knowledge.get"], outputs["knowledge.set"]);
+        assert_eq!(outputs["history.undo"], outputs["history.redo"]);
+        for method in [
+            "presentation.npc",
+            "presentation.location",
+            "presentation.faction",
+            "presentation.inventory",
+        ] {
+            assert_required(&outputs[method], "kind");
+        }
+        let summary = &outputs["scene.list"]["$defs"]["SceneSummary"];
+        assert_required(summary, "publicTitle");
+        assert!(summary["properties"].get("image").is_none());
         let status = &outputs["presentation.status"];
         for method in [
             "presentation.stage",

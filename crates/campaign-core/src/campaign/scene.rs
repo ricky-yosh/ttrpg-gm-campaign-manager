@@ -27,8 +27,8 @@ pub(super) struct SceneCue {
     pub(super) height: u32,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct SceneSummary<'a> {
     id: &'a str,
     #[serde(rename = "gmName")]

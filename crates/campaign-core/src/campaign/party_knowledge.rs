@@ -130,8 +130,8 @@ where
 
 /// GM inspection only. Unknown names/IDs are intentionally included here to
 /// support choosing which record to reveal, not for use by player renderers.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct KnowledgeRecord<'campaign> {
     pub target: KnowledgeTarget,
     pub name: &'campaign str,

@@ -36,6 +36,15 @@ EXPECTED = {
     "campaign.inspect", "campaign.new", "campaign.open", "campaign.save", "recovery.restore",
     "faction.members", "faction.affiliation.set", "faction.structure.set",
     "record.publicCard.get", "record.publicCard.set", "record.publicCard.reveal",
+    "workspace.status", "workspace.apply", "npc.list", "npc.get",
+    "location.list", "location.get", "faction.list", "faction.get",
+    "item.list", "item.get", "thread.list", "thread.get", "session.list", "session.get",
+    "map.list", "map.get", "scene.list", "scene.get",
+    "creature.definition.list", "creature.definition.get",
+    "creature.instance.list", "creature.instance.get", "inventory.get",
+    "knowledge.list", "knowledge.get", "knowledge.set",
+    "presentation.npc", "presentation.location", "presentation.faction", "presentation.inventory",
+    "history.undo", "history.redo",
 }
 
 
@@ -93,7 +102,7 @@ class Client:
         assert set(schemas) == EXPECTED
         assert set(schemas) <= set(description["methods"])
         assert set(description["methods"]) == set(description["queries"]) | set(description["mutations"])
-        for name in ("npc.list", "workspace.status", "workspace.apply"):
+        for name in ("system.describe", "session.references", "token.get"):
             assert name in description["methods"] and name not in schemas
         for name, schema in schemas.items():
             local_refs(schema)
@@ -144,6 +153,24 @@ def main():
 
             new = c.call("campaign.new", name="Output schema fixture", expectedRevision=0)
             rev = new["revision"]
+            empty_workspace = c.call("workspace.status")
+            assert empty_workspace["state"]["historyIndex"] is None
+            assert empty_workspace["state"]["working"]["tree"]["activeTab"] is None
+            for mutate in (
+                lambda v: v["state"].pop("historyIndex"),
+                lambda v: v["state"]["working"]["tree"].pop("activeTab"),
+                lambda v: v["state"]["working"]["tree"].update(unknownPanel="invalid"),
+            ):
+                malformed = copy.deepcopy(empty_workspace)
+                mutate(malformed)
+                c.reject("workspace.status", malformed)
+            for method, field in (
+                ("npc.list", "npcs"), ("location.list", "locations"), ("faction.list", "factions"),
+                ("item.list", "items"), ("thread.list", "threads"), ("session.list", "sessions"),
+                ("map.list", "maps"), ("scene.list", "scenes"),
+                ("creature.definition.list", "definitions"), ("creature.instance.list", "instances"),
+            ):
+                assert c.call(method)[field] == []
             assert new["path"] is None and new["dirty"] and "scenes" not in new["campaign"]
             assert new["campaign"]["workspace"] is None and new["campaign"]["section"] is None
             for mutate in (
@@ -218,6 +245,8 @@ def main():
             target = {"kind": "npc", "id": npc}
             c.call("record.lifecycle.get", target=target)
             rev = c.call("record.archive", target=target, expectedRevision=rev)["revision"]
+            assert [row["id"] for row in c.call("npc.list")["npcs"]] == [second["npc"]["id"]]
+            assert c.call("npc.get", npcId=npc)["npc"]["id"] == npc
             c.call("record.lifecycle.list", status="archived")
             rev = c.call("record.restore", target=target, expectedRevision=rev)["revision"]
             c.call("record.deletePreview", target=target)
@@ -308,6 +337,105 @@ def main():
                                   expectedRevision=configured["revision"])
                 assert revealed["publicCard"]["revealed"] is True
                 rev = revealed["revision"]
+
+            undone = c.call("history.undo", expectedRevision=rev)
+            assert undone["label"] == "Reveal public card"
+            assert c.call("record.publicCard.get", target=card_targets[1])["publicCard"]["revealed"] is False
+            redone = c.call("history.redo", expectedRevision=undone["revision"])
+            rev = redone["revision"]
+            assert redone["history"]["redoLabel"] is None
+            malformed = copy.deepcopy(redone)
+            del malformed["history"]["redoLabel"]
+            c.reject("history.redo", malformed)
+
+            aggregate = c.call("campaign.inspect")["campaign"]
+            record_cases = [
+                ("npc", "npcs", "npc", "npcId", npc, aggregate["npcs"][0]),
+                ("location", "locations", "location", "locationId", location["location"]["id"], aggregate["locations"][0]),
+                ("faction", "factions", "faction", "factionId", faction_id, aggregate["factions"][0]),
+                ("item", "items", "item", "itemId", public_item["item"]["id"], aggregate["items"][-1]),
+                ("thread", "threads", "thread", "threadId", thread_id, aggregate["threads"][0]),
+                ("session", "sessions", "session", "sessionId", session_id, aggregate["sessions"][0]),
+                ("map", "maps", "map", "mapId", map_id, aggregate["maps"][0]),
+                ("creature.definition", "definitions", "definition", "definitionId",
+                 definition["definition"]["id"], aggregate["creatureDefinitions"][0]),
+                ("creature.instance", "instances", "instance", "instanceId",
+                 instance["instance"]["id"], aggregate["creatureInstances"][0]),
+            ]
+            for method, plural, field, id_field, identity, expected in record_cases:
+                got = c.call(method + ".get", **{id_field: identity})
+                assert got == {"revision": rev, field: expected}
+                listed = c.call(method + ".list")
+                assert listed["revision"] == rev and expected in listed[plural]
+                malformed = copy.deepcopy(got)
+                malformed[field]["inventedPrivateField"] = "not a domain field"
+                c.reject(method + ".get", malformed)
+                malformed = copy.deepcopy(listed)
+                del malformed[plural]
+                c.reject(method + ".list", malformed)
+            item_list = c.call("item.list")
+            assert item_list["itemFields"] == item_fields
+            assert [item["id"] for item in item_list["items"]] == [public_item["item"]["id"]]
+            assert c.call("item.get", itemId=item_value["id"])["item"]["values"] == item_value["values"]
+            got_scene = c.call("scene.get", sceneId=scene["scene"]["id"])
+            assert got_scene["scene"] == aggregate["scenes"][0]
+            scene_list = c.call("scene.list")
+            assert scene_list["scenes"] == [{"id": scene["scene"]["id"], "gmName": "PRIVATE_SCENE_CUE",
+                                              "publicTitle": None, "width": 3, "height": 2}]
+            malformed = copy.deepcopy(scene_list)
+            malformed["scenes"][0]["image"] = got_scene["scene"]["image"]
+            c.reject("scene.list", malformed)
+            malformed = copy.deepcopy(scene_list)
+            del malformed["scenes"][0]["publicTitle"]
+            c.reject("scene.list", malformed)
+            assert c.call("inventory.get") == {"revision": rev, "inventory": inventory_value}
+            knowledge = c.call("knowledge.get", target=target)
+            assert knowledge == {"revision": rev, "target": target, "state": "known"}
+            assert any(row["target"] == target and row["state"] == "known"
+                       for row in c.call("knowledge.list", kind="npc")["records"])
+            assert c.call("presentation.npc", npcId=npc) == {
+                "kind": "npc", "name": "Guide A", "description": "", "portraitUrl": None}
+            assert c.call("presentation.location", locationId=location["location"]["id"]) == {
+                "kind": "location", "name": "Harbor", "description": "", "imageUrl": None}
+            assert c.call("presentation.faction", factionId=faction_id) == {
+                "kind": "faction", "name": "Wardens", "description": "", "imageUrl": None}
+            inv = c.call("presentation.inventory")
+            assert inv == {"kind": "inventory", "inventory": inventory_value}
+            malformed = copy.deepcopy(inv)
+            malformed["inventory"]["entries"][0]["privateCatalogId"] = item_value["id"]
+            c.reject("presentation.inventory", malformed)
+            malformed = c.call("presentation.npc", npcId=npc)
+            malformed["npcId"] = npc
+            c.reject("presentation.npc", malformed)
+            malformed = c.call("presentation.npc", npcId=npc)
+            malformed["kind"] = "faction"
+            c.reject("presentation.npc", malformed)
+            malformed = copy.deepcopy(knowledge)
+            malformed["state"] = "private"
+            c.reject("knowledge.get", malformed)
+
+            def workspace_action(action):
+                state = c.call("workspace.status")
+                return c.call("workspace.apply", campaignId=state["campaignId"],
+                              expectedWorkspaceRevision=state["workspaceRevision"], action=action)
+            opened_npc = workspace_action({"kind": "open", "destination": {
+                "kind": "record", "recordKind": "npc", "recordId": npc}})
+            pane_id = opened_npc["state"]["working"]["tree"]["id"]
+            opened_map = workspace_action({"kind": "open", "destination": {
+                "kind": "record", "recordKind": "map", "recordId": map_id}})
+            tab_id = opened_map["state"]["working"]["tree"]["activeTab"]
+            split = workspace_action({"kind": "split", "tabId": tab_id,
+                                      "targetPaneId": pane_id, "axis": "horizontal", "side": "after"})
+            assert split["state"]["working"]["tree"]["kind"] == "split"
+            positioned = workspace_action({"kind": "setPosition", "tabId": tab_id,
+                                           "position": {"scrollX": 12, "scrollY": 34,
+                                                        "camera": {"x": 0.25, "y": 0.75, "zoom": 2}}})
+            assert positioned["state"]["working"]["tree"]["second"]["tabs"][0]["position"]["camera"] == {
+                "x": 0.25, "y": 0.75, "zoom": 2}
+            malformed = copy.deepcopy(positioned)
+            del malformed["state"]["working"]["tree"]["second"]["tabs"][0]["position"]["selectedPinId"]
+            c.reject("workspace.apply", malformed)
+            assert c.call("campaign.inspect")["revision"] == rev
 
             draft = c.call("recovery.checkpoint", path=draft_path, expectedRevision=rev)
             assert draft["source"] is None
