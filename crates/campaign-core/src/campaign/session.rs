@@ -5860,8 +5860,25 @@ fn require_new_relationships(
 ) -> Result<(), CoreError> {
     let existing: std::collections::HashSet<_> =
         before.iter().map(|link| link.target_id.as_str()).collect();
+    // Preserve the existing structural validation category even when an
+    // invalid duplicate/blank entry also references an unavailable record.
+    let mut seen = std::collections::HashSet::new();
+    for link in after {
+        if link.target_id.trim().is_empty() || !seen.insert(link.target_id.as_str()) {
+            return Err(CoreError::new(
+                "validation",
+                "Relationships need unique, nonempty exact target IDs.",
+            ));
+        }
+    }
     for link in after {
         if !existing.contains(link.target_id.as_str()) {
+            if record_lifecycle::record_name(campaign, kind, &link.target_id).is_none() {
+                return Err(CoreError::new(
+                    "not_found",
+                    "Relationship target not found.",
+                ));
+            }
             require_active(campaign, kind, &link.target_id)?;
         }
     }

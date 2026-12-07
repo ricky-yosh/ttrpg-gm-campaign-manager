@@ -12,7 +12,7 @@ The dossier uses the NPC page’s serif identity, public-description treatment, 
 
 Locations open in Dockview tabs. Opening the same record focuses its existing tab in the active workspace. Tabs, scroll positions, and Back/Forward destinations are saved with the campaign. Removed records are skipped during history navigation.
 
-The NPC's **Locations** card sits below Relationships in the statblock column. In edit mode, link an existing location and optionally describe the association (for example, “Childhood home”). Add/remove/label changes share the NPC's Save changes and Cancel flow. Links store the target ID; record names resolve from current locations. Missing targets remain visible as unavailable and can be removed.
+The NPC's **Locations** card sits below Relationships in the statblock column. In edit mode, link an existing active location and optionally describe the association (for example, “Childhood home”). Add/remove/label changes share the NPC's Save changes and Cancel flow. Links store exact target IDs and labels; record names resolve from current locations. Retained missing or archived links can be kept, relabeled or removed; newly authored targets must exist and be active. Location-owned associated NPC/faction lists follow the same rule.
 
 ## Structure and storage
 

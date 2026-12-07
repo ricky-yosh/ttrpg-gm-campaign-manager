@@ -1136,6 +1136,22 @@ or return GM dossiers, image URLs, pin labels, session beat titles or visit note
 Authored edge labels and record names are GM-only; never send these queries
 to the player renderer.
 
+The generic outgoing relationship fields in `npc.update`
+(relationships and locations), `location.update` (associated NPCs/factions)
+and `thread.update` (people, locations, factions) preserve exact target ID
+and label bytes. For a newly authored exact target within a field, the
+record must exist and be active: `not_found` for missing and
+`archived_record` for archived. Blank/whitespace-only IDs and duplicate
+exact targets in one field remain validation errors. Retained historical
+targets can be kept, relabeled or removed even if archived or missing.
+A removed unavailable target cannot be newly re-added without restoring
+the record (ordinary Undo can restore historical data). No target-ID
+trimming, reciprocal edge, public relationship projection, party reveal,
+or migration rewrite is introduced. This narrows new authoring only;
+legacy stored associations remain readable/portable. Canonical NPC faction
+affiliations, directed faction structure, thread origin, session links,
+and map placements retain their own existing contracts.
+
 Pages default to 100 edges, max 256; the actual serialized page is limited
 to 1 MiB, so a page may contain fewer than its requested limit. Display
 names and labels are bounded to 512 UTF-8 bytes and flag truncation; IDs

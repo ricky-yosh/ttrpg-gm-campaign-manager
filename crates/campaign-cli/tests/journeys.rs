@@ -614,6 +614,10 @@ fn selected_locations_factions_and_inventory_project_only_public_fields() {
         "faction.create",
         json!({"name":"Wardens","expectedRevision":revision(&faction)}),
     );
+    let private_contact = client.ok(
+        "npc.create",
+        json!({"name":"GM-only contact","expectedRevision":revision(&faction_namesake)}),
+    );
 
     let image = concat!(
         "data:image/png;base64,",
@@ -638,7 +642,7 @@ fn selected_locations_factions_and_inventory_project_only_public_fields() {
     location_record["tags"] = json!(["GM-only tag"]);
     location_record["locationType"] = json!("GM-only type");
     location_record["associatedNpcs"] = json!([
-        {"targetId":"secret-npc","label":"GM-only contact"}
+        {"targetId":private_contact["npc"]["id"],"label":"GM-only contact"}
     ]);
     location_record["associatedFactions"] = json!([
         {"targetId":faction_id,"label":"GM-only affiliation"}
@@ -646,7 +650,7 @@ fn selected_locations_factions_and_inventory_project_only_public_fields() {
     assert_eq!(location_record["partyKnowledge"], "unknown");
     let location_update = client.ok(
         "location.update",
-        json!({"location":location_record,"expectedRevision":revision(&faction_namesake)}),
+        json!({"location":location_record,"expectedRevision":revision(&private_contact)}),
     );
     let mut faction_record = faction["faction"].clone();
     faction_record["description"] = json!("Protect the waterfront.");
@@ -12426,4 +12430,374 @@ fn compound_new_location_pin_is_atomic_exact_private_and_portable() {
         );
         fresh.close();
     }
+}
+
+#[test]
+fn generic_relationships_require_exact_active_new_targets_and_preserve_legacy_history() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("generic-v24-links.campaign");
+    let mut host = Client::new();
+    let mut rev = revision(&host.ok(
+        "campaign.new",
+        json!({"name":"Historical edges","expectedRevision":0}),
+    ));
+    let mut npcs = Vec::new();
+    for name in ["Source NPC", "Target NPC", "Archive NPC", "Fresh NPC"] {
+        let r = host.ok("npc.create", json!({"name":name,"expectedRevision":rev}));
+        rev = revision(&r);
+        npcs.push(r["npc"]["id"].clone());
+    }
+    let mut locations = Vec::new();
+    for name in [
+        "Source place",
+        "Plain place",
+        "Padded place",
+        "Archive place",
+    ] {
+        let r = host.ok(
+            "location.create",
+            json!({"name":name,"expectedRevision":rev}),
+        );
+        rev = revision(&r);
+        locations.push(r["location"]["id"].clone());
+    }
+    let mut factions = Vec::new();
+    for name in ["Target faction", "Archive faction"] {
+        let r = host.ok(
+            "faction.create",
+            json!({"name":name,"expectedRevision":rev}),
+        );
+        rev = revision(&r);
+        factions.push(r["faction"]["id"].clone());
+    }
+    let r = host.ok(
+        "thread.create",
+        json!({"title":"Source thread","expectedRevision":rev}),
+    );
+    rev = revision(&r);
+    let thread_id = r["thread"]["id"].clone();
+    let saved = host.ok("campaign.save", json!({"path":path,"expectedRevision":rev}));
+    let campaign = &saved["campaign"];
+    let mut npc = campaign["npcs"][0]["presentation"].clone();
+    let mut location = campaign["locations"][0].clone();
+    let mut thread = campaign["threads"][0].clone();
+    let target_npc = json!({"targetId":npcs[1],"label":"  Private NPC link  "});
+    let missing_npc = json!({"targetId":" old npc ","label":"\t Historical missing NPC \n"});
+    let target_faction = json!({"targetId":factions[0],"label":"  Private faction link  "});
+    let missing_faction =
+        json!({"targetId":" old faction ","label":"\t Historical missing faction \n"});
+    let plain = json!({"targetId":"same","label":"  Plain place relationship  "});
+    let padded = json!({"targetId":" same ","label":"\t Padded place relationship \n"});
+    let missing_location = json!({"targetId":" old place ","label":"  Historical missing place  "});
+    npc["relationships"] = json!([target_npc, missing_npc]);
+    npc["locations"] = json!([plain, padded, missing_location]);
+    location["associatedNpcs"] = json!([target_npc, missing_npc]);
+    location["associatedFactions"] = json!([target_faction, missing_faction]);
+    thread["people"] = json!([target_npc, missing_npc]);
+    thread["locations"] = json!([plain, padded, missing_location]);
+    thread["factions"] = json!([target_faction, missing_faction]);
+    let mut plain_location = campaign["locations"][1].clone();
+    plain_location["id"] = json!("same");
+    let mut padded_location = campaign["locations"][2].clone();
+    padded_location["id"] = json!(" same ");
+    host.close();
+    // Actual old v24 package: directional fields may already contain missing
+    // historical targets; exact same-kind IDs with different surrounding bytes
+    // must remain distinct. Raw fixture injection is confined to temp storage.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let database = turso::Builder::new_local(path.join("campaign.sqlite").to_str().unwrap())
+            .build()
+            .await
+            .unwrap();
+        let connection = database.connect().unwrap();
+        for (old_id, new_id, record) in [
+            (&locations[1], "same", &plain_location),
+            (&locations[2], " same ", &padded_location),
+        ] {
+            connection
+                .execute(
+                    "UPDATE location SET id=?1,record_json=?2 WHERE id=?3",
+                    turso::params![
+                        new_id.to_owned(),
+                        record.to_string(),
+                        old_id.as_str().unwrap().to_owned()
+                    ],
+                )
+                .await
+                .unwrap();
+        }
+        connection
+            .execute(
+                "UPDATE npc_presentation SET presentation_json=?1 WHERE npc_id=?2",
+                turso::params![npc.to_string(), npcs[0].as_str().unwrap().to_owned()],
+            )
+            .await
+            .unwrap();
+        connection
+            .execute(
+                "UPDATE location SET record_json=?1 WHERE id=?2",
+                turso::params![
+                    location.to_string(),
+                    locations[0].as_str().unwrap().to_owned()
+                ],
+            )
+            .await
+            .unwrap();
+        connection
+            .execute(
+                "UPDATE story_thread SET record_json=?1 WHERE id=?2",
+                turso::params![thread.to_string(), thread_id.as_str().unwrap().to_owned()],
+            )
+            .await
+            .unwrap();
+        connection
+            .execute("PRAGMA user_version=24", ())
+            .await
+            .unwrap();
+    });
+
+    fn owner(host: &mut Client, kind: &str, id: &Value) -> Value {
+        match kind {
+            "npc" => host.ok("npc.get", json!({"npcId":id}))["npc"].clone(),
+            "location" => host.ok("location.get", json!({"locationId":id}))["location"].clone(),
+            "thread" => host.ok("thread.get", json!({"threadId":id}))["thread"].clone(),
+            _ => unreachable!(),
+        }
+    }
+    fn edit(kind: &str, raw: &Value, rev: u64) -> (&'static str, Value) {
+        match kind {
+            "npc" => (
+                "npc.update",
+                json!({"npcId":raw["id"],"presentation":raw["presentation"],"expectedRevision":rev}),
+            ),
+            "location" => (
+                "location.update",
+                json!({"location":raw,"expectedRevision":rev}),
+            ),
+            "thread" => (
+                "thread.update",
+                json!({"thread":raw,"expectedRevision":rev}),
+            ),
+            _ => unreachable!(),
+        }
+    }
+    fn links<'a>(raw: &'a mut Value, kind: &str, field: &str) -> &'a mut Vec<Value> {
+        let field = if kind == "npc" {
+            &mut raw["presentation"][field]
+        } else {
+            &mut raw[field]
+        };
+        field.as_array_mut().unwrap()
+    }
+    let mut host = Client::new();
+    rev = revision(&host.ok("campaign.open", json!({"path":path,"expectedRevision":0})));
+    assert_eq!(owner(&mut host, "npc", &npcs[0])["presentation"], npc);
+    assert_eq!(owner(&mut host, "location", &locations[0]), location);
+    assert_eq!(owner(&mut host, "thread", &thread_id), thread);
+    let outgoing = host.ok(
+        "record.references",
+        json!({"kind":"npc","sourceId":npcs[0]}),
+    );
+    let edges = outgoing["edges"].as_array().unwrap();
+    assert!(edges
+        .iter()
+        .any(|e| e["target"]["id"] == " old npc " && e["target"]["available"] == false));
+    assert!(edges
+        .iter()
+        .any(|e| e["target"]["id"] == "same" && e["target"]["name"] == "Plain place"));
+    assert!(edges
+        .iter()
+        .any(|e| e["target"]["id"] == " same " && e["target"]["name"] == "Padded place"));
+    for exact in ["same", " same "] {
+        assert_eq!(
+            host.ok(
+                "record.backlinks",
+                json!({"kind":"location","targetId":exact})
+            )["total"],
+            2
+        );
+    }
+    assert_eq!(
+        host.ok(
+            "record.backlinks",
+            json!({"kind":"location","targetId":"same "})
+        )["total"],
+        0
+    );
+    assert_eq!(
+        host.ok(
+            "record.references",
+            json!({"kind":"npc","sourceId":npcs[1]})
+        )["total"],
+        0
+    );
+    presenter_stage(&mut host, json!({"kind":"npc","npcId":npcs[0]}));
+    presenter_action(&mut host, "presentation.play");
+    presenter_action(&mut host, "presentation.pause");
+    let held = host.ok("presentation.live", json!({}));
+    // New exact active identity works even when the bare spelling is another
+    // existing record; labels are not normalized.
+    let mut fresh_npc = owner(&mut host, "npc", &npcs[3]);
+    fresh_npc["presentation"]["locations"] = json!([plain, padded]);
+    let (method, params) = edit("npc", &fresh_npc, rev);
+    let created = host.ok(method, params);
+    rev = revision(&created);
+    assert_eq!(
+        created["npc"]["presentation"]["locations"],
+        json!([plain, padded])
+    );
+
+    for (kind, id) in [
+        ("npc", &npcs[2]),
+        ("location", &locations[3]),
+        ("faction", &factions[1]),
+    ] {
+        rev = revision(&host.ok(
+            "record.archive",
+            json!({"target":{"kind":kind,"id":id},"expectedRevision":rev}),
+        ));
+    }
+    let before = host.ok("campaign.inspect", json!({}));
+    let history = host.ok("history.status", json!({}));
+    let workspace = host.ok("workspace.status", json!({}));
+    let journal = host.ok("state.subscribe", json!({}));
+    // Exercise all seven generic directional arrays, not canonical NPC faction
+    // membership or other separately authored relationships.
+    for (kind, id, field, archive_id, active_id) in [
+        ("npc", &npcs[0], "relationships", &npcs[2], &npcs[1]),
+        ("npc", &npcs[0], "locations", &locations[3], &locations[3]),
+        (
+            "location",
+            &locations[0],
+            "associatedNpcs",
+            &npcs[2],
+            &npcs[1],
+        ),
+        (
+            "location",
+            &locations[0],
+            "associatedFactions",
+            &factions[1],
+            &factions[0],
+        ),
+        ("thread", &thread_id, "people", &npcs[2], &npcs[1]),
+        (
+            "thread",
+            &thread_id,
+            "locations",
+            &locations[3],
+            &locations[3],
+        ),
+        ("thread", &thread_id, "factions", &factions[1], &factions[0]),
+    ] {
+        let raw = owner(&mut host, kind, id);
+        for (new_id, code) in [
+            (json!("new missing target"), "not_found"),
+            (
+                json!(format!(" {} ", active_id.as_str().unwrap())),
+                "not_found",
+            ),
+            (archive_id.clone(), "archived_record"),
+            (json!(" \t "), "validation"),
+        ] {
+            let mut changed = raw.clone();
+            links(&mut changed, kind, field)
+                .push(json!({"targetId":new_id,"label":"new rejected"}));
+            let (method, params) = edit(kind, &changed, rev);
+            assert_eq!(
+                error_code(&host.request(method, params)),
+                code,
+                "{kind}.{field}"
+            );
+        }
+        let mut duplicate = raw;
+        links(&mut duplicate, kind, field).extend([
+            json!({"targetId":"same unavailable","label":"one"}),
+            json!({"targetId":"same unavailable","label":"two"}),
+        ]);
+        let (method, params) = edit(kind, &duplicate, rev);
+        assert_eq!(error_code(&host.request(method, params)), "validation");
+    }
+    assert_eq!(host.ok("campaign.inspect", json!({})), before);
+    assert_eq!(host.ok("history.status", json!({})), history);
+    assert_eq!(host.ok("workspace.status", json!({})), workspace);
+    assert_eq!(host.ok("state.subscribe", json!({})), journal);
+    // Existing targets become archived without destroying outgoing history.
+    for (kind, id) in [
+        ("npc", &npcs[1]),
+        ("location", &json!(" same ")),
+        ("faction", &factions[0]),
+    ] {
+        rev = revision(&host.ok(
+            "record.archive",
+            json!({"target":{"kind":kind,"id":id},"expectedRevision":rev}),
+        ));
+    }
+    let mut expected = Vec::new();
+    for (kind, id, fields) in [
+        ("npc", &npcs[0], &["relationships", "locations"][..]),
+        (
+            "location",
+            &locations[0],
+            &["associatedNpcs", "associatedFactions"][..],
+        ),
+        (
+            "thread",
+            &thread_id,
+            &["people", "locations", "factions"][..],
+        ),
+    ] {
+        let mut raw = owner(&mut host, kind, id);
+        for field in fields {
+            let list = links(&mut raw, kind, field);
+            // Relabel both retained historical and currently archived edges;
+            // don't normalize any target spelling, and don't recreate targets.
+            list.last_mut().unwrap()["label"] = json!("  Retained missing relabel \t");
+            let archived_index = if *field == "locations" { 1 } else { 0 };
+            list[archived_index]["label"] = json!("  Retained archived relabel  ");
+        }
+        let (method, params) = edit(kind, &raw, rev);
+        let accepted = host.ok(method, params);
+        rev = revision(&accepted);
+        assert_eq!(accepted[kind], raw);
+        expected.push((kind, id.clone(), raw));
+    }
+    // Explicit removal is permitted. Undo restores exact historical identity,
+    // while a new attempt after removal cannot create a missing association.
+    let mut removed = expected[0].2.clone();
+    links(&mut removed, "npc", "relationships").pop();
+    let (method, params) = edit("npc", &removed, rev);
+    rev = revision(&host.ok(method, params));
+    let (method, params) = edit("npc", &expected[0].2, rev);
+    assert_eq!(error_code(&host.request(method, params)), "not_found");
+    rev = revision(&host.ok("history.undo", json!({"expectedRevision":rev})));
+    assert_eq!(owner(&mut host, "npc", &npcs[0]), expected[0].2);
+    rev = revision(&host.ok("campaign.save", json!({"expectedRevision":rev})));
+    assert_eq!(host.ok("presentation.live", json!({})), held);
+    let status = host.ok("presentation.status", json!({}));
+    assert_eq!(status["live"], held);
+    assert_eq!(status["next"], held);
+    let public = held.to_string();
+    for canary in [
+        "Retained missing",
+        "Retained archived",
+        " old npc ",
+        " same ",
+    ] {
+        assert!(!public.contains(canary));
+    }
+    presenter_action(&mut host, "presentation.stop");
+    assert_eq!(host.ok("campaign.inspect", json!({}))["revision"], rev);
+    host.close();
+    let mut fresh = Client::new();
+    fresh.ok("campaign.open", json!({"path":path,"expectedRevision":0}));
+    for (kind, id, raw) in expected {
+        assert_eq!(owner(&mut fresh, kind, &id), raw);
+    }
+    assert_eq!(fresh.ok("presentation.live", json!({})), Value::Null);
+    fresh.close();
 }

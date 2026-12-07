@@ -10,9 +10,9 @@ Each dossier opens in read mode. **Edit / Save changes / Cancel** manages one sh
 - **How it started:** Written origin and an optional source label (rumor, encounter, backstory, or anything useful).
 - **Where things stand:** Plate notes for the current situation and unresolved loose ends.
 - **GM possibilities:** Plate notes for secrets, motives, pressures, and potential developments.
-- **People / Locations / Factions involved:** Links to existing records with optional wrapping notes explaining why each matters to this thread.
+- **People / Locations / Factions involved:** Links to existing active records with optional wrapping notes explaining why each matters to this thread.
 
-Connections store stable IDs; target names update when records are renamed. Each target can be linked once per group. Missing targets retain their context as unavailable and can be unlinked in Edit. A connection describes relevance; it does not change faction membership, visits, or player knowledge. There is no thread deletion UI or shared campaign undo for committed thread changes in this pass.
+Connections store exact stable IDs and label bytes; target names update when records are renamed. Each exact target can be linked once per group. Retained missing or archived targets preserve context and can be kept, relabeled or unlinked in Edit; new unavailable targets are rejected. A connection describes relevance; it does not change faction membership, visits, or player knowledge. There is no thread deletion UI or shared campaign undo for committed thread changes in this pass.
 
 The layout follows the existing dossier cards and theme. At Dockview pane widths of 900 px and wider, narrative and connections occupy independent columns with one page scroll. Narrow panes show the reminder and origin, then connections, then longer notes. Tabs retain scroll position, saved layouts, and Back/Forward destinations. Global search can open a thread or the directory.
 
