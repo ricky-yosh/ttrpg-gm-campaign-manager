@@ -50,7 +50,9 @@ def seed(name):
     close()
     return path,item,fields
 
-def launch(name,path,events,at,window="gm",size="1800x1480",proxy_log=False):
+# The expanded GM shell and detail panels require a taller authoring viewport.
+# The narrow-catalog scrolling cases intentionally use a smaller pane.
+def launch(name,path,events,at,window="gm",size="1800x2050",proxy_log=False):
     script=work/f"{name}.json";script.write_text(json.dumps(dict(events=events)))
     env=dict(os.environ,CAMPAIGN_HOST=str(proxy) if proxy_log else host)
     if proxy_log:env.update(CAMPAIGN_REAL_HOST=host,CAMPAIGN_WORKER_TEST_MODE="pass-through",
@@ -58,7 +60,7 @@ def launch(name,path,events,at,window="gm",size="1800x1480",proxy_log=False):
     env.pop("CAMPAIGN_DEVELOPMENT_FIXTURE_PATH",None)
     with (out/f"{name}.log").open("w") as log:
         subprocess.run([binary,"--realtime","--window",window,"--size",size,"--scale","1",
-            "--script",str(script),"--at",str(at),"--snap",str(out/f"{name}.png"),
+            "--fps","30","--script",str(script),"--at",str(at),"--snap",str(out/f"{name}.png"),
             "--tree",str(out/f"{name}.json")],env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
     return json.loads((out/f"{name}.json").read_text())
 
@@ -155,26 +157,30 @@ assert element(detail,"item-description")["text"]=="Useful revised"
 assert element(detail,"item-gm-notes")["text"]=="PRIVATE_ITEM_UPDATED"
 assert not element(detail,"stage-card-unavailable")["focusable"]
 # Independently exercise actual user scroll and pinned Name in a narrow catalog.
+# The current shell gives a 1200px window a 900px-wide catalog pane,
+# which fits all four 145px columns and the 180px pinned name. Use an
+# actually narrower window while leaving enough height for scrolling.
+SCROLL_SIZE="1000x1000"
 scroll_path,scroll_item,_=seed("scroll")
 events,t,tap,type_at,replace=composer(scroll_path)
 tap(t+1,"workspace-items")
 tap(t+2,"catalog-column-2")
 tap(t+3,"catalog-column-3")
-before=launch("catalog-before-scroll",scroll_path,events,t+4,size="1200x760")
+before=launch("catalog-before-scroll",scroll_path,events,t+4,size=SCROLL_SIZE)
 key=next(e["key"] for e in before["elements"] if str(e.get("key","")).startswith("catalog-table-"))
 events,t,tap,type_at,replace=composer(scroll_path)
 events.append(dict(t=t+1.4,type="scroll",key=key,dx=-230,dy=0,dur=.35,window="gm"))
-after_x=launch("catalog-scrolled-x",scroll_path,events,t+3.4,size="1200x760",proxy_log=True)
+after_x=launch("catalog-scrolled-x",scroll_path,events,t+3.4,size=SCROLL_SIZE,proxy_log=True)
 key=next(e["key"] for e in after_x["elements"] if str(e.get("key","")).startswith("catalog-table-"))
 events,t,tap,type_at,replace=composer(scroll_path)
 events.append(dict(t=t+1.4,type="scroll",key=key,dx=0,dy=-150,dur=.35,window="gm"))
-after=launch("catalog-scrolled",scroll_path,events,t+3.4,size="1200x760",proxy_log=True)
+after=launch("catalog-scrolled",scroll_path,events,t+3.4,size=SCROLL_SIZE,proxy_log=True)
 _,_,_,sw,_,_=readback(scroll_path,scroll_item)
 scroll_tab=next(t for t in tabs(sw["state"]["working"]["tree"]) if t["destination"]=={"kind":"directory","directory":"items"})
 assert scroll_tab["position"]["scrollX"]>10 and scroll_tab["position"]["scrollY"]>10,scroll_tab
 assert wire_count("catalog-scrolled","workspace.apply")>=1
 events,t,tap,type_at,replace=composer(scroll_path)
-restored=launch("catalog-scroll-restored",scroll_path,events,t+1.8,size="1200x760")
+restored=launch("catalog-scroll-restored",scroll_path,events,t+1.8,size=SCROLL_SIZE)
 def rect(tree,key):return element(tree,key)["rect"]
 # Name is pinned on the x axis; an ordinary property travels underneath it.
 assert abs(rect(before,"catalog-sort-name")[0]-rect(restored,"catalog-sort-name")[0])<2
