@@ -40,14 +40,14 @@ The detailed audits retain domain-specific wording; **Verified synthetic / Verif
 | A1–A3 portable core and lifecycle | PASS — synthetic scope | Direct typed host/CLI, exact package ownership and historical synthetic schema compatibility; owner-original compatibility remains separate. |
 | A4–A7 recovery/history/RPC/CLI | FAIL — remaining parity | Exact A/B/C copy/review and separated history verified; complete local rehydration and remaining draft/headless parity require follow-up; the actual 141-method schema consumer has now been updated and verified (351 successful replies). |
 | B1–B10 records, draft, images and notes | FAIL | Bounded owner editors and private projection verified; continuous editor parity and specific missing navigation/specialized surfaces remain. |
-| M1–M10 fictional atlas | FAIL | Core and native bounded visualization/storage verified; full native UX and exact performance coverage remain; the baseline map-display rerun passed. |
+| M1–M10 fictional atlas | FAIL | Core and native bounded visualization/storage verified; full native UX and exact performance coverage remain; exact historical map-display and map-authoring both passed strict fixed-pair and final portable official reruns. |
 | D1–D7 projection | FAIL — full acceptance | Independent synthetic Live/Next/Pause/Resume/Stop and temporary spotlight pass; remaining detailed display/UX and physical monitor gates. |
 | E1–E5 native workspace, shell, accessibility, packaging | FAIL | Native layout and interaction evidence exists; complete shell, editing and distribution acceptance remain. |
 | Physical Linux presentation host and representative owner backup | NOT-TESTABLE | No actual hardware or owner-provided backup present in this workspace. |
 | macOS/Windows initial release | DEFERRED | Owner chose Linux first. |
 | Puzzle runtime design | DEFERRED | Separate owner decision required; existing boundary does not authorize runtime implementation. |
 
-## Baseline and verification in progress
+## Baseline and completed verification
 
 The combined development pair from `43e5d6f` is immutable and was used for
 the final exact A/B/C recovery, direct-link and rich fragment proofs.
@@ -93,3 +93,5 @@ No push or PR until owner readiness.
 - Item-side Connected Sessions (`f28514d`): independent actual exact same-name Item/active/archived Session, clean/dirty guards and stable cache incarnation, four exact workspace actions, no authoring/save, all 59 acknowledgements, matching held pixels and fresh raw. [Proof](native-item-connected-sessions-proof.md).
 
 The fresh complete fixed-pair 73-case run finished **61 PASS / 12 FAIL**; all 12 original failures in that run then independently passed strict targeted reruns on the exact same pair, with source unchanged. Full original and targeted evidence/dispositions: [GUI case ledger](native-regression-dispositions.md). Whole-run result is not retroactively changed to 73/73; individual exact coverage is 73/73.
+
+Final verifier-only commits `85a89a2`, `6fab819`, `781b504` retain historical assertions and add explicit readiness, private environments, actual held-phase samples and robust evidence paths. The last official portability checks passed for worker, map-authoring and map-display. No further GUI product source changes after `f28514d` are present in the exact tested 453-test native build.
