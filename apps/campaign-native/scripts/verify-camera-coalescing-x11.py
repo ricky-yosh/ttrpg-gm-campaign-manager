@@ -23,9 +23,9 @@ HELPERS = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(HELPERS)
 DELAY = 4.5
 GM_BOUNDS = (20, 20, 1520, 1280)
-CANVAS = (276, 559, 1110, 829)  # relative to GM capture
-CENTER = (693, 694)
-PLAY, STOP = (1171, 449), (1376, 449)
+CANVAS = (282, 695, 1480, 965)  # relative to GM capture
+CENTER = (881, 830)
+PLAY, STOP = (1268, 211), (1467, 211)
 
 
 def proxy():
@@ -198,7 +198,7 @@ def main():
             return next((x for x in range(image.width) if (lambda rgb:rgb[0]>150 and rgb[1]<70 and rgb[2]>100)(image.getpixel((x,y)))),None)
         base_edge=magenta_boundary(burst)
         assert base_edge is not None
-        xdo("mousemove","--window",gm,*CENTER,"mousedown",2,"sleep",.1,"mousemove","--window",gm,733,707)
+        xdo("mousemove","--window",gm,*CENTER,"mousedown",2,"sleep",.1,"mousemove","--window",gm,CENTER[0]+40,CENTER[1]+13)
         def pan_visible():
             image=crop();edge=magenta_boundary(image)
             return image if edge is not None and abs(edge-base_edge-40)<=3 else None
@@ -209,7 +209,7 @@ def main():
         after=crop();save("mid-pan-after-ack",after)
         assert same(mid,after),"Old camera acknowledgement reset an active pan."
         assert camera(2,"sent") is None,"Intermediate checkpoint dispatched before pan release."
-        xdo("mousemove","--window",gm,753,714,"sleep",.1,"mouseup",2)
+        xdo("mousemove","--window",gm,CENTER[0]+60,CENTER[1]+20,"sleep",.1,"mouseup",2)
         a2=ack(2);time.sleep(.5)
         expected_zoom=z1**4
         assert math.isclose(a2["camera"]["zoom"],expected_zoom,rel_tol=1e-9), (a2,expected_zoom)
@@ -234,11 +234,23 @@ def main():
         player=wait(lambda:window("Player preview"),"actual player window")
         xdo("windowsize",player,820,800);xdo("windowmove",player,1550,40);xdo("windowfocus",gm)
         time.sleep(.7);save("player-before-stop",ImageGrab.grab(bbox=(1550,40,2370,840),xdisplay=env["DISPLAY"]))
+        # Read the real current Live shell button position before the timed
+        # camera hold; status-dependent wrap can change the old fixed point.
+        live_shell=gm_image()
+        save("live-gm",live_shell)
+        button_crop=live_shell.crop((900,184,1500,258)).resize((1800,222))
+        button_crop.save(out/"live-shell-geometry.png")
+        words=subprocess.check_output(["tesseract",str(out/"live-shell-geometry.png"),"stdout","--psm","6","tsv"],stderr=subprocess.DEVNULL,text=True)
+        matches=[r.split("\t") for r in words.splitlines() if r.endswith("\tStop")]
+        assert len(matches)==1,matches
+        left,top,width,height=map(int,matches[0][6:10])
+        stop_point=(900+(left+width//2)//3,184+(top+height//2)//3)
+        (out/"stop-geometry.json").write_text(json.dumps({"liveStop":stop_point}))
         wheel()
         d4=wait(lambda:camera(4,"delayed"),"second delayed camera checkpoint")
         wheel(2,direction=5);time.sleep(.25)
         assert not camera(4,"ack")
-        before_stop=time.monotonic();click(gm,STOP)
+        before_stop=time.monotonic();click(gm,stop_point)
         wait(lambda:not window("Player preview"),"immediate local Stop",seconds=5)
         closed=time.monotonic();save("stop-before-camera-ack")
         def stopped_while_closed():

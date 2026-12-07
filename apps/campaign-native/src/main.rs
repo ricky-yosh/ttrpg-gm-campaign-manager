@@ -2500,14 +2500,18 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                 )),
         );
     }
-    if state.can_check_host() {
-        layout = layout.child(row().key("host-check-row").padding(6.).child(action_button(
-            &kit,
-            "check-host-state",
-            "Check host state",
-            false,
-            State::check_host_state,
-        )));
+    if state.host_check_visible() {
+        // Keep the accepted-host row stationary through transient worker activity.
+        layout = layout.child(row().key("host-check-row").padding(6.).child(
+            enabled_action_button(
+                &kit,
+                "check-host-state",
+                "Check host state",
+                false,
+                state.can_check_host(),
+                State::check_host_state,
+            ),
+        ));
     }
     if let Some(message) = state.restart_waiting_message() {
         layout = layout.child(muted(message).key("host-restart-wait").wrap());

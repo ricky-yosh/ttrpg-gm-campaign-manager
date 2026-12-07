@@ -9908,8 +9908,12 @@ impl State {
             Err(e) => self.fail_closed(format!("Could not validate fresh host: {e:?}")),
         }
     }
+    /// The verified-host row stays mounted independently of temporary admission.
+    pub fn host_check_visible(&self) -> bool {
+        self.host_baseline.is_some()
+    }
     pub fn can_check_host(&self) -> bool {
-        !self.blocked() && self.host_baseline.is_some()
+        !self.blocked() && self.host_check_visible()
     }
     pub fn check_host_state(&mut self) {
         if !self.can_check_host() {
@@ -20714,6 +20718,32 @@ mod tests {
         rejected.adopt_fresh_snapshot(success_outcome(empty_ack(0)));
         assert!(rejected.launch_candidate.is_none() && rejected.open_path.text.is_empty());
         assert!(rejected.campaign.is_none() && rejected.active_path.is_none());
+    }
+
+    #[test]
+    fn verified_host_check_row_is_stable_but_blocked_during_worker_and_recovery() {
+        let mut ui = State::new();
+        assert!(!ui.host_check_visible() && !ui.can_check_host());
+        ui.starting = false;
+        ui.host_baseline = Some(reconciliation::Baseline {
+            cursor: reconciliation::Cursor {
+                host_epoch: "00000000-0000-0000-0000-000000000001".into(),
+                sequence: 0,
+            },
+            state: reconciliation::Vector::default(),
+        });
+        assert!(ui.host_check_visible() && ui.can_check_host());
+        // Starting is part of the exact busy guard; ordinary outstanding
+        // worker RPCs use the same guard, including elapsed-only checkpoints.
+        ui.starting = true;
+        assert!(ui.busy() && ui.host_check_visible() && !ui.can_check_host());
+        ui.check_host_state(); // rejected before any worker/host access
+        ui.starting = false;
+        ui.failed = true;
+        assert!(ui.host_check_visible() && !ui.can_check_host());
+        ui.check_host_state();
+        ui.failed = false;
+        assert!(ui.host_check_visible() && ui.can_check_host());
     }
 
     #[test]

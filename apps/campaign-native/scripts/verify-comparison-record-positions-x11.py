@@ -14,7 +14,12 @@ if os.environ.get("CAMPAIGN_COMPARISON_SCROLL_PROXY"):
                 if not response:break
                 row=json.loads(response)
                 if not delayed and req["method"]=="workspace.apply" and req["params"]["action"]["kind"]=="setPosition":
-                    delayed=True;time.sleep(2.0)
+                    delayed=True
+                    release=Path(os.environ["CAMPAIGN_COMPARISON_SCROLL_WIRE"]).parent/"release-position"
+                    deadline=time.monotonic()+15
+                    while not release.exists():
+                        assert time.monotonic()<deadline,"position release timed out"
+                        time.sleep(.025)
                 log.write(json.dumps(dict(method=req["method"],phase="ack",ok="result" in row,result=row.get("result")))+"\n")
                 sys.stdout.write(response);sys.stdout.flush()
         finally:
@@ -371,12 +376,31 @@ def proof():
             wait(lambda:call(access,field_ref,TEXT,"GetText",GLib.Variant("(ii)",(0,-1)))[0]==initial_text+" LOCAL_DRAFT")
             screenshot("before-effective-scroll")
             before_acks=wire_count("workspace.apply")
+            wait(lambda:enabled("check-host-state"))
+            host_check=keyed("check-host-state")
+            host_check_rect=extents("check-host-state")
+            host_check_subscriptions=wire_count("state.subscribe",sent=True)
+            def stable_position_geometry():
+                assert extents("check-host-state")==host_check_rect
+                for pane,tab in ((SP,ST),(TP,TT),(QP,QT)):
+                    assert extents(f"t-tab-{tab}")[1]==points[pane][1]
+            stable_position_geometry()
             wheel(SP,1)
             wait(lambda:len(scroll_actions())==1)
             assert wire_count("workspace.apply")==before_acks
+            wait(lambda:not enabled("check-host-state"))
+            assert wire_count("workspace.apply")==before_acks
+            stable_position_geometry()
+            capture(gm_wid,"position-held-host-check")
+            assert wire_count("state.subscribe",sent=True)==host_check_subscriptions
             wheel(TP,2)
             assert wire_count("workspace.apply")==before_acks,"Second record gesture must arrive while first ACK held"
+            (OUT/"release-position").touch()
             wait(lambda:wire_count("workspace.apply")==before_acks+2,20)
+            wait(lambda:enabled("check-host-state"))
+            stable_position_geometry()
+            capture(gm_wid,"position-restored-host-check")
+            assert wire_count("state.subscribe",sent=True)==host_check_subscriptions
             wait(lambda:FOCUSED in state(access,field_ref))
             assert focus_is(NP)
             xdo("type","_STILL_LOCAL")
@@ -410,7 +434,7 @@ def proof():
             wait(lambda:enabled("npc-edit"));time.sleep(1.4)
             screenshot("fresh-reopened")
             for pane in (SP,TP,QP):same("mode-restored","fresh-reopened",pane)
-            (OUT/"measurements.json").write_text(json.dumps(dict(session=dict(tab=ST,x=17,y=sy),thread=dict(tab=TT,x=23,y=ty),short=dict(tab=QT,x=31,y=HIGH),focused=NT,focusedPane=NP,high_accepted_y=HIGH,no_motion_preserved=True,continued_focused_input=True,held_player_AE=0,role_mode_and_fresh_reopen_crop_AE=0,delayed_first_ack_seconds=2.0,**HASHES),indent=2))
+            (OUT/"measurements.json").write_text(json.dumps(dict(session=dict(tab=ST,x=17,y=sy),thread=dict(tab=TT,x=23,y=ty),short=dict(tab=QT,x=31,y=HIGH),focused=NT,focusedPane=NP,high_accepted_y=HIGH,no_motion_preserved=True,continued_focused_input=True,held_player_AE=0,role_mode_and_fresh_reopen_crop_AE=0,delayed_first_ack_release="explicit bounded 15s",host_check_rect=host_check_rect,pane_tab_ys={str(pane):points[pane][1] for pane in (SP,TP,QP)},**HASHES),indent=2))
         finally:
             for p in reversed(PROCESSES):
                 if p.poll() is None:p.terminate()

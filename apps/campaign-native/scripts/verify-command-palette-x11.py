@@ -350,8 +350,25 @@ def proof():
             # Keyboard layout filtering and highlighted choice: exact Beta.
             before=wire_count("workspace.apply");open_palette();type_text("prep");wait(lambda:find_result("Alpha prep") and find_result("Beta prep"));snapshot(access,gm_ref,"layout-filter");capture(gm_wid,"layout-filter");xdo("key","Down");xdo("key","Return");after_action(before);assert actions()[-1]==dict(kind="switchLayout",layoutId=BETA,disposition=None)
             # Read-only command/global query cancellation; no layout action.
+            def extents(key):
+                r=keyed(key);return call(access,tuple(r["ref"]),COMPONENT,"GetExtents",GLib.Variant("(u)",(1,)))[0]
+            settled()
+            check_rect_before=extents("check-host-state")
+            workspace_y_before=extents("workspace-reopen")[1]
+            shell_y_before=extents("shell-mode-gm")[1]
+            assert ENABLED in keyed("check-host-state")["states"]
+            before_check_subscriptions=wire_count("state.subscribe",sent=True)
+            capture(gm_wid,"heartbeat-host-check-idle")
+            def stable_heartbeat_geometry():
+                assert extents("check-host-state")==check_rect_before
+                assert extents("workspace-reopen")[1]==workspace_y_before
+                assert extents("shell-mode-gm")[1]==shell_y_before
             before=wire_count("workspace.apply");open_palette("search");type_text("Twin Lantern");wait(lambda:find_result("South Pass") and find_result("North Pass"));snapshot(access,gm_ref,"duplicate-search");capture(gm_wid,"duplicate-search");(OUT/"hold-heartbeat").touch();xdo("key","Escape");dismissed=wait(lambda:rs if (rs:=rows()) and [r["id"] for r in rs if FOCUSED in r["states"]]==["command-search-open"] and ENABLED in pick(rs,"command-search-open")["states"] else None);(OUT/"search-dismissed.json").write_text(json.dumps(dismissed,indent=2))
             wait(lambda:wire_count("presentation.heartbeat",sent=True)>wire_count("presentation.heartbeat") and ENABLED not in keyed("shell-mode-gm")["states"])
+            stable_heartbeat_geometry()
+            assert ENABLED not in keyed("check-host-state")["states"]
+            capture(gm_wid,"heartbeat-host-check-held")
+            assert wire_count("state.subscribe",sent=True)==before_check_subscriptions
             # Across the deliberately held checkpoint, the Search trigger is
             # the sole focus owner and Stop stays available. No refocusing.
             focus_frames=[]
@@ -372,6 +389,11 @@ def proof():
             xdo("key","Escape");wait(lambda:[r["id"] for r in rows() if FOCUSED in r["states"]]==["command-search-open"])
             assert wire_count("presentation.heartbeat",sent=True)>wire_count("presentation.heartbeat")
             (OUT/"release-heartbeat").touch();settled()
+            stable_heartbeat_geometry()
+            assert ENABLED in keyed("check-host-state")["states"]
+            assert wire_count("state.subscribe",sent=True)==before_check_subscriptions
+            capture(gm_wid,"heartbeat-host-check-restored")
+            (OUT/"heartbeat-host-check-geometry.json").write_text(json.dumps(dict(check_rect=check_rect_before,workspace_y=workspace_y_before,shell_y=shell_y_before,unchanged_subscriptions=before_check_subscriptions),indent=2))
             for _ in range(5):
                 rs=rows();focus_keys=[r["id"] for r in rs if FOCUSED in r["states"]]
                 focus_frames.append(focus_keys);assert focus_keys==["command-search-open"],focus_frames
