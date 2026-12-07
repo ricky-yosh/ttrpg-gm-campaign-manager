@@ -504,6 +504,13 @@ fn title(state: &State, destination: &Destination) -> String {
     }
 }
 
+fn note_owner_actions() -> crate::rich_notes_view::OwnerActions<State> {
+    crate::rich_notes_view::OwnerActions {
+        apply: State::apply_external_draft,
+        discard: State::discard_external_draft,
+        note_admission: State::note_structure_allowed,
+    }
+}
 pub fn recovery_editor(state: &State, kit: &Kit) -> El {
     let content = if state.faction_dirty() {
         let mut panel=col().w_full().gap(6.).child(muted("Retained private canonical faction draft. A submitted edit may already be acknowledged; never retry automatically."));
@@ -658,10 +665,9 @@ pub fn recovery_editor(state: &State, kit: &Kit) -> El {
                     .wrap(),
             );
         }
-        panel.child(crate::rich_notes_view::rich_notes_view(
+        panel.child(crate::rich_notes_view::retained_note_view(
             &state.npc_notes,
             "retained-npc-notes",
-            State::npc_notes_lens,
         ))
     } else if state.session_editor.capture_dirty() {
         let mut panel=col().w_full().gap(6.)
@@ -681,8 +687,7 @@ pub fn recovery_editor(state: &State, kit: &Kit) -> El {
                 kit,
                 "retained-session",
                 State::session_lens,
-                State::apply_external_draft,
-                State::discard_external_draft,
+                note_owner_actions(),
             ));
         }
         panel
@@ -692,8 +697,7 @@ pub fn recovery_editor(state: &State, kit: &Kit) -> El {
             kit,
             "retained-session",
             State::session_lens,
-            State::apply_external_draft,
-            State::discard_external_draft,
+            note_owner_actions(),
         )
     } else if state.thread_editor.is_dirty() {
         thread_view(
@@ -702,8 +706,7 @@ pub fn recovery_editor(state: &State, kit: &Kit) -> El {
             kit,
             "retained-thread",
             State::thread_lens,
-            State::apply_external_draft,
-            State::discard_external_draft,
+            note_owner_actions(),
         )
     } else if state.dossier.is_dirty() {
         dossier_view(
@@ -746,10 +749,25 @@ pub fn recovery_editor(state: &State, kit: &Kit) -> El {
     } else {
         muted("The retained draft could not be mounted. Explicit refresh or discard is required.")
     };
+    let mut recovered = content;
+    for (i, (label, note)) in state
+        .session_editor
+        .dirty_notes()
+        .chain(state.thread_editor.dirty_notes())
+        .enumerate()
+    {
+        recovered =
+            recovered
+                .child(muted(label))
+                .child(crate::rich_notes_view::retained_note_view(
+                    note,
+                    &format!("retained-note-{i}"),
+                ));
+    }
     col().w_full().grow(1.).min_h(0.).min_w(0.).padding(8.).gap(6.)
         .child(heading("Retained record draft"))
         .child(muted("This local draft may belong to a different accepted revision or campaign. It cannot be applied automatically. Copy the retained text or discard explicitly."))
-        .child(col().w_full().grow(1.).min_h(0.).scroll(ScrollSpec::default()).child(content))
+        .child(col().w_full().grow(1.).min_h(0.).scroll(ScrollSpec::default()).child(recovered))
 }
 
 fn pane_content(state: &State, kit: &Kit, pane_id: Id, active: Option<&Tab>, focused: bool) -> El {
@@ -1050,7 +1068,7 @@ fn pane_record_content(
                 let content=if matches!(tab.destination,Destination::Record{record_kind:RecordKind::Session,..}){
                     if state.session_editor.editing(){
                         col().w_full().gap(4.).child(action_button(kit,"session-read","Read / Quick Capture",false,State::read_session_mode).disabled(state.session_editor.is_dirty()))
-                            .child(session_view(&state.session_editor,kit,"session",State::session_lens,State::apply_external_draft,State::discard_external_draft))
+                            .child(session_view(&state.session_editor,kit,"session",State::session_lens,note_owner_actions()))
                     }else if state.show_session_places {
                         let panel=state.session_places.as_ref().zip(state.session_places_catalog.as_ref()).map_or_else(
                             ||muted("Accepted session place choices unavailable; refresh or reopen."),
@@ -1067,7 +1085,7 @@ fn pane_record_content(
                             .child(session_read_view(&state.session_editor,kit,"session",State::session_lens,State::capture_session_note,State::edit_session_mode,State::discard_capture))
                     }
                 }else{
-                    public_card_record_panel(state,kit,||thread_view(&state.thread_editor,&state.thread_index(),kit,"thread",State::thread_lens,State::apply_external_draft,State::discard_external_draft))
+                    public_card_record_panel(state,kit,||thread_view(&state.thread_editor,&state.thread_index(),kit,"thread",State::thread_lens,note_owner_actions()))
                 };
                 col().w_full().gap(4.).child(history).child(content)
             }else{

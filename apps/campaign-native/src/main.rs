@@ -26,6 +26,7 @@ mod public_card_images;
 mod record_lifecycle_view;
 mod record_search_view;
 mod recovery_view;
+mod rich_note_structure;
 mod rich_notes;
 mod rich_notes_view;
 mod scene_editor;
@@ -750,6 +751,7 @@ fn editor(state: &State, kit: &Kit) -> El {
                         &state.npc_notes,
                         "npc-notes",
                         State::npc_notes_lens,
+                        State::note_structure_allowed,
                     )),
             );
     } else {
@@ -1453,6 +1455,44 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                         "Discard recovered description",
                         false,
                         State::discard_recovered_description,
+                    )
+                    .disabled(state.busy() || state.dialog_pending()),
+                ),
+        );
+    }
+    if state.detached_notes().next().is_some() {
+        let mut panel=col().w_full().gap(6.).padding(8.).child(muted("Detached late private note input · copy or discard explicitly. Never merged into a different note."));
+        for (i, note) in state.detached_notes().enumerate() {
+            let (value, composition) = note.retained_detached();
+            if !value.is_empty() {
+                panel = panel.child(
+                    text(value)
+                        .selectable(true)
+                        .wrap()
+                        .key(format!("detached-note-{i}")),
+                );
+            }
+            if let Some(s) = composition {
+                panel = panel.child(muted("Uncommitted composition")).child(
+                    text(s)
+                        .selectable(true)
+                        .wrap()
+                        .key(format!("detached-note-ime-{i}")),
+                );
+            }
+        }
+        layout = layout.child(
+            col()
+                .w_full()
+                .gap(4.)
+                .child(panel.max_h(160.).scroll(ScrollSpec::default()))
+                .child(
+                    action_button(
+                        &kit,
+                        "discard-detached-notes",
+                        "Discard detached note input",
+                        false,
+                        State::discard_detached_notes,
                     )
                     .disabled(state.busy() || state.dialog_pending()),
                 ),

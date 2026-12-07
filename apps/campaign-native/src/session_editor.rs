@@ -5,7 +5,7 @@
 
 use crate::{
     rich_notes::RichNoteDocument,
-    rich_notes_view::{RichNotesEditor, rich_notes_read_view, rich_notes_view},
+    rich_notes_view::{OwnerActions, RichNotesEditor, rich_notes_read_view, rich_notes_view},
 };
 use rune::{El, InputBudget, TextEdit, TextStyle, col, color::hex, row, text, text_input};
 use rune_kit::{Button, ButtonVariant, Kit};
@@ -362,13 +362,35 @@ impl SessionEditor {
             .map(|d| (d.campaign_id.as_str(), d.id.as_str()))
     }
     pub(crate) fn is_dirty(&self) -> bool {
-        self.draft.as_ref().is_some_and(Draft::dirty)
+        self.stale_notes.detached_dirty() || self.draft.as_ref().is_some_and(Draft::dirty)
+    }
+    pub(crate) fn detached_notes(&self) -> impl Iterator<Item = &RichNotesEditor> {
+        std::iter::once(&self.stale_notes)
+            .chain(self.draft.iter().flat_map(|d| d.notes.iter()))
+            .filter(|n| n.detached_dirty())
+    }
+    pub(crate) fn dirty_notes(&self) -> impl Iterator<Item = (&'static str, &RichNotesEditor)> {
+        self.draft
+            .iter()
+            .flat_map(|d| NOTE_LABELS.into_iter().zip(d.notes.iter()))
+            .filter(|(_, n)| n.is_dirty())
+    }
+    pub(crate) fn discard_detached_notes(&mut self) {
+        self.stale_notes.discard_detached();
+        if let Some(d) = &mut self.draft {
+            for n in &mut d.notes {
+                n.discard_detached();
+            }
+        }
     }
     pub(crate) fn candidate(
         &self,
         campaign_id: &str,
         revision: u64,
     ) -> Result<SessionSubmission, String> {
+        if self.detached_notes().next().is_some() {
+            return Err("Copy or discard detached private note input first.".into());
+        }
         if self.capture_dirty() {
             return Err("Capture or discard the private note explicitly first.".into());
         }
@@ -391,7 +413,8 @@ impl SessionEditor {
         session: Value,
     ) -> Result<(), String> {
         let d = self.draft.as_ref().ok_or("No focused session.")?;
-        if self.capture_dirty()
+        if self.detached_notes().next().is_some()
+            || self.capture_dirty()
             || d.epoch != submission.epoch
             || d.campaign_id != submission.campaign_id
             || d.campaign_id != campaign_id
@@ -438,7 +461,8 @@ impl SessionEditor {
         session: Value,
     ) -> Result<(), String> {
         let d = self.draft.as_ref().ok_or("No focused session.")?;
-        if self.capture_dirty()
+        if self.detached_notes().next().is_some()
+            || self.capture_dirty()
             || d.dirty()
             || d.campaign_id != campaign_id
             || revision < d.revision
@@ -452,6 +476,7 @@ impl SessionEditor {
         Ok(())
     }
     pub(crate) fn discard(&mut self) {
+        self.discard_detached_notes();
         self.capture = capture_input();
         if let Some(d) = &self.draft {
             self.draft = Some(
@@ -502,7 +527,8 @@ impl SessionEditor {
         revision: u64,
     ) -> Result<CaptureSubmission, String> {
         let d = self.draft.as_ref().ok_or("No focused session.")?;
-        if self.editing || d.dirty() || d.campaign_id != campaign_id || d.revision != revision {
+        if self.editing || self.is_dirty() || d.campaign_id != campaign_id || d.revision != revision
+        {
             return Err(
                 "Quick Capture requires the clean, exact active session in Read mode.".into(),
             );
@@ -745,9 +771,13 @@ pub(crate) fn session_view<S: 'static>(
     kit: &Kit,
     prefix: &str,
     lens: fn(&mut S) -> &mut SessionEditor,
-    apply: fn(&mut S),
-    discard: fn(&mut S),
+    actions: OwnerActions<S>,
 ) -> El {
+    let OwnerActions {
+        apply,
+        discard,
+        note_admission,
+    } = actions;
     let Some(d) = &editor.draft else {
         return muted("Select a game session.");
     };
@@ -849,6 +879,7 @@ pub(crate) fn session_view<S: 'static>(
                     &d.notes[i],
                     &format!("{prefix}-{key}"),
                     move |s: &mut S| lens(s).notes(epoch, i),
+                    note_admission,
                 )),
         );
     }
@@ -1163,8 +1194,11 @@ PRIVATE_CAPTURE_CANARY"}]}));
             &Kit::neutral(true),
             "session",
             |s: &mut Fixture| &mut s.editor,
-            |_| {},
-            |s| s.editor.discard(),
+            OwnerActions {
+                apply: |_| {},
+                discard: |s: &mut Fixture| s.editor.discard(),
+                note_admission: |_| true,
+            },
         )
     }
     fn settle(rt: &mut Runtime<Fixture>) {

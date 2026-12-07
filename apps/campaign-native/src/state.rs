@@ -4591,6 +4591,7 @@ pub struct State {
     stale_canvas: MapCanvas,
     pub dossier: DossierEditor,
     pub npc_notes: RichNotesEditor,
+    stale_npc_notes: RichNotesEditor,
     npc_epoch: u64,
     stale_description: TextEdit,
     pub session_editor: SessionEditor,
@@ -4698,6 +4699,7 @@ impl State {
             ),
             dossier: DossierEditor::default(),
             npc_notes: RichNotesEditor::new(blank_note_document()),
+            stale_npc_notes: RichNotesEditor::new(blank_note_document()),
             npc_epoch: 0,
             stale_description: TextEdit::new(""),
             session_editor: SessionEditor::default(),
@@ -4988,8 +4990,32 @@ impl State {
             || !self.stale_card_input.text.is_empty()
             || self.stale_card_input.is_composing()
     }
+    pub(crate) fn detached_notes(&self) -> impl Iterator<Item = &RichNotesEditor> {
+        [&self.npc_notes, &self.stale_npc_notes]
+            .into_iter()
+            .filter(|n| n.detached_dirty())
+            .chain(self.session_editor.detached_notes())
+            .chain(self.thread_editor.detached_notes())
+            .chain(self.stale_session_editor.detached_notes())
+            .chain(self.stale_thread_editor.detached_notes())
+    }
+    pub(crate) fn discard_detached_notes(&mut self) {
+        if self.busy() || self.dialog_pending() {
+            return;
+        }
+        self.npc_notes.discard_detached();
+        self.stale_npc_notes.discard_detached();
+        self.session_editor.discard_detached_notes();
+        self.thread_editor.discard_detached_notes();
+        self.stale_session_editor.discard_detached_notes();
+        self.stale_thread_editor.discard_detached_notes();
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        self.model.external_draft_dirty = self.external_dirty();
+        self.model.status = "Detached private note input discarded explicitly.".into();
+    }
     fn other_record_editor_dirty(&self) -> bool {
-        self.dossier.is_dirty()
+        self.detached_notes().next().is_some()
+            || self.dossier.is_dirty()
             || self.inventory_editor.is_dirty()
             || self.npc_notes.is_dirty()
             || self.session_editor.is_dirty()
@@ -5040,9 +5066,45 @@ impl State {
         self.model.external_draft_dirty = self.external_dirty();
         self.model.status = "Recovered description dismissed explicitly.".into();
     }
+    pub(crate) fn note_structure_allowed(&self) -> bool {
+        !self.workspace_input_blocked()
+            && self.loaded_editor.as_ref().is_some_and(|record| {
+                self.model.editor_record.as_ref() == Some(record)
+                    && self.model.focused_editor_target().as_ref() == Some(&record.target)
+                    && self.model.revision == record.revision
+                    && self.model.campaign.as_ref().is_some_and(|c| {
+                        c.id == record.campaign_id && !record.target.is_archived(c)
+                    })
+                    && matches!(
+                        record.target,
+                        EditorTarget::Npc { .. }
+                            | EditorTarget::Session { .. }
+                            | EditorTarget::Thread { .. }
+                    )
+            })
+            && !self.show_public_card
+            && !self.show_session_places
+            && !self.show_faction_panel
+    }
     pub fn npc_notes_lens(&mut self) -> &mut RichNotesEditor {
         self.editor_generation = self.editor_generation.wrapping_add(1);
-        &mut self.npc_notes
+        if !self.show_faction_panel
+            && self.loaded_editor.as_ref().is_some_and(|record| {
+                matches!(record.target, EditorTarget::Npc { .. })
+                    && self.model.editor_record.as_ref() == Some(record)
+                    && self.model.focused_editor_target().as_ref() == Some(&record.target)
+                    && self
+                        .model
+                        .campaign
+                        .as_ref()
+                        .is_some_and(|c| c.id == record.campaign_id)
+                    && self.model.revision == record.revision
+            })
+        {
+            &mut self.npc_notes
+        } else {
+            &mut self.stale_npc_notes
+        }
     }
     pub(crate) fn scene_lens(&mut self) -> &mut SceneEditor {
         &mut self.scene_editor
@@ -5653,10 +5715,10 @@ impl State {
         }
     }
     pub fn session_lens(&mut self) -> &mut SessionEditor {
+        self.editor_generation = self.editor_generation.wrapping_add(1);
         if self.show_session_places {
             return &mut self.stale_session_editor;
         }
-        self.editor_generation = self.editor_generation.wrapping_add(1);
         &mut self.session_editor
     }
     pub fn edit_session_mode(&mut self) {
@@ -5741,10 +5803,10 @@ impl State {
         &mut self.item_editor
     }
     pub fn thread_lens(&mut self) -> &mut ThreadEditor {
+        self.editor_generation = self.editor_generation.wrapping_add(1);
         if self.show_public_card {
             return &mut self.stale_thread_editor;
         }
-        self.editor_generation = self.editor_generation.wrapping_add(1);
         &mut self.thread_editor
     }
     pub fn thread_index(&self) -> ThreadLinkIndex {
@@ -6400,6 +6462,12 @@ impl State {
     }
 
     fn candidate_editor(&self) -> Result<Option<EditorSubmission>, String> {
+        if self.detached_notes().next().is_some() {
+            return Err(
+                "Copy or discard detached private note input before Apply, Save, or navigation."
+                    .into(),
+            );
+        }
         if self.faction_dirty() {
             return Err("Apply or cancel canonical faction draft explicitly before Save, Apply or switching.".into());
         }
@@ -6557,11 +6625,14 @@ impl State {
             self.model.description = TextEdit::new(record.public_description());
         }
         self.npc_notes.discard();
+        self.stale_npc_notes.discard_detached();
         self.npc_notes.replace_document(blank_note_document());
         self.npc_epoch = self.npc_epoch.wrapping_add(1);
         self.dossier.discard();
         self.inventory_editor.discard();
         self.session_editor.discard();
+        self.stale_session_editor.discard_detached_notes();
+        self.stale_thread_editor.discard_detached_notes();
         self.session_places = None;
         self.session_places_catalog = None;
         self.places_pending = None;

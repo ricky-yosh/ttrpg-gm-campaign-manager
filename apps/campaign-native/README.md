@@ -16,7 +16,7 @@ Tauri runtime is required by this nested workspace.
   state and draft.
 - **NPC authoring:** create/select NPCs, edit public descriptions, apply to the
   working copy or discard drafts, and save. The backend validates revisions.
-  The GM-only notes excerpt is read-only in this slice.
+  GM-only notes use the shared lossless text-field and explicit structural editor described below.
 - **GM workspace:** the host's semantic tab and pane tree is rendered with
   Rune-kit TabStrip and recursive SplitPane. Open NPCs, maps and the Characters/Maps
   directories, select tabs, drag to reorder, split the active tab horizontally
@@ -256,7 +256,7 @@ state and remains separate from unsaved working records. Hints expire through
 a guarded host tick; busy or recovery/Stop guards can defer expiry, and an
 uncertain or inconsistent tick is not automatically retried.
 
-There is no full rich-note editor, GM asset import workflow, complete linked
+There is no continuous full-featured rich-note caret/editor, complete GM asset import workflow, complete linked
 record authoring, drag-to-edge/center cross-pane docking, native compact searchable
 layout switcher and shortcuts, persisted non-map view scroll rendering outside the item catalog, sidebar resize and independent
 Presenter-mode workspace, full map creation/import authoring UI, arbitrary fog
@@ -336,3 +336,35 @@ Verification: native locked default and all-feature test suites passed 180
 tests each with strict Clippy; the complete real Rune verifier passed against
 a stable v24 host including all three uncertainty cases. The earlier native
 story editor journey also passed with unrevealed card staging disabled.
+
+
+## Private rich-note structure and formatting
+
+The NPC private notes, four session note sections in Edit mode, and two
+story-thread note sections share the same **Structure & format** controls.
+Select a sibling block to insert a paragraph, H2 heading, quote, bulleted or
+numbered list, or root two-column group; classic lists also accept a direct
+new item. Move an exact raw sibling up/down without reconstructing it. A
+recognized safe text block requires explicit confirmation before deletion
+unless it was newly inserted in the exact unchanged local structure. Unknown,
+media, metadata-bearing and last-sibling content is never removed by these
+controls. Selected simple text blocks can change paragraph/H2/quote style.
+Select an editable text field to explicitly apply or clear bold, italic,
+underline, strikethrough or code across the field or its exact retained
+single-field text selection. No cross-field selection or mark typing is
+implied.
+
+The editor preserves the accepted raw note separately from its local working
+structure and text fields. Structural undo/redo is local, bounded and exact;
+intervening divergent text edits must be undone in their field before a
+matching history entry can apply, and remounts do not implement a continuous
+rich-text undo stack. Unfinished IME composition blocks structural changes and
+submission. Stale callbacks retain private input for explicit copy/discard
+instead of retargeting a new block or owner. Apply or ordinary Save submits one
+guarded owner edit, not separate structure/format RPCs. Unknown JSON, caption,
+image metadata, column widths, links and unrelated record fields roundtrip.
+No note operation publishes player output. Image blocks still use explicit
+placeholders; insertion/replacement via picker and in-note image rendering
+are separate work.
+
+See [native structural note verification](../../docs/native-rich-structure-proof.md).

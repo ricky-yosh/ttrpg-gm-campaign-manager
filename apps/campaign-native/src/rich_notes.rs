@@ -219,12 +219,16 @@ pub(crate) enum NoteError {
     InvalidPath(NotePath),
     StaleText(NotePath),
     DuplicatePath(NotePath),
+    UncommittedInput,
+    DetachedInput,
 }
 
 impl fmt::Display for NoteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidDocument => f.write_str("Expected a nonempty Plate document array."),
+            Self::UncommittedInput => f.write_str("Finish the private note input composition before submitting or changing structure."),
+            Self::DetachedInput => f.write_str("Late private note input retained; copy or discard it explicitly before continuing."),
             Self::InvalidPath(path) => {
                 write!(f, "Note path is not an editable text leaf: {path:?}.")
             }

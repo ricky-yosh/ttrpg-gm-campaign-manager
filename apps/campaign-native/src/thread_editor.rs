@@ -5,7 +5,7 @@
 
 use crate::{
     rich_notes::RichNoteDocument,
-    rich_notes_view::{RichNotesEditor, rich_notes_view},
+    rich_notes_view::{OwnerActions, RichNotesEditor, rich_notes_view},
     thread_origin_view::{OriginCatalog, OriginDraft, OriginInspection, OriginScope, origin_view},
 };
 use rune::{El, InputBudget, TextEdit, col, color::hex, row, text, text_input, tok::type_};
@@ -402,7 +402,34 @@ impl ThreadEditor {
     }
 
     pub(crate) fn is_dirty(&self) -> bool {
-        self.draft.as_ref().is_some_and(ThreadDraft::dirty)
+        self.stale_notes.detached_dirty() || self.draft.as_ref().is_some_and(ThreadDraft::dirty)
+    }
+    pub(crate) fn detached_notes(&self) -> impl Iterator<Item = &RichNotesEditor> {
+        std::iter::once(&self.stale_notes)
+            .chain(
+                self.draft
+                    .iter()
+                    .flat_map(|d| [&d.current, &d.possibilities]),
+            )
+            .filter(|n| n.detached_dirty())
+    }
+    pub(crate) fn dirty_notes(&self) -> impl Iterator<Item = (&'static str, &RichNotesEditor)> {
+        self.draft
+            .iter()
+            .flat_map(|d| {
+                [
+                    ("Where things stand", &d.current),
+                    ("GM possibilities", &d.possibilities),
+                ]
+            })
+            .filter(|(_, n)| n.is_dirty())
+    }
+    pub(crate) fn discard_detached_notes(&mut self) {
+        self.stale_notes.discard_detached();
+        if let Some(d) = &mut self.draft {
+            d.current.discard_detached();
+            d.possibilities.discard_detached();
+        }
     }
 
     pub(crate) fn candidate(
@@ -410,6 +437,9 @@ impl ThreadEditor {
         campaign_id: &str,
         revision: u64,
     ) -> Result<ThreadSubmission, String> {
+        if self.detached_notes().next().is_some() {
+            return Err("Copy or discard detached private note input first.".into());
+        }
         let draft = self.draft.as_ref().ok_or("No focused story thread.")?;
         if draft.campaign_id != campaign_id || draft.revision != revision {
             return Err(
@@ -428,7 +458,8 @@ impl ThreadEditor {
         thread: Value,
     ) -> Result<(), String> {
         let draft = self.draft.as_ref().ok_or("No focused story thread.")?;
-        if draft.epoch != submission.epoch
+        if self.detached_notes().next().is_some()
+            || draft.epoch != submission.epoch
             || draft.campaign_id != submission.campaign_id
             || draft.campaign_id != campaign_id
             || draft.revision != submission.expected_revision
@@ -443,6 +474,7 @@ impl ThreadEditor {
     }
 
     pub(crate) fn discard(&mut self) {
+        self.discard_detached_notes();
         if let Some(draft) = &self.draft {
             let mut next = ThreadDraft::new(
                 draft.campaign_id.clone(),
@@ -466,7 +498,7 @@ impl ThreadEditor {
         thread: Value,
     ) -> Result<(), String> {
         let draft = self.draft.as_ref().ok_or("No focused story thread.")?;
-        if draft.dirty()
+        if self.is_dirty()
             || draft.campaign_id != campaign_id
             || revision < draft.revision
             || thread.get("id").and_then(Value::as_str) != Some(&draft.id)
@@ -642,9 +674,13 @@ pub(crate) fn thread_view<S: 'static>(
     kit: &Kit,
     prefix: &str,
     lens: fn(&mut S) -> &mut ThreadEditor,
-    apply: fn(&mut S),
-    discard: fn(&mut S),
+    actions: OwnerActions<S>,
 ) -> El {
+    let OwnerActions {
+        apply,
+        discard,
+        note_admission,
+    } = actions;
     let Some(draft) = &editor.draft else {
         return muted("Open a story thread.");
     };
@@ -734,6 +770,7 @@ pub(crate) fn thread_view<S: 'static>(
             draft.notes(section),
             &format!("{prefix}-{key}"),
             move |state: &mut S| lens(state).notes_for(epoch, section),
+            note_admission,
         ));
     }
     panel
@@ -945,8 +982,11 @@ mod tests {
             &Kit::neutral(true),
             "thread",
             |state: &mut Fixture| &mut state.editor,
-            Fixture::apply,
-            Fixture::discard,
+            OwnerActions {
+                apply: Fixture::apply,
+                discard: Fixture::discard,
+                note_admission: |_| true,
+            },
         )
     }
     fn settle(runtime: &mut Runtime<Fixture>) {
