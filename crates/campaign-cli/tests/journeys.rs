@@ -5311,7 +5311,7 @@ fn verified_save_copy_preserves_committed_campaign_and_checkpoint_without_touchi
             "revision":revision,
             "copyPath":destination.canonicalize().unwrap(),
             "assetCount":2,
-            "databaseVersion":26
+            "databaseVersion":27
         })
     );
     assert_eq!(client.ok("campaign.inspect", json!({})), state);
@@ -6053,7 +6053,7 @@ fn player_map_fog_visibility_and_frozen_checkpoint_are_private_and_persistent() 
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev}),
         );
-        assert_eq!(result["databaseVersion"], 26);
+        assert_eq!(result["databaseVersion"], 27);
         // Shared original PNG plus frozen partial and fully concealed WebPs.
         assert_eq!(result["assetCount"], 3);
         copy
@@ -6712,7 +6712,7 @@ fn session_places_are_explicit_ordered_historical_and_persistent() {
                 "campaign.saveCopy",
                 json!({"path":copy,"expectedRevision":rev})
             )["databaseVersion"],
-            26
+            27
         );
         copy
     };
@@ -6910,7 +6910,7 @@ fn private_geometric_overlays_are_previewable_retained_and_not_projected() {
                 "campaign.saveCopy",
                 json!({"path":dest,"expectedRevision":rev})
             )["databaseVersion"],
-            26
+            27
         );
         dest
     };
@@ -7141,7 +7141,7 @@ fn persistent_knowledge_directories_are_saved_only_and_never_reexpose_revocation
                 "campaign.saveCopy",
                 json!({"path":dest,"expectedRevision":rev})
             )["databaseVersion"],
-            26
+            27
         );
         dest
     };
@@ -7650,7 +7650,7 @@ fn archive_first_lifecycle_preserves_history_and_requires_confirmed_permanent_de
                 "campaign.saveCopy",
                 json!({"path":copy,"expectedRevision":rev})
             )["databaseVersion"],
-            26
+            27
         );
         copy
     };
@@ -7994,7 +7994,7 @@ fn presenter_layers_are_saved_only_frozen_and_private_with_archive_copy_and_rest
         "campaign.saveCopy",
         json!({"path":copy_path,"expectedRevision":rev}),
     );
-    assert_eq!(copy["databaseVersion"], 26);
+    assert_eq!(copy["databaseVersion"], 27);
     assert_eq!(
         copy["assetCount"], 2,
         "checkpoint-only portrait and authored private portrait must be copied"
@@ -8629,7 +8629,7 @@ fn thread_origin_preserves_exact_session_beat_history_and_dossier_atomicity() {
                 "campaign.saveCopy",
                 json!({"path":dest,"expectedRevision":rev})
             )["databaseVersion"],
-            26
+            27
         );
         dest
     };
@@ -8899,7 +8899,7 @@ fn search_archive_and_creature_definition_workspace_destinations_are_exact_and_i
                 "campaign.saveCopy",
                 json!({"path":copy,"expectedRevision":rev})
             )["databaseVersion"],
-            26
+            27
         );
         copy
     };
@@ -9545,7 +9545,7 @@ fn presenter_tabs_viewports_are_saved_only_independent_and_frozen_with_exact_res
         "campaign.saveCopy",
         json!({"path":copy_path,"expectedRevision":rev}),
     );
-    assert_eq!(copy["databaseVersion"], 26);
+    assert_eq!(copy["databaseVersion"], 27);
     let resumed = presenter_action(&mut client, "presentation.resume");
     assert_eq!(resumed["live"]["viewport"], changed_scroll);
     assert_eq!(resumed["live"]["base"]["kind"], "inventory");
@@ -9774,7 +9774,7 @@ fn explicitly_authored_scene_cues_are_saved_only_portable_and_archive_safe() {
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev})
         )["databaseVersion"],
-        26
+        27
     );
     let resumed = presenter_action(&mut client, "presentation.resume");
     assert_eq!(resumed["live"], next);
@@ -10591,7 +10591,7 @@ fn scenes_workspace_directory_and_record_persist_independently_of_campaign_and_p
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev})
         )["databaseVersion"],
-        26
+        27
     );
     let expected = reopened["state"].clone();
     client.close();
@@ -10944,7 +10944,7 @@ fn canonical_faction_membership_structure_and_history_are_private_and_portable()
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev})
         )["databaseVersion"],
-        26
+        27
     );
     client.close();
     for package in [path, copy] {
@@ -11245,7 +11245,7 @@ fn explicit_item_thread_public_cards_are_saved_only_and_revocation_cannot_reexpo
             "campaign.saveCopy",
             json!({"path":held_copy,"expectedRevision":rev})
         )["databaseVersion"],
-        26
+        27
     );
     let mut restored_held = Client::new();
     restored_held.ok(
@@ -11386,7 +11386,7 @@ fn explicit_item_thread_public_cards_are_saved_only_and_revocation_cannot_reexpo
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev})
         )["databaseVersion"],
-        26
+        27
     );
     client.close();
     for package in [path, copy] {
@@ -11886,7 +11886,7 @@ fn presenter_navigation_uses_saved_eligible_destinations_and_latest_viewports() 
         "campaign.saveCopy",
         json!({"path":copy_path,"expectedRevision":rev}),
     );
-    assert_eq!(saved_copy["databaseVersion"], 26);
+    assert_eq!(saved_copy["databaseVersion"], 27);
     // New resets frames, not workspace/history; Stop does not navigate.
     presenter_action(&mut host, "presentation.new");
     let after_new = nav(&mut host);
@@ -12396,7 +12396,7 @@ fn compound_new_location_pin_is_atomic_exact_private_and_portable() {
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev})
         )["databaseVersion"],
-        26
+        27
     );
     host.close();
 
@@ -13072,7 +13072,7 @@ fn explicitly_revealed_player_links_are_saved_exact_and_never_resurrected() {
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev})
         )["databaseVersion"],
-        26
+        27
     );
     host.close();
     for package in [path, copy] {
@@ -13538,7 +13538,7 @@ fn gm_session_atlas_player_links_workspace_and_recovery_integrate_in_one_campaig
             "campaign.saveCopy",
             json!({"path":copy,"expectedRevision":rev})
         )["databaseVersion"],
-        26
+        27
     );
     let checkpoint = host.ok(
         "recovery.checkpoint",
@@ -13613,4 +13613,284 @@ fn gm_session_atlas_player_links_workspace_and_recovery_integrate_in_one_campaig
         assert_eq!(fresh.ok("state.events",json!({"hostEpoch":epoch,"afterSequence":final_cursor["cursor"]["sequence"],"limit":1}))["resnapshotRequired"],true);
         fresh.close();
     }
+}
+
+#[test]
+fn presenter_sidebar_is_private_independent_workspace_checkpoint_and_v26_compatible() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("private-sidebar.campaign");
+    let mut host = Client::new();
+    let new = host.ok(
+        "campaign.new",
+        json!({"name":"PRIVATE_SIDEBAR_CAMPAIGN","expectedRevision":0}),
+    );
+    let npc = host.ok(
+        "npc.create",
+        json!({"name":"Public guide","expectedRevision":revision(&new)}),
+    );
+    let npc_id = npc["npc"]["id"].clone();
+    let gm = workspace_action(
+        &mut host,
+        json!({"kind":"setSidebar","open":false,"width":290.5}),
+    );
+    assert!(gm["state"].get("presenterSidebar").is_none());
+    let gm = workspace_action(&mut host, json!({"kind":"saveLayout"}));
+    let saved = host.ok(
+        "campaign.save",
+        json!({"path":path,"expectedRevision":revision(&npc)}),
+    );
+    let committed = saved["campaign"].clone();
+    host.close();
+    // Exactly historical native state (no new optional field), with v26 DB marker.
+    let db_path = path.join("campaign.sqlite");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let database = turso::Builder::new_local(db_path.to_str().unwrap())
+            .build()
+            .await
+            .unwrap();
+        let connection = database.connect().unwrap();
+        connection
+            .execute("PRAGMA user_version = 26", ())
+            .await
+            .unwrap();
+    });
+    let db_version = || {
+        runtime.block_on(async {
+            let database = turso::Builder::new_local(db_path.to_str().unwrap())
+                .build()
+                .await
+                .unwrap();
+            let connection = database.connect().unwrap();
+            let mut rows = connection.query("PRAGMA user_version", ()).await.unwrap();
+            rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap()
+        })
+    };
+    let mut host = Client::new();
+    let reopened = host.ok("campaign.open", json!({"path":path,"expectedRevision":0}));
+    assert_eq!(reopened["campaign"], committed);
+    let original = host.ok("workspace.status", json!({}));
+    assert_eq!(original["state"], gm["state"]);
+    assert!(original["state"].get("presenterSidebar").is_none());
+    let before = host.ok("state.subscribe", json!({}));
+    assert_eq!(
+        workspace_action(
+            &mut host,
+            json!({"kind":"setPresenterSidebar","open":true,"width":256})
+        ),
+        original
+    );
+    assert_eq!(host.ok("state.subscribe", json!({})), before);
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    {
+        let untouched = folder.path().join("untouched-v26.campaign");
+        assert_eq!(
+            host.ok(
+                "campaign.saveCopy",
+                json!({"path":untouched,"expectedRevision":revision(&reopened)})
+            )["databaseVersion"],
+            26
+        );
+        let mut copied = Client::new();
+        copied.ok(
+            "campaign.open",
+            json!({"path":untouched,"expectedRevision":0}),
+        );
+        assert_eq!(
+            copied.ok("workspace.status", json!({}))["state"],
+            original["state"]
+        );
+        copied.close();
+    }
+    host.close();
+    assert_eq!(db_version(), 26);
+    let mut host = Client::new();
+    let reopened = host.ok("campaign.open", json!({"path":path,"expectedRevision":0}));
+    let original = host.ok("workspace.status", json!({}));
+    let changed = workspace_action(
+        &mut host,
+        json!({"kind":"setPresenterSidebar","open":false,"width":340.75}),
+    );
+    let mut expected = original["state"].clone();
+    expected["presenterSidebar"] = json!({"open":false,"width":340.75});
+    assert_eq!(changed["state"], expected);
+    assert_eq!(changed["layoutDirty"], original["layoutDirty"]);
+    assert_eq!(host.ok("campaign.inspect", json!({})), reopened);
+    assert_eq!(host.ok("presentation.live", json!({})), Value::Null);
+    host.close();
+    assert_eq!(db_version(), 27);
+    let mut host = Client::new();
+    let reopened = host.ok("campaign.open", json!({"path":path,"expectedRevision":0}));
+    assert_eq!(host.ok("workspace.status", json!({}))["state"], expected);
+    presenter_stage(&mut host, json!({"kind":"npc","npcId":npc_id}));
+    presenter_action(&mut host, "presentation.play");
+    presenter_action(&mut host, "presentation.pause");
+    let draft=host.ok("npc.update",json!({"npcId":npc_id,"name":"PRIVATE_UNSAVED_NAME","expectedRevision":revision(&reopened)}));
+    let dirty = host.ok("campaign.inspect", json!({}));
+    assert!(dirty["dirty"].as_bool().unwrap());
+    let history = host.ok("history.status", json!({}));
+    let live = host.ok("presentation.live", json!({}));
+    let mut held = host.ok("presentation.status", json!({}));
+    held.as_object_mut().unwrap().remove("elapsedMs");
+    let initial = host.ok("workspace.status", json!({}));
+    let cursor = host.ok("state.subscribe", json!({}));
+    for (action, code) in [
+        (
+            json!({"kind":"setPresenterSidebar","open":true,"width":199.99}),
+            "validation",
+        ),
+        (
+            json!({"kind":"setPresenterSidebar","open":true,"width":400.01}),
+            "validation",
+        ),
+        (
+            json!({"kind":"setPresenterSidebar","open":true}),
+            "invalid_params",
+        ),
+        (
+            json!({"kind":"setPresenterSidebar","open":true,"width":300,"extra":"PRIVATE"}),
+            "invalid_params",
+        ),
+    ] {
+        assert_eq!(
+            error_code(&host.request("workspace.apply", workspace_params(&initial, action))),
+            code
+        );
+        assert_eq!(host.ok("workspace.status", json!({})), initial);
+        assert_eq!(host.ok("state.subscribe", json!({})), cursor);
+    }
+    let changed = workspace_action(
+        &mut host,
+        json!({"kind":"setPresenterSidebar","open":true,"width":321.125}),
+    );
+    let mut expected = initial["state"].clone();
+    expected["presenterSidebar"] = json!({"open":true,"width":321.125});
+    assert_eq!(changed["state"], expected);
+    let mut stale = workspace_params(
+        &initial,
+        json!({"kind":"setPresenterSidebar","open":false,"width":310}),
+    );
+    assert_eq!(
+        error_code(&host.request("workspace.apply", stale.clone())),
+        "conflict"
+    );
+    stale["expectedWorkspaceRevision"] = changed["workspaceRevision"].clone();
+    stale["campaignId"] = json!("different-campaign");
+    assert_eq!(
+        error_code(&host.request("workspace.apply", stale)),
+        "conflict"
+    );
+    assert_eq!(
+        workspace_action(
+            &mut host,
+            json!({"kind":"setPresenterSidebar","open":true,"width":321.125})
+        ),
+        changed
+    );
+    let after = host.ok("state.subscribe", json!({}));
+    let mut vector = cursor["state"].clone();
+    vector["workspaceRevision"] = changed["workspaceRevision"].clone();
+    assert_eq!(after["state"], vector);
+    assert_eq!(
+        after["cursor"]["sequence"].as_u64().unwrap(),
+        cursor["cursor"]["sequence"].as_u64().unwrap() + 1
+    );
+    let events=host.ok("state.events",json!({"hostEpoch":cursor["cursor"]["hostEpoch"],"afterSequence":cursor["cursor"]["sequence"],"limit":128}));
+    assert_eq!(events["events"].as_array().unwrap().len(), 1);
+    assert_eq!(events["events"][0]["state"], vector);
+    assert!(!events.to_string().contains("presenterSidebar"));
+    let gm = workspace_action(
+        &mut host,
+        json!({"kind":"setSidebar","open":true,"width":225.5}),
+    );
+    assert_eq!(
+        gm["state"]["presenterSidebar"],
+        changed["state"]["presenterSidebar"]
+    );
+    assert!(gm["layoutDirty"].as_bool().unwrap());
+    let gm = workspace_action(
+        &mut host,
+        json!({"kind":"createLayout","name":"Other","disposition":"discard"}),
+    );
+    assert_eq!(
+        gm["state"]["presenterSidebar"],
+        changed["state"]["presenterSidebar"]
+    );
+    assert_eq!(
+        gm["state"]["working"]["sidebar"],
+        json!({"open":true,"width":256.0})
+    );
+    assert!(!gm["layoutDirty"].as_bool().unwrap());
+    assert_eq!(host.ok("campaign.inspect", json!({})), dirty);
+    assert_eq!(host.ok("history.status", json!({})), history);
+    assert_eq!(host.ok("presentation.live", json!({})), live);
+    let mut after_held = host.ok("presentation.status", json!({}));
+    after_held.as_object_mut().unwrap().remove("elapsedMs");
+    assert_eq!(after_held, held);
+    let recovery = folder.path().join("private.campaign-recovery.json");
+    let checkpoint = host.ok(
+        "recovery.checkpoint",
+        json!({"path":recovery,"expectedRevision":revision(&draft)}),
+    );
+    let raw: Value = serde_json::from_slice(&std::fs::read(&recovery).unwrap()).unwrap();
+    assert_eq!(raw["data"]["version"], 1);
+    let mut gm_only = gm["state"].clone();
+    gm_only.as_object_mut().unwrap().remove("presenterSidebar");
+    assert_eq!(raw["data"]["workspace"], gm_only);
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    let copy = {
+        let copy = folder.path().join("workspace-copy.campaign");
+        assert_eq!(
+            host.ok(
+                "campaign.saveCopy",
+                json!({"path":copy,"expectedRevision":revision(&draft)})
+            )["databaseVersion"],
+            27
+        );
+        copy
+    };
+    host.close();
+    let mut fresh = Client::new();
+    let reopened = fresh.ok("campaign.open", json!({"path":path,"expectedRevision":0}));
+    assert_eq!(reopened["campaign"], committed);
+    assert_eq!(
+        fresh.ok("workspace.status", json!({}))["state"],
+        gm["state"]
+    );
+    assert_eq!(fresh.ok("presentation.live", json!({})), Value::Null);
+    assert_eq!(
+        fresh.ok("presentation.status", json!({}))["live"],
+        held["live"]
+    );
+    let mut recovered = Client::new();
+    let fork=recovered.ok("recovery.restore",json!({"path":recovery,"expectedRevision":0,"expectedIntegritySha256":checkpoint["integritySha256"]}));
+    assert_ne!(fork["campaign"]["id"], committed["id"]);
+    assert_eq!(
+        recovered.ok("workspace.status", json!({}))["state"],
+        gm_only
+    );
+    assert_eq!(recovered.ok("presentation.live", json!({})), Value::Null);
+    recovered.close();
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    {
+        let mut copied = Client::new();
+        let reopened = copied.ok("campaign.open", json!({"path":copy,"expectedRevision":0}));
+        assert_eq!(reopened["campaign"], committed);
+        assert_eq!(
+            copied.ok("workspace.status", json!({}))["state"],
+            gm["state"]
+        );
+        assert_eq!(copied.ok("presentation.live", json!({})), Value::Null);
+        copied.close();
+    }
+    let defaulted = workspace_action(
+        &mut fresh,
+        json!({"kind":"setPresenterSidebar","open":true,"width":256}),
+    );
+    assert_eq!(defaulted["state"], gm_only);
+    assert!(!defaulted["layoutDirty"].as_bool().unwrap());
+    fresh.close();
 }

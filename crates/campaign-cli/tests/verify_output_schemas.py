@@ -709,6 +709,24 @@ def main():
             del malformed["state"]["working"]["tree"]["second"]["tabs"][0]["position"]["selectedPinId"]
             c.reject("workspace.apply", malformed)
             assert c.call("campaign.inspect")["revision"] == rev
+            assert "presenterSidebar" not in positioned["state"]
+            request = dict(campaignId=positioned["campaignId"], expectedWorkspaceRevision=positioned["workspaceRevision"],
+                           action={"kind":"setPresenterSidebar","open":False,"width":339.25})
+            input_validator = Draft202012Validator(c.inputs["workspace.apply"], registry=Registry(retrieve=no_retrieval))
+            input_validator.validate(request)
+            for change in ({"width":199.9}, {"width":400.1}, {"width":None}, {"private":True}):
+                bad=copy.deepcopy(request);bad["action"].update(change)
+                try:input_validator.validate(bad)
+                except ValidationError:pass
+                else:raise AssertionError("Invalid Presenter sidebar input schema accepted")
+            sidebar=c.call("workspace.apply",**request)
+            expected=copy.deepcopy(positioned["state"]);expected["presenterSidebar"]={"open":False,"width":339.25}
+            assert sidebar["state"]==expected and sidebar["layoutDirty"]==positioned["layoutDirty"]
+            assert c.call("workspace.status")==sidebar
+            for change in ({"width":199.9},{"width":400.1},{"private":True},{"open":None}):
+                bad=copy.deepcopy(sidebar);bad["state"]["presenterSidebar"].update(change);c.reject("workspace.status",bad)
+            malformed=copy.deepcopy(sidebar);del malformed["state"]["presenterSidebar"]["open"];c.reject("workspace.apply",malformed)
+            malformed=copy.deepcopy(sidebar);malformed["state"]["presenterSidebar"]=None;c.reject("workspace.status",malformed)
 
             draft = c.call("recovery.checkpoint", path=draft_path, expectedRevision=rev)
             assert draft["source"] is None

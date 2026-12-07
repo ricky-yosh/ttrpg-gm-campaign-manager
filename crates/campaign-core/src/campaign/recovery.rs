@@ -430,6 +430,9 @@ fn read_verified(path: &Path) -> Result<RestoredRecovery> {
     }
     data.campaign.validate()?;
     data.workspace.validate()?;
+    if data.workspace.has_presenter_sidebar_preference() {
+        return Err("Recovery v1 workspace cannot retain Presenter mode preferences.".into());
+    }
     let mut canonical = serde_json::to_value(&data).map_err(|e| e.to_string())?;
     if canonical_sha256(&canonical)? != file.integrity_sha256 {
         return Err("Recovery integrity digest mismatch.".into());
@@ -507,6 +510,7 @@ pub(super) fn checkpoint(
     } else {
         None
     };
+    let gm_workspace = workspace.gm_recovery_snapshot();
     let snapshot = RecoveryDataRef {
         format: FORMAT,
         version: VERSION,
@@ -514,7 +518,7 @@ pub(super) fn checkpoint(
         captured_revision,
         source: provenance.as_ref(),
         campaign,
-        workspace,
+        workspace: &gm_workspace,
     };
     let placeholder = "0".repeat(64);
     let mut budget = Budget::new(MAX_RECOVERY_BYTES, BUDGET_ERROR);
@@ -632,6 +636,48 @@ mod tests {
         assert_eq!(inspect(&path).unwrap(), summary);
     }
 
+    #[test]
+    fn recovery_v1_digest_and_gm_workspace_omit_independent_presenter_sidebar() {
+        let temp = tempfile::tempdir().unwrap();
+        let old = temp.path().join("old.campaign-recovery.json");
+        let new = temp.path().join("new.campaign-recovery.json");
+        let mut workspace = native_workspace::State::default();
+        workspace
+            .apply(
+                native_workspace::Action::SetSidebar {
+                    open: false,
+                    width: 305.5,
+                },
+                |_| true,
+            )
+            .unwrap();
+        let gm = workspace.clone();
+        let original = checkpoint(&old, &campaign(), &gm, None, "2026-01-01", 7).unwrap();
+        workspace
+            .apply(
+                native_workspace::Action::SetPresenterSidebar {
+                    open: false,
+                    width: 333.25,
+                },
+                |_| true,
+            )
+            .unwrap();
+        let changed = checkpoint(&new, &campaign(), &workspace, None, "2026-01-01", 7).unwrap();
+        assert_eq!(original.integrity_sha256(), changed.integrity_sha256());
+        assert_eq!(fs::read(&old).unwrap(), fs::read(&new).unwrap());
+        let raw: Value = serde_json::from_slice(&fs::read(&new).unwrap()).unwrap();
+        assert_eq!(raw["data"]["version"], 1);
+        assert!(raw["data"]["workspace"].get("presenterSidebar").is_none());
+        assert_eq!(restore(&new).unwrap().workspace, gm);
+        assert!(workspace.has_presenter_sidebar_preference());
+        // Even a default-valued field is an unsupported v1 raw field. Do not
+        // canonicalize it away and accept the original digest.
+        let mut injected = raw;
+        injected["data"]["workspace"]["presenterSidebar"] = json!({"open":true,"width":256.0});
+        let invalid = temp.path().join("invalid.campaign-recovery.json");
+        fs::write(&invalid, serde_json::to_vec(&injected).unwrap()).unwrap();
+        assert!(restore(&invalid).is_err());
+    }
     #[test]
     fn managed_images_are_inlined_and_source_is_never_needed_for_restore() {
         let temp = tempfile::tempdir().unwrap();

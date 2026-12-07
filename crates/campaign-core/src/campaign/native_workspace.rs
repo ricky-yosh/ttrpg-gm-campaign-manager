@@ -1,4 +1,4 @@
-//! Native, renderer-independent GM workspace state.
+//! Native, renderer-independent workspace state.
 //!
 //! A named layout has an explicitly saved arrangement and a working copy. Tabs,
 //! navigation and view positions identify records rather than containing record
@@ -449,7 +449,17 @@ impl Node {
 #[serde(deny_unknown_fields)]
 struct Sidebar {
     open: bool,
+    #[schemars(range(min = 200, max = 400))]
     width: f64,
+}
+
+impl Sidebar {
+    fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+    fn valid(&self) -> bool {
+        (200.0..=400.0).contains(&self.width)
+    }
 }
 
 impl Default for Sidebar {
@@ -502,9 +512,7 @@ impl Arrangement {
         // those copies, but not confused with a layout identity.
         self.tree
             .validate(1, next_id, &mut layout_ids.clone(), &mut HashSet::new())?;
-        if self.tree.pane(self.focused_pane).is_none()
-            || !(200.0..=400.0).contains(&self.sidebar.width)
-        {
+        if self.tree.pane(self.focused_pane).is_none() || !self.sidebar.valid() {
             return Err("Invalid workspace focused pane or sidebar.".into());
         }
         Ok(())
@@ -588,6 +596,13 @@ pub(super) enum Action {
         open: bool,
         width: f64,
     },
+    /// Private Presenter-shell preference, not a presentation command and
+    /// not part of any named GM layout.
+    SetPresenterSidebar {
+        open: bool,
+        #[schemars(range(min = 200, max = 400))]
+        width: f64,
+    },
     Navigate {
         direction: Direction,
         disposition: Option<SwitchDisposition>,
@@ -624,6 +639,24 @@ pub(super) struct State {
     history: Vec<Visit>,
     history_index: Option<usize>,
     recently_closed: Vec<Visit>,
+    // v27 private mode preference. Omit the default to preserve the exact
+    // historical v1–26 workspace representation and recovery digest.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_presenter_sidebar"
+    )]
+    #[schemars(with = "Sidebar")]
+    presenter_sidebar: Option<Sidebar>,
+}
+
+// Preserve presence for format-version guards (even an explicitly supplied
+// default), while retaining direct typed duplicate-field rejection. A present
+// preference must be an object, never null.
+fn deserialize_presenter_sidebar<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Sidebar>, D::Error> {
+    Sidebar::deserialize(deserializer).map(Some)
 }
 
 impl Default for State {
@@ -641,11 +674,23 @@ impl Default for State {
             history: Vec::new(),
             history_index: None,
             recently_closed: Vec::new(),
+            presenter_sidebar: None,
         }
     }
 }
 
 impl State {
+    /// Recovery v1 captures GM workspace only, never Presenter mode state.
+    /// Do not mutate the original workspace or change the historic wire.
+    pub(super) fn gm_recovery_snapshot(&self) -> Self {
+        let mut snapshot = self.clone();
+        snapshot.presenter_sidebar = None;
+        snapshot
+    }
+    pub(super) fn has_presenter_sidebar_preference(&self) -> bool {
+        self.presenter_sidebar.is_some()
+    }
+
     /// Best-effort import of an earlier Dockview arrangement; the caller keeps
     /// the original workspace document untouched. Only known semantic
     /// destinations and bounded view positions cross this boundary.
@@ -890,7 +935,11 @@ impl State {
     /// Validate structural invariants before accepting a persisted snapshot;
     /// missing domain records are expected and are skipped during navigation.
     pub(super) fn validate(&self) -> Result<(), String> {
-        if self.next_id < 3
+        if self
+            .presenter_sidebar
+            .as_ref()
+            .is_some_and(|sidebar| !sidebar.valid() || sidebar.is_default())
+            || self.next_id < 3
             || self.layouts.is_empty()
             || self.layouts.len() > MAX_LAYOUTS
             || self.layout(self.active_layout).is_none()
@@ -1146,6 +1195,10 @@ impl State {
                 self.refresh_history(pane, &tab);
             }
             Action::SetSidebar { open, width } => self.working.sidebar = Sidebar { open, width },
+            Action::SetPresenterSidebar { open, width } => {
+                let sidebar = Sidebar { open, width };
+                self.presenter_sidebar = (!sidebar.is_default()).then_some(sidebar);
+            }
             Action::Navigate {
                 direction,
                 disposition,
@@ -1252,6 +1305,105 @@ mod tests {
         state.apply(action, |_| true).unwrap()
     }
 
+    #[test]
+    fn presenter_sidebar_is_exact_independent_and_default_omitted() {
+        use serde_json::json;
+        let mut state = State::default();
+        let historical = serde_json::to_value(&state).unwrap();
+        assert!(historical.get("presenterSidebar").is_none());
+        let restored: State = serde_json::from_value(historical.clone()).unwrap();
+        assert_eq!(restored, state);
+        assert!(!apply(
+            &mut state,
+            Action::SetPresenterSidebar {
+                open: true,
+                width: 256.0
+            }
+        ));
+        assert!(apply(
+            &mut state,
+            Action::SetPresenterSidebar {
+                open: false,
+                width: 333.25
+            }
+        ));
+        let actual = serde_json::to_value(&state).unwrap();
+        let mut expected = historical.clone();
+        expected["presenterSidebar"] = json!({"open":false,"width":333.25});
+        assert_eq!(actual, expected);
+        assert!(!state.layout_dirty());
+        assert_eq!(state.gm_recovery_snapshot(), restored);
+        for width in [199.99, 400.01, f64::NAN, f64::INFINITY] {
+            assert!(state
+                .apply(Action::SetPresenterSidebar { open: true, width }, |_| true)
+                .is_err());
+            assert_eq!(serde_json::to_value(&state).unwrap(), expected);
+        }
+        assert!(!apply(
+            &mut state,
+            Action::SetPresenterSidebar {
+                open: false,
+                width: 333.25
+            }
+        ));
+        assert!(apply(
+            &mut state,
+            Action::SetSidebar {
+                open: true,
+                width: 275.
+            }
+        ));
+        assert!(state.layout_dirty());
+        assert!(apply(
+            &mut state,
+            Action::CreateLayout {
+                name: "Other".into(),
+                disposition: Some(SwitchDisposition::Discard)
+            }
+        ));
+        assert_eq!(
+            state.presenter_sidebar,
+            Some(Sidebar {
+                open: false,
+                width: 333.25
+            })
+        );
+        assert_eq!(state.working.sidebar, Sidebar::default());
+        assert!(apply(
+            &mut state,
+            Action::SetPresenterSidebar {
+                open: true,
+                width: 256.
+            }
+        ));
+        assert!(serde_json::to_value(&state)
+            .unwrap()
+            .get("presenterSidebar")
+            .is_none());
+        assert!(!state.layout_dirty());
+        let mut malformed = historical;
+        malformed["presenterSidebar"] = json!({"open":true,"width":401});
+        assert!(serde_json::from_value::<State>(malformed.clone())
+            .unwrap()
+            .validate()
+            .is_err());
+        malformed["presenterSidebar"]["private"] = json!(true);
+        assert!(serde_json::from_value::<State>(malformed).is_err());
+        let mut explicit = serde_json::to_value(State::default()).unwrap();
+        explicit["presenterSidebar"] = json!({"open":true,"width":256});
+        assert!(serde_json::from_value::<State>(explicit.clone())
+            .unwrap()
+            .validate()
+            .is_err());
+        let duplicate = format!(
+            "{},\"presenterSidebar\":{{\"open\":false,\"width\":320}}}}",
+            explicit.to_string().strip_suffix('}').unwrap()
+        );
+        assert!(serde_json::from_str::<serde_json::Value>(&duplicate).is_ok());
+        assert!(serde_json::from_str::<State>(&duplicate).is_err());
+        explicit["presenterSidebar"] = serde_json::Value::Null;
+        assert!(serde_json::from_value::<State>(explicit).is_err());
+    }
     fn open(state: &mut State, id: &str) -> Id {
         apply(
             state,

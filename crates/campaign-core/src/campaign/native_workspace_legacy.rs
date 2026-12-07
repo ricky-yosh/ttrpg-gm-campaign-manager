@@ -702,6 +702,7 @@ pub(super) fn import(
         history,
         history_index,
         recently_closed: Vec::new(),
+        presenter_sidebar: None,
     };
     if state.history.is_empty() {
         state.record_visit();

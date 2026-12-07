@@ -555,7 +555,7 @@ frames, overlays, playback commands or the timer. Mode toggle itself is local
 UI navigation and must not stage, start or stop. Native controls follow in
 a separate milestone. The new checkpoint member is omitted when empty;
 v24 packages read without migration and the first checkpoint mutation
-upgraded atomically to v25 when introduced (current writers upgrade to v26). Legacy ordinary saves preserve the checkpoint.
+upgraded atomically to v25 when introduced (current writers upgrade to v27). Legacy ordinary saves preserve the checkpoint.
 
 #### Explicit player links (v26)
 
@@ -667,13 +667,14 @@ media links remain separate work; no inferred record-artwork reuse.
 
 ### Native GM workspace checkpoints
 
-The renderer-independent GM workspace is separate from campaign authoring
-history and Presenter state. `workspace.status` has no parameters and returns
+The renderer-independent workspace checkpoint is separate from campaign authoring
+history and Presenter output state. It owns named GM arrangements and the
+private Presenter-shell sidebar preference independently. `workspace.status` has no parameters and returns
 `campaignId`, `workspaceRevision`, `persisted`, `layoutDirty`, `canGoBack`,
 `canGoForward`, and a typed `state`. The state includes the active named layout,
 each layout's saved arrangement, the working arrangement's recursive split or
 pane tree, focused pane, tabs and positions, sidebar, navigation cursor and
-recently closed tabs. Layout, node and tab IDs are numeric, stable within the
+recently closed tabs, plus optional `presenterSidebar` (v27). Layout, node and tab IDs are numeric, stable within the
 workspace; record destinations use their stable campaign record IDs, not names.
 
 Apply semantic actions against the returned campaign and workspace revision:
@@ -704,7 +705,8 @@ Actions:
 | --- | --- |
 | `open`, `focus`, `close`, `reopen` | Open or focus a stable destination (optional target pane), select a tab, close it, or reopen the latest available closed tab. Closing an empty leaf collapses its split. |
 | `move`, `split`, `resize` | Move/reorder a tab at a pane's resulting index; move a tab into a new adjacent pane using horizontal/vertical axis and before/after side; resize a split by ratio (0.05–0.95). |
-| `setPosition`, `setSidebar` | Remember per-tab scroll, map camera, selection, inspector, query/filter and item-catalog options; update the workspace sidebar; neither adds a history entry. |
+| `setPosition`, `setSidebar` | Remember per-tab scroll, map camera, selection, inspector, query/filter and item-catalog options; update the active GM arrangement sidebar; neither adds a history entry. |
+| `setPresenterSidebar` | Independently set private Presenter-shell `open` and `width` (finite 200–400). Never edits the GM arrangement, its saved baseline, visit history, campaign data or Presenter output. |
 | `navigate` | `direction` is `back` or `forward`; skip unavailable destinations and deleted layouts, optionally reopen closed tabs at their latest remembered position. Fresh visits truncate the forward branch. |
 | `createLayout`, `saveLayout`, `saveLayoutAs`, `revertLayout` | Create a named empty arrangement, explicitly commit the working arrangement to the named baseline, save a copy under a new name, or restore the named baseline. |
 | `switchLayout`, `renameLayout`, `deleteLayout` | Switch or manage named layouts; names are unique case-insensitively and the active layout cannot be deleted. |
@@ -730,13 +732,32 @@ in a separate transaction, without committing dirty record edits. A
 persistence failure preserves the previous workspace, campaign/history, and
 Presenter. Navigating in GM mode never changes the projector.
 
+**Independent Presenter sidebar (v27).** An absent `state.presenterSidebar`
+means the exact default `{ "open": true, "width": 256 }`; non-default
+preferences appear as a strictly typed object containing those two fields.
+Setting the default again omits the field. `setPresenterSidebar` uses the same
+workspace revision and campaign ID guard as all workspace actions, changes
+only that preference, never affects `layoutDirty`, and is independent of GM
+layout save/revert/switch. No-op and rejected actions do not checkpoint or
+advance the revision. A changed preference increments only the workspace
+revision and the corresponding payload-free state event, never the
+presentation/authoring revision. It is persisted immediately for a saved
+package, even while Presenter is paused or campaign authoring is dirty;
+verified Save Copy and fresh package Open preserve it without restoring or
+starting player output. Native sidebar controls are a separate milestone.
+
+```json
+{"method":"workspace.apply","params":{"campaignId":"campaign-id","expectedWorkspaceRevision":1,"action":{"kind":"setPresenterSidebar","open":false,"width":320}}}
+```
+
 Database v11 stores this checkpoint in `native_workspace_state`, separate from
 the existing Dockview JSON in `workspace_state`. Version 19 adds the typed
 Search/Archive directory and CreatureDefinition record destination variants
 to the existing checkpoint JSON; version 22 adds the Scenes directory
-variant to that same JSON, with no table changes. Older checkpoints remain
-valid and opening them does not migrate; older readers must reject v22
-rather than misinterpret a new destination. A changed
+variant to that same JSON; version 27 adds the optional independent Presenter
+sidebar preference, with no table changes. Older checkpoints remain
+valid and opening them does not migrate; older readers reject newer database versions
+rather than misinterpret new data. A changed
 workspace action upgrades the database atomically with its new checkpoint,
 without saving dirty authoring records or changing Presenter. When no native row exists,
 opening a package conservatively translates recognized named layouts, pane
@@ -763,10 +784,10 @@ discarding an unsaved new NPC) remain unavailable tabs that can be closed; the
 navigation traversal skips them. Corrupt native checkpoint rows reject Open
 rather than silently replacing data.
 
-This contract covers the single-window GM semantic state. Native layout
-switcher/dialogs, actual tab drag-and-drop and split rendering, additional GM
-windows, Presenter workspace restoration, keyboard wiring and screenshot
-interaction evidence remain separate native UI work.
+This contract covers the renderer-independent GM semantic state and private
+Presenter sidebar preference. Native layout and tab interaction, sidebar
+mode controls, keyboard wiring and screenshot evidence are verified separately;
+this core contract alone does not qualify native UI or additional windows.
 
 ### Compound new location with atlas pin
 
@@ -1869,9 +1890,9 @@ remaining actual output DTOs are migrated.
 - Campaign packages are folders containing `campaign.sqlite` and `assets/`.
   Turso may leave a `campaign.sqlite-wal` sidecar; keep the entire package
   together. Use the verified Save Copy operation for an open campaign.
-- The Turso adapter reads database versions 1–26 and writes version 26. Missing
+- The Turso adapter reads database versions 1–27 and writes version 27. Missing
   collections default to empty; older packages upgrade on Save or explicit
-  workspace/presentation checkpoint mutation. Version 26 adds the player_link_reveals singleton and optional private held link evidence; v25 readers reject v26. Legacy authoritative saved permission is retained for surviving exact semantic edges and stale echoes cannot reauthorize them. Version 25 adds omitted-empty private Presenter navigation in checkpoint JSON; v24 readers reject the newer DB version. Version 24 adds separate explicit item/thread public cards and checkpoint frame variants. Version 23 adds canonical native faction affiliation ownership/classification and directed structure in existing JSON. Version 22 adds the typed Scenes workspace directory. Version 21 adds the scene_record table and explicit saved Scene cues. Version 20 adds default-empty private Presenter tabs and optional normalized Live/Next viewport in the existing checkpoint JSON. Version 19 adds typed Search/Archive directory and CreatureDefinition workspace destinations without changing existing destination meanings or record tables. Version 18 adds optional typed session/beat origin references in existing story_thread JSON. Version 17 adds default-empty independent layer composition within the existing presentation checkpoint JSON; Version 16 adds the lifecycle singleton; Version 15 adds the campaign-level party_knowledge table (NPC/faction IDs); existing location classifications are preserved. Version 14 adds default-empty retained geometric overlays in existing map_record JSON. Version 13 adds ordered session visits
+  workspace/presentation checkpoint mutation. Version 27 adds optional independent private Presenter sidebar preferences in native workspace JSON, default omitted; v26 readers reject v27. Version 26 adds the player_link_reveals singleton and optional private held link evidence; v25 readers reject v26. Legacy authoritative saved permission is retained for surviving exact semantic edges and stale echoes cannot reauthorize them. Version 25 adds omitted-empty private Presenter navigation in checkpoint JSON; v24 readers reject the newer DB version. Version 24 adds separate explicit item/thread public cards and checkpoint frame variants. Version 23 adds canonical native faction affiliation ownership/classification and directed structure in existing JSON. Version 22 adds the typed Scenes workspace directory. Version 21 adds the scene_record table and explicit saved Scene cues. Version 20 adds default-empty private Presenter tabs and optional normalized Live/Next viewport in the existing checkpoint JSON. Version 19 adds typed Search/Archive directory and CreatureDefinition workspace destinations without changing existing destination meanings or record tables. Version 18 adds optional typed session/beat origin references in existing story_thread JSON. Version 17 adds default-empty independent layer composition within the existing presentation checkpoint JSON; Version 16 adds the lifecycle singleton; Version 15 adds the campaign-level party_knowledge table (NPC/faction IDs); existing location classifications are preserved. Version 14 adds default-empty retained geometric overlays in existing map_record JSON. Version 13 adds ordered session visits
   and optional planned beat places in existing `session_record` JSON; earlier rows
   default to empty visits/absent plans. Legacy snapshots preserve complete persisted
   native sessions, including omitted records. Version 12 adds map visibility as
@@ -2000,7 +2021,10 @@ policy, ZIP export, and GUI file-picker wiring remain separate work.
 Recovery is an opt-in GM-only operation, separate from saving, verified Save Copy,
 and Presenter checkpoints. It captures the accepted dirty authoring aggregate and
 current typed GM workspace, including records, links, private notes and referenced
-images. It does **not** capture undo/redo history, Presenter Live/Next/timing,
+images. The unchanged v1 recovery format deliberately omits the independent
+Presenter sidebar preference; detached restoration defaults it while the source
+package and verified Save Copy retain it. It does **not** capture undo/redo
+history, Presenter Live/Next/timing,
 unsubmitted editor buffers or a package lock. It never fires automatically.
 
 - `recovery.checkpoint {path, expectedRevision}` requires accepted unsaved changes
@@ -2113,7 +2137,7 @@ attach to the desktop app.
   composite pin provenance, historical location preservation after relink/removal,
   GM-only plan/visit backlinks, old update compatibility and legacy snapshot
   retention, movement/knowledge/Presenter isolation, saved reopen and verified copy;
-- v1–v26 database reads, v26 writes, v5/v6/v7/v8/v9/v10/v11/v12/v13/v14/v15/v16/v17/v18/v19/v20/v21/v22/v23/v24/v25 upgrades, a complex legacy package
+- v1–v27 database reads, v27 writes, v5/v6/v7/v8/v9/v10/v11/v12/v13/v14/v15/v16/v17/v18/v19/v20/v21/v22/v23/v24/v25/v26 upgrades, a complex legacy package
   round trip through both adapters after moving the package, FK enforcement,
   transaction rollback, asset hashing/verification, and future-version rejection;
 - JSON-RPC parse/request/method/parameter errors, notifications, CLI exit status,
