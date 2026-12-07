@@ -65,7 +65,16 @@ try:
             if delayed and method not in logged:
                 logged.add(method)
                 log.write(json.dumps(dict(method=method,phase="delayed"))+"\n")
-                time.sleep(4 if mode=="delay-second-heartbeat" else 2)
+                if mode=="delay-play" and os.environ.get("CAMPAIGN_WORKER_PLAY_RELEASE"):
+                    assert "result" in result, "Expected genuine successful synthetic Play response"
+                    release=os.environ["CAMPAIGN_WORKER_PLAY_RELEASE"]
+                    deadline=time.monotonic()+22
+                    while not os.path.exists(release):
+                        if time.monotonic()>=deadline:
+                            raise AssertionError("Held synthetic Play exceeded verifier budget")
+                        time.sleep(.025)
+                else:
+                    time.sleep(4 if mode=="delay-second-heartbeat" else 2)
             sys.stdout.write(response);sys.stdout.flush()
             ack=dict(method=method,phase="ack",ok="result" in result)
             if method=="presentation.heartbeat" and "result" in result:

@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 
 app = Path(__file__).resolve().parent.parent
 real = os.environ.get("CAMPAIGN_HOST", str(app.parent.parent/"target/debug/campaign"))
@@ -64,7 +65,45 @@ def capture(name,mode,kind,checkpoint):
     elif name=="stopped":
         args+=["--tree-at",f"{t+4.95}"]
     with (out/f"{name}.log").open("w") as log:
-        subprocess.run(args,env=environment,stdout=log,stderr=subprocess.STDOUT,check=True)
+        if mode=="delay-play":
+            release=out/f"{name}-release"
+            environment["CAMPAIGN_WORKER_PLAY_RELEASE"]=str(release)
+            sample=out/(f"{name}.json" if name=="busy" else f"{name}.0.json")
+            assert not release.exists() and not sample.exists(), "Held Play requires fresh evidence paths"
+            with subprocess.Popen(args,env=environment,stdout=log,stderr=subprocess.STDOUT) as native:
+                # Capture the actual completed scripted tree while a real
+                # exact Play response is withheld. Never infer its phase from
+                # wire after native shutdown or synthetic virtual time.
+                deadline=time.monotonic()+120
+                wire_path=out/f"{name}-wire.jsonl"
+                held_at=None
+                try:
+                    while time.monotonic()<deadline:
+                        rows=[json.loads(l) for l in wire_path.read_text().splitlines() if l.endswith("}")] if wire_path.exists() else []
+                        if rows and rows[-1]==dict(method="presentation.play",phase="delayed"):
+                            if held_at is None:held_at=time.monotonic()
+                            assert time.monotonic()-held_at<20, "held Play verifier budget exceeded"
+                            if sample.exists():
+                                try: observed=json.loads(sample.read_text())
+                                except json.JSONDecodeError: continue
+                                assert observed["elements"]
+                                assert rows[-1]==dict(method="presentation.play",phase="delayed")
+                                assert sum(r==dict(method="presentation.stop",phase="sent") for r in rows)==0
+                                (out/f"{name}-held-wire.jsonl").write_text("".join(json.dumps(r)+"\n" for r in rows))
+                                release.touch()
+                                break
+                        assert native.poll() is None, "native exited before held sample"
+                        time.sleep(.025)
+                    else:raise AssertionError("No held Play sample")
+                    assert native.wait(timeout=120)==0
+                finally:
+                    release.touch()
+                    if native.poll() is None:
+                        native.terminate()
+                        try:native.wait(timeout=5)
+                        except subprocess.TimeoutExpired:native.kill();native.wait()
+        else:
+            subprocess.run(args,env=environment,stdout=log,stderr=subprocess.STDOUT,check=True)
     tree=json.loads((out/f"{name}.json").read_text())
     wire=[json.loads(s) for s in (out/f"{name}-wire.jsonl").read_text().splitlines()]
     return package,tree,wire
@@ -85,7 +124,9 @@ if selected in ("all","busy"):
     assert count(wire,"presentation.play","delayed")==1
     assert count(wire,"presentation.stop","sent")==0
     assert count(wire,"presentation.stage","sent")==1
-    assert wire[-1]["method"]=="presentation.play" and wire[-1]["phase"]=="delayed"
+    at_sample=[json.loads(l) for l in (out/"busy-held-wire.jsonl").read_text().splitlines()]
+    assert at_sample[-1]["method"]=="presentation.play" and at_sample[-1]["phase"]=="delayed"
+    assert wire[:len(at_sample)]==at_sample
 if selected in ("all","stopped"):
     _,stopped,wire=capture("stopped","delay-play","play",8.5)
     assert "Stopped" in visible(stopped,"presenter-status"),visible(stopped,"status")

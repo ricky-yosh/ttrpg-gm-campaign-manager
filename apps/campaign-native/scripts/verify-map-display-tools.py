@@ -35,7 +35,13 @@ def image_point(rect,x,y):
 def capture(name,window,at,tree_at=None,rect=None):
     work=Path(tempfile.mkdtemp(prefix="display-tools-",dir=out));package=work/"Fixture.campaign"
     ids=json.loads(subprocess.check_output([sys.executable,str(app/"scripts/map-fixture.py"),str(package)],env=dict(os.environ,CAMPAIGN_HOST=str(host))))
-    env=dict(os.environ,CAMPAIGN_HOST=str(proxy),CAMPAIGN_REAL_HOST=str(host),CAMPAIGN_WORKER_TEST_MODE="normal",CAMPAIGN_WORKER_TEST_LOG=str(out/f"{name}-wire.jsonl"))
+    private=work/"private-environment"
+    private.mkdir(mode=0o700)
+    for d in ("runtime","cache","config","data","state","home"):(private/d).mkdir(mode=0o700)
+    env=dict(os.environ,CAMPAIGN_HOST=str(proxy),CAMPAIGN_REAL_HOST=str(host),CAMPAIGN_WORKER_TEST_MODE="normal",
+             CAMPAIGN_WORKER_TEST_LOG=str(out/f"{name}-wire.jsonl"),HOME=str(private/"home"),
+             XDG_RUNTIME_DIR=str(private/"runtime"),XDG_CACHE_HOME=str(private/"cache"),XDG_CONFIG_HOME=str(private/"config"),
+             XDG_DATA_HOME=str(private/"data"),XDG_STATE_HOME=str(private/"state"),GSETTINGS_BACKEND="memory")
     env.pop("CAMPAIGN_DEVELOPMENT_FIXTURE_PATH",None)
     e=[]
     def tap(t,key):e.append(dict(t=t,window="gm",type="tap",key=key,hold=.04))
@@ -64,18 +70,22 @@ def capture(name,window,at,tree_at=None,rect=None):
                           dx=fog_end[0]-fog_start[0],dy=fog_end[1]-fog_start[1],dur=.4))
         tap(20.0,"map-tools-calibrate");point(20.6,*start);point(21.1,*end)
         replace(21.6,"map-tools-reference-distance","13.25");tap(22.4,"map-tools-units-metres");tap(23.0,"map-tools-confirm")
-        tap(24.4,"map-tools-ruler");point(24.9,*start);point(25.3,*end);tap(26.0,"map-tools-measure")
-        tap(27.2,"map-toggle-gm-fog");tap(27.8,"map-tools-reveal");stroke(28.3)
+        tap(24.4,"map-tools-ruler");point(24.9,*start);point(25.3,*end)
+        # The accepted calibration/recovery and two local points can
+        # overlap a busy host frame; give them a full observation interval
+        # and check actual Measure readiness at 31.5. Single real tap and
+        # original exact fractional artwork coordinates, no action retry.
+        tap(31.8,"map-tools-measure")
+        tap(34.0,"map-toggle-gm-fog");tap(34.7,"map-tools-reveal");stroke(35.3)
         # Leave a complete post-gesture observation interval before the
-        # existing Save/Cancel sequence. The first synthetic capture had
-        # already observed the draft guard but sampled the previous status.
-        tap(31.3,"save-campaign");tap(32.0,"map-tools-discard")
-        tap(32.8,"map-tools-reveal");stroke(33.4);tap(34.4,"map-tools-confirm")
+        # existing Save/Cancel sequence.
+        tap(39.0,"save-campaign");tap(40.0,"map-tools-discard")
+        tap(41.0,"map-tools-reveal");stroke(41.7);tap(43.0,"map-tools-confirm")
         # The dedicated Presenter workspace now owns the Preview. Switching
         # locally must not stage or resume; inspect saved-only Next before
         # and after Save, then explicitly Resume.
-        tap(36.0,"shell-mode-presenter")
-        tap(38.2,"save-campaign");tap(42.0,"resume")
+        tap(45.0,"shell-mode-presenter")
+        tap(48.0,"save-campaign");tap(53.0,"resume")
     script=work/"journey.json";script.write_text(json.dumps(dict(events=e)))
     args=[binary,"--realtime","--window",window,"--size","1440x1700" if window=="gm" else "720x520","--scale","1","--fps","30","--script",script,"--at",str(at),
           "--tree",out/f"{name}.json","--snap",out/f"{name}.png"]
@@ -83,6 +93,7 @@ def capture(name,window,at,tree_at=None,rect=None):
     with (out/f"{name}.log").open("w") as log:subprocess.run(args,env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
     tree=json.loads((out/f"{name}.json").read_text())
     wire=[json.loads(x) for x in (out/f"{name}-wire.jsonl").read_text().splitlines()]
+    assert len(wire)%2==0 and all(a["phase"]=="sent" and b["phase"]=="ack" and a["method"]==b["method"] and b["ok"] for a,b in zip(wire[::2],wire[1::2],strict=True)),name
     return package,ids,tree,wire
 
 def has(tree,key,text=None):
@@ -111,8 +122,14 @@ def pixel(frame,x,y):
 _,_,geometry_tree,_=capture("display-geometry","gm",19.8)
 rect=artwork_rect(geometry_tree)
 assert "Record applied" in status(geometry_tree),status(geometry_tree)
-package,ids,tree,wire=capture("display-gm","gm",44.8,"19.8,23.9,26.9,30.9,31.7,32.5,34.0,35.2,37.5,41.2",rect)
-snapshots=[json.loads((out/f"display-gm.{i}.json").read_text()) for i in range(10)]
+package,ids,tree,wire=capture("display-gm","gm",55.8,"19.8,23.9,31.5,33.0,38.6,39.5,40.5,42.5,43.8,46.6,51.2",rect)
+observations=[json.loads((out/f"display-gm.{i}.json").read_text()) for i in range(11)]
+ready=observations[2]
+measure=[e for e in ready["elements"] if e.get("key")=="map-tools-measure" and not e.get("exiting")]
+assert len(measure)==1 and measure[0]["focusable"] and not measure[0]["inert"] and measure[0]["layerOpacity"]==1.0,measure
+assert artwork_rect(ready)==rect and "Artwork reference point selected locally" in status(ready),status(ready)
+# Keep all original snapshot assertions on the original milestones.
+snapshots=observations[:2]+observations[3:]
 assert all(artwork_rect(t)==rect for t in snapshots[:8])
 assert "Record applied" in status(snapshots[0]),status(snapshots[0])
 assert has(snapshots[0],"gm-map-canvas-display-overlay")
@@ -146,7 +163,7 @@ assert revealed(64,64) and revealed(192,89) and not revealed(240,200)
 assert live is None and presenter["status"]=="stopped"
 assert [m["label"] for m in presenter["live"]["markers"]]==["Scout","FOG_HIDDEN_CANARY"]
 # Independent held and resumed actual player captures; no GM overlay/notes.
-held,held_ids,held_tree,held_wire=capture("display-held","player",41.2,rect=rect)
+held,held_ids,held_tree,held_wire=capture("display-held","player",51.2,rect=rect)
 public(held_tree,True)
 _,held_map,held_checkpoint,held_live=readback(held,held_ids)
 assert held_map["map"]["calibration"]==record["calibration"]
@@ -156,7 +173,7 @@ assert [m["label"] for m in held_checkpoint["live"]["markers"]]==["Scout"]
 assert [m["label"] for m in held_checkpoint["next"]["markers"]]==["Scout","FOG_HIDDEN_CANARY"]
 assert pixel(held_checkpoint["live"],300,105)!=pixel(held_checkpoint["next"],300,105)
 assert pixel(held_checkpoint["live"],380,250)==pixel(held_checkpoint["next"],380,250)
-resumed,resumed_ids,resumed_tree,resumed_wire=capture("display-resumed","player",44.8,rect=rect)
+resumed,resumed_ids,resumed_tree,resumed_wire=capture("display-resumed","player",55.8,rect=rect)
 public(resumed_tree,False)
 _,resumed_map,_,_=readback(resumed,resumed_ids)
 assert resumed_map["map"]["calibration"]==record["calibration"]
