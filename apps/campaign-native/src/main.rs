@@ -5,6 +5,7 @@
 mod artwork_editor;
 mod camera_checkpoint;
 mod client;
+mod command_palette;
 mod creature_catalog_view;
 mod faction_members_view;
 mod file_picker;
@@ -1679,6 +1680,40 @@ fn shell_bar(state: &State, kit: &Kit) -> El {
             state.shell_mode_allowed() || state.show_keyboard_help,
             State::toggle_keyboard_help,
         ))
+        .child(
+            Button::new("Search…")
+                .variant(ButtonVariant::Ghost)
+                .disabled(!state.palette_allowed())
+                .on_press_tx(|s: &mut State, tx| s.open_palette(command_palette::Kind::Search, tx))
+                .build(kit)
+                .key("command-search-open"),
+        )
+        .child(
+            Button::new(
+                state
+                    .workspace
+                    .as_ref()
+                    .and_then(|w| {
+                        w.state
+                            .layouts
+                            .iter()
+                            .find(|l| l.id == w.state.active_layout)
+                            .map(|l| {
+                                format!(
+                                    "{}{} ⌄",
+                                    l.name.chars().take(32).collect::<String>(),
+                                    if w.layout_dirty { " *" } else { "" }
+                                )
+                            })
+                    })
+                    .unwrap_or_else(|| "Layouts ⌄".into()),
+            )
+            .variant(ButtonVariant::Ghost)
+            .disabled(!state.palette_allowed())
+            .on_press_tx(|s: &mut State, tx| s.open_palette(command_palette::Kind::Layout, tx))
+            .build(kit)
+            .key("layout-switcher-open"),
+        )
 }
 fn keyboard_help(state: &State, kit: &Kit) -> El {
     let mut panel = col()
@@ -1703,8 +1738,255 @@ fn keyboard_help(state: &State, kit: &Kit) -> El {
         State::toggle_keyboard_help,
     ))
 }
+fn palette_view(state: &State, kit: &Kit, p: &command_palette::Palette) -> El {
+    use command_palette::{Choice, Kind, Manage};
+    use workspace::Disposition;
+    let epoch = p.epoch;
+    let w = state.workspace.as_ref().expect("current palette workspace");
+    let mut dialog = col()
+        .key("command-palette")
+        .w_full()
+        .max_w(800.)
+        .gap(10.)
+        .padding(18.)
+        .fill(tint("#202c33"));
+    let title = match p.kind {
+        Kind::Search => "Global search and commands",
+        Kind::Layout => "Switch named layout",
+        Kind::Manager => "Manage named layouts",
+    };
+    dialog = dialog
+        .child(heading(title))
+        .child(muted("GM only · Player output is unchanged"));
+    if let Some(c) = &p.confirm {
+        dialog = dialog.child(text(&c.label).wrap().key("palette-confirm-label"));
+        let decision = |key: &str, label: &str, d| {
+            Button::new(label)
+                .variant(ButtonVariant::Contrast)
+                .disabled(state.blocked())
+                .on_press_tx(move |s: &mut State, tx| s.palette_confirm(epoch, d, tx))
+                .build(kit)
+                .key(key)
+        };
+        let mut choices = row().gap(8.);
+        if c.switch {
+            choices = choices
+                .child(decision(
+                    "palette-confirm-save",
+                    "Save and switch",
+                    Disposition::Save,
+                ))
+                .child(decision(
+                    "palette-confirm-discard",
+                    "Discard and switch",
+                    Disposition::Discard,
+                ));
+        } else {
+            choices = choices.child(decision(
+                "palette-confirm-yes",
+                "Confirm",
+                Disposition::Save,
+            ));
+        }
+        dialog = dialog.child(choices.child(decision(
+            "palette-confirm-cancel",
+            if c.switch { "Keep editing" } else { "Cancel" },
+            Disposition::KeepEditing,
+        )));
+    } else {
+        let field_label = if p.kind == Kind::Manager {
+            "Layout name"
+        } else {
+            "Search"
+        };
+        dialog = dialog.child(input(&p.field, "palette-input", field_label, move |s| {
+            s.palette_input(epoch)
+        }));
+        if let Some(err) = &p.error {
+            dialog = dialog.child(text(err).key("palette-error").wrap());
+        }
+        if p.kind == Kind::Manager {
+            let active = w
+                .state
+                .layouts
+                .iter()
+                .find(|l| l.id == w.state.active_layout)
+                .map(|l| l.name.as_str())
+                .unwrap_or("");
+            dialog = dialog.child(
+                muted(format!(
+                    "Active layout: {active}{}",
+                    if w.layout_dirty {
+                        " · unsaved changes"
+                    } else {
+                        " · saved"
+                    }
+                ))
+                .key("palette-active-layout"),
+            );
+            let action = |key: &str, label: &str, a: Manage, enabled: bool| {
+                let expected = p.field.text.clone();
+                Button::new(label)
+                    .variant(ButtonVariant::Ghost)
+                    .disabled(!enabled || state.blocked())
+                    .on_press_tx(move |s: &mut State, tx| s.palette_manage(epoch, &expected, a, tx))
+                    .build(kit)
+                    .key(key)
+            };
+            dialog = dialog.child(
+                row()
+                    .gap(4.)
+                    .flex_wrap()
+                    .child(action("palette-create", "New layout", Manage::Create, true))
+                    .child(action(
+                        "palette-save",
+                        "Save changes",
+                        Manage::Save,
+                        w.layout_dirty,
+                    ))
+                    .child(action(
+                        "palette-save-as",
+                        "Save as new",
+                        Manage::SaveAs,
+                        true,
+                    ))
+                    .child(action(
+                        "palette-rename",
+                        "Rename active",
+                        Manage::Rename,
+                        true,
+                    ))
+                    .child(action(
+                        "palette-revert",
+                        "Revert to saved",
+                        Manage::Revert,
+                        w.layout_dirty,
+                    )),
+            );
+            let mut list = col().gap(4.);
+            for l in &w.state.layouts {
+                if l.id != w.state.active_layout {
+                    list = list.child(action(
+                        &format!("palette-delete-{}", l.id),
+                        &format!("Delete {}", l.name),
+                        Manage::Delete(l.id),
+                        true,
+                    ));
+                }
+            }
+            dialog = dialog.child(list.max_h(280.).scroll(ScrollSpec::default()));
+        } else {
+            if p.pending.is_some() {
+                dialog = dialog.child(muted("Searching…"));
+            }
+            if let Some((q, page)) = &p.page
+                && q.query.query == p.field.text
+                && page.next_offset.is_some()
+            {
+                dialog=dialog.child(muted(format!("Showing first {} of {} matches. Narrow your query or use the Search directory for more results.",page.records.len(),page.total)));
+            }
+            let choices = p.choices(w);
+            if choices.is_empty() && p.pending.is_none() {
+                dialog = dialog.child(muted("No matching commands or records."));
+            }
+            let mut list = col().gap(4.);
+            for (i, c) in choices.into_iter().enumerate() {
+                let label = match &c {
+                    Choice::Layout(id) => w
+                        .state
+                        .layouts
+                        .iter()
+                        .find(|l| l.id == *id)
+                        .map(|l| {
+                            format!(
+                                "{}{}",
+                                l.name,
+                                if *id == w.state.active_layout {
+                                    if w.layout_dirty {
+                                        " · current, unsaved"
+                                    } else {
+                                        " · current"
+                                    }
+                                } else {
+                                    ""
+                                }
+                            )
+                        })
+                        .unwrap_or_default(),
+                    Choice::New => "Create new layout…".into(),
+                    Choice::Manage => "Manage layouts".into(),
+                    Choice::Record(h) => format!(
+                        "{} · {}{}",
+                        h.display_name(),
+                        h.target.kind.wire(),
+                        h.display_path()
+                            .map(|s| format!(" · {s}"))
+                            .unwrap_or_default()
+                    ),
+                };
+                let expected = p.field.text.clone();
+                list = list.child(
+                    Button::new(label)
+                        .variant(if i == p.selected {
+                            ButtonVariant::Contrast
+                        } else {
+                            ButtonVariant::Ghost
+                        })
+                        .pressed(i == p.selected)
+                        .disabled(state.blocked())
+                        .on_press_tx(move |s: &mut State, tx| {
+                            s.palette_choose(epoch, &expected, c.clone(), tx)
+                        })
+                        .build(kit)
+                        .key(format!("palette-result-{i}")),
+                );
+            }
+            dialog = dialog.child(
+                list.key("palette-results")
+                    .max_h(440.)
+                    .scroll(ScrollSpec::default()),
+            );
+        }
+    }
+    dialog = dialog.child(
+        Button::new("Close palette")
+            .variant(ButtonVariant::Ghost)
+            .on_press_tx(move |s: &mut State, tx| s.close_palette(epoch, tx))
+            .build(kit)
+            .key("palette-close"),
+    );
+    col()
+        .key("gm-palette-window")
+        .w_full()
+        .h_full()
+        .padding(16.)
+        .gap(12.)
+        .fill(tint("#1c262d"))
+        .child(
+            row()
+                .w_full()
+                .gap(8.)
+                .child(heading("Campaign Manager").grow(1.))
+                .child(enabled_action_button(
+                    kit,
+                    "palette-stop",
+                    "Stop presentation",
+                    false,
+                    state.presenter_action_enabled(PresenterAction::Stop),
+                    |s| s.present(PresenterAction::Stop),
+                )),
+        )
+        .child(
+            dialog.on_key_preview(move |s: &mut State, event, tx| s.palette_key(epoch, event, tx)),
+        )
+}
 fn view(state: &State, _: &mut Cx<State>) -> El {
     let kit = Kit::neutral(true);
+    if let Some(p) = state.palette.as_ref()
+        && state.workspace.is_some()
+    {
+        return palette_view(state, &kit, p);
+    }
     let mut layout = col()
         .key("gm-window")
         .w_full()

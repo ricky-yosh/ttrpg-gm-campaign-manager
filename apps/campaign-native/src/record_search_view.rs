@@ -119,7 +119,7 @@ impl SearchHit {
         }
     }
 
-    fn display_name(&self) -> String {
+    pub(crate) fn display_name(&self) -> String {
         if self.name_truncated {
             format!("{}…", self.name)
         } else {
@@ -127,7 +127,7 @@ impl SearchHit {
         }
     }
 
-    fn display_path(&self) -> Option<String> {
+    pub(crate) fn display_path(&self) -> Option<String> {
         self.location_path.as_ref().map(|path| {
             if path.is_empty() {
                 "Root location".into()
@@ -151,7 +151,7 @@ pub(crate) struct SearchPage {
     pub records: Vec<SearchHit>,
 }
 impl SearchPage {
-    fn validate(&self, query: &SearchQuery, revision: u64) -> Result<(), String> {
+    pub(crate) fn validate(&self, query: &SearchQuery, revision: u64) -> Result<(), String> {
         query.validate()?;
         if self.revision != revision
             || self.offset != query.offset

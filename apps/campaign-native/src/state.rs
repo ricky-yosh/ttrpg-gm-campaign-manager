@@ -1,6 +1,7 @@
 //! UI-local authoring drafts and window wiring. Campaign data, revisions,
 //! validation, persistence and Presenter semantics remain in the CLI host.
 
+use crate::command_palette as palette;
 use crate::creature_catalog_view as creatures;
 use crate::host_reconciliation as reconciliation;
 use crate::map_pin_location_view as compound;
@@ -810,6 +811,7 @@ pub struct Model {
     saved_scene_sources: Option<(String, Vec<crate::client::SceneRegistryEntry>)>,
     saved_map_sources: Option<(String, Vec<(String, String)>)>,
     search_ack: Option<(SearchCommand, SearchPage)>,
+    palette_ack: Option<(palette::Query, SearchPage)>,
     recovery_ack: Option<(RecoveryRequest, PathBuf, RecoverySummary)>,
     artwork_ack: Option<artwork::Ack>,
     artwork_prepared: Option<(artwork::PrepareTicket, Result<artwork::Prepared, String>)>,
@@ -883,6 +885,7 @@ impl Model {
             saved_scene_sources: None,
             saved_map_sources: None,
             search_ack: None,
+            palette_ack: None,
             recovery_ack: None,
             artwork_ack: None,
             artwork_prepared: None,
@@ -956,6 +959,7 @@ impl Model {
             saved_scene_sources: self.saved_scene_sources.clone(),
             saved_map_sources: self.saved_map_sources.clone(),
             search_ack: None,
+            palette_ack: None,
             recovery_ack: None,
             artwork_ack: None,
             artwork_prepared: None,
@@ -1868,6 +1872,30 @@ impl Model {
         Ok(())
     }
 
+    fn palette_scope_matches(&self, scope: &palette::Scope) -> bool {
+        self.campaign
+            .as_ref()
+            .is_some_and(|c| c.id == scope.campaign_id)
+            && self.revision == scope.revision
+            && self.active_path == scope.path
+            && self.workspace.as_ref().is_some_and(|w| {
+                w.campaign_id == scope.campaign_id
+                    && w.workspace_revision == scope.workspace_revision
+            })
+    }
+    fn query_palette(&mut self, query: palette::Query) -> Result<(), String> {
+        if !self.palette_scope_matches(&query.scope) {
+            return Err("Palette search scope changed.".into());
+        }
+        query.query.validate()?;
+        let page: SearchPage = self.host()?.call(
+            "record.search",
+            serde_json::to_value(&query.query).map_err(|e| e.to_string())?,
+        )?;
+        page.validate(&query.query, query.scope.revision)?;
+        self.palette_ack = Some((query, page));
+        Ok(())
+    }
     fn open_record_target(
         &mut self,
         context: SearchContext,
@@ -6286,6 +6314,9 @@ pub struct State {
     pub(crate) shell_mode: shell::Mode,
     mode_generation: u64,
     pub(crate) show_keyboard_help: bool,
+    pub(crate) palette: Option<palette::Palette>,
+    palette_epoch: u64,
+    stale_palette_text: TextEdit,
     navigation_attempt: Option<nav::Scope>,
     file_picker: FilePicker,
     pub(crate) recovery_view: RecoveryView,
@@ -6458,6 +6489,9 @@ impl State {
             shell_mode: shell::Mode::Gm,
             mode_generation: 1,
             show_keyboard_help: false,
+            palette: None,
+            palette_epoch: 0,
+            stale_palette_text: TextEdit::new("").with_input_budget(rune::InputBudget::chars(512)),
             navigation_attempt: None,
             file_picker: FilePicker::default(),
             recovery_view: RecoveryView::default(),
@@ -12206,6 +12240,20 @@ impl State {
         stopping: bool,
         checkpoint_scroll: bool,
     ) -> Result<(), String> {
+        self.submit_inner_mode(operation, stopping, checkpoint_scroll, false)
+    }
+    fn submit_inner_mode(
+        &mut self,
+        operation: Operation,
+        stopping: bool,
+        checkpoint_scroll: bool,
+        allow_palette: bool,
+    ) -> Result<(), String> {
+        if self.palette.is_some() && !stopping && !allow_palette {
+            return Err(
+                "Close the command palette before changing the workspace or campaign.".into(),
+            );
+        }
         if self.dialog_pending() && !stopping {
             return Err("Dismiss the file dialog before another host operation.".into());
         }
@@ -12302,7 +12350,7 @@ impl State {
         &mut self,
         action: impl FnOnce(&mut Model) -> Result<(), String> + Send + 'static,
     ) {
-        if self.busy() {
+        if self.busy() || self.palette.is_some() {
             return;
         }
         if let Err(error) = self.submit(Box::new(action), false) {
@@ -12409,6 +12457,7 @@ impl State {
             && self.pending_workspace.is_none()
             && !self.show_recovery
             && !self.show_keyboard_help
+            && self.palette.is_none()
             && self.display_pointer.is_none()
             && self
                 .active_map
@@ -12889,6 +12938,9 @@ impl State {
         }
     }
     pub(crate) fn shell_mode_allowed(&self) -> bool {
+        self.palette.is_none() && self.shell_interaction_allowed()
+    }
+    fn shell_interaction_allowed(&self) -> bool {
         !self.blocked()
             && !self.draft_dirty()
             && !self.tab_drag_active()
@@ -13046,10 +13098,460 @@ impl State {
             );
         }
     }
+    fn palette_scope(&self) -> Option<palette::Scope> {
+        let c = self.campaign.as_ref()?;
+        let w = self.workspace.as_ref()?;
+        if self.shell_mode != shell::Mode::Gm || w.campaign_id != c.id {
+            return None;
+        }
+        Some(palette::Scope {
+            generation: self.generation,
+            mode_generation: self.mode_generation,
+            campaign_id: c.id.clone(),
+            revision: self.revision,
+            path: self.active_path.clone(),
+            workspace_revision: w.workspace_revision,
+        })
+    }
+    pub(crate) fn palette_allowed(&self) -> bool {
+        self.palette.is_none()
+            && !self.show_keyboard_help
+            && self.palette_environment_allowed()
+            && self.palette_scope().is_some()
+    }
+    fn palette_environment_allowed(&self) -> bool {
+        self.shell_interaction_allowed()
+            && !self.show_keyboard_help
+            && self.model.pending_resize.is_none()
+            && self.model.pending_camera.is_none()
+            && self.catalog_scrolls.borrow().is_empty()
+            && self
+                .camera_queue
+                .as_ref()
+                .is_none_or(|q| q.remaining(Instant::now()).is_none())
+    }
+    fn palette_current(&self, epoch: u64) -> bool {
+        self.palette
+            .as_ref()
+            .is_some_and(|p| p.epoch == epoch && self.palette_scope().as_ref() == Some(&p.scope))
+    }
+    fn palette_admitted(&self, epoch: u64) -> bool {
+        self.palette_current(epoch) && self.palette_environment_allowed()
+    }
+    pub(crate) fn open_palette(&mut self, kind: palette::Kind, tx: &mut Tx) {
+        if !self.palette_allowed() {
+            return;
+        }
+        let Some(scope) = self.palette_scope() else {
+            return;
+        };
+        self.palette_epoch = self.palette_epoch.wrapping_add(1);
+        self.palette = Some(palette::Palette::new(scope, self.palette_epoch, kind));
+        tx.focus_when_shown("palette-input", true);
+    }
+    pub(crate) fn close_palette(&mut self, epoch: u64, tx: &mut Tx) {
+        if !self.palette_current(epoch)
+            || self
+                .palette
+                .as_ref()
+                .is_some_and(|p| p.field.is_composing())
+        {
+            return;
+        }
+        if let Some(p) = self.palette.take() {
+            self.palette_epoch = self.palette_epoch.wrapping_add(1);
+            tx.focus_when_shown(p.origin.trigger(), true);
+        }
+    }
+    pub(crate) fn palette_input(&mut self, epoch: u64) -> &mut TextEdit {
+        let admitted = self.palette_current(epoch)
+            && !self.failed
+            && self.reconcile_required.is_none()
+            && !self.draft_dirty()
+            && !self.stop_requested
+            && !self.dialog_pending()
+            && !self.show_recovery
+            && self.pending.is_none()
+            && self.pending_workspace.is_none()
+            && self.dock_gesture.is_none()
+            && !self.tab_drag_active()
+            && self.display_pointer.is_none();
+        if admitted
+            && let Some(p) = self.palette.as_mut()
+            && p.confirm.is_none()
+        {
+            return &mut p.field;
+        }
+        &mut self.stale_palette_text
+    }
+    fn palette_manager(&mut self, epoch: u64, tx: &mut Tx) {
+        if !self.palette_admitted(epoch) {
+            return;
+        }
+        self.palette_epoch = self.palette_epoch.wrapping_add(1);
+        if let Some(p) = self.palette.as_mut() {
+            p.manager(self.palette_epoch);
+            tx.focus_when_shown("palette-input", tx.by_keys());
+        }
+    }
+    pub(crate) fn palette_choose(
+        &mut self,
+        epoch: u64,
+        expected_filter: &str,
+        choice: palette::Choice,
+        tx: &mut Tx,
+    ) {
+        if !self.palette_admitted(epoch) {
+            return;
+        }
+        let p = self.palette.as_ref().unwrap();
+        let w = self.workspace.as_ref().unwrap();
+        if p.field.text != expected_filter
+            || p.field.is_composing()
+            || p.confirm.is_some()
+            || !p.choices(w).contains(&choice)
+        {
+            return;
+        }
+        match choice {
+            palette::Choice::New | palette::Choice::Manage => self.palette_manager(epoch, tx),
+            palette::Choice::Layout(id) => {
+                if id == w.state.active_layout {
+                    self.close_palette(epoch, tx);
+                    return;
+                }
+                let name = w
+                    .state
+                    .layouts
+                    .iter()
+                    .find(|l| l.id == id)
+                    .unwrap()
+                    .name
+                    .clone();
+                self.prepare_palette_action(
+                    epoch,
+                    WorkspaceAction::SwitchLayout {
+                        layout_id: id,
+                        disposition: None,
+                    },
+                    format!("Switch to layout ‘{name}’?"),
+                    w.layout_dirty,
+                    tx,
+                );
+            }
+            palette::Choice::Record(hit) => {
+                let scope = p.scope.clone();
+                let context = SearchContext::new(&scope.campaign_id, scope.revision)
+                    .expect("validated campaign");
+                self.close_palette(epoch, tx);
+                if let Err(e) = self.submit_inner(
+                    Box::new(move |m| {
+                        if !m.palette_scope_matches(&scope) {
+                            return Err("Palette owner changed.".into());
+                        }
+                        m.open_record_target(context, hit.target, hit.status)
+                    }),
+                    false,
+                    false,
+                ) {
+                    self.model.status = e;
+                }
+            }
+        }
+    }
+    pub(crate) fn palette_manage(
+        &mut self,
+        epoch: u64,
+        expected_name: &str,
+        action: palette::Manage,
+        tx: &mut Tx,
+    ) {
+        if !self.palette_admitted(epoch) {
+            return;
+        }
+        let p = self.palette.as_ref().unwrap();
+        let w = self.workspace.as_ref().unwrap();
+        if p.kind != palette::Kind::Manager
+            || p.field.text != expected_name
+            || p.field.is_composing()
+            || p.confirm.is_some()
+        {
+            return;
+        }
+        let active = w.state.active_layout;
+        let active_name = w
+            .state
+            .layouts
+            .iter()
+            .find(|l| l.id == active)
+            .map(|l| l.name.clone())
+            .unwrap_or_default();
+        let build = (|| -> Result<(WorkspaceAction, String, bool), String> {
+            Ok(match action {
+                palette::Manage::Create => {
+                    let name = p.name(w, None)?;
+                    (
+                        WorkspaceAction::CreateLayout {
+                            name: name.clone(),
+                            disposition: None,
+                        },
+                        format!("Create layout ‘{name}’ and switch?"),
+                        w.layout_dirty,
+                    )
+                }
+                palette::Manage::Save if w.layout_dirty => (
+                    WorkspaceAction::SaveLayout {},
+                    format!("Replace saved arrangement ‘{active_name}’ with current changes?"),
+                    true,
+                ),
+                palette::Manage::SaveAs => {
+                    let name = p.name(w, None)?;
+                    (
+                        WorkspaceAction::SaveLayoutAs { name: name.clone() },
+                        format!("Save as ‘{name}’?"),
+                        false,
+                    )
+                }
+                palette::Manage::Rename => {
+                    let name = p.name(w, Some(active))?;
+                    (
+                        WorkspaceAction::RenameLayout {
+                            layout_id: active,
+                            name: name.clone(),
+                        },
+                        format!("Rename layout to ‘{name}’?"),
+                        false,
+                    )
+                }
+                palette::Manage::Revert if w.layout_dirty => (
+                    WorkspaceAction::RevertLayout {},
+                    format!("Discard changes to ‘{active_name}’ and restore saved arrangement?"),
+                    true,
+                ),
+                palette::Manage::Delete(id) if id != active => {
+                    let name = &w
+                        .state
+                        .layouts
+                        .iter()
+                        .find(|l| l.id == id)
+                        .ok_or("Layout unavailable.")?
+                        .name;
+                    (
+                        WorkspaceAction::DeleteLayout { layout_id: id },
+                        format!(
+                            "Delete saved layout ‘{name}’? This removes the arrangement, not campaign records."
+                        ),
+                        true,
+                    )
+                }
+                _ => return Err("Layout operation unavailable.".into()),
+            })
+        })();
+        match build {
+            Ok((a, label, confirm)) => self.prepare_palette_action(epoch, a, label, confirm, tx),
+            Err(e) => self.palette.as_mut().unwrap().error = Some(e),
+        }
+    }
+    fn prepare_palette_action(
+        &mut self,
+        epoch: u64,
+        action: WorkspaceAction,
+        label: String,
+        confirm: bool,
+        tx: &mut Tx,
+    ) {
+        if confirm {
+            let switch = matches!(
+                action,
+                WorkspaceAction::SwitchLayout { .. } | WorkspaceAction::CreateLayout { .. }
+            );
+            let p = self.palette.as_mut().unwrap();
+            p.confirm = Some(palette::Confirm {
+                action,
+                label,
+                switch,
+            });
+            // Distinct epoch ensures late controls from the prior page are inert.
+            self.palette_epoch = self.palette_epoch.wrapping_add(1);
+            p.epoch = self.palette_epoch;
+            tx.focus_when_shown("palette-confirm-cancel", tx.by_keys());
+        } else {
+            self.submit_palette_action(epoch, action, tx);
+        }
+    }
+    pub(crate) fn palette_confirm(&mut self, epoch: u64, disposition: Disposition, tx: &mut Tx) {
+        if !self.palette_current(epoch) {
+            return;
+        }
+        let Some(c) = self.palette.as_ref().and_then(|p| p.confirm.clone()) else {
+            return;
+        };
+        if disposition == Disposition::KeepEditing {
+            let p = self.palette.as_mut().unwrap();
+            p.confirm = None;
+            self.palette_epoch = self.palette_epoch.wrapping_add(1);
+            p.epoch = self.palette_epoch;
+            tx.focus_when_shown("palette-input", tx.by_keys());
+            return;
+        }
+        if !self.palette_admitted(epoch) {
+            return;
+        }
+        let action = if c.switch {
+            c.action
+                .with_disposition(disposition)
+                .expect("switch disposition")
+        } else if disposition == Disposition::Save {
+            c.action
+        } else {
+            return;
+        };
+        self.submit_palette_action(epoch, action, tx);
+    }
+    fn submit_palette_action(&mut self, epoch: u64, action: WorkspaceAction, tx: &mut Tx) {
+        if !self.palette_admitted(epoch) {
+            return;
+        }
+        let scope = self.palette.as_ref().unwrap().scope.clone();
+        self.close_palette(epoch, tx);
+        // Scope is exact before sending. Local confirmation is the sole
+        // authority for destructive layout operations and disposition.
+        if let Err(e) = self.submit_inner(
+            Box::new(move |m| {
+                if !m.palette_scope_matches(&scope) {
+                    return Err("Layout owner changed; reopen switcher.".into());
+                }
+                m.execute_workspace_action(action)
+            }),
+            false,
+            false,
+        ) {
+            self.model.status = e;
+        }
+    }
+    pub(crate) fn palette_key(&mut self, epoch: u64, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
+        if !self.palette_current(epoch) {
+            return false;
+        }
+        let p = self.palette.as_ref().unwrap();
+        if p.field.is_composing() || tx.key_modifier_state().alt_graph() {
+            return false;
+        }
+        let context = shell::Context {
+            mode: shell::Mode::Gm,
+            surface: if p.kind == palette::Kind::Search {
+                shell::Surface::SearchPalette
+            } else {
+                shell::Surface::LayoutSwitcher
+            },
+            features: Self::shell_features(),
+            available: Default::default(),
+            campaign_ready: true,
+            dirty: self.draft_dirty(),
+            blocked: self.blocked(),
+            dragging: false,
+            text_focused: tx.text_focused(),
+            composing: false,
+            repeat: tx.key_repeat(),
+            alt_graph: false,
+        };
+        let route = shell::route_surface(event, context);
+        let shell::Route::Dispatch(action) = route else {
+            return route == shell::Route::Suppressed;
+        };
+        use shell::Action as A;
+        if action == A::CloseSurface {
+            if p.confirm.is_some() {
+                self.palette_confirm(epoch, Disposition::KeepEditing, tx);
+            } else {
+                self.close_palette(epoch, tx);
+            }
+            return true;
+        }
+        if p.confirm.is_some() || p.kind == palette::Kind::Manager {
+            return false;
+        }
+        let rows = p.choices(self.workspace.as_ref().unwrap());
+        if rows.is_empty() {
+            return true;
+        }
+        match action {
+            A::PalettePrevious | A::PaletteNext => {
+                let p = self.palette.as_mut().unwrap();
+                let i = p.selected.min(rows.len() - 1);
+                p.selected = if action == A::PalettePrevious {
+                    (i + rows.len() - 1) % rows.len()
+                } else {
+                    (i + 1) % rows.len()
+                };
+                tx.scroll_into_view_in("palette-results", format!("palette-result-{}", p.selected));
+            }
+            A::PaletteChoose => self.palette_choose(
+                epoch,
+                &p.field.text.clone(),
+                rows[p.selected.min(rows.len() - 1)].clone(),
+                tx,
+            ),
+            _ => return false,
+        }
+        true
+    }
+    fn poll_palette(&mut self, now: f64, tx: &mut Tx) -> bool {
+        let Some(p) = self.palette.as_ref() else {
+            return false;
+        };
+        let epoch = p.epoch;
+        if !self.palette_current(epoch)
+            || self.failed
+            || self.reconcile_required.is_some()
+            || self.draft_dirty()
+            || self.stop_requested
+            || self.dialog_pending()
+            || self.show_recovery
+            || self.pending.is_some()
+            || self.pending_workspace.is_some()
+            || self.dock_gesture.is_some()
+            || self.tab_drag_active()
+            || self.display_pointer.is_some()
+            || self.model.pending_resize.is_some()
+            || self.model.pending_camera.is_some()
+            || !self.catalog_scrolls.borrow().is_empty()
+        {
+            // An externally invalidated old scope must not move focus in
+            // the replacement view. Only explicit close hands it back.
+            self.palette = None;
+            return true;
+        }
+        let mut changed = self.palette.as_mut().unwrap().observe(now);
+        if let Some(delay) = self.palette.as_ref().unwrap().delay(now)
+            && delay > 0.
+        {
+            tx.wake_after(Duration::from_secs_f64(delay));
+        }
+        if self.palette_admitted(epoch)
+            && let Some(q) = self.palette.as_ref().unwrap().candidate_query(now)
+        {
+            let submit = q.clone();
+            if let Err(e) = self.submit_inner_mode(
+                Box::new(move |m| m.query_palette(submit)),
+                false,
+                false,
+                true,
+            ) {
+                self.palette.as_mut().unwrap().error = Some(e);
+            } else {
+                self.palette.as_mut().unwrap().pending = Some(q);
+            }
+            changed = true;
+        }
+        changed
+    }
     pub(crate) fn shell_features() -> shell::Capabilities {
         shell::Capabilities {
             gm_tabs: true,
             gm_navigation: true,
+            search_palette: true,
+            layout_switcher: true,
             presenter_tabs: true,
             presenter_reopen: true,
             presenter_navigation: true,
@@ -13064,6 +13566,11 @@ impl State {
         }
     }
     pub(crate) fn shell_key(&mut self, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
+        if self.palette.is_some() {
+            // Scoped element preview owns palette arrows/Enter/Escape. Never
+            // re-route a declined edit or a key focused on Stop globally.
+            return false;
+        }
         let gm = self.shell_mode == shell::Mode::Gm;
         let context = shell::Context {
             mode: self.shell_mode,
@@ -13139,6 +13646,8 @@ impl State {
                 };
                 self.set_shell_mode(mode, tx);
             }
+            A::Search => self.open_palette(palette::Kind::Search, tx),
+            A::LayoutSwitcher => self.open_palette(palette::Kind::Layout, tx),
             A::Help => {
                 self.toggle_keyboard_help();
                 tx.focus_when_shown("keyboard-help-close", true);
@@ -13567,7 +14076,13 @@ impl State {
             return;
         }
         let tick = matches!(request.action, LayerAction::TickHint {});
-        match self.submit(Box::new(move |m| m.apply_layers(request)), false) {
+        let operation = Box::new(move |m: &mut Model| m.apply_layers(request));
+        let result = if tick {
+            self.submit_inner_mode(operation, false, true, true)
+        } else {
+            self.submit(operation, false)
+        };
+        match result {
             Ok(()) => {
                 if tick {
                     self.hint_tick_pending = Some(guard);
@@ -13703,7 +14218,7 @@ impl State {
             }
             return;
         }
-        if !self.presenter_action_enabled(action) {
+        if self.palette.is_some() || !self.presenter_action_enabled(action) {
             return;
         }
         if !matches!(action, PresenterAction::Play) || self.output_ticket.is_some() {
@@ -14873,6 +15388,27 @@ impl State {
             }
         }
 
+        let palette_ack = self.model.palette_ack.take();
+        let palette_scope = self.palette_scope();
+        if let Some(p) = self.palette.as_mut()
+            && palette_scope.as_ref() == Some(&p.scope)
+        {
+            if let Some((query, page)) = palette_ack {
+                if let Err(e) = p.accept(&query, page) {
+                    p.error = Some(e);
+                }
+            } else if let Some(query) = p.pending.take()
+                && query.query.query == p.field.text
+            {
+                p.error = Some(
+                    outcome
+                        .error
+                        .as_deref()
+                        .unwrap_or("Palette search unavailable; change search text to retry.")
+                        .into(),
+                );
+            }
+        }
         if outcome.error.is_some() {
             self.catalog_mount_epoch = self.catalog_mount_epoch.wrapping_add(1);
         }
@@ -15437,6 +15973,9 @@ impl State {
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         self.model.workspace_clock = now;
         let mut changed = self.check_projector(tx);
+        if self.poll_palette(now, tx) {
+            changed = true;
+        }
         if (self.dock_gesture.is_some() || self.tab_drag_active()) && !self.dock_allowed() {
             self.cancel_docking();
             changed = true;
@@ -17270,6 +17809,68 @@ mod tests {
         });
         ui.sync_editors(false).unwrap();
         ui
+    }
+    #[test]
+    fn palette_ime_stale_controls_and_background_submission_are_isolated() {
+        let mut rt = rune::Runtime::new(
+            npc_editor_fixture(),
+            crate::view,
+            (1200., 900.),
+            rune::Env::new(true, 1.),
+        );
+        settle_inventory(&mut rt);
+        rt.update(|s, tx| s.open_palette(palette::Kind::Search, tx));
+        settle_inventory(&mut rt);
+        assert_eq!(rt.presented_focus_key(), Some("palette-input"));
+        let epoch = rt.state.palette.as_ref().expect("palette open").epoch;
+        let (x, y) = rt.find("palette-input").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle_inventory(&mut rt);
+        rt.ime(rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+        settle_inventory(&mut rt);
+        assert!(rt.state.palette.as_ref().unwrap().field.is_composing());
+        rt.update(|s, tx| {
+            s.palette_choose(epoch, "", palette::Choice::New, tx);
+            s.close_palette(epoch, tx);
+        });
+        assert_eq!(
+            rt.state.palette.as_ref().unwrap().kind,
+            palette::Kind::Search
+        );
+        assert!(
+            rt.state
+                .submit(Box::new(|_| Ok(())), false)
+                .unwrap_err()
+                .contains("Close the command palette")
+        );
+        rt.ime(rune::Ime::Commit("確定".into()));
+        settle_inventory(&mut rt);
+        assert!(!rt.state.palette.as_ref().unwrap().field.is_composing());
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Escape,
+            mods: rune::Mods::default(),
+        });
+        settle_inventory(&mut rt);
+        assert!(rt.state.palette.is_none());
+        assert_eq!(rt.presented_focus_key(), Some("command-search-open"));
+        rt.update(|s, tx| s.open_palette(palette::Kind::Layout, tx));
+        settle_inventory(&mut rt);
+        rt.state.palette_input(epoch).replace_text("late old query");
+        assert_eq!(rt.state.palette.as_ref().unwrap().field.text, "");
+        assert_eq!(rt.state.stale_palette_text.text, "late old query");
+        rt.state
+            .model
+            .workspace
+            .as_mut()
+            .unwrap()
+            .workspace_revision += 1;
+        let current = rt.state.palette.as_ref().unwrap().epoch;
+        rt.state
+            .palette_input(current)
+            .replace_text("stale revision");
+        assert!(rt.state.palette.as_ref().unwrap().field.text.is_empty());
     }
     fn npc_reference_fixture() -> State {
         use serde_json::json;
