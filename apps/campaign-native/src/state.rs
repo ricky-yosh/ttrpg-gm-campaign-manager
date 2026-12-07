@@ -1548,7 +1548,7 @@ impl Model {
     }
 
     pub fn dirty(&self) -> bool {
-        self.campaign_dirty || self.draft_dirty()
+        self.campaign_dirty || self.draft_dirty() || self.map_label_dirty()
     }
 
     pub fn active(&self) -> bool {
@@ -11062,9 +11062,7 @@ impl State {
         self.story_memory.browser_mut(scope.kind).toggle_resolved();
     }
     pub(crate) fn story_open(&mut self, scope: &story_browser::Scope, id: &str) -> bool {
-        if self.blocked()
-            || self.draft_dirty()
-            || self.model.map_label_dirty()
+        if !self.direct_record_navigation_allowed()
             || !self.story_scope_current(scope, false)
             || self.story_memory.browser(scope.kind).search.is_composing()
             || self.new_story_title.is_composing()
@@ -11077,6 +11075,20 @@ impl State {
             .is_some_and(|c| story_browser::may_open(c, scope, id))
         {
             return false;
+        }
+        if self.draft_dirty() {
+            let kind = match scope.kind {
+                story_browser::Kind::Sessions => LifecycleKind::Session,
+                story_browser::Kind::Threads => LifecycleKind::Thread,
+            };
+            let Ok(target) = RecordTarget::new(kind, id.to_owned()) else {
+                return false;
+            };
+            self.request_workspace_action(WorkspaceAction::Open {
+                destination: Destination::from_target(target),
+                pane_id: Some(scope.pane_id),
+            });
+            return self.draft_transition.is_some();
         }
         let scope = scope.clone();
         let id = id.to_owned();
@@ -11266,11 +11278,7 @@ impl State {
         }
     }
     pub(crate) fn hierarchy_open(&mut self, scope: &hierarchy::Scope, id: &str) {
-        if self.blocked()
-            || self.draft_dirty()
-            || self.model.map_label_dirty()
-            || !self.hierarchy_scope_current(scope, false)
-        {
+        if !self.direct_record_navigation_allowed() || !self.hierarchy_scope_current(scope, false) {
             return;
         }
         let browser = self.hierarchy_memory.browser(scope.kind);
@@ -11285,6 +11293,15 @@ impl State {
                 .iter()
                 .any(|r| r.id == id && r.status == hierarchy::Status::Active)
         }) {
+            if self.draft_dirty() {
+                if let Ok(target) = RecordTarget::new(scope.kind.lifecycle(), id.to_owned()) {
+                    self.request_workspace_action(WorkspaceAction::Open {
+                        destination: Destination::from_target(target),
+                        pane_id: Some(scope.pane_id),
+                    });
+                }
+                return;
+            }
             let scope = scope.clone();
             let id = id.to_owned();
             self.report(move |m| m.open_hierarchy_record(scope, id));
@@ -12358,7 +12375,10 @@ impl State {
             || self.map_create.is_dirty()
     }
     pub fn draft_dirty(&self) -> bool {
-        self.model.npc_draft_dirty() || self.external_dirty() || !self.retired_host_texts.is_empty()
+        self.model.npc_draft_dirty()
+            || self.model.map_label_dirty()
+            || self.external_dirty()
+            || !self.retired_host_texts.is_empty()
     }
     pub fn dirty(&self) -> bool {
         self.model.campaign_dirty || self.draft_dirty() || self.recovery_draft.is_some()
@@ -12671,7 +12691,6 @@ impl State {
             && self.npc_reference_panel_allowed()
             && self.npc_reference_scope().as_ref() == Some(&request.owner)
             && self.npc_link_page(request.field) == request.offset
-            && !self.draft_dirty()
             && self.npc_link_card(request.field).is_ok_and(|c| {
                 c.rows
                     .iter()
@@ -12679,6 +12698,15 @@ impl State {
             })
     }
     pub(crate) fn open_npc_link(&mut self, request: OpenLink) {
+        if self.draft_dirty() {
+            if self.direct_record_navigation_allowed() && self.npc_link_current(&request) {
+                self.request_workspace_action(WorkspaceAction::Open {
+                    destination: Destination::from_target(request.target),
+                    pane_id: Some(request.owner.mount.1),
+                });
+            }
+            return;
+        }
         if let Some(scope) = self.gm_navigation_scope() {
             self.request_gm_navigation(scope, GmNavigation::Npc(request));
         }
@@ -13220,7 +13248,7 @@ impl State {
                 target,
                 (
                     format!("{name}{}", if active { "" } else { " · historical" }),
-                    active && !self.blocked() && !self.draft_dirty(),
+                    active && self.direct_record_navigation_allowed(),
                 ),
             );
         }
@@ -13302,7 +13330,7 @@ impl State {
         }
     }
     fn open_private_mention(&mut self, scope: &note_media::Scope, target: &RecordTarget) {
-        if self.blocked() || self.draft_dirty() || !self.current_note_scopes().contains(scope) {
+        if !self.direct_record_navigation_allowed() || !self.current_note_scopes().contains(scope) {
             return;
         }
         let exists = self.note_editors(&scope.owner).is_some_and(|editor| {
@@ -13315,7 +13343,7 @@ impl State {
         }
     }
     fn open_mention_target(&mut self, target: &RecordTarget) {
-        if self.blocked() || self.draft_dirty() || self.shell_mode != shell::Mode::Gm {
+        if !self.direct_record_navigation_allowed() || self.shell_mode != shell::Mode::Gm {
             return;
         }
         let Some(c) = self.campaign.as_ref().filter(|c| {
@@ -13323,6 +13351,13 @@ impl State {
         }) else {
             return;
         };
+        if self.draft_dirty() {
+            self.request_workspace_action(WorkspaceAction::Open {
+                destination: Destination::from_target(target.clone()),
+                pane_id: None,
+            });
+            return;
+        }
         let context = SearchContext::new(&c.id, self.revision).expect("accepted campaign");
         let target = target.clone();
         self.report(move |m| m.open_record_target(context, target, RecordStatus::Active));
@@ -13381,6 +13416,7 @@ impl State {
         let scopes = self.current_note_scopes();
         let catalog = note_mentions::names(c);
         let nav_enabled = enabled && !self.draft_dirty();
+        let open_enabled = enabled && self.direct_record_navigation_allowed();
         for (index, notes) in scopes.iter().enumerate() {
             let Some(editor) = self.note_editors(&notes.owner) else {
                 continue;
@@ -13418,7 +13454,7 @@ impl State {
                         }
                     ),
                     false,
-                    nav_enabled && active,
+                    open_enabled && active,
                     move |s| s.open_private_mention(&owner, &target),
                 ));
             }
@@ -13501,7 +13537,7 @@ impl State {
                         beat.map_or(String::new(), |b| format!(" · beat {b}"))
                     ),
                     false,
-                    nav_enabled && active,
+                    open_enabled && active,
                     move |s| {
                         if s.focused_record_scope().as_ref() == Some(&guard) {
                             s.open_mention_target(&target);
@@ -16465,9 +16501,8 @@ impl State {
         self.directory_epoch_for(owner.mount.1)
     }
     fn location_link_current(&self, request: &hierarchy::OpenLink) -> bool {
-        !self.draft_dirty()
-            && !self.model.map_label_dirty()
-            && !self.dossier_editing()
+        !self.model.map_label_dirty()
+            && (!self.dossier_editing() || self.draft_dirty())
             && self.artwork_editor.guard().is_none()
             && self.dossier_page_scope().as_ref() == Some(&request.owner)
             && self
@@ -16482,6 +16517,15 @@ impl State {
             })
     }
     pub(crate) fn open_location_link(&mut self, request: hierarchy::OpenLink) {
+        if self.draft_dirty() {
+            if self.direct_record_navigation_allowed() && self.location_link_current(&request) {
+                self.request_workspace_action(WorkspaceAction::Open {
+                    destination: Destination::from_target(request.target),
+                    pane_id: Some(request.owner.mount.1),
+                });
+            }
+            return;
+        }
         if let Some(scope) = self.gm_navigation_scope() {
             self.request_gm_navigation(scope, GmNavigation::Location(request));
         }
@@ -17529,7 +17573,7 @@ impl State {
         kind: RecordKind,
         id: String,
     ) {
-        if self.blocked() || self.draft_dirty() || self.map_label_dirty() {
+        if !self.direct_record_navigation_allowed() {
             self.model.status = "Apply or discard local draft before following a map link.".into();
             return;
         }
@@ -17566,14 +17610,12 @@ impl State {
             self.model.status = "Linked record is unavailable or archived.".into();
             return;
         }
-        self.report(move |m| {
-            m.workspace_action(WorkspaceAction::Open {
-                destination: Destination::Record {
-                    record_kind: kind,
-                    record_id: id,
-                },
-                pane_id: None,
-            })
+        self.request_workspace_action(WorkspaceAction::Open {
+            destination: Destination::Record {
+                record_kind: kind,
+                record_id: id,
+            },
+            pane_id: None,
         });
     }
 
@@ -17584,6 +17626,10 @@ impl State {
         &self,
         confirm_inventory_save: bool,
     ) -> Result<Option<EditorSubmission>, String> {
+        if self.model.map_label_dirty() {
+            return Err("Apply the selected marker visibility explicitly or discard its label draft; Save never infers Show/Hide.".into());
+        }
+
         if self.thread_editor.detached_dirty() || self.stale_thread_editor.detached_dirty() {
             return Err("Review or discard detached thread input before applying.".into());
         }
@@ -17947,6 +17993,9 @@ impl State {
         self.show_map_tools = false;
         self.show_gm_fog = false;
         self.map_editor.discard();
+        if let Some(map) = self.model.active_map.as_mut() {
+            map.refresh_label();
+        }
         let _ = self.map_editor.clear();
         self.map_create.discard();
         self.map_image_path = TextEdit::new("");
@@ -20233,6 +20282,9 @@ impl State {
             "Resolve the current draft before navigating: Save, Discard, or Cancel.".into();
         Some(epoch)
     }
+    pub(crate) fn direct_record_navigation_allowed(&self) -> bool {
+        !self.blocked() && (!self.draft_dirty() || self.draft_navigation_prompt_available())
+    }
     pub(crate) fn request_workspace_action(&mut self, action: WorkspaceAction) {
         if self.draft_transition.is_some()
             || self.blocked()
@@ -20249,6 +20301,29 @@ impl State {
             self.report(move |m| m.workspace_action(action));
         }
     }
+    pub(crate) fn request_owner_surface_close(
+        &mut self,
+        surface: crate::draft_navigation::Surface,
+    ) {
+        if !self.direct_record_navigation_allowed() {
+            return;
+        }
+        if self.draft_dirty() {
+            self.begin_draft_transition(crate::draft_navigation::Intent::CloseSurface(surface));
+        } else {
+            self.close_owner_surface(surface);
+        }
+    }
+    fn close_owner_surface(&mut self, surface: crate::draft_navigation::Surface) {
+        use crate::draft_navigation::Surface;
+        match surface {
+            Surface::Relationship if self.show_relationships => self.toggle_relationship(),
+            Surface::Faction if self.show_faction_panel => self.toggle_faction_panel(),
+            Surface::PublicCard if self.show_public_card => self.toggle_public_card(),
+            Surface::SessionPlaces if self.show_session_places => self.toggle_session_places(),
+            _ => {}
+        }
+    }
     fn dispatch_draft_transition(&mut self, intent: crate::draft_navigation::Intent) {
         use crate::draft_navigation::Intent;
         match intent {
@@ -20258,6 +20333,7 @@ impl State {
                     self.toggle_shell_mode();
                 }
             }
+            Intent::CloseSurface(surface) => self.close_owner_surface(surface),
             Intent::Campaign(action) => {
                 // The requested close/open/new follows a verified Save or
                 // an explicit discard. No second Save and no mutation replay.
@@ -20299,6 +20375,173 @@ impl State {
         }
         Ok(())
     }
+    fn specialized_navigation_draft(&self) -> bool {
+        self.relationship_dirty()
+            || self.faction_dirty()
+            || self.public_card_dirty()
+            || self.session_places_dirty()
+            || self.session_editor.capture_dirty()
+            || self.artwork_dirty()
+            || self.scene_editor.is_dirty()
+            || self.decoration_dirty()
+            || self.compound_dirty()
+            || self.creature_dirty()
+            || self.marker_dirty()
+    }
+    /// Reuse the exact specialized Apply/Confirm guards and acknowledgement
+    /// machinery. Save does not infer a relation direction, reveal a card,
+    /// create an unreviewed placement, or confirm an armed destructive action.
+    fn apply_specialized_navigation_draft(&mut self) -> bool {
+        use crate::draft_navigation::Phase;
+        if !self.specialized_navigation_draft() || self.model.map_label_dirty() {
+            return false;
+        }
+        let independent = [
+            self.relationship_dirty(),
+            self.faction_dirty(),
+            self.public_card_dirty(),
+            self.session_places_dirty(),
+            self.session_editor.capture_dirty(),
+            self.artwork_dirty(),
+            self.scene_editor.is_dirty(),
+            self.decoration_dirty(),
+            self.compound_dirty(),
+            self.creature_dirty(),
+            self.marker_dirty(),
+        ];
+        if independent.into_iter().filter(|dirty| *dirty).count() != 1 {
+            self.model.status="Multiple independent specialized drafts are active; resolve them explicitly before Save.".into();
+            return true;
+        }
+        let Some(mut transition) = self.draft_transition.take() else {
+            return false;
+        };
+        if let Err(error) = self.model.check_save_destination() {
+            self.draft_transition = Some(transition);
+            self.model.status = error;
+            return true;
+        }
+        let old_status = self.model.status.clone();
+        if self.relationship_dirty() {
+            self.apply_relationship();
+        } else if self.faction_dirty() {
+            if let Some(event) = self
+                .faction_guard()
+                .and_then(|g| self.faction_panel.as_ref()?.navigation_apply_event(&g))
+            {
+                self.faction_event(event);
+            } else {
+                self.model.status="Choose the exact affiliation or directed relation action before Save; navigation held.".into();
+            }
+        } else if self.public_card_dirty() {
+            if let Some(guard) = self
+                .public_card_editor
+                .as_ref()
+                .filter(|e| e.text_dirty())
+                .map(|e| e.guard())
+            {
+                self.public_card_event(guard, CardAction::Configure);
+            } else {
+                self.model.status =
+                    "Confirm or cancel the armed public card removal before Save.".into();
+            }
+        } else if self.session_places_dirty() {
+            if let (Some(guard), Some(catalog)) = (
+                self.session_places.as_ref().map(|p| p.guard()),
+                self.session_places_catalog.clone(),
+            ) {
+                if self
+                    .session_places
+                    .as_ref()
+                    .and_then(|p| p.pending())
+                    .is_some_and(|action| {
+                        matches!(
+                            action,
+                            places::Action::Record { .. }
+                                | places::Action::Update { .. }
+                                | places::Action::Reorder { .. }
+                                | places::Action::BeatPlace { place: Some(_), .. }
+                        )
+                    })
+                {
+                    self.session_places_event(&guard, &catalog, PlaceEvent::Confirm);
+                } else {
+                    self.model.status="Review the new or updated place first; removals and clears require their dedicated confirmation.".into();
+                }
+            }
+        } else if self.session_editor.capture_dirty() {
+            self.capture_session_note();
+        } else if self.artwork_dirty() {
+            self.apply_artwork();
+            // Prepared dossier artwork may stage only locally; the same
+            // explicit Save then applies the ordinary whole-owner candidate.
+            if !self.busy() && !self.artwork_dirty() && self.draft_dirty() {
+                match self.candidate_editor() {
+                    Ok(Some(submission)) => {
+                        if let Err(e) =
+                            self.submit(Box::new(move |m| m.apply_editor(submission)), false)
+                        {
+                            self.model.status = e;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => self.model.status = e,
+                }
+            }
+        } else if self.scene_editor.is_dirty() {
+            if self
+                .scene_editor
+                .guard()
+                .is_some_and(|g| g.scene_id.is_some())
+            {
+                self.apply_scene();
+            } else {
+                self.model.status =
+                    "Create or discard the new Scene explicitly before navigation Save.".into();
+            }
+        } else if self.creature_dirty() {
+            if let Some(guard) = self.creature_composer.as_ref().map(|d| d.guard()) {
+                self.creature_event(guard, creatures::FormEvent::Confirm);
+            }
+        } else if self.marker_dirty() {
+            if let Some(guard) = self
+                .marker_draft
+                .as_ref()
+                .filter(|d| matches!(d.pending(), Some(creatures::MarkerAction::Place { .. })))
+                .map(|d| d.guard())
+            {
+                self.marker_confirm(&guard);
+            } else {
+                self.model.status =
+                    "Review a marker placement or explicitly confirm removal first.".into();
+            }
+        } else if self.decoration_dirty() {
+            if let Some(guard) = self
+                .decoration_draft
+                .as_ref()
+                .filter(|d| !matches!(d.retained_mode_point().0, decorations::Mode::Remove(_)))
+                .map(|d| d.guard())
+            {
+                self.decoration_event(guard, decorations::Event::Confirm);
+            } else {
+                self.model.status =
+                    "Explicitly confirm the private decorative outline removal first.".into();
+            }
+        } else if self.compound_dirty()
+            && let Some(guard) = self.compound_draft.as_ref().map(|d| d.guard())
+        {
+            self.compound_event(guard, compound::Event::Confirm);
+        }
+        if let Some(ticket) = self.worker.as_ref().and_then(|w| w.outstanding()).cloned() {
+            transition.phase = Phase::Applying(ticket);
+        } else if !self.draft_dirty() {
+            transition.phase = Phase::Applied;
+        } else if self.model.status == old_status {
+            self.model.status="Finish the exact specialized review or cancel the draft before Save. Navigation held.".into();
+        }
+        self.draft_transition = Some(transition);
+        true
+    }
     fn confirm_draft_transition(&mut self, epoch: u64, decision: Decision) {
         use crate::draft_navigation::{Intent, Phase};
         let Some(t) = self
@@ -20336,6 +20579,13 @@ impl State {
                 }
             }
             Decision::Save => {
+                if self.atlas_map_draft_dirty()
+                    || self.map_tools.is_dirty()
+                    || self.map_editor.ghost().is_some()
+                {
+                    self.model.status = "Cancel navigation and explicitly apply or confirm the map draft, or discard it here. Save does not confirm provisional placement or display changes.".into();
+                    return;
+                }
                 if let Err(e) = self.model.validate_save_target() {
                     self.model.status = e;
                     return;
@@ -20363,7 +20613,11 @@ impl State {
                             self.model.status = e;
                         }
                     }
-                    Err(e) => self.model.status = e,
+                    Err(e) => {
+                        if !self.apply_specialized_navigation_draft() {
+                            self.model.status = e;
+                        }
+                    }
                 }
             }
         }
@@ -22356,11 +22610,13 @@ impl State {
             // record owners can construct their exact editing candidate.
             // Validation failure restores the unchanged pending intent.
             if let Some(action) = self.model.pending.take() {
-                if let Err(error) = self
-                    .model
-                    .validate_save_target()
-                    .and_then(|()| self.candidate_editor().map(|_| ()))
-                {
+                if let Err(error) = self.model.validate_save_target().and_then(|()| {
+                    if self.specialized_navigation_draft() {
+                        Ok(())
+                    } else {
+                        self.candidate_editor().map(|_| ())
+                    }
+                }) {
                     self.model.pending = Some(action);
                     self.model.status = error;
                     return;

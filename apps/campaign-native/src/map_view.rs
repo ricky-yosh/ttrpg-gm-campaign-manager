@@ -424,7 +424,7 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
     }
     if let Some(pin) = state.map_editor.selected_pin()
         && let Some(identity) = state.map_editor.identity().cloned()
-        && !state.map_editor.is_dirty()
+        && state.direct_record_navigation_allowed()
     {
         let location = pin.location_id.clone();
         let pin_id = pin.id.clone();

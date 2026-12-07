@@ -789,6 +789,17 @@ impl Panel {
             || !self.relation_label.text.is_empty()
             || self.relation_label.is_composing()
     }
+    /// A navigation Save may configure one explicitly selected membership.
+    /// A typed directed-link label alone cannot select Ally versus Rival.
+    pub(crate) fn navigation_apply_event(&self, current: &Guard) -> Option<Event> {
+        (self
+            .affiliation
+            .as_ref()
+            .is_some_and(AffiliationForm::dirty)
+            && self.relation_label.text.is_empty()
+            && !self.relation_label.is_composing())
+        .then(|| self.event(current, Action::ApplyAffiliation))
+    }
     pub(crate) fn raw_owner(&self) -> &Value {
         &self.owner
     }

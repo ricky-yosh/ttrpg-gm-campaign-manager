@@ -7,6 +7,15 @@ pub(crate) enum Intent {
     Workspace(Action),
     Mode(Mode),
     Campaign(PendingAction),
+    CloseSurface(Surface),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Surface {
+    Relationship,
+    Faction,
+    PublicCard,
+    SessionPlaces,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

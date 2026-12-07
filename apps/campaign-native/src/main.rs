@@ -797,7 +797,7 @@ fn npc_link_cards(state: &State, kit: &Kit, scope: &npc_private_reference::Refer
     let (mode, mount_epoch) = state.npc_page_epochs(scope);
     let can_navigate = state.npc_reference_panel_allowed() && state.gm_navigation_available();
     let mut cards = col().w_full().min_w(0.).gap(8.).child(muted(
-        "Accepted private links · navigating never saves a draft or publishes a record.",
+        "Accepted private links · dirty navigation asks Save, Discard or Cancel; no implicit publication.",
     ));
     for field in LinkField::ALL {
         let key = field.key();
@@ -832,7 +832,13 @@ fn npc_link_cards(state: &State, kit: &Kit, scope: &npc_private_reference::Refer
                             .child(
                                 Button::new(link.caption())
                                     .variant(ButtonVariant::Ghost)
-                                    .disabled(!can_navigate || !link.active)
+                                    .disabled(
+                                        (!can_navigate
+                                            && !(state.draft_dirty()
+                                                && state.direct_record_navigation_allowed()
+                                                && state.npc_reference_panel_allowed()))
+                                            || !link.active,
+                                    )
                                     .on_press(move |s: &mut State| s.open_npc_link(request.clone()))
                                     .build(kit)
                                     .key(format!("npc-link-{key}-{}", offset + index)),

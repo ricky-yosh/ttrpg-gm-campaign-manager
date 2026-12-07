@@ -1179,7 +1179,7 @@ fn pane_content(state: &State, kit: &Kit, pane_id: Id, active: Option<&Tab>, foc
                     "Focus to edit"
                 },
                 true,
-                !state.blocked() && !state.draft_dirty(),
+                state.direct_record_navigation_allowed(),
                 Action::Focus { tab_id: tab.id },
             ))
             .child(state.visible_record_view(pane_id, tab).unwrap_or_else(|| {
@@ -1304,14 +1304,12 @@ fn relationship_record_panel(state: &State, kit: &Kit, regular: impl FnOnce() ->
                     .gap(5.)
                     .flex_wrap()
                     .child(
-                        action_button(
-                            kit,
-                            "relationship-back",
-                            "Back to dossier",
-                            false,
-                            State::toggle_relationship,
-                        )
-                        .disabled(!state.relationship_open_allowed()),
+                        action_button(kit, "relationship-back", "Back to dossier", false, |s| {
+                            s.request_owner_surface_close(
+                                crate::draft_navigation::Surface::Relationship,
+                            )
+                        })
+                        .disabled(!state.direct_record_navigation_allowed()),
                     )
                     .child(
                         action_button(
@@ -1379,14 +1377,10 @@ pub(crate) fn faction_record_panel(state: &State, kit: &Kit, regular: impl FnOnc
             .gap(5.)
             .padding(8.)
             .child(
-                action_button(
-                    kit,
-                    "faction-back",
-                    "Back to dossier",
-                    false,
-                    State::toggle_faction_panel,
-                )
-                .disabled(state.blocked() || state.draft_dirty()),
+                action_button(kit, "faction-back", "Back to dossier", false, |s| {
+                    s.request_owner_surface_close(crate::draft_navigation::Surface::Faction)
+                })
+                .disabled(!state.direct_record_navigation_allowed()),
             )
             .child(body)
     } else {
@@ -1574,9 +1568,9 @@ fn public_card_record_panel(state: &State, kit: &Kit, regular: impl FnOnce() -> 
                     "public-card-back",
                     "Back to private dossier",
                     false,
-                    State::toggle_public_card,
+                    |s| s.request_owner_surface_close(crate::draft_navigation::Surface::PublicCard),
                 )
-                .disabled(state.blocked() || state.draft_dirty()),
+                .disabled(!state.direct_record_navigation_allowed()),
             )
             .child(body)
     } else {
@@ -1663,9 +1657,7 @@ fn story_directory(
     };
     let searching = !browser.search.text.trim().is_empty();
     let disabled = scope.is_none()
-        || state.blocked()
-        || state.draft_dirty()
-        || state.map_label_dirty()
+        || !state.direct_record_navigation_allowed()
         || browser.search.is_composing()
         || state.new_story_title.is_composing();
     for section in directory.sections {
@@ -1844,9 +1836,7 @@ fn hierarchy_directory(
         );
         let disabled = entry.status != Status::Active
             || owner.is_none()
-            || state.blocked()
-            || state.draft_dirty()
-            || state.map_label_dirty()
+            || !state.direct_record_navigation_allowed()
             || browser.search.is_composing();
         let caption = if entry.status == Status::Active {
             entry.caption
@@ -2043,8 +2033,8 @@ fn location_link_cards(state: &State, kit: &Kit, owner: &crate::location_faction
                         target: entry.target,
                     };
                     let disabled = entry.status != Status::Active
-                        || !state.gm_navigation_available()
-                        || state.dossier_editing();
+                        || !(state.gm_navigation_available() && !state.dossier_editing()
+                            || state.draft_dirty() && state.direct_record_navigation_allowed());
                     card = card
                         .child(
                             Button::new(entry.caption)
@@ -2413,7 +2403,7 @@ fn pane_record_content(
                                 crate::session_places_view::ViewAdmission{actions_blocked:state.blocked(),input_blocked:state.workspace_input_blocked()},
                                 crate::session_places_view::ViewActions::<State>{event:State::session_places_event,input:State::session_places_input}
                             ));
-                        col().w_full().gap(4.).child(action_button(kit,"session-places-back","Read / Quick Capture",false,State::toggle_session_places).disabled(state.draft_dirty()||state.blocked())).child(panel)
+                        col().w_full().gap(4.).child(action_button(kit,"session-places-back","Read / Quick Capture",false,|s|s.request_owner_surface_close(crate::draft_navigation::Surface::SessionPlaces)).disabled(!state.direct_record_navigation_allowed())).child(panel)
                     }else{
                         col().w_full().gap(4.)
                             .child(action_button(kit,"session-places-open","Planned places / recorded visits",false,State::toggle_session_places)

@@ -427,11 +427,11 @@ def proof():
                         (OUT/"horizontal-both.png").write_bytes((OUT/(name+".png")).read_bytes())
                     break
             else:raise AssertionError((sx,delta.getbbox(),cp.getbbox()))
-            # Dirty and clean story-directory rows intentionally use different
-            # disabled/enabled paint. Preserve all dirty-motion proof above;
+            # Dirty direct record rows now remain enabled to offer the
+            # explicit Save/Discard/Cancel gate. Preserve dirty-motion proof;
             # compare restoration using the identical clean visual state.
             clean_scope=copy.deepcopy(last_ws());clean_count=len(actions())
-            assert not enabled(f"directory-{SP}-story-0")
+            assert enabled(f"directory-{SP}-story-0")
             def fresh_elapsed_ack():
                 before=wire_count("presentation.heartbeat")
                 wait(lambda:wire_count("presentation.heartbeat")>before

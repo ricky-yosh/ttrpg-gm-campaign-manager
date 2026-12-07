@@ -510,3 +510,4 @@ While retaining the reference app, run targeted legacy adapter/desktop checks fo
 changes touching that boundary. Record native target checks and screenshots
 separately. The final cutover gate is the checklist reconciled with passing
 evidence, not the number of implemented methods.
+| Native specialized draft gate and direct record navigation | Expanded typed Save/Discard/Cancel transitions to accepted direct links, directory and comparison rows, specialized owner-surface closure and reviewed non-destructive specialized Apply/Confirm. Explicit show/hide, removal, unreviewed placements and ambiguous actions retain dedicated guards. Actual synthetic faction-affiliation Cancel/Save/Discard/Back passed with fresh exact host readback; focused candidate predates final guard changes. [Proof](native-specialized-draft-navigation-proof.md). Further specialized and direct-link interaction coverage remains. |
