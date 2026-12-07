@@ -253,7 +253,7 @@ impl OriginDraft {
             session_query: TextEdit::new("")
                 .with_input_budget(InputBudget::chars(MAX_SEARCH_CHARS)),
             beat_query: TextEdit::new("").with_input_budget(InputBudget::chars(MAX_SEARCH_CHARS)),
-            stale_input: TextEdit::new(""),
+            stale_input: TextEdit::new("").with_input_budget(InputBudget::chars(MAX_SEARCH_CHARS)),
         })
     }
     /// An old view callback gets this inert sink rather than a different
@@ -287,7 +287,62 @@ impl OriginDraft {
         Ok(())
     }
     pub(crate) fn is_dirty(&self) -> bool {
-        self.choice != Choice::Unchanged
+        self.choice != Choice::Unchanged || self.has_composition() || self.detached_dirty()
+    }
+    pub(crate) fn detached_dirty(&self) -> bool {
+        !self.stale_input.text.is_empty() || self.stale_input.is_composing()
+    }
+    pub(crate) fn has_composition(&self) -> bool {
+        self.session_query.is_composing()
+            || self.beat_query.is_composing()
+            || self.stale_input.is_composing()
+    }
+    pub(crate) fn retained_choice(&self) -> Option<String> {
+        match &self.choice {
+            Choice::Unchanged => None,
+            Choice::Clear => Some("Clear historical origin".into()),
+            Choice::Set(r) => serde_json::to_string(r).ok(),
+        }
+    }
+    pub(crate) fn retained_inputs(&self) -> Vec<(String, String, Option<String>)> {
+        [
+            ("Origin session search", &self.session_query),
+            ("Origin beat search", &self.beat_query),
+            ("Detached origin input", &self.stale_input),
+        ]
+        .into_iter()
+        .filter(|(_, f)| f.is_composing() || !f.text.is_empty())
+        .map(|(label, f)| {
+            (
+                label.to_owned(),
+                f.text.clone(),
+                f.preedit().map(|(s, _)| s.to_owned()),
+            )
+        })
+        .collect()
+    }
+    pub(crate) fn rotate_epoch(&mut self, epoch: u64) {
+        self.scope.epoch = epoch;
+    }
+    pub(crate) fn accepted_label(&self) -> Option<String> {
+        self.inspection
+            .as_ref()
+            .and_then(|i| i.resolved.as_ref())
+            .map(|r| {
+                let identity = match &r.beat_id {
+                    Some(beat) => {
+                        format!("{} / {}", bounded_title(&r.session_id), bounded_title(beat))
+                    }
+                    None => bounded_title(&r.session_id),
+                };
+                format!("{} · {identity}", resolved_label(r))
+            })
+            .or_else(|| {
+                self.raw
+                    .as_ref()
+                    .filter(|v| !v.is_null())
+                    .map(|_| "Historical reference retained; inspection unavailable.".into())
+            })
     }
     pub(crate) fn discard(&mut self) {
         self.choice = Choice::Unchanged;
@@ -313,6 +368,9 @@ impl OriginDraft {
         id: &str,
     ) -> Result<(), String> {
         self.ensure_scope(scope)?;
+        if self.has_composition() {
+            return Err("Finish origin search composition first.".into());
+        }
         if !catalog.matches(scope) || catalog.session(id).is_none() {
             return Err("Choose an active session from this campaign revision.".into());
         }
@@ -328,6 +386,9 @@ impl OriginDraft {
         reference: OriginRef,
     ) -> Result<(), String> {
         self.ensure_scope(scope)?;
+        if self.has_composition() {
+            return Err("Finish origin search composition first.".into());
+        }
         reference.validate()?;
         if !catalog.matches(scope)
             || !catalog.contains(&reference)
@@ -345,6 +406,9 @@ impl OriginDraft {
     }
     pub(crate) fn clear(&mut self, scope: &OriginScope) -> Result<(), String> {
         self.ensure_scope(scope)?;
+        if self.has_composition() {
+            return Err("Finish origin search composition first.".into());
+        }
         self.choice = if self
             .inspection
             .as_ref()
@@ -361,6 +425,9 @@ impl OriginDraft {
     /// unavailable ID, or unknown future wire shape is retained byte-for-value
     /// on unrelated edits because the caller clones its accepted raw record.
     pub(crate) fn patch(&self, thread: &mut Value) -> Result<(), String> {
+        if self.has_composition() || self.detached_dirty() {
+            return Err("Finish or recover detached origin input before applying.".into());
+        }
         if thread.get("id").and_then(Value::as_str) != Some(&self.scope.thread_id)
             || thread.get("originRef") != self.raw.as_ref()
         {

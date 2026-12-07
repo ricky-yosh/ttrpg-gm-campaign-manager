@@ -87,7 +87,10 @@ use crate::{
         FormInput as PlaceInput, PlacesInspection, Scope as PlaceScope,
         Submission as PlaceSubmission,
     },
-    thread_editor::{ThreadEditor, ThreadLinkIndex, ThreadLinkTarget, ThreadSubmission},
+    thread_editor::{
+        PageScope as ThreadPageScope, ThreadEditor, ThreadLinkIndex, ThreadLinkTarget,
+        ThreadSubmission,
+    },
     thread_origin_view::{OriginCatalog, OriginInspection, SessionChoice},
     workspace::{
         Action as WorkspaceAction, Destination, Disposition, Id, RecordKind, Sidebar, Tab,
@@ -5306,7 +5309,99 @@ impl Model {
                 s.validate_source(&accepted, &self.session_place_catalog()?)?;
                 self.host()?.edit_session_place(s)?
             }
-            EditorSubmission::Thread(s) => self.host()?.update_thread(s)?,
+            EditorSubmission::Thread(s) => {
+                let scope = s.scope.as_ref().ok_or("Thread page owner scope missing.")?;
+                let id = scope.id.as_str();
+                let mount = self.workspace.as_ref().and_then(|w| {
+                    Some((
+                        w.state.active_layout,
+                        w.state.working.focused_pane,
+                        w.focused_tab()?.id,
+                    ))
+                });
+                if scope.path != self.active_path
+                    || mount != Some(scope.mount)
+                    || scope.campaign_id != campaign_id
+                    || scope.revision != self.revision
+                    || s.thread["id"].as_str() != Some(id)
+                    || self.campaign.as_ref().is_none_or(|c| target.is_archived(c))
+                    || self.editor_record.as_ref().is_none_or(|r| {
+                        r.target != target
+                            || r.campaign_id != campaign_id
+                            || r.revision != self.revision
+                            || r.record != s.original
+                    })
+                {
+                    return Err("Thread update requires exact active accepted dossier.".into());
+                }
+                let before: serde_json::Value = self
+                    .host()?
+                    .call("campaign.inspect", serde_json::json!({}))?;
+                let snap: CampaignState =
+                    serde_json::from_value(before.clone()).map_err(|e| e.to_string())?;
+                if snap.revision != self.revision
+                    || snap.path != self.active_path
+                    || snap.dirty != self.campaign_dirty
+                    || before["campaign"]["threads"].as_array().is_none_or(|v| {
+                        !v.iter()
+                            .filter(|r| r["id"].as_str() == Some(id))
+                            .eq(std::iter::once(&s.original))
+                    })
+                    || snap
+                        .campaign
+                        .as_ref()
+                        .is_none_or(|c| c.id != campaign_id || target.is_archived(c))
+                {
+                    return Err("Thread accepted source readback differs.".into());
+                }
+                let result = self.host()?.update_thread(s)?;
+                let proof = (|| -> Result<CampaignState, String> {
+                    if !s.matches_ack(&campaign_id, result.revision, &result.record)
+                        || result.item_fields.is_some()
+                    {
+                        return Err("Unexpected thread acknowledgement.".into());
+                    }
+                    let check = self.host()?.thread(id)?;
+                    if check.revision != result.revision
+                        || check.record != result.record
+                        || check.item_fields.is_some()
+                    {
+                        return Err("Independent thread owner readback differs.".into());
+                    }
+                    let after: serde_json::Value = self
+                        .host()?
+                        .call("campaign.inspect", serde_json::json!({}))?;
+                    let post: CampaignState =
+                        serde_json::from_value(after.clone()).map_err(|e| e.to_string())?;
+                    let mut expected = before["campaign"].clone();
+                    let row = expected["threads"]
+                        .as_array_mut()
+                        .and_then(|v| v.iter_mut().find(|r| r["id"].as_str() == Some(id)))
+                        .ok_or("Missing thread source.")?;
+                    *row = result.record.clone();
+                    if result.revision != self.revision && expected.get("updatedAt").is_some() {
+                        expected["updatedAt"] = after["campaign"]["updatedAt"].clone();
+                    }
+                    if post.revision != result.revision
+                        || post.path != self.active_path
+                        || post.dirty != (self.campaign_dirty || result.revision != self.revision)
+                        || expected != after["campaign"]
+                    {
+                        return Err("Whole campaign readback differs after thread update.".into());
+                    }
+                    Ok(post)
+                })();
+                match proof {
+                    Ok(post) => verified_owner_snapshot = Some(post),
+                    Err(error) => {
+                        self.host()?.require_reconcile("thread.update");
+                        return Err(format!(
+                            "Thread update acknowledged; {error} Reconcile without retry."
+                        ));
+                    }
+                }
+                result
+            }
             EditorSubmission::Item(s) => {
                 let scope = s.scope.as_ref().ok_or("Item page owner scope missing.")?;
                 let id = scope.id.as_str();
@@ -8200,6 +8295,7 @@ pub struct State {
     pub thread_editor: ThreadEditor,
     pub item_editor: ItemEditor,
     item_edit_scope: Option<ItemPageScope>,
+    thread_edit_scope: Option<ThreadPageScope>,
     pub new_item_name: TextEdit,
     pub catalog_filter: TextEdit,
     filter_scope: Option<CatalogScope>,
@@ -8836,6 +8932,7 @@ impl State {
             thread_editor: ThreadEditor::default(),
             item_editor: ItemEditor::default(),
             item_edit_scope: None,
+            thread_edit_scope: None,
             new_item_name: TextEdit::new(""),
             catalog_filter: TextEdit::new(""),
             filter_scope: None,
@@ -10065,7 +10162,8 @@ impl State {
             || self.model.map_label_dirty()
             || self.npc_editing()
             || self.dossier_editing()
-            || self.item_editing();
+            || self.item_editing()
+            || self.thread_editing();
         let Some(panel) = self.model.lifecycle_panel.as_mut() else {
             return;
         };
@@ -11268,6 +11366,13 @@ impl State {
                         .push((format!("{label} (uncommitted composition)"), preedit));
                 }
             }
+            for (label, value, preedit) in self.retained_thread_fields() {
+                self.retired_host_texts.push((label.clone(), value));
+                if let Some(preedit) = preedit {
+                    self.retired_host_texts
+                        .push((format!("{label} (uncommitted composition)"), preedit));
+                }
+            }
             for (label, value, preedit) in self.retained_item_fields() {
                 self.retired_host_texts.push((label.clone(), value));
                 if let Some(preedit) = preedit {
@@ -11278,6 +11383,7 @@ impl State {
             self.item_editor.discard();
             self.stale_item_editor.discard();
             self.item_edit_scope = None;
+            self.thread_edit_scope = None;
             self.inventory_editor.discard();
             self.stale_inventory.discard();
             self.inventory_edit_scope = None;
@@ -11445,6 +11551,7 @@ impl State {
             && !self.draft_dirty()
             && !self.npc_editing()
             && !self.dossier_editing()
+            && !self.thread_editing()
             && self.relationship_scope().is_some()
             && !self.show_faction_panel
             && !self.show_public_card
@@ -11670,6 +11777,7 @@ impl State {
             || self.session_editor.is_dirty()
             || self.scene_editor.is_dirty()
             || self.thread_editor.is_dirty()
+            || self.stale_thread_editor.detached_dirty()
             || self.item_editor.is_dirty()
             || self.stale_item_editor.detached_dirty()
             || self.map_editor.is_dirty()
@@ -12637,6 +12745,7 @@ impl State {
                         c.id == record.campaign_id && !record.target.is_archived(c)
                     })
                     && (matches!(record.target, EditorTarget::Thread { .. })
+                        && self.thread_editing()
                         || matches!(record.target, EditorTarget::Npc { .. }) && self.npc_editing()
                         || matches!(record.target, EditorTarget::Session { .. })
                             && self.session_editor.editing())
@@ -12928,6 +13037,7 @@ impl State {
                 || self.npc_editing()
                 || self.dossier_editing()
                 || self.item_editing()
+                || self.thread_editing()
             {
                 return;
             }
@@ -13255,6 +13365,7 @@ impl State {
             || self.draft_dirty()
             || self.dossier_editing()
             || self.item_editing()
+            || self.thread_editing()
             || self.show_relationships
             || self.show_faction_panel
             || self.artwork_editor.guard().is_some()
@@ -13327,6 +13438,7 @@ impl State {
             || self.draft_dirty()
             || self.dossier_editing()
             || self.item_editing()
+            || self.thread_editing()
         {
             return;
         }
@@ -13341,6 +13453,7 @@ impl State {
             || self.npc_editing()
             || self.dossier_editing()
             || self.item_editing()
+            || self.thread_editing()
         {
             return;
         }
@@ -13933,7 +14046,12 @@ impl State {
         if !self.scroll_mode_change_ready() {
             return;
         }
-        if self.blocked() || self.show_relationships || self.draft_dirty() || self.item_editing() {
+        if self.blocked()
+            || self.show_relationships
+            || self.draft_dirty()
+            || self.item_editing()
+            || self.thread_editing()
+        {
             return;
         }
         let Some(record) = self.loaded_editor.clone() else {
@@ -14501,12 +14619,157 @@ impl State {
             &mut self.stale_item_editor
         }
     }
+    fn thread_scope_for_record(&self, r: &AcceptedEditor) -> Option<ThreadPageScope> {
+        let EditorTarget::Thread { id } = &r.target else {
+            return None;
+        };
+        if self.thread_editor.identity() != Some((r.campaign_id.as_str(), id.as_str())) {
+            return None;
+        }
+        let w = self.workspace.as_ref()?;
+        Some(ThreadPageScope {
+            host_generation: self.generation,
+            mode_generation: self.mode_generation,
+            path: self.active_path.clone(),
+            campaign_id: r.campaign_id.clone(),
+            revision: r.revision,
+            id: id.clone(),
+            mount: (
+                w.state.active_layout,
+                w.state.working.focused_pane,
+                w.focused_tab()?.id,
+            ),
+            editor_epoch: self.thread_editor.epoch()?,
+        })
+    }
+    pub(crate) fn thread_page_scope(&self) -> Option<ThreadPageScope> {
+        if self.shell_mode != shell::Mode::Gm
+            || self.failed
+            || self.stop_requested
+            || self.reconciling
+            || self.reconcile_required.is_some()
+            || self.editor_conflict.is_some()
+            || self.recovery_draft.is_some()
+            || self.show_recovery
+            || self.show_keyboard_help
+            || self.palette.is_some()
+            || self.settings.is_some()
+            || self.model.pending.is_some()
+            || self.model.pending_workspace.is_some()
+            || self.show_public_card
+            || self.show_relationships
+            || self.artwork_editor.guard().is_some()
+            || !self.focused_record_scope().is_some_and(|scope| {
+                self.lifecycle_panel
+                    .as_ref()
+                    .is_some_and(|p| p.may_edit(&scope))
+            })
+        {
+            return None;
+        }
+        let r = self.loaded_editor.as_ref()?;
+        if self.model.editor_record.as_ref() != Some(r)
+            || self.model.focused_editor_target().as_ref() != Some(&r.target)
+            || r.revision != self.revision
+            || self
+                .campaign
+                .as_ref()
+                .is_none_or(|c| c.id != r.campaign_id || r.target.is_archived(c))
+        {
+            return None;
+        }
+        self.thread_scope_for_record(r)
+    }
+    pub(crate) fn thread_editing(&self) -> bool {
+        self.thread_edit_scope
+            .as_ref()
+            .is_some_and(|scope| self.thread_page_scope().as_ref() == Some(scope))
+    }
+    fn revoke_thread_callbacks(&mut self) {
+        let current = self
+            .loaded_editor
+            .as_ref()
+            .and_then(|r| self.thread_scope_for_record(r));
+        if current.is_none() {
+            return;
+        }
+        let editing = current.as_ref() == self.thread_edit_scope.as_ref();
+        self.thread_editor.rotate_epoch();
+        if editing {
+            self.thread_edit_scope = self
+                .loaded_editor
+                .as_ref()
+                .and_then(|r| self.thread_scope_for_record(r));
+        }
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+    }
+    pub(crate) fn begin_thread_edit(&mut self, expected: &ThreadPageScope) {
+        if !self.scroll_mode_change_ready() {
+            return;
+        }
+        if !self.blocked()
+            && !self.draft_dirty()
+            && !self.thread_editing()
+            && self.thread_page_scope().as_ref() == Some(expected)
+        {
+            self.note_copy_epoch.revoke();
+            self.thread_editor.discard();
+            self.thread_edit_scope = self.thread_page_scope();
+            self.editor_generation = self.editor_generation.wrapping_add(1);
+        }
+    }
+    pub(crate) fn apply_thread_edit(&mut self, expected: &ThreadPageScope) {
+        if !self.scroll_mode_change_ready() {
+            return;
+        }
+        if !self.blocked()
+            && self.thread_editing()
+            && self.thread_edit_scope.as_ref() == Some(expected)
+        {
+            if self.draft_dirty() {
+                self.apply_external_draft()
+            } else {
+                self.discard_external_draft()
+            }
+        }
+    }
+    pub(crate) fn cancel_thread_edit(&mut self, expected: &ThreadPageScope) {
+        if !self.scroll_mode_change_ready() {
+            return;
+        }
+        if !self.blocked()
+            && self.thread_editing()
+            && self.thread_edit_scope.as_ref() == Some(expected)
+        {
+            self.discard_external_draft()
+        }
+    }
+    pub(crate) fn apply_thread_current(&mut self) {
+        if let Some(scope) = self.thread_page_scope() {
+            self.apply_thread_edit(&scope);
+        }
+    }
+    pub(crate) fn cancel_thread_current(&mut self) {
+        if let Some(scope) = self.thread_page_scope() {
+            self.cancel_thread_edit(&scope);
+        }
+    }
+    pub(crate) fn thread_history(&mut self, expected: &ThreadPageScope, redo: bool) {
+        if !self.blocked()
+            && !self.draft_dirty()
+            && !self.thread_editing()
+            && self.thread_page_scope().as_ref() == Some(expected)
+        {
+            self.step_map_history(redo)
+        }
+    }
     pub fn thread_lens(&mut self) -> &mut ThreadEditor {
         self.editor_generation = self.editor_generation.wrapping_add(1);
-        if self.show_public_card || self.show_relationships {
-            return &mut self.stale_thread_editor;
+        if self.thread_editing() && !self.workspace_input_blocked() {
+            &mut self.thread_editor
+        } else {
+            &mut self.stale_thread_editor
         }
-        &mut self.thread_editor
     }
     pub fn thread_index(&self) -> ThreadLinkIndex {
         let Some(c) = &self.campaign else {
@@ -14640,6 +14903,7 @@ impl State {
             || self.dossier_artwork_subeditor.is_some()
             || self.npc_editing()
             || self.dossier_editing()
+            || self.thread_editing()
             || !self
                 .lifecycle_panel
                 .as_ref()
@@ -15735,6 +15999,9 @@ impl State {
         &self,
         confirm_inventory_save: bool,
     ) -> Result<Option<EditorSubmission>, String> {
+        if self.thread_editor.detached_dirty() || self.stale_thread_editor.detached_dirty() {
+            return Err("Review or discard detached thread input before applying.".into());
+        }
         if self.item_editor.detached_dirty() || self.stale_item_editor.detached_dirty() {
             return Err("Review or discard detached item input before applying.".into());
         }
@@ -15936,9 +16203,13 @@ impl State {
             candidate.scope = Some(scope);
             Ok(Some(EditorSubmission::Item(candidate)))
         } else {
-            Ok(Some(EditorSubmission::Thread(
-                self.thread_editor.candidate(campaign_id, self.revision)?,
-            )))
+            let scope = self
+                .thread_page_scope()
+                .filter(|scope| self.thread_edit_scope.as_ref() == Some(scope))
+                .ok_or("Thread edit owner changed; reconcile or discard.")?;
+            let mut candidate = self.thread_editor.candidate(campaign_id, self.revision)?;
+            candidate.scope = Some(scope);
+            Ok(Some(EditorSubmission::Thread(candidate)))
         }
     }
     pub fn apply_external_draft(&mut self) {
@@ -15958,6 +16229,7 @@ impl State {
     pub fn save_with_draft(&mut self) {
         if self.dossier.is_dirty()
             || self.item_editor.is_dirty()
+            || self.thread_editor.is_dirty()
             || !self.npc_artwork_slots.is_empty()
         {
             self.model.status = "Apply or cancel the whole dossier draft before Save.".into();
@@ -16063,6 +16335,8 @@ impl State {
         self.scene_editor.discard();
         self.pending_scene_prepare = None;
         self.thread_editor.discard();
+        self.stale_thread_editor.discard();
+        self.thread_edit_scope = None;
         self.item_editor.discard();
         self.stale_item_editor.discard();
         self.item_edit_scope = None;
@@ -16255,8 +16529,30 @@ impl State {
                 return Ok(());
             }
             EditorSubmission::Thread(s) => {
+                let scope = s
+                    .scope
+                    .as_ref()
+                    .ok_or("Thread acknowledgement lost page scope.")?;
+                if self.stale_thread_editor.detached_dirty()
+                    || self.thread_editor.detached_dirty()
+                    || self.thread_edit_scope.as_ref() != Some(scope)
+                    || scope.host_generation != self.generation
+                    || scope.mode_generation != self.mode_generation
+                    || scope.path.as_ref() != prior_path
+                    || self.thread_editor.epoch() != Some(scope.editor_epoch)
+                    || prior_inventory_mount != Some(scope.mount)
+                    || self.loaded_editor.as_ref().is_none_or(|r| {
+                        r.target != ack.accepted.target
+                            || r.campaign_id != scope.campaign_id
+                            || r.revision != scope.revision
+                            || r.record != s.original
+                    })
+                {
+                    return Err("Thread acknowledgement no longer matches local owner; reconcile retained input.".into());
+                }
                 self.thread_editor
-                    .accept(s, &campaign_id, revision, record)?
+                    .accept(s, &campaign_id, revision, record)?;
+                self.thread_edit_scope = None;
             }
             EditorSubmission::Item(s) => {
                 let scope = s
@@ -16398,6 +16694,16 @@ impl State {
             self.discard_all_editors();
         }
         if self.draft_dirty() {
+            if self.thread_editor.is_dirty()
+                && (self.thread_edit_scope.is_none()
+                    || accepted
+                        .as_ref()
+                        .and_then(|r| self.thread_scope_for_record(r))
+                        .as_ref()
+                        != self.thread_edit_scope.as_ref())
+            {
+                return Err("Thread draft owner changed; preserve or discard explicitly.".into());
+            }
             if self.item_editor.is_dirty()
                 && (self.item_edit_scope.is_none()
                     || accepted
@@ -16478,9 +16784,21 @@ impl State {
                 self.item_edit_scope = None;
                 self.item_editor.discard();
             }
+            if let Some(scope) = self.thread_edit_scope.as_ref()
+                && self
+                    .loaded_editor
+                    .as_ref()
+                    .and_then(|r| self.thread_scope_for_record(r))
+                    .as_ref()
+                    != Some(scope)
+            {
+                self.thread_edit_scope = None;
+                self.thread_editor.discard();
+            }
             self.mount_session_beats();
             return Ok(());
         }
+        self.thread_edit_scope = None;
         self.item_edit_scope = None;
         self.inventory_edit_scope = None;
         self.dossier_edit_scope = None;
@@ -18218,6 +18536,8 @@ impl State {
         self.dossier_edit_scope = None;
         self.inventory_edit_scope = None;
         self.item_edit_scope = None;
+        self.thread_edit_scope = None;
+        self.thread_editor.discard();
         self.item_editor.discard();
         self.inventory_editor.discard();
         self.dossier.discard();
@@ -18452,6 +18772,7 @@ impl State {
             return;
         };
         self.revoke_item_callbacks();
+        self.revoke_thread_callbacks();
         self.invalidate_directory_scroll_mount();
         self.palette_epoch = self.palette_epoch.wrapping_add(1);
         self.palette = Some(palette::Palette::new(scope, self.palette_epoch, kind));
@@ -18904,6 +19225,7 @@ impl State {
             return;
         };
         self.revoke_item_callbacks();
+        self.revoke_thread_callbacks();
         self.invalidate_directory_scroll_mount();
         self.settings_epoch = self.settings_epoch.wrapping_add(1);
         self.settings = Some((
@@ -18949,6 +19271,7 @@ impl State {
     pub(crate) fn toggle_recovery_surface(&mut self) {
         if !self.show_recovery {
             self.revoke_item_callbacks();
+            self.revoke_thread_callbacks();
             self.note_copy_epoch.revoke();
         }
         self.show_recovery = !self.show_recovery;
@@ -18957,6 +19280,7 @@ impl State {
         if self.show_keyboard_help || self.shell_mode_allowed() {
             if !self.show_keyboard_help {
                 self.revoke_item_callbacks();
+                self.revoke_thread_callbacks();
                 self.note_copy_epoch.revoke();
             }
             self.show_keyboard_help = !self.show_keyboard_help;
@@ -19928,6 +20252,7 @@ impl State {
         if matches!(decision, Decision::Save)
             && (self.dossier.is_dirty()
                 || self.item_editor.is_dirty()
+                || self.thread_editor.is_dirty()
                 || !self.npc_artwork_slots.is_empty())
         {
             self.model.status =
@@ -19949,6 +20274,7 @@ impl State {
         }
         if matches!(decision, Decision::Cancel) {
             self.revoke_item_callbacks();
+            self.revoke_thread_callbacks();
             self.model.pending = None;
             self.deferred_exit = None;
             self.deferred_confirm = None;
@@ -21754,6 +22080,27 @@ impl State {
         }
         true
     }
+    fn detect_late_thread(&mut self) -> bool {
+        if !(self.thread_editor.detached_dirty() || self.stale_thread_editor.detached_dirty())
+            || self.editor_conflict.is_some()
+        {
+            return false;
+        }
+        self.editor_conflict = Some(
+            "Late thread input belongs to an older dossier. Copy or discard explicitly.".into(),
+        );
+        if !self.failed && !self.stop_requested && self.reconcile_required.is_none() {
+            self.model.status = "Retained detached thread input; no automatic write.".into();
+        }
+        true
+    }
+    pub(crate) fn retained_thread_fields(&self) -> Vec<(String, String, Option<String>)> {
+        self.thread_editor
+            .retained_fields()
+            .into_iter()
+            .chain(self.stale_thread_editor.retained_fields())
+            .collect()
+    }
     fn detect_late_item(&mut self) -> bool {
         if !(self.item_editor.detached_dirty() || self.stale_item_editor.detached_dirty())
             || self.editor_conflict.is_some()
@@ -21894,6 +22241,9 @@ impl State {
         }
         if self.reveal_late_gm_draft() {
             changed = true;
+        }
+        if self.detect_late_thread() {
+            return true;
         }
         if self.detect_late_item() {
             changed = true;
@@ -23460,6 +23810,93 @@ mod tests {
         }
     }
 
+    #[test]
+    fn thread_page_owner_ime_stale_and_compound_receipt() {
+        let mut model = Model::connect();
+        model.campaign_name = TextEdit::new("Synthetic thread dossier");
+        model.request_new().unwrap();
+        model
+            .create_story(RecordKind::Thread, "Synthetic thread".into())
+            .unwrap();
+        model.refresh_record_controls().unwrap();
+        let original = model.editor_record.clone().unwrap();
+        let mut ui = State::new();
+        ui.starting = false;
+        ui.model = model;
+        ui.sync_editors(false).unwrap();
+        let read = ui.thread_page_scope().unwrap();
+        assert!(!ui.thread_editing() && !ui.note_structure_allowed());
+        let lease = ui.note_copy_epoch.issue();
+        ui.begin_thread_edit(&read);
+        assert!(ui.thread_editing() && ui.note_structure_allowed() && !lease.current());
+        let old = ui.thread_page_scope().unwrap();
+        ui.revoke_thread_callbacks();
+        ui.cancel_thread_edit(&old);
+        assert!(ui.thread_editing() && ui.thread_page_scope().as_ref() != Some(&old));
+        fn view(s: &State, _: &mut rune::Cx<State>) -> rune::El {
+            crate::thread_editor::thread_view(
+                &s.thread_editor,
+                &s.thread_index(),
+                &rune_kit::Kit::neutral(true),
+                "thread",
+                State::thread_lens,
+                crate::rich_notes_view::OwnerActions {
+                    apply: State::apply_thread_current,
+                    discard: State::cancel_thread_current,
+                    note_admission: State::note_structure_allowed,
+                },
+                crate::thread_editor::ThreadAdmission {
+                    commit_allowed: !s.blocked(),
+                    input_allowed: !s.workspace_input_blocked(),
+                    wide: false,
+                },
+            )
+        }
+        let mut rt = rune::Runtime::new(ui, view, (1100., 1500.), rune::Env::new(true, 1.));
+        settle_inventory(&mut rt);
+        let (x, y) = rt.find("thread-title").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle_inventory(&mut rt);
+        rt.ime(rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+        settle_inventory(&mut rt);
+        assert!(rt.state.draft_dirty() && rt.state.candidate_editor().is_err());
+        assert!(
+            rt.state
+                .retained_thread_fields()
+                .iter()
+                .any(|(_, _, p)| p.as_deref() == Some("未確定"))
+        );
+        rt.ime(rune::Ime::Commit("確定".into()));
+        settle_inventory(&mut rt);
+        rt.state.save_with_draft();
+        assert!(rt.state.status.contains("whole dossier draft before Save"));
+        rt.state.model.pending = Some(PendingAction::Close);
+        rt.state.confirm_pending(Decision::Save);
+        assert!(rt.state.status.contains("Cancel this prompt"));
+        rt.state.confirm_pending(Decision::Cancel);
+        assert!(rt.state.thread_editing() && rt.state.thread_editor.is_dirty());
+        let candidate = rt.state.candidate_editor().unwrap().unwrap();
+        let ui = &mut rt.state;
+        ui.model.apply_editor(candidate).unwrap();
+        let ack = ui.model.editor_ack.take().unwrap();
+        let scope = ui.thread_edit_scope.clone().unwrap();
+        ui.accept_editor_ack(ack, "", scope.path.as_ref(), Some(scope.mount))
+            .unwrap();
+        assert!(!ui.thread_editor.is_dirty() && !ui.thread_editing());
+        let rev = ui.revision;
+        let _: serde_json::Value = ui.model.host().unwrap().history_step_for_test(false, rev);
+        assert_eq!(
+            ui.model
+                .host()
+                .unwrap()
+                .thread(original.target.id().unwrap())
+                .unwrap()
+                .record,
+            original.record
+        );
+    }
     #[test]
     fn item_compound_edit_is_one_undoable_host_mutation_and_rejects_wrong_defs() {
         use crate::workspace::{Action, DirectoryKind};

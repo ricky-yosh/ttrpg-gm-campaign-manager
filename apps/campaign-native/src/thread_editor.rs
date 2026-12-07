@@ -5,13 +5,17 @@
 
 use crate::{
     rich_notes::RichNoteDocument,
-    rich_notes_view::{OwnerActions, RichNotesEditor, rich_notes_view},
+    rich_notes_view::{
+        OwnerActions, RichNotesEditor, accepted_document_view, rich_notes_read_view,
+        rich_notes_view,
+    },
     thread_origin_view::{OriginCatalog, OriginDraft, OriginInspection, OriginScope, origin_view},
 };
 use rune::{El, InputBudget, TextEdit, col, color::hex, row, text, text_input, tok::type_};
 use rune_kit::{Button, ButtonVariant, Kit};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::path::PathBuf;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -151,7 +155,7 @@ impl FieldDraft {
     }
 
     fn dirty(&self) -> bool {
-        self.editable && self.edit.text != self.original
+        self.editable && (self.edit.text != self.original || self.edit.is_composing())
     }
 }
 
@@ -273,6 +277,13 @@ impl ThreadDraft {
     }
 
     fn candidate(&self) -> Result<ThreadSubmission, String> {
+        if self.fields.iter().any(|f| f.edit.is_composing())
+            || self.origin_ref.has_composition()
+            || self.current.has_composition()
+            || self.possibilities.has_composition()
+        {
+            return Err("Finish story thread text composition before Apply.".into());
+        }
         let mut thread = self.original.clone();
         for field in &self.fields {
             if field.field == Field::Title && field.value().trim().is_empty() {
@@ -306,6 +317,8 @@ impl ThreadDraft {
             campaign_id: self.campaign_id.clone(),
             expected_revision: self.revision,
             thread,
+            original: self.original.clone(),
+            scope: None,
         })
     }
 }
@@ -324,6 +337,18 @@ fn links(raw: &Value, key: &str) -> Result<Vec<Link>, String> {
         .map_err(|_| format!("Invalid story thread {key} links."))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PageScope {
+    pub host_generation: u64,
+    pub mode_generation: u64,
+    pub path: Option<PathBuf>,
+    pub campaign_id: String,
+    pub revision: u64,
+    pub id: String,
+    pub mount: (u32, u32, u32),
+    pub editor_epoch: u64,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ThreadSubmission {
     ack_revision: u64,
@@ -332,6 +357,8 @@ pub(crate) struct ThreadSubmission {
     pub campaign_id: String,
     pub expected_revision: u64,
     pub thread: Value,
+    pub(crate) original: Value,
+    pub(crate) scope: Option<PageScope>,
 }
 
 impl ThreadSubmission {
@@ -357,7 +384,7 @@ impl Default for ThreadEditor {
         Self {
             draft: None,
             stale_origin: OriginDraft::inert(),
-            stale_input: TextEdit::new(""),
+            stale_input: TextEdit::new("").with_input_budget(InputBudget::chars(MAX_FIELD_CHARS)),
             stale_notes: RichNotesEditor::new(
                 RichNoteDocument::from_value(json!([
                     {"type":"p","children":[{"text":""}]}
@@ -402,7 +429,60 @@ impl ThreadEditor {
     }
 
     pub(crate) fn is_dirty(&self) -> bool {
-        self.stale_notes.detached_dirty() || self.draft.as_ref().is_some_and(ThreadDraft::dirty)
+        self.detached_dirty() || self.draft.as_ref().is_some_and(ThreadDraft::dirty)
+    }
+    pub(crate) fn epoch(&self) -> Option<u64> {
+        self.draft.as_ref().map(|d| d.epoch)
+    }
+    pub(crate) fn detached_dirty(&self) -> bool {
+        !self.stale_input.text.is_empty()
+            || self.stale_input.is_composing()
+            || self.stale_origin.detached_dirty()
+            || self.detached_notes().next().is_some()
+            || self
+                .draft
+                .as_ref()
+                .is_some_and(|d| d.origin_ref.detached_dirty())
+    }
+    pub(crate) fn rotate_epoch(&mut self) {
+        if let Some(d) = self.draft.as_mut() {
+            d.epoch = NEXT_EPOCH.fetch_add(1, Ordering::Relaxed);
+            d.origin_ref.rotate_epoch(d.epoch);
+            d.current.revoke_owner_mount();
+            d.possibilities.revoke_owner_mount();
+        }
+    }
+    pub(crate) fn retained_fields(&self) -> Vec<(String, String, Option<String>)> {
+        let mut rows = vec![];
+        if let Some(d) = &self.draft {
+            for f in d.fields.iter().filter(|f| f.dirty()) {
+                rows.push((
+                    f.field.label().into(),
+                    f.edit.text.clone(),
+                    f.edit.preedit().map(|(s, _)| s.to_owned()),
+                ));
+            }
+            if d.status != d.original_status {
+                rows.push(("Status draft".into(), d.status.label().into(), None));
+            }
+            if let Some(choice) = d.origin_ref.retained_choice() {
+                rows.push(("Historical origin draft".into(), choice, None));
+            }
+            if d.origin_ref.is_dirty() {
+                rows.extend(d.origin_ref.retained_inputs());
+            }
+        }
+        if !self.stale_input.text.is_empty() || self.stale_input.is_composing() {
+            rows.push((
+                "Detached thread input".into(),
+                self.stale_input.text.clone(),
+                self.stale_input.preedit().map(|(s, _)| s.to_owned()),
+            ));
+        }
+        if self.stale_origin.detached_dirty() {
+            rows.extend(self.stale_origin.retained_inputs());
+        }
+        rows
     }
     pub(crate) fn detached_notes(&self) -> impl Iterator<Item = &RichNotesEditor> {
         std::iter::once(&self.stale_notes)
@@ -437,8 +517,8 @@ impl ThreadEditor {
         campaign_id: &str,
         revision: u64,
     ) -> Result<ThreadSubmission, String> {
-        if self.detached_notes().next().is_some() {
-            return Err("Copy or discard detached private note input first.".into());
+        if self.detached_dirty() {
+            return Err("Copy or discard detached private thread input first.".into());
         }
         let draft = self.draft.as_ref().ok_or("No focused story thread.")?;
         if draft.campaign_id != campaign_id || draft.revision != revision {
@@ -458,7 +538,7 @@ impl ThreadEditor {
         thread: Value,
     ) -> Result<(), String> {
         let draft = self.draft.as_ref().ok_or("No focused story thread.")?;
-        if self.detached_notes().next().is_some()
+        if self.detached_dirty()
             || draft.epoch != submission.epoch
             || draft.campaign_id != submission.campaign_id
             || draft.campaign_id != campaign_id
@@ -475,6 +555,8 @@ impl ThreadEditor {
 
     pub(crate) fn discard(&mut self) {
         self.discard_detached_notes();
+        self.stale_input = TextEdit::new("").with_input_budget(InputBudget::chars(MAX_FIELD_CHARS));
+        self.stale_origin = OriginDraft::inert();
         if let Some(draft) = &self.draft {
             let mut next = ThreadDraft::new(
                 draft.campaign_id.clone(),
@@ -668,22 +750,135 @@ fn connection_view(draft: &ThreadDraft, index: &ThreadLinkIndex) -> El {
         if links.is_empty() {
             panel = panel.child(muted("None"));
         }
-        for link in links {
+        for link in links.iter().take(128) {
             let target = targets
                 .iter()
                 .find(|target| target.id == link.target_id)
                 .map(|target| target.name.clone())
                 .unwrap_or_else(|| format!("Unavailable ({})", link.target_id));
             panel = panel.child(muted(if link.label.is_empty() {
-                target
+                bounded(&target)
             } else {
-                format!("{target} — {}", link.label)
+                format!("{} — {}", bounded(&target), bounded(&link.label))
             }));
         }
     }
     panel
 }
 
+fn bounded(s: &str) -> String {
+    let mut end = s.len().min(MAX_FIELD_CHARS * 4);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    if end < s.len() {
+        format!("{}… (retained unchanged)", &s[..end])
+    } else {
+        s.to_owned()
+    }
+}
+pub(crate) fn thread_read_view<S: 'static>(
+    editor: &ThreadEditor,
+    index: &ThreadLinkIndex,
+    kit: &Kit,
+    prefix: &str,
+    editable: bool,
+    wide: bool,
+    edit: impl Fn(&mut S) + 'static,
+) -> El {
+    let Some(d) = &editor.draft else {
+        return muted("Open a story thread.");
+    };
+    let panel = col()
+        .w_full()
+        .min_w(0.)
+        .padding(12.)
+        .gap(10.)
+        .child(title(bounded(&d.fields[0].original)))
+        .child(muted(format!(
+            "{} · GM-only story thread",
+            d.original_status.label()
+        )))
+        .child(
+            button(kit, format!("{prefix}-edit"), "Edit thread", true, edit).disabled(!editable),
+        );
+    let mut narrative = col().min_w(0.).gap(8.);
+    for f in d
+        .fields
+        .iter()
+        .filter(|f| f.field != Field::Title && !f.original.is_empty())
+    {
+        narrative = narrative.child(title(f.field.label())).child(
+            text(bounded(&f.original))
+                .key(format!("{prefix}-read-{}", f.field.key()))
+                .wrap()
+                .selectable(true),
+        );
+    }
+    if let Some(label) = d.origin_ref.accepted_label() {
+        narrative = narrative
+            .child(title("Historical origin link"))
+            .child(muted(label).key(format!("{prefix}-read-origin-link")));
+    }
+    let connections = connection_view(d, index);
+    let mut longer = col().min_w(0.).gap(8.);
+    for (section, label, key) in [
+        (NoteSection::Current, "Where things stand", "current"),
+        (
+            NoteSection::Possibilities,
+            "GM possibilities",
+            "possibilities",
+        ),
+    ] {
+        let n = d.notes(section);
+        // Read is normally clean. If temporarily hidden while a draft is
+        // retained, project the immutable accepted document, not local work.
+        let view = if n.is_dirty() {
+            accepted_document_view(
+                &Arc::new(n.document().clone()),
+                &format!("{prefix}-read-{key}"),
+            )
+        } else {
+            rich_notes_read_view(n, &format!("{prefix}-read-{key}"))
+        };
+        longer = longer.child(title(label)).child(view);
+    }
+    if wide {
+        panel.child(
+            row()
+                .key(format!("{prefix}-read-wide"))
+                .w_full()
+                .gap(12.)
+                .child(
+                    col()
+                        .w(0.)
+                        .grow(1.)
+                        .min_w(0.)
+                        .gap(9.)
+                        .child(narrative)
+                        .child(longer),
+                )
+                .child(col().w(0.).grow(1.).min_w(0.).child(connections)),
+        )
+    } else {
+        panel.child(
+            col()
+                .key(format!("{prefix}-read-narrow"))
+                .w_full()
+                .min_w(0.)
+                .gap(10.)
+                .child(narrative)
+                .child(connections)
+                .child(longer),
+        )
+    }
+}
+
+pub(crate) struct ThreadAdmission {
+    pub commit_allowed: bool,
+    pub input_allowed: bool,
+    pub wide: bool,
+}
 pub(crate) fn thread_view<S: 'static>(
     editor: &ThreadEditor,
     index: &ThreadLinkIndex,
@@ -691,6 +886,7 @@ pub(crate) fn thread_view<S: 'static>(
     prefix: &str,
     lens: fn(&mut S) -> &mut ThreadEditor,
     actions: OwnerActions<S>,
+    admission: ThreadAdmission,
 ) -> El {
     let OwnerActions {
         apply,
@@ -719,28 +915,40 @@ pub(crate) fn thread_view<S: 'static>(
         .child(
             row()
                 .gap(6.0)
-                .child(button(
-                    kit,
-                    format!("{prefix}-apply"),
-                    "Apply changes",
-                    true,
-                    move |state: &mut S| {
-                        if lens(state).matches_epoch(epoch) {
-                            apply(state)
-                        }
-                    },
-                ))
-                .child(button(
-                    kit,
-                    format!("{prefix}-discard"),
-                    "Discard draft",
-                    false,
-                    move |state: &mut S| {
-                        if lens(state).matches_epoch(epoch) {
-                            discard(state)
-                        }
-                    },
-                )),
+                .child(
+                    button(
+                        kit,
+                        format!("{prefix}-apply"),
+                        "Apply changes",
+                        true,
+                        move |state: &mut S| {
+                            if lens(state).matches_epoch(epoch) {
+                                apply(state)
+                            }
+                        },
+                    )
+                    .disabled(
+                        !admission.commit_allowed
+                            || draft.fields.iter().any(|f| f.edit.is_composing())
+                            || draft.origin_ref.has_composition()
+                            || draft.current.has_composition()
+                            || draft.possibilities.has_composition(),
+                    ),
+                )
+                .child(
+                    button(
+                        kit,
+                        format!("{prefix}-discard"),
+                        "Cancel",
+                        false,
+                        move |state: &mut S| {
+                            if lens(state).matches_epoch(epoch) {
+                                discard(state)
+                            }
+                        },
+                    )
+                    .disabled(!admission.commit_allowed),
+                ),
         );
     let mut choices = row()
         .w_full()
@@ -754,26 +962,31 @@ pub(crate) fn thread_view<S: 'static>(
         Status::OnHold,
         Status::Resolved,
     ] {
-        choices = choices.child(button(
-            kit,
-            format!("{prefix}-status-{}", status.as_str()),
-            status.label(),
-            status == draft.status,
-            move |state: &mut S| lens(state).set_status(epoch, status),
-        ));
+        choices = choices.child(
+            button(
+                kit,
+                format!("{prefix}-status-{}", status.as_str()),
+                status.label(),
+                status == draft.status,
+                move |state: &mut S| lens(state).set_status(epoch, status),
+            )
+            .disabled(!admission.input_allowed),
+        );
     }
     panel = panel.child(choices);
+    let mut narrative = col().min_w(0.).gap(9.);
     for item in &draft.fields {
-        panel = panel.child(field(draft, item, prefix, lens));
+        narrative = narrative.child(field(draft, item, prefix, lens));
     }
-    panel = panel.child(origin_view(
+    narrative = narrative.child(origin_view(
         &draft.origin_ref,
         index.origin_catalog.as_ref(),
         kit,
         &format!("{prefix}-origin-link"),
         move |state: &mut S| lens(state).origin_for(epoch),
     ));
-    panel = panel.child(connection_view(draft, index));
+    let connections = connection_view(draft, index);
+    let mut longer = col().min_w(0.).gap(9.);
     for (section, label, key) in [
         (NoteSection::Current, "Where things stand", "current"),
         (
@@ -782,14 +995,42 @@ pub(crate) fn thread_view<S: 'static>(
             "possibilities",
         ),
     ] {
-        panel = panel.child(title(label)).child(rich_notes_view(
+        longer = longer.child(title(label)).child(rich_notes_view(
             draft.notes(section),
             &format!("{prefix}-{key}"),
             move |state: &mut S| lens(state).notes_for(epoch, section),
             note_admission,
         ));
     }
-    panel
+    if admission.wide {
+        panel.child(
+            row()
+                .key(format!("{prefix}-edit-wide"))
+                .w_full()
+                .gap(12.)
+                .child(
+                    col()
+                        .w(0.)
+                        .grow(1.)
+                        .min_w(0.)
+                        .gap(9.)
+                        .child(narrative)
+                        .child(longer),
+                )
+                .child(col().w(0.).grow(1.).min_w(0.).child(connections)),
+        )
+    } else {
+        panel.child(
+            col()
+                .key(format!("{prefix}-edit-narrow"))
+                .w_full()
+                .min_w(0.)
+                .gap(10.)
+                .child(narrative)
+                .child(connections)
+                .child(longer),
+        )
+    }
 }
 
 #[cfg(test)]
@@ -918,6 +1159,15 @@ mod tests {
         editor.discard();
         editor.input_for(e, Field::Title).text = "late".into();
         editor.set_status(e, Status::Resolved);
+        assert!(editor.detached_dirty());
+        assert!(editor.candidate_current().is_err());
+        assert!(
+            editor
+                .retained_fields()
+                .iter()
+                .any(|(_, text, _)| text == "late")
+        );
+        editor.discard();
         assert_eq!(editor.candidate_current().unwrap().thread, fixture());
         assert!(
             editor
@@ -951,6 +1201,8 @@ mod tests {
         large["origin"] = json!("x".repeat(MAX_FIELD_CHARS + 1));
         editor.open("campaign-1".into(), 8, large.clone()).unwrap();
         edit(&mut editor, Field::Origin, "do not replace");
+        assert!(editor.detached_dirty() && editor.candidate_current().is_err());
+        editor.discard();
         edit(&mut editor, Field::Title, "Change title");
         large["title"] = json!("Change title");
         assert_eq!(editor.candidate_current().unwrap().thread, large);
@@ -1002,6 +1254,11 @@ mod tests {
                 apply: Fixture::apply,
                 discard: Fixture::discard,
                 note_admission: |_| true,
+            },
+            ThreadAdmission {
+                commit_allowed: true,
+                input_allowed: true,
+                wide: false,
             },
         )
     }

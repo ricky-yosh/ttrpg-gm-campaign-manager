@@ -714,15 +714,8 @@ pub fn recovery_editor(state: &State, kit: &Kit) -> El {
             State::session_lens,
             note_owner_actions(),
         )
-    } else if state.thread_editor.is_dirty() {
-        thread_view(
-            &state.thread_editor,
-            &crate::thread_editor::ThreadLinkIndex::default(),
-            kit,
-            "retained-thread",
-            State::thread_lens,
-            note_owner_actions(),
-        )
+    } else if state.thread_editor.is_dirty() || !state.retained_thread_fields().is_empty() {
+        col().w_full().gap(6.).child(muted("Retained thread dossier draft; copy or discard explicitly. Never retry an uncertain acknowledgement."))
     } else if state.dossier.is_dirty() || state.retained_dossier_fields().next().is_some() {
         col().w_full().gap(6.).child(muted("Retained dossier draft; copy or discard explicitly. Never retry an uncertain acknowledgement."))
     } else if !state.retained_item_fields().is_empty() {
@@ -743,6 +736,16 @@ pub fn recovery_editor(state: &State, kit: &Kit) -> El {
         muted("The retained draft could not be mounted. Explicit refresh or discard is required.")
     };
     let mut recovered = content;
+    for (label, value, preedit) in state.retained_thread_fields() {
+        recovered = recovered
+            .child(muted(label))
+            .child(text(value).selectable(true).wrap());
+        if let Some(preedit) = preedit {
+            recovered = recovered
+                .child(muted("Uncommitted thread composition"))
+                .child(text(preedit).selectable(true).wrap());
+        }
+    }
     for (label, value, preedit) in state.retained_item_fields() {
         recovered = recovered
             .child(muted(label))
@@ -1078,7 +1081,8 @@ fn pane_content(state: &State, kit: &Kit, pane_id: Id, active: Option<&Tab>, foc
                     || state.map_label_dirty()
                     || state.npc_editing()
                     || state.dossier_editing()
-                    || state.item_editing(),
+                    || state.item_editing()
+                    || state.thread_editing(),
                 State::lifecycle_event,
             );
             let read_only = !panel.may_edit(&scope);
@@ -1319,7 +1323,7 @@ fn artwork_knowledge_panel(
                         || if slot.kind() == crate::artwork_editor::Kind::Npc {
                             !state.npc_editing()
                         } else if slot.kind() == crate::artwork_editor::Kind::Item {
-                            state.draft_dirty() || state.item_editing()
+                            state.draft_dirty() || state.item_editing() || state.thread_editing()
                         } else {
                             !state.dossier_editing()
                         },
@@ -1356,7 +1360,8 @@ fn artwork_knowledge_panel(
                         state.blocked()
                             || state.draft_dirty()
                             || state.dossier_editing()
-                            || state.item_editing(),
+                            || state.item_editing()
+                            || state.thread_editing(),
                     )
                     .on_press(State::refresh_knowledge)
                     .build(kit)
@@ -1370,7 +1375,8 @@ fn artwork_knowledge_panel(
                     || state.draft_dirty()
                     || state.npc_editing()
                     || state.dossier_editing()
-                    || state.item_editing(),
+                    || state.item_editing()
+                    || state.thread_editing(),
                 State::apply_knowledge,
             ));
     }
@@ -1383,7 +1389,8 @@ fn artwork_knowledge_panel(
                         state.blocked()
                             || state.draft_dirty()
                             || state.dossier_editing()
-                            || state.item_editing(),
+                            || state.item_editing()
+                            || state.thread_editing(),
                     )
                     .on_press(State::refresh_player_links)
                     .build(kit)
@@ -1397,7 +1404,8 @@ fn artwork_knowledge_panel(
                     || state.draft_dirty()
                     || state.npc_editing()
                     || state.dossier_editing()
-                    || state.item_editing(),
+                    || state.item_editing()
+                    || state.thread_editing(),
                 State::apply_player_link,
                 State::set_player_link_page,
             ));
@@ -1452,6 +1460,7 @@ fn public_card_record_panel(state: &State, kit: &Kit, regular: impl FnOnce() -> 
                     state.blocked()
                         || state.draft_dirty()
                         || state.item_editing()
+                        || state.thread_editing()
                         || state.public_card_editor.is_none(),
                 ),
             )
@@ -2025,8 +2034,14 @@ fn pane_record_content(
         }
         Destination::Record {record_kind:RecordKind::Session|RecordKind::Thread,..} => {
             if focused && state.editor_ready(&tab.destination){
-                let history=row().gap(4.).child(action_button(kit,"story-history-undo","Undo campaign edit",false,|s|s.step_map_history(false)).disabled(state.draft_dirty()))
-                    .child(action_button(kit,"story-history-redo","Redo campaign edit",false,|s|s.step_map_history(true)).disabled(state.draft_dirty()));
+                let is_thread=matches!(tab.destination,Destination::Record{record_kind:RecordKind::Thread,..});
+                let history=if is_thread {
+                    let undo=state.thread_page_scope();let redo=undo.clone();
+                    row().gap(4.)
+                       .child(action_button(kit,"story-history-undo","Undo campaign edit",false,move |s|if let Some(scope)=undo.as_ref(){s.thread_history(scope,false)}).disabled(state.draft_dirty()||state.thread_editing()))
+                       .child(action_button(kit,"story-history-redo","Redo campaign edit",false,move |s|if let Some(scope)=redo.as_ref(){s.thread_history(scope,true)}).disabled(state.draft_dirty()||state.thread_editing()))
+                }else{row().gap(4.).child(action_button(kit,"story-history-undo","Undo campaign edit",false,|s|s.step_map_history(false)).disabled(state.draft_dirty()))
+                    .child(action_button(kit,"story-history-redo","Redo campaign edit",false,|s|s.step_map_history(true)).disabled(state.draft_dirty()))};
                 let content=relationship_record_panel(state,kit,||if matches!(tab.destination,Destination::Record{record_kind:RecordKind::Session,..}){
                     if state.session_editor.editing(){
                         col().w_full().gap(4.).child(action_button(kit,"session-read","Read / Quick Capture",false,State::read_session_mode).disabled(state.session_editor.is_dirty()))
@@ -2047,7 +2062,16 @@ fn pane_record_content(
                             .child(session_read_view(&state.session_editor,kit,"session",State::session_lens,State::capture_session_note,State::edit_session_mode,State::discard_capture))
                     }
                 }else{
-                    public_card_record_panel(state,kit,||thread_view(&state.thread_editor,&state.thread_index(),kit,"thread",State::thread_lens,note_owner_actions()))
+                    public_card_record_panel(state,kit,||{
+                        if state.thread_editing(){
+                            thread_view(&state.thread_editor,&state.thread_index(),kit,"thread",State::thread_lens,crate::rich_notes_view::OwnerActions{
+                                apply:State::apply_thread_current,discard:State::cancel_thread_current,note_admission:State::note_structure_allowed},
+                                crate::thread_editor::ThreadAdmission{commit_allowed:!state.blocked(),input_allowed:!state.workspace_input_blocked(),wide:state.npc_wide_dossier(pane_id)})
+                        }else{
+                            let scope=state.thread_page_scope();let edit=scope.clone();
+                            crate::thread_editor::thread_read_view(&state.thread_editor,&state.thread_index(),kit,"thread",scope.is_some()&&!state.blocked()&&!state.draft_dirty(),state.npc_wide_dossier(pane_id),move |s: &mut State|if let Some(scope)=edit.as_ref(){s.begin_thread_edit(scope)})
+                        }
+                    })
                 });
                 col().w_full().gap(4.).child(history).child(content)
             }else{

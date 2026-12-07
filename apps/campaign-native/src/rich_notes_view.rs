@@ -403,6 +403,16 @@ impl RichNotesEditor {
         }
         self.materialized()
     }
+    /// Retain the private local draft, but revoke callbacks from an old
+    /// owner-page mount (including clipboard/range/media leases).
+    pub(crate) fn revoke_owner_mount(&mut self) {
+        self.epoch = NEXT_EPOCH.fetch_add(1, Ordering::Relaxed);
+        self.input_epoch = self.epoch;
+        self.nonce = self.nonce.wrapping_add(1);
+        self.bind_images(None);
+        self.bind_copy(None);
+        self.invalidate_range();
+    }
     pub(crate) fn image_scope(&self, mut scope: media::Scope) -> media::Scope {
         scope.editor_epoch = self.epoch;
         scope.structure_epoch = self.history.epoch();
