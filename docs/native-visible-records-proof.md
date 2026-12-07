@@ -164,3 +164,48 @@ independently retained v27 host
 [Dirty Session alongside accepted private comparisons](../apps/campaign-native/evidence/visible-dossiers-dirty-session.png) ·
 [Exact duplicate Location promoted](../apps/campaign-native/evidence/visible-dossiers-duplicate.png) ·
 [Unchanged held public player](../apps/campaign-native/evidence/visible-dossiers-held-player.png).
+
+### Actual remaining summary kinds
+
+A verifier-only follow-up on the exact independently retained `a1ffefc`
+binary pair (same native and host SHA-256 above) exercised the remaining
+four added summary destinations, without changing native or core source.
+[verify-visible-summary-kinds-x11.py](../apps/campaign-native/scripts/verify-visible-summary-kinds-x11.py)
+passed at `/tmp/native-visible-summary-kinds-final-1796631613`, report
+SHA-256 `ad52d8c596b82beba25787b452efcf03a01cfe379b59920420bf09968bb4de07`.
+
+- Actual private 1600×2050-pixel Rune GM window shows four simultaneous
+  nonfocused panels beside the focused NPC: archived Faction with private
+  note and description and explicit archived state, Item catalog description
+  and private note, Scene GM name and unstaged public title plus verified
+  3×2 dimensions and explicit focus-for-artwork message (no raw URL), and
+  Party Inventory gold 137, entry name, quantity three and public note.
+- Exact inventory focus promotion mounts the editable gold field only in
+  the focused owner. Explicitly returning to NPC removes that owner and
+  restores all four read-only comparisons. The prior named layout becomes
+  clean naturally; no layout Save is sent. The first exploratory run used
+  a smaller window and incorrectly expected Save Layout to remain enabled
+  after returning to the same exact original focus (timeout, no product
+  mutation); the corrected independent rerun uses the actual clean state.
+- Three adjacent four-destination private-read batches match exact
+  same-revision canonical campaign inspection and independently reread
+  visible workspace. Inventory uses the whole exact raw object and empty
+  query parameters. Fifty-five successful acknowledgements and exactly two
+  `workspace.apply` focus actions; no campaign Save, record mutation or
+  unexpected publication.
+- Separate NPC player window held paused during both focus transitions;
+  before/after PNG byte-identical SHA-256
+  `b2263e82dc8e3008a3fd9a288150a23936b33ca35c4161b17943ca389837c78e`
+  (pixel AE zero). All private/unstaged canaries and IDs/path absent from
+  player accessibility. Fresh independent CLI exact campaign and history,
+  final focused workspace and stopped/null held checkpoint.
+- Independent actual artifact, wire, and accessibility review approved.
+  Registered fixed regression runner case `visible-summary-kinds`; its
+  four Python unit tests pass. No Rust changes or new native build; no
+  claim of full background editors, scene artwork preview, arbitrary item
+  fields, physical monitor, or production release qualification.
+
+[Five-pane initial summary](../apps/campaign-native/evidence/visible-summary-kinds-initial.png) ·
+[Inventory focused promotion](../apps/campaign-native/evidence/visible-summary-kinds-inventory-promoted.png) ·
+[All four comparisons restored with Live held](../apps/campaign-native/evidence/visible-summary-kinds-held-comparisons.png) ·
+[Unchanged held player](../apps/campaign-native/evidence/visible-summary-kinds-held-player.png).
