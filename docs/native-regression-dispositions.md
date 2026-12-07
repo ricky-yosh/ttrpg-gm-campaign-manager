@@ -106,3 +106,15 @@ The exact fixed native pair is `b05a60ef…` / `a14ca565…`. Fresh full-run fai
 | comparison-record-positions | `/tmp/native-audit-fixed-comparison-record-visible` (90 successful pairs, original exact workspace actions, three comparison panes AE0) | NPC Discard clipped after scroll; explicit visible header reveal and a single physical Discard, no added focus-position writes in actual test. |
 | search-pagination | `/tmp/native-audit-search-page-focus` (75 successful pairs, exact 16 queries, first focus admission) | Search result controls guarded during passive worker; fresh exact authority before local focus. No query/Open retry. |
 | inventory-page | `/tmp/native-audit-inventory-ready` (99 successful pairs, 14 private checkpoints, exact owner update/two saves/undo) | Add pressed during transient guarded state; existing exact readiness and one real physical Add. |
+
+### Completed fixed-pair full suite
+
+All 73 non-fixture cases completed in the fresh fixed-pair run: **61 PASS / 12 FAIL**, all three shards complete. `/tmp/native-audit-fixed-broad/summary.json` SHA-256 `e45ce19c40268a2527c054bf4688fa73d165a53e1784c55cc9a9c719ffdb9a41`. The exact source binary and all initial verifier hashes are recorded in the shard manifests; verifier-only changes were committed during the run without changing their bytes. Independent receipt audit of all 73 cases: 345 pairs, 133 full receipts, 212 redacted receipt records, 85 retained snapshot files, zero detected issues; redacted entries are not full digest evidence. `/tmp/native-audit-fixed-broad-recovery-receipts.json` SHA-256 `9c1a0bfc9a57a9b7f81a4957afd0f58ef02fea10bbd9a6ecdaab3cbb17462ab6`.
+
+Additional exact targeted passes on the fixed pair:
+
+- Faction membership: original run failed before starting because default Python lacked `gi`; exact same verifier via system Python officially passed 249.5s (`/tmp/native-audit-fixed-faction-system`). Explicit runner interpreter correction.
+- Decorative outlines (`/tmp/native-audit-fixed-decorative-strict`): 152 + 15 + 44 successful exact pairs for normal/reopen/adverse, one real physical action per gesture, exact sector controls and raw/pixel/unknown ACK assertions.
+- Art-bearing clipboard (`/tmp/native-note-clipboard-art-cancel-strict-1796686590`): one fresh enabled physical Discard and positive panel absence before frozen synthetic selection owner released; 32 exact successful pairs, one NPC update/Save, all image/Undo/Redo/removal/private/fresh checks. No application source change, Cut unrelated.
+- Map authoring (`/tmp/native-audit-fixed-map-authoring-cancel`): strict single guarded scheduled cancel with positive exact ghost/control pre-snapshot and canceled/no-ghost post-snapshot; 21 + 68 + 30 successful pairs, exact geometry/three updates/Undo/Redo/save/link/private readback.
+- Map-display and worker strict reruns remain in progress.
