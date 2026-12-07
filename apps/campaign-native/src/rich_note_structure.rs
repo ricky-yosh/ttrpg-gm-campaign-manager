@@ -88,6 +88,10 @@ pub(crate) enum Action {
     Remove {
         confirmed_existing: bool,
     },
+    /// A separately confirmed exact recognized private image block.
+    RemoveImage {
+        confirmed: bool,
+    },
 }
 
 /// Explicit formatting only; raw unknown marks are never interpreted.
@@ -143,6 +147,7 @@ pub(crate) enum Removal {
     Unavailable,
     NewSafe,
     ConfirmAccepted,
+    ConfirmImage,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SelectionInfo {
@@ -894,6 +899,37 @@ impl StructureHistory {
         }
         Ok(!self.newly_created(&path, guard.document))
     }
+    pub(crate) fn image_removal_allowed(
+        &self,
+        document: &RichNoteDocument,
+        guard: &Guard,
+    ) -> Result<(), String> {
+        let (_, container, raw, len) = self.current(document, guard)?;
+        if len <= 1
+            || container != Container::Blocks
+            || !crate::note_image_authoring::removable_image(raw)
+        {
+            return Err("Only a recognized private raster image may be removed, and the container must remain nonempty.".into());
+        }
+        Ok(())
+    }
+    pub(crate) fn preview_image_removal(
+        &self,
+        document: &RichNoteDocument,
+        guard: &Guard,
+    ) -> Result<Value, String> {
+        self.image_removal_allowed(document, guard)?;
+        let path = indices(guard.path())?;
+        let (parent, index) = split_node(&path)?;
+        let mut candidate = document.as_value().clone();
+        Patch::Remove {
+            parent: parent.to_vec(),
+            index,
+            node: Arc::clone(&guard.expected),
+        }
+        .apply(&mut candidate, true)?;
+        Ok(candidate)
+    }
     pub(crate) fn selection_info(
         &self,
         document: &RichNoteDocument,
@@ -901,7 +937,12 @@ impl StructureHistory {
     ) -> Result<SelectionInfo, String> {
         let (path, container, raw, len) = self.current(document, guard)?;
         let (parent, index) = split_node(&path)?;
-        let removal = if len <= 1 || !safe_block(raw, container) {
+        let removal = if len > 1
+            && container == Container::Blocks
+            && crate::note_image_authoring::removable_image(raw)
+        {
+            Removal::ConfirmImage
+        } else if len <= 1 || !safe_block(raw, container) {
             Removal::Unavailable
         } else if self.newly_created(&path, guard.document) {
             Removal::NewSafe
@@ -991,6 +1032,17 @@ impl StructureHistory {
                     parent: parent.to_vec(),
                     from: index,
                     to: to_index,
+                }
+            }
+            Action::RemoveImage { confirmed } => {
+                if !confirmed {
+                    return Err("Confirm removal of this exact image block explicitly.".into());
+                }
+                self.image_removal_allowed(document, guard)?;
+                Patch::Remove {
+                    parent: parent.to_vec(),
+                    index,
+                    node: Arc::clone(&guard.expected),
                 }
             }
             Action::Remove { confirmed_existing } => {
@@ -1492,6 +1544,64 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn confirmed_private_image_removal_is_exact_reversible_and_opaque_safe() {
+        let image = json!({"type":"img",
+            "url":"assets/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.webp",
+            "caption":[{"text":"private","italic":true,"future":1}],"children":[{"text":"","future":true}],
+            "width":"42%","unknown":{"keep":[null,3]}});
+        let opaque =
+            json!({"type":"img","url":"https://example.invalid/a.png","children":[{"text":""}]});
+        let original = document(json!([image.clone(), opaque.clone(), p("same"),
+            {"type":"column_group","metadata":9,"children":[
+                {"type":"column","width":"50%","children":[image.clone(),p("column")]},
+                {"type":"column","width":"50%","children":[image.clone()]},
+            ]},
+            {"type":"img","url":image["url"],"children":[p("opaque child")]}
+        ]));
+        for path in [NotePath::root(0), NotePath::root(3).child(0).child(0)] {
+            let mut h = StructureHistory::default();
+            let g = h.guard(&original, path).unwrap();
+            assert_eq!(
+                h.selection_info(&original, &g).unwrap().removal,
+                Removal::ConfirmImage
+            );
+            assert!(
+                h.apply(&original, &g, Action::RemoveImage { confirmed: false })
+                    .is_err()
+            );
+            let expected = h.preview_image_removal(&original, &g).unwrap();
+            let changed = h
+                .apply(&original, &g, Action::RemoveImage { confirmed: true })
+                .unwrap()
+                .document;
+            assert_eq!(changed.as_value(), &expected);
+            assert_eq!(h.undo(&changed).unwrap().document, original);
+            assert_eq!(h.redo(&original).unwrap().document, changed);
+            assert!(
+                h.apply(&changed, &g, Action::RemoveImage { confirmed: true })
+                    .is_err()
+            );
+        }
+        let mut h = StructureHistory::default();
+        for path in [
+            NotePath::root(1),
+            NotePath::root(3).child(1).child(0),
+            NotePath::root(4),
+        ] {
+            let g = h.guard(&original, path).unwrap();
+            assert_eq!(
+                h.selection_info(&original, &g).unwrap().removal,
+                Removal::Unavailable
+            );
+            assert!(
+                h.apply(&original, &g, Action::RemoveImage { confirmed: true })
+                    .is_err()
+            );
+        }
+        assert!(!h.can_undo());
     }
 
     #[test]

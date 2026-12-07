@@ -751,8 +751,8 @@ impl Editor {
         let editor = self
             .image_notes(id, guard.nonce)
             .ok_or("Selected beat changed.")?;
-        if !editor.image_edit_pending() {
-            return Err("No prepared image draft for this beat.".into());
+        if !editor.image_edit_pending() && !editor.image_removal_armed() {
+            return Err("No prepared image draft or confirmed image removal for this beat.".into());
         }
         if !editor.image_history_retained()
             && self

@@ -59,6 +59,7 @@ enum Event {
     SelectLeaf(NotePath),
     Apply(Action),
     ArmRemove,
+    CancelRemove,
     Format {
         mark: Mark,
         enabled: bool,
@@ -70,6 +71,7 @@ enum Event {
     BeginImage(media::Edit),
     BrowseImage,
     PrepareImage,
+    PasteImage,
     ApplyImage,
     DiscardImage,
 }
@@ -78,13 +80,28 @@ enum Event {
 pub(crate) enum ImageRequest {
     Browse,
     Prepare,
+    Paste,
 }
 
 struct ImageWork {
     draft: media::Draft,
     path: TextEdit,
-    prepared_path: Option<String>,
+    prepared_source: Option<media::PrepareSource>,
     request: Option<ImageRequest>,
+}
+
+impl ImageWork {
+    fn matches_source(&self, source: &media::PrepareSource) -> bool {
+        match source {
+            media::PrepareSource::File(path) => self.path.text == *path,
+            media::PrepareSource::ClipboardPng => self.path.text.is_empty(),
+        }
+    }
+    fn prepared_current(&self) -> bool {
+        self.prepared_source
+            .as_ref()
+            .is_some_and(|source| self.matches_source(source))
+    }
 }
 
 pub(crate) struct RichNotesEditor {
@@ -214,6 +231,10 @@ impl RichNotesEditor {
     pub(crate) fn image_edit_pending(&self) -> bool {
         self.image_work.is_some()
     }
+    pub(crate) fn image_removal_armed(&self) -> bool {
+        matches!(&self.selection, Some(Selection::Block { info, armed: true, .. })
+            if info.removal == Removal::ConfirmImage)
+    }
     pub(crate) fn is_dirty(&self) -> bool {
         self.working_changed
             || self.image_work.is_some()
@@ -255,6 +276,14 @@ impl RichNotesEditor {
         }
         self.image_scope = scope;
         self.image_cache = None;
+        // A confirmation belongs to the exact mounted owner scope. A new
+        // revision, package or editor binding cannot inherit its armed tap.
+        if let Some(Selection::Block { info, armed, .. }) = &mut self.selection
+            && info.removal == Removal::ConfirmImage
+        {
+            *armed = false;
+            self.nonce = self.nonce.wrapping_add(1);
+        }
         // A click queued behind another local worker job cannot resume
         // automatically after Stop, mode/owner change, or rebinding.
         if let Some(work) = &mut self.image_work {
@@ -339,7 +368,7 @@ impl RichNotesEditor {
         }
         work.draft.choose_path(scope, &doc, path.clone())?;
         work.path = TextEdit::new(&path).with_input_budget(rune::InputBudget::chars(8192));
-        work.prepared_path = None;
+        work.prepared_source = None;
         Ok(())
     }
     pub(crate) fn start_image_prepare(&mut self) -> Result<media::PrepareTicket, String> {
@@ -351,8 +380,46 @@ impl RichNotesEditor {
         let work = self.image_work.as_mut().ok_or("Image operation closed.")?;
         work.draft
             .choose_path(scope, &doc, work.path.text.clone())?;
-        work.prepared_path = None;
+        work.prepared_source = None;
         work.draft.start_prepare(scope, &doc)
+    }
+    pub(crate) fn start_clipboard_prepare(&mut self) -> Result<media::PrepareTicket, String> {
+        let doc = self.image_document().map_err(|e| e.to_string())?;
+        let scope = self
+            .image_scope
+            .as_ref()
+            .ok_or("Private note editor unavailable.")?;
+        let work = self.image_work.as_mut().ok_or("Image operation closed.")?;
+        let ticket = work.draft.start_clipboard(scope, &doc)?;
+        // Explicit clipboard selection replaces—not interprets—the filename.
+        work.path = TextEdit::new("").with_input_budget(rune::InputBudget::chars(8192));
+        work.prepared_source = None;
+        Ok(ticket)
+    }
+    pub(crate) fn image_prepare_pending(&self, ticket: &media::PrepareTicket) -> bool {
+        self.image_work
+            .as_ref()
+            .is_some_and(|work| work.draft.pending_matches(ticket))
+    }
+    pub(crate) fn image_prepare_current(&self, ticket: &media::PrepareTicket) -> bool {
+        let Some(work) = &self.image_work else {
+            return false;
+        };
+        let Some(scope) = &self.image_scope else {
+            return false;
+        };
+        work.draft.pending_matches(ticket)
+            && work.matches_source(ticket.source())
+            && ticket
+                .selection()
+                .current(
+                    scope,
+                    &match self.image_document() {
+                        Ok(document) => document,
+                        Err(_) => return false,
+                    },
+                )
+                .is_ok()
     }
     pub(crate) fn complete_image_prepare(
         &mut self,
@@ -365,13 +432,13 @@ impl RichNotesEditor {
             .as_ref()
             .ok_or("Private note editor unavailable.");
         let work = self.image_work.as_mut().ok_or("Image operation closed.")?;
-        if work.path.text != ticket.path() || live.is_err() || scope.is_err() {
+        if !work.matches_source(ticket.source()) || live.is_err() || scope.is_err() {
             work.draft.cancel_prepare(ticket);
             return Err("Stale private note image preparation ignored.".into());
         }
         work.draft
             .complete_prepare(ticket, scope?, &live?, result)?;
-        work.prepared_path = Some(ticket.path().to_owned());
+        work.prepared_source = Some(ticket.source().clone());
         Ok(())
     }
     pub(crate) fn cancel_image_prepare(&mut self, ticket: &media::PrepareTicket) -> bool {
@@ -467,10 +534,28 @@ impl RichNotesEditor {
             .image_work
             .as_ref()
             .ok_or("Select an image operation.")?;
-        if work.prepared_path.as_deref() != Some(work.path.text.as_str()) {
-            return Err("Prepare the current exact filename first.".into());
+        if !work.prepared_current() {
+            return Err("Prepare the selected private image source first.".into());
         }
         work.draft.candidate(scope, &doc)
+    }
+    fn preview_image_removal(&self, guard: UiGuard) -> Result<serde_json::Value, String> {
+        if self.ui_guard() != guard || self.image_scope.is_none() {
+            return Err("Private note selection changed.".into());
+        }
+        let doc = self.candidate().map_err(|e| e.to_string())?;
+        let Some(Selection::Block {
+            guard,
+            armed: true,
+            info,
+        }) = &self.selection
+        else {
+            return Err("Confirm removal explicitly.".into());
+        };
+        if info.removal != Removal::ConfirmImage {
+            return Err("Select a recognized image block.".into());
+        }
+        self.history.preview_image_removal(&doc, guard)
     }
     fn reject_image_candidate(&mut self, guard: UiGuard, error: String) {
         if self.ui_guard() == guard {
@@ -483,16 +568,20 @@ impl RichNotesEditor {
                 self.image_work = None;
                 return Ok(());
             }
-            Event::BrowseImage | Event::PrepareImage => {
+            Event::BrowseImage | Event::PrepareImage | Event::PasteImage => {
                 self.image_pick_snapshot()?;
                 let work = self
                     .image_work
                     .as_mut()
                     .ok_or("Select an image operation.")?;
-                work.request = Some(if matches!(event, Event::BrowseImage) {
-                    ImageRequest::Browse
-                } else {
-                    ImageRequest::Prepare
+                if work.draft.preparing() || work.request.is_some() {
+                    return Err("Image preparation already pending; discard to cancel.".into());
+                }
+                work.request = Some(match event {
+                    Event::BrowseImage => ImageRequest::Browse,
+                    Event::PrepareImage => ImageRequest::Prepare,
+                    Event::PasteImage => ImageRequest::Paste,
+                    _ => unreachable!(),
                 });
                 return Ok(());
             }
@@ -506,8 +595,8 @@ impl RichNotesEditor {
                     .image_work
                     .as_ref()
                     .ok_or("Select an image operation.")?;
-                if work.prepared_path.as_deref() != Some(work.path.text.as_str()) {
-                    return Err("Prepare the current exact filename first.".into());
+                if !work.prepared_current() {
+                    return Err("Prepare the selected private image source first.".into());
                 }
                 let change = self.history.apply_image(&doc, scope, &work.draft)?;
                 self.image_work = None;
@@ -550,7 +639,7 @@ impl RichNotesEditor {
                 self.image_work = Some(ImageWork {
                     draft: media::Draft::new(selection),
                     path: TextEdit::new("").with_input_budget(rune::InputBudget::chars(8192)),
-                    prepared_path: None,
+                    prepared_source: None,
                     request: None,
                 });
             }
@@ -599,12 +688,21 @@ impl RichNotesEditor {
                 let Some(Selection::Block { guard, info, armed }) = &mut self.selection else {
                     return Err("Select a sibling block.".into());
                 };
-                if info.removal != Removal::ConfirmAccepted
-                    || !self.history.removal_needs_confirmation(&doc, guard)?
-                {
-                    return Err("This block cannot be confirmed for removal.".into());
+                match info.removal {
+                    Removal::ConfirmImage if self.image_scope.is_some() => {
+                        self.history.image_removal_allowed(&doc, guard)?
+                    }
+                    Removal::ConfirmAccepted
+                        if self.history.removal_needs_confirmation(&doc, guard)? => {}
+                    _ => return Err("This block cannot be confirmed for removal.".into()),
                 }
                 *armed = true;
+            }
+            Event::CancelRemove => {
+                let Some(Selection::Block { armed, .. }) = &mut self.selection else {
+                    return Err("Select a block first.".into());
+                };
+                *armed = false;
             }
             Event::Apply(action) => {
                 let Some(Selection::Block { guard, armed, .. }) = &self.selection else {
@@ -614,12 +712,18 @@ impl RichNotesEditor {
                     action,
                     Action::Remove {
                         confirmed_existing: true
-                    }
+                    } | Action::RemoveImage { .. }
                 ) && !*armed
                 {
                     return Err("Confirm removal explicitly.".into());
                 }
+                if matches!(action, Action::RemoveImage { .. }) && self.image_scope.is_none() {
+                    return Err("Private note owner unavailable.".into());
+                }
                 let change = self.history.apply(&doc, guard, action)?;
+                if matches!(action, Action::RemoveImage { .. }) {
+                    self.image_history_retained |= change.changed;
+                }
                 self.install(change);
             }
             Event::Format {
@@ -654,6 +758,7 @@ impl RichNotesEditor {
             | Event::DiscardDetached
             | Event::BrowseImage
             | Event::PrepareImage
+            | Event::PasteImage
             | Event::ApplyImage
             | Event::DiscardImage => unreachable!(),
         }
@@ -784,7 +889,7 @@ fn rich_notes_view_inner<S: 'static>(
             ));
     }
     if let Some(work) = &editor.image_work {
-        let mut panel = col().w_full().gap(4.).child(muted("Private note image · choose a local still image, Prepare, then insert or replace in this note only."));
+        let mut panel = col().w_full().gap(4.).child(muted("Private note image · choose a local still image and Prepare, or Paste image for clipboard PNG. Then insert or replace in this note only."));
         let guard = editor.ui_guard();
         let lens = Rc::clone(renderer.lens.as_ref().expect("mounted editor lens"));
         let admission = Rc::clone(
@@ -811,12 +916,23 @@ fn rich_notes_view_inner<S: 'static>(
         panel = panel.child(
             row()
                 .gap(4.)
-                .child(renderer.button("image-browse", "Browse…", true, Event::BrowseImage))
+                .child(renderer.button(
+                    "image-browse",
+                    "Browse…",
+                    !work.draft.preparing(),
+                    Event::BrowseImage,
+                ))
                 .child(renderer.button(
                     "image-prepare",
                     "Prepare private image",
-                    !work.path.text.trim().is_empty(),
+                    !work.draft.preparing() && !work.path.text.trim().is_empty(),
                     Event::PrepareImage,
+                ))
+                .child(renderer.button(
+                    "image-paste",
+                    "Paste image",
+                    !work.draft.preparing(),
+                    Event::PasteImage,
                 ))
                 .child(renderer.button(
                     "image-discard",
@@ -825,11 +941,10 @@ fn rich_notes_view_inner<S: 'static>(
                     Event::DiscardImage,
                 )),
         );
-        if let Some((w, h)) = work
-            .draft
-            .dimensions()
-            .filter(|_| work.prepared_path.as_deref() == Some(work.path.text.as_str()))
-        {
+        if work.draft.preparing() {
+            panel = panel.child(muted("Preparing private image…"));
+        }
+        if let Some((w, h)) = work.draft.dimensions().filter(|_| work.prepared_current()) {
             panel = panel
                 .child(muted(format!(
                     "Prepared {w} × {h} · not inserted or saved."
@@ -968,6 +1083,7 @@ impl<S: 'static> Renderer<'_, S> {
                             Event::DiscardDetached
                                 | Event::BrowseImage
                                 | Event::PrepareImage
+                                | Event::PasteImage
                                 | Event::ApplyImage
                                 | Event::DiscardImage
                         )),
@@ -976,14 +1092,19 @@ impl<S: 'static> Renderer<'_, S> {
                 if let (Some(gate), Some(lens)) = (&admission, &lens)
                     && gate(s)
                 {
-                    if matches!(event, Event::ApplyImage)
-                        && let Some(check) = &preflight
+                    if matches!(
+                        event,
+                        Event::ApplyImage | Event::Apply(Action::RemoveImage { .. })
+                    ) && let Some(check) = &preflight
                     {
                         // No mutation until both the exact local candidate
                         // and the compound owner budget have passed.
-                        let result = lens(s)
-                            .preview_image_candidate(guard)
-                            .and_then(|candidate| check(s, &candidate));
+                        let candidate = if matches!(event, Event::ApplyImage) {
+                            lens(s).preview_image_candidate(guard)
+                        } else {
+                            lens(s).preview_image_removal(guard)
+                        };
+                        let result = candidate.and_then(|candidate| check(s, &candidate));
                         if let Err(error) = result {
                             lens(s).reject_image_candidate(guard, error);
                             return;
@@ -1135,6 +1256,22 @@ impl<S: 'static> Renderer<'_, S> {
                 );
             }
             controls = match info.removal {
+                Removal::ConfirmImage if self.editor.image_scope.is_none() => controls,
+                Removal::ConfirmImage if !armed => controls.child(self.button(
+                    &format!("arm-remove-image-{suffix}"),
+                    "Remove image block…", true, Event::ArmRemove,
+                )),
+                Removal::ConfirmImage => controls
+                    .child(muted("Remove this exact private image block, including its caption and attributes, from the local draft? Undo restores it."))
+                    .child(self.button(
+                        &format!("confirm-remove-image-{suffix}"),
+                        "Confirm remove image block", true,
+                        Event::Apply(Action::RemoveImage { confirmed: true }),
+                    ))
+                    .child(self.button(
+                        &format!("cancel-remove-image-{suffix}"),
+                        "Cancel removal", true, Event::CancelRemove,
+                    )),
                 Removal::Unavailable => controls.child(muted(
                     "Removal unavailable; opaque, media, metadata or last sibling retained.",
                 )),
@@ -1902,6 +2039,105 @@ mod tests {
         assert_eq!(editor.document().as_value(), &original);
     }
     #[test]
+    fn clipboard_ticket_exact_source_scope_and_discarded_draft_are_not_reused() {
+        let original = json!([{"type":"p","children":[{"text":"private unchanged"}]}]);
+        let mut editor =
+            RichNotesEditor::new(RichNoteDocument::from_value(original.clone()).unwrap());
+        select_image(&mut editor, media::Edit::InsertAfter);
+        let old = editor.start_clipboard_prepare().unwrap();
+        assert!(editor.image_prepare_current(&old));
+        assert!(editor.start_clipboard_prepare().is_err());
+        editor.apply_event(Event::DiscardImage).unwrap();
+        select_image(&mut editor, media::Edit::InsertAfter);
+        let fresh = editor.start_clipboard_prepare().unwrap();
+        assert_ne!(old, fresh);
+        assert!(!editor.image_prepare_pending(&old));
+        assert!(
+            editor
+                .complete_image_prepare(&old, Ok(prepared_image()))
+                .is_err()
+        );
+        assert!(editor.image_prepare_current(&fresh));
+        editor
+            .complete_image_prepare(&fresh, Ok(prepared_image()))
+            .unwrap();
+        assert_eq!(editor.working.as_value(), &original);
+        editor.apply_event(Event::ApplyImage).unwrap();
+        let inserted = editor.candidate().unwrap().into_value();
+        assert_eq!(inserted[0], original[0]);
+        assert_eq!(inserted[1]["type"], "img");
+        editor.apply_event(Event::Undo).unwrap();
+        assert_eq!(editor.candidate().unwrap().as_value(), &original);
+        editor.apply_event(Event::Redo).unwrap();
+        assert_eq!(editor.candidate().unwrap().as_value(), &inserted);
+
+        select_image(&mut editor, media::Edit::InsertAfter);
+        let stale = editor.start_clipboard_prepare().unwrap();
+        editor
+            .image_work
+            .as_mut()
+            .unwrap()
+            .path
+            .replace_text("file.png");
+        assert!(!editor.image_prepare_current(&stale));
+        assert!(
+            editor
+                .complete_image_prepare(&stale, Ok(prepared_image()))
+                .is_err()
+        );
+        assert!(editor.apply_event(Event::ApplyImage).is_err());
+        editor.apply_event(Event::DiscardImage).unwrap();
+        select_image(&mut editor, media::Edit::InsertAfter);
+        let stale = editor.start_clipboard_prepare().unwrap();
+        let mut scope = image_scope_for(&editor);
+        scope.revision += 1;
+        editor.bind_images(Some(scope));
+        assert!(!editor.image_prepare_current(&stale));
+        assert!(
+            editor
+                .complete_image_prepare(&stale, Ok(prepared_image()))
+                .is_err()
+        );
+    }
+    #[test]
+    fn explicit_image_removal_confirmation_cancel_and_scope_rebind() {
+        let original = json!([
+            {"type":"img","url":"assets/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.webp",
+             "caption":[{"text":"private"}],"children":[{"text":""}],"future":[1,null]},
+            {"type":"p","children":[{"text":"keep"}]}
+        ]);
+        let mut editor =
+            RichNotesEditor::new(RichNoteDocument::from_value(original.clone()).unwrap());
+        editor.bind_images(Some(image_scope_for(&editor)));
+        editor.apply_event(Event::Toggle).unwrap();
+        editor
+            .apply_event(Event::SelectBlock(NotePath::root(0)))
+            .unwrap();
+        let remove = Event::Apply(Action::RemoveImage { confirmed: true });
+        assert!(editor.apply_event(remove.clone()).is_err());
+        editor.apply_event(Event::ArmRemove).unwrap();
+        editor.apply_event(Event::CancelRemove).unwrap();
+        assert!(editor.apply_event(remove.clone()).is_err());
+        editor.apply_event(Event::ArmRemove).unwrap();
+        let old_guard = editor.ui_guard();
+        let mut scope = image_scope_for(&editor);
+        scope.host_generation += 1;
+        editor.bind_images(Some(scope));
+        editor.event(old_guard, remove.clone());
+        assert_eq!(editor.candidate().unwrap().as_value(), &original);
+        assert!(editor.apply_event(remove.clone()).is_err());
+        editor.apply_event(Event::ArmRemove).unwrap();
+        editor.apply_event(remove).unwrap();
+        let removed = json!([original[1].clone()]);
+        assert_eq!(editor.candidate().unwrap().as_value(), &removed);
+        assert!(editor.image_history_retained());
+        editor.apply_event(Event::Undo).unwrap();
+        assert_eq!(editor.candidate().unwrap().as_value(), &original);
+        editor.apply_event(Event::Redo).unwrap();
+        assert_eq!(editor.candidate().unwrap().as_value(), &removed);
+    }
+
+    #[test]
     fn note_image_scope_document_filename_and_late_path_are_not_rebound() {
         let original = json!([{"type":"p","children":[{"text":"opaque private"}]}]);
         let mut editor =
@@ -1948,6 +2184,8 @@ mod tests {
         let ticket = editor.start_image_prepare().unwrap();
         let mut next = image_scope_for(&editor);
         next.host_generation += 1;
+        assert!(editor.apply_event(Event::PrepareImage).is_err());
+        assert!(editor.cancel_image_prepare(&ticket));
         editor.apply_event(Event::PrepareImage).unwrap();
         assert!(editor.image_request().is_some());
         editor.bind_images(Some(next));

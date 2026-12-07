@@ -116,3 +116,7 @@ fresh-native reopen raster samples and independent CLI full-record/asset
 comparisons passed. The session and thread actual journeys cover one
 explicit note field each; typed scope mapping of the other fields and
 recognized column structure are exercised by the focused tests.
+
+Later, explicit PNG clipboard preparation and confirmed recognized private
+image deletion received separate actual Linux X11 acceptance; see the
+[clipboard and image removal proof](native-note-clipboard-proof.md).

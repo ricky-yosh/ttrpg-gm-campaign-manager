@@ -113,7 +113,7 @@ pub(crate) enum ImageSource<'document> {
 }
 
 impl<'document> ImageSource<'document> {
-    fn from_url(url: Option<&'document str>) -> Self {
+    pub(crate) fn from_url(url: Option<&'document str>) -> Self {
         let Some(url) = url else {
             return Self::Unsupported;
         };

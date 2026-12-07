@@ -6897,6 +6897,7 @@ pub struct State {
     pub(crate) edit_npc_reference: bool,
     stale_npc_reference_input: TextEdit,
     note_media_pending: Option<NoteMediaPending>,
+    note_clipboard_pending: Option<Box<note_media::PrepareTicket>>,
     visible_records: crate::visible_records::Cache,
     comparison_pending: Option<ComparisonAttempt>,
     note_render_attempt: Vec<note_media::Scope>,
@@ -7224,6 +7225,7 @@ impl State {
             stale_npc_reference_input: TextEdit::new("")
                 .with_input_budget(rune::InputBudget::chars(16 * 1024)),
             note_media_pending: None,
+            note_clipboard_pending: None,
             visible_records: Default::default(),
             comparison_pending: None,
             note_render_attempt: vec![],
@@ -9780,6 +9782,18 @@ impl State {
             }),
         }
     }
+    fn private_note_mount_allowed(&self) -> bool {
+        !self.show_public_card
+            && !self.show_session_places
+            && !self.show_faction_panel
+            && !self.show_relationships
+            && self.artwork_editor.guard().is_none()
+            && self.focused_record_scope().is_some_and(|scope| {
+                self.lifecycle_panel
+                    .as_ref()
+                    .is_some_and(|panel| panel.may_edit(&scope))
+            })
+    }
     fn current_note_scopes(&self) -> Vec<note_media::Scope> {
         use note_media::{Owner, SessionField, ThreadField};
         if self.shell_mode != shell::Mode::Gm
@@ -9794,10 +9808,7 @@ impl State {
             || self.show_recovery
             || self.pending.is_some()
             || self.pending_workspace.is_some()
-            || self.show_public_card
-            || self.show_session_places
-            || self.show_faction_panel
-            || self.show_relationships
+            || !self.private_note_mount_allowed()
         {
             return vec![];
         }
@@ -9944,9 +9955,75 @@ impl State {
         ));
         guard
     }
+    fn finish_note_clipboard(&mut self, sent: note_media::PrepareTicket, bytes: Option<Vec<u8>>) {
+        // A delayed OS callback must not affect a discarded/reopened draft,
+        // another field, beat, owner, package, host, or structure epoch.
+        if self.note_clipboard_pending.as_deref() != Some(&sent) {
+            return;
+        }
+        self.note_clipboard_pending = None;
+        let scope = sent.selection().scope();
+        let scopes = self.current_note_scopes();
+        self.refresh_note_bindings(&scopes);
+        let current = !self.stop_requested
+            && self.note_structure_allowed()
+            && scopes.contains(scope)
+            && self
+                .note_editors(&scope.owner)
+                .is_some_and(|editor| editor.image_prepare_current(&sent));
+        if !current {
+            if let Some(editor) = self.note_editors_mut(&scope.owner) {
+                editor.cancel_image_prepare(&sent);
+            }
+            return;
+        }
+        let result = if self.blocked() {
+            Err("Another operation is busy. Click Paste image again when it finishes.".into())
+        } else {
+            match bytes {
+            Some(bytes) if !bytes.is_empty() && bytes.len() <= 10 * 1024 * 1024 => {
+                self.note_media_task(
+                    NoteMediaPending::Prepare(Box::new(sent.clone())),
+                    Box::new(move |m| {
+                        let prepared = note_media::PreparedImage::prepare_clipboard_png(&bytes);
+                        m.note_media_result = Some(NoteMediaResult::Prepare(prepared));
+                        Ok(())
+                    }),
+                )
+            }
+            Some(_) => Err("Clipboard image must contain at most 10 MiB of PNG bytes.".into()),
+            None => Err("Clipboard does not offer a PNG image. Choose a file or explicitly copy an image first.".into()),
+        }
+        };
+        if let Err(error) = result
+            && let Some(editor) = self.note_editors_mut(&scope.owner)
+            && editor.cancel_image_prepare(&sent)
+        {
+            editor.set_image_error(Some(error));
+        }
+    }
     fn process_note_media(&mut self, tx: &mut Tx) -> bool {
         let scopes = self.current_note_scopes();
         let mut changed = self.refresh_note_bindings(&scopes);
+        if let Some(sent) = self.note_clipboard_pending.as_deref() {
+            let scope = sent.selection().scope();
+            if self.note_structure_allowed()
+                && scopes.contains(scope)
+                && self
+                    .note_editors(&scope.owner)
+                    .is_some_and(|editor| editor.image_prepare_pending(sent))
+            {
+                return changed;
+            }
+            let sent = self
+                .note_clipboard_pending
+                .take()
+                .expect("pending clipboard");
+            if let Some(editor) = self.note_editors_mut(&sent.selection().scope().owner) {
+                editor.cancel_image_prepare(&sent);
+            }
+            changed = true;
+        }
         if self.blocked() || self.note_media_pending.is_some() {
             return changed;
         }
@@ -9992,9 +10069,21 @@ impl State {
                             |s: &mut State, ticket, result, _tx| s.complete_picker(ticket, result),
                         );
                     }
+                    ImageRequest::Paste => {
+                        let ticket = editor.start_clipboard_prepare()?;
+                        self.note_clipboard_pending = Some(Box::new(ticket.clone()));
+                        // MIME-specific asynchronous Rune OS clipboard request.
+                        // No reads of text, URI lists, HTML, or file fallbacks.
+                        tx.read_clipboard_format::<State>("image/png", move |s, bytes, _tx| {
+                            s.finish_note_clipboard(ticket, bytes);
+                        });
+                    }
                     ImageRequest::Prepare => {
                         let ticket = editor.start_image_prepare()?;
-                        let path = PathBuf::from(ticket.path());
+                        let note_media::PrepareSource::File(path) = ticket.source() else {
+                            return Err("Expected a selected literal filename.".into());
+                        };
+                        let path = PathBuf::from(path);
                         let result = self.note_media_task(
                             NoteMediaPending::Prepare(Box::new(ticket.clone())),
                             Box::new(move |m| {
@@ -10045,6 +10134,11 @@ impl State {
         changed
     }
     fn cancel_note_media(&mut self) {
+        if let Some(ticket) = self.note_clipboard_pending.take()
+            && let Some(editor) = self.note_editors_mut(&ticket.selection().scope().owner)
+        {
+            editor.cancel_image_prepare(&ticket);
+        }
         if let Some(NoteMediaPending::Prepare(ticket)) = self.note_media_pending.take()
             && let Some(editor) = self.note_editors_mut(&ticket.selection().scope().owner)
         {
@@ -10088,7 +10182,9 @@ impl State {
             }
             NoteMediaPending::Prepare(sent) => {
                 let scope = sent.selection().scope();
-                if let Some(editor) = self.note_editors_mut(&scope.owner) {
+                if let Some(editor) = self.note_editors_mut(&scope.owner)
+                    && editor.image_prepare_pending(&sent)
+                {
                     let error = if current && scopes.contains(scope) {
                         match outcome.model.note_media_result.take() {
                             Some(NoteMediaResult::Prepare(result)) => {
@@ -10125,6 +10221,7 @@ impl State {
             && self.pending.is_none()
             && self.pending_workspace.is_none()
             && !self.workspace_input_blocked()
+            && self.private_note_mount_allowed()
             && self.loaded_editor.as_ref().is_some_and(|record| {
                 self.model.editor_record.as_ref() == Some(record)
                     && self.model.focused_editor_target().as_ref() == Some(&record.target)
@@ -20458,6 +20555,21 @@ mod tests {
     fn private_note_scope_requires_exact_active_owner_and_gm_mode() {
         let mut ui = npc_editor_fixture();
         ui.model.active_path = Some("/tmp/synthetic.campaign".into());
+        let lifecycle_scope = ui.focused_record_scope().unwrap();
+        let lifecycle = LifecyclePanel::new(
+            lifecycle_scope.clone(),
+            LifecycleRecordResponse {
+                revision: lifecycle_scope.revision,
+                record: crate::record_lifecycle_view::LifecycleSummary {
+                    target: lifecycle_scope.target,
+                    name: "Synthetic scout".into(),
+                    name_truncated: false,
+                    status: RecordStatus::Active,
+                },
+            },
+        )
+        .unwrap();
+        ui.model.lifecycle_panel = Some(lifecycle.clone());
         let scopes = ui.current_note_scopes();
         assert_eq!(scopes.len(), 1);
         assert_eq!(scopes[0].owner.id(), "npc-1");
@@ -20467,6 +20579,29 @@ mod tests {
         };
         assert!(ui.note_editors(&other).is_none());
         assert!(ui.note_editors_mut(&other).is_none());
+        assert!(ui.refresh_note_bindings(&scopes));
+        let artwork_scope = ui.artwork_scope().unwrap();
+        ui.artwork_editor
+            .begin(
+                artwork_scope,
+                artwork::Slot::NpcBanner,
+                serde_json::json!({"id":"npc-1","presentation":{"banner":null}}),
+                None,
+            )
+            .unwrap();
+        let artwork_guard = ui.artwork_editor.guard().unwrap().clone();
+        assert!(ui.current_note_scopes().is_empty());
+        assert!(!ui.note_structure_allowed());
+        assert!(ui.refresh_note_bindings(&[]));
+        assert!(ui.artwork_editor.discard(&artwork_guard));
+        assert_eq!(ui.current_note_scopes(), scopes);
+        assert!(ui.refresh_note_bindings(&scopes));
+        ui.model.lifecycle_panel = None;
+        assert!(ui.current_note_scopes().is_empty());
+        assert!(!ui.note_structure_allowed());
+        assert!(ui.refresh_note_bindings(&[]));
+        ui.model.lifecycle_panel = Some(lifecycle);
+        assert_eq!(ui.current_note_scopes(), scopes);
         assert!(ui.refresh_note_bindings(&scopes));
         // Modal surfaces hide the focused owner; queued note image actions
         // and old field callbacks must not remain admitted beneath them.

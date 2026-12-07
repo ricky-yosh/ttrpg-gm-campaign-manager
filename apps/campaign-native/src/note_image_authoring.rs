@@ -6,7 +6,7 @@
 //! asset import, persistence, filesystem URL resolver, or Presenter action.
 //! The caller uses the existing explicit picker, bounded worker file read and
 //! shared media preparation. Raw paths never enter the note document.
-use crate::rich_notes::{NotePath, PathStep, RichNoteDocument};
+use crate::rich_notes::{ImageSource, NotePath, PathStep, RichNoteDocument};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -234,6 +234,20 @@ fn valid_image_anchor(node: &Value) -> bool {
             .and_then(Value::as_array)
             .is_some_and(|a| !a.is_empty())
 }
+/// A recognized private raster image block, never an external/opaque URL.
+pub(crate) fn removable_image(node: &Value) -> bool {
+    valid_image_anchor(node)
+        && node["children"].as_array().is_some_and(|children| {
+            children.len() == 1
+                && children[0].get("text").and_then(Value::as_str) == Some("")
+                && children[0].get("children").is_none()
+                && children[0].get("type").is_none()
+        })
+        && !matches!(
+            ImageSource::from_url(node.get("url").and_then(Value::as_str)),
+            ImageSource::Unsupported
+        )
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Selection {
     scope: Scope,
@@ -330,6 +344,14 @@ impl PreparedImage {
         }
         campaign_media::prepare_image_base64(&STANDARD.encode(bytes)).map(Self::from_media)
     }
+    /// Clipboard MIME alone is untrusted. Accept only actual bounded PNG bytes;
+    /// never interpret text, a file list, or a URL as a clipboard image.
+    pub(crate) fn prepare_clipboard_png(bytes: &[u8]) -> Result<Self, String> {
+        if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return Err("Clipboard does not contain a PNG image.".into());
+        }
+        Self::prepare_bytes(bytes)
+    }
     /// Worker only: verify exact typed asset.prepareImage result if the
     /// caller uses host preparation. Canonical still-WebP bytes and actual
     /// dimensions must agree; no fallback conversion of arbitrary data URL.
@@ -390,17 +412,22 @@ pub(crate) fn transform(
     Ok(candidate)
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PrepareSource {
+    File(String),
+    ClipboardPng,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PrepareTicket {
     selection: Selection,
-    literal_path: String,
+    source: PrepareSource,
     request: u64,
 }
 impl PrepareTicket {
     pub(crate) fn selection(&self) -> &Selection {
         &self.selection
     }
-    pub(crate) fn path(&self) -> &str {
-        &self.literal_path
+    pub(crate) fn source(&self) -> &PrepareSource {
+        &self.source
     }
 }
 /// Isolated explicit preparation state, not an undo stack. The outer text
@@ -408,7 +435,7 @@ impl PrepareTicket {
 /// (finish/cancel IME composition), rechecking current State and owner.
 pub(crate) struct Draft {
     selection: Selection,
-    literal_path: Option<String>,
+    source: Option<PrepareSource>,
     pending: Option<PrepareTicket>,
     ready: Option<PreparedImage>,
 }
@@ -419,18 +446,21 @@ impl Draft {
     pub(crate) fn new(selection: Selection) -> Self {
         Self {
             selection,
-            literal_path: None,
+            source: None,
             pending: None,
             ready: None,
         }
     }
     #[cfg(test)]
     pub(crate) fn path(&self) -> Option<&str> {
-        self.literal_path.as_deref()
+        match &self.source {
+            Some(PrepareSource::File(path)) => Some(path),
+            _ => None,
+        }
     }
     #[cfg(test)]
     pub(crate) fn is_dirty(&self) -> bool {
-        self.literal_path.is_some() || self.pending.is_some() || self.ready.is_some()
+        self.source.is_some() || self.pending.is_some() || self.ready.is_some()
     }
     pub(crate) fn choose_path(
         &mut self,
@@ -445,7 +475,7 @@ impl Draft {
         {
             return Err("Choose a nonempty UTF-8 image filename.".into());
         }
-        self.literal_path = Some(path);
+        self.source = Some(PrepareSource::File(path));
         self.pending = None;
         self.ready = None;
         Ok(())
@@ -461,12 +491,30 @@ impl Draft {
         }
         let ticket = PrepareTicket {
             selection: self.selection.clone(),
-            literal_path: self.literal_path.clone().ok_or("Choose an image first.")?,
+            source: self.source.clone().ok_or("Choose an image first.")?,
             request: request_id(),
         };
         self.ready = None;
         self.pending = Some(ticket.clone());
         Ok(ticket)
+    }
+    pub(crate) fn start_clipboard(
+        &mut self,
+        scope: &Scope,
+        document: &RichNoteDocument,
+    ) -> Result<PrepareTicket, String> {
+        self.selection.current(scope, document)?;
+        if self.pending.is_some() {
+            return Err("Image preparation already pending.".into());
+        }
+        self.source = Some(PrepareSource::ClipboardPng);
+        self.start_prepare(scope, document)
+    }
+    pub(crate) fn pending_matches(&self, ticket: &PrepareTicket) -> bool {
+        self.pending.as_ref() == Some(ticket)
+    }
+    pub(crate) fn preparing(&self) -> bool {
+        self.pending.is_some()
     }
     pub(crate) fn cancel_prepare(&mut self, ticket: &PrepareTicket) -> bool {
         if self.pending.as_ref() != Some(ticket) {
@@ -487,9 +535,7 @@ impl Draft {
         }
         self.pending = None;
         self.selection.current(scope, document)?;
-        if ticket.selection != self.selection
-            || self.literal_path.as_deref() != Some(ticket.literal_path.as_str())
-        {
+        if ticket.selection != self.selection || self.source.as_ref() != Some(&ticket.source) {
             return Err("Stale image preparation ignored.".into());
         }
         self.ready = Some(result?);
@@ -513,7 +559,7 @@ impl Draft {
     }
     #[cfg(test)]
     pub(crate) fn clear(&mut self) {
-        self.literal_path = None;
+        self.source = None;
         self.pending = None;
         self.ready = None;
     }
@@ -562,6 +608,24 @@ mod tests {
             {"type":"opaque","children":[{"type":"img","url":"never-fetch","children":[{"text":""}]}],"secret":true}
         ]))
     }
+    #[test]
+    fn clipboard_only_png_and_bounded_still_media_are_accepted() {
+        let png = STANDARD.decode(PNG).unwrap();
+        assert_eq!(PreparedImage::prepare_clipboard_png(&png).unwrap(), image());
+        for rejected in [
+            b"https://example.invalid/a.png".to_vec(),
+            b"/tmp/a.png".to_vec(),
+            b"data:image/png;base64,ignored".to_vec(),
+            b"RIFFfake".to_vec(),
+            b"\x89PNG\r\n\x1a\n".to_vec(),
+        ] {
+            assert!(PreparedImage::prepare_clipboard_png(&rejected).is_err());
+        }
+        let mut too_large = png;
+        too_large.resize(MAX_IMAGE_BYTES + 1, 0);
+        assert!(PreparedImage::prepare_clipboard_png(&too_large).is_err());
+    }
+
     #[test]
     fn canonical_insert_root_and_column_preserve_all_other_raw_values() {
         let before = fixture();
@@ -693,7 +757,10 @@ mod tests {
         assert_eq!(draft.path(), Some("/tmp/private filename.png"));
         let first = draft.start_prepare(&s, &before).unwrap();
         assert_eq!(first.selection(), &selected);
-        assert_eq!(first.path(), "/tmp/private filename.png");
+        assert_eq!(
+            first.source(),
+            &PrepareSource::File("/tmp/private filename.png".into())
+        );
         assert!(draft.cancel_prepare(&first));
         assert!(
             draft
