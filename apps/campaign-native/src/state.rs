@@ -724,7 +724,7 @@ struct CompoundAck {
     map: compound::MapReply,
     location: compound::LocationReply,
 }
-use crate::{presenter_navigation as nav, shell_shortcuts as shell};
+use crate::{presenter_navigation as nav, shell_shortcuts as shell, workspace_docking as docking};
 
 pub struct Model {
     host: Option<Client>,
@@ -5862,8 +5862,29 @@ pub(crate) struct StageIntent {
     selection: StageSelection,
     focused_only: bool,
 }
+#[derive(Clone, Copy)]
+enum DockEvent {
+    Hover,
+    Release,
+}
+struct DockRead {
+    scope: docking::Scope,
+    sequence: u64,
+    source: Id,
+    index: usize,
+    tab: Id,
+    point: Option<[f32; 2]>,
+    event: DockEvent,
+    remaining: usize,
+    panes: Vec<docking::Pane>,
+    missing: bool,
+}
 pub struct State {
     model: Model,
+    dock_gesture: Option<docking::Gesture>,
+    dock_event_sequence: u64,
+    dock_geometry_generation: u64,
+    dock_measurements: HashMap<Id, ([f32; 4], f32)>,
     pub(crate) shell_mode: shell::Mode,
     mode_generation: u64,
     pub(crate) show_keyboard_help: bool,
@@ -6004,6 +6025,10 @@ impl State {
     pub fn new() -> Self {
         Self {
             model: Model::empty(),
+            dock_gesture: None,
+            dock_event_sequence: 0,
+            dock_geometry_generation: 1,
+            dock_measurements: HashMap::new(),
             shell_mode: shell::Mode::Gm,
             mode_generation: 1,
             show_keyboard_help: false,
@@ -10499,6 +10524,365 @@ impl State {
             self.model.status = error;
         }
     }
+    fn tab_drag_active(&self) -> bool {
+        self.tab_drag.values().any(|d| {
+            matches!(
+                d.phase(),
+                rune_kit::shell::TabDragPhase::Pressed { .. }
+                    | rune_kit::shell::TabDragPhase::Dragging(_)
+            )
+        })
+    }
+    pub(crate) fn dock_allowed(&self) -> bool {
+        self.shell_mode == shell::Mode::Gm
+            && !self.blocked()
+            && !self.draft_dirty()
+            && !self.map_label_dirty()
+            && self.pending.is_none()
+            && self.pending_workspace.is_none()
+            && !self.show_recovery
+            && !self.show_keyboard_help
+            && self.display_pointer.is_none()
+            && self
+                .active_map
+                .as_ref()
+                .is_none_or(|m| !m.canvas.gesture_active())
+            && self.model.pending_resize.is_none()
+            && self
+                .camera_queue
+                .as_ref()
+                .is_none_or(|q| q.remaining(Instant::now()).is_none())
+            && self.catalog_scrolls.borrow().is_empty()
+    }
+    pub(crate) fn dock_scope(&self) -> Option<docking::Scope> {
+        let workspace = self.workspace.as_ref()?;
+        let campaign = self.campaign.as_ref()?;
+        if workspace.campaign_id != campaign.id {
+            return None;
+        }
+        Some(docking::Scope {
+            host_generation: self.generation,
+            campaign_id: campaign.id.clone(),
+            path: self.active_path.clone(),
+            campaign_revision: self.revision,
+            workspace_revision: workspace.workspace_revision,
+            layout_id: workspace.state.active_layout,
+            geometry_generation: self.dock_geometry_generation,
+        })
+    }
+    fn dock_panes(&self) -> Vec<(Id, Vec<Id>)> {
+        fn collect(node: &crate::workspace::Node, out: &mut Vec<(Id, Vec<Id>)>) {
+            match node {
+                crate::workspace::Node::Pane { id, tabs, .. } => {
+                    out.push((*id, tabs.iter().map(|t| t.id).collect()))
+                }
+                crate::workspace::Node::Split { first, second, .. } => {
+                    collect(first, out);
+                    collect(second, out);
+                }
+            }
+        }
+        let mut panes = vec![];
+        if let Some(w) = self.workspace.as_ref() {
+            collect(&w.state.working.tree, &mut panes);
+        }
+        panes
+    }
+    pub(crate) fn dock_measurement(&mut self, pane: Id, rect: [f32; 4], scale: f32) {
+        if self.shell_mode != shell::Mode::Gm
+            || !self.dock_panes().iter().any(|(id, _)| *id == pane)
+        {
+            return;
+        }
+        let changed = self
+            .dock_measurements
+            .insert(pane, (rect, scale))
+            .is_none_or(|previous| previous != (rect, scale));
+        if changed {
+            self.dock_geometry_generation = self.dock_geometry_generation.wrapping_add(1);
+            if self.dock_gesture.is_some() || self.tab_drag_active() {
+                self.cancel_docking();
+            }
+        }
+    }
+    fn clear_dock_preview(&mut self) {
+        self.dock_event_sequence = self.dock_event_sequence.wrapping_add(1);
+        self.dock_gesture = None;
+    }
+    pub(crate) fn cancel_docking(&mut self) {
+        self.clear_dock_preview();
+        for drag in self.tab_drag.values_mut() {
+            drag.cancel();
+        }
+    }
+    pub(crate) fn docking_preview(&self, pane: Id) -> Option<&docking::Intent> {
+        self.dock_gesture
+            .as_ref()
+            .and_then(|d| d.preview())
+            .filter(|i| i.pane() == pane)
+    }
+    pub(crate) fn dock_reorder(
+        &mut self,
+        scope: Option<&docking::Scope>,
+        pane: Id,
+        event: rune_kit::shell::TabReorder,
+    ) {
+        let Some(tab) = event.id.strip_prefix("tab-").and_then(|id| id.parse().ok()) else {
+            return;
+        };
+        if !self.dock_allowed()
+            || scope != self.dock_scope().as_ref()
+            || self.dock_gesture.is_some()
+            || !self
+                .dock_panes()
+                .iter()
+                .find(|(id, _)| *id == pane)
+                .is_some_and(|(_, tabs)| {
+                    tabs.get(event.from) == Some(&tab)
+                        && event.to < tabs.len()
+                        && event.from != event.to
+                })
+        {
+            self.cancel_docking();
+            return;
+        }
+        self.clear_dock_preview();
+        if let Err(e) = self.submit_inner(
+            Box::new(move |m| {
+                m.workspace_action(WorkspaceAction::Move {
+                    tab_id: tab,
+                    pane_id: pane,
+                    index: event.to,
+                })
+            }),
+            false,
+            false,
+        ) {
+            self.model.status = e;
+        }
+    }
+    pub(crate) fn dock_hover(
+        &mut self,
+        source: Id,
+        event: rune_kit::shell::TabTearMove,
+        tx: &mut Tx,
+    ) {
+        if !event.torn {
+            self.clear_dock_preview();
+            return;
+        }
+        let Some(tab) = event.id.strip_prefix("tab-").and_then(|id| id.parse().ok()) else {
+            return;
+        };
+        self.read_dock_layout(
+            source,
+            event.index,
+            tab,
+            Some(event.window_point),
+            DockEvent::Hover,
+            tx,
+        );
+    }
+    pub(crate) fn dock_release(
+        &mut self,
+        source: Id,
+        event: rune_kit::shell::TabTearOut,
+        tx: &mut Tx,
+    ) {
+        let Some(tab) = event.id.strip_prefix("tab-").and_then(|id| id.parse().ok()) else {
+            self.cancel_docking();
+            return;
+        };
+        self.read_dock_layout(
+            source,
+            event.index,
+            tab,
+            event.window_point,
+            DockEvent::Release,
+            tx,
+        );
+    }
+    fn read_dock_layout(
+        &mut self,
+        source: Id,
+        index: usize,
+        tab: Id,
+        point: Option<[f32; 2]>,
+        event: DockEvent,
+        tx: &mut Tx,
+    ) {
+        if !self.dock_allowed() {
+            self.cancel_docking();
+            return;
+        }
+        let Some(scope) = self.dock_scope() else {
+            return;
+        };
+        let panes = self.dock_panes();
+        if panes.is_empty()
+            || panes
+                .iter()
+                .find(|(id, _)| *id == source)
+                .and_then(|(_, tabs)| tabs.get(index))
+                != Some(&tab)
+        {
+            self.cancel_docking();
+            return;
+        }
+        self.dock_event_sequence = self.dock_event_sequence.wrapping_add(1);
+        let batch = Rc::new(RefCell::new(Some(DockRead {
+            scope,
+            sequence: self.dock_event_sequence,
+            source,
+            index,
+            tab,
+            point,
+            event,
+            remaining: panes.len(),
+            panes: vec![],
+            missing: false,
+        })));
+        // Every pointer event reads the complete actually presented body
+        // rects. Missing, faded or moving geometry cannot route a drop.
+        for (id, tabs) in panes {
+            let b = Rc::clone(&batch);
+            tx.read_presented(
+                format!("pane-{id}-viewport"),
+                move |state: &mut State, drawn, _| {
+                    let done = {
+                        let mut slot = b.borrow_mut();
+                        let Some(read) = slot.as_mut() else {
+                            return;
+                        };
+                        if let Some(([x, y, width, height], opacity)) =
+                            drawn.filter(|(_, opacity)| *opacity >= 0.99)
+                        {
+                            let _ = opacity;
+                            read.panes.push(docking::Pane {
+                                id,
+                                body: docking::Rect {
+                                    x,
+                                    y,
+                                    width,
+                                    height,
+                                },
+                                tabs,
+                            });
+                        } else {
+                            read.missing = true;
+                        }
+                        read.remaining -= 1;
+                        if read.remaining == 0 {
+                            slot.take()
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(read) = done {
+                        state.finish_dock_read(read);
+                    }
+                },
+            );
+        }
+    }
+    fn finish_dock_read(&mut self, read: DockRead) {
+        if read.sequence != self.dock_event_sequence {
+            return;
+        }
+        if read.missing || !self.dock_allowed() || self.dock_scope().as_ref() != Some(&read.scope) {
+            self.cancel_docking();
+            return;
+        }
+        // Canonical pane order from the accepted tree, regardless of callback order.
+        let mut panes = read.panes;
+        let order = self.dock_panes();
+        panes.sort_by_key(|p| {
+            order
+                .iter()
+                .position(|(id, _)| *id == p.id)
+                .unwrap_or(usize::MAX)
+        });
+        let Ok(layout) = docking::Layout::new(read.scope, panes) else {
+            self.cancel_docking();
+            return;
+        };
+        match read.event {
+            DockEvent::Hover => {
+                let Some(point) = read.point else {
+                    self.cancel_docking();
+                    return;
+                };
+                if self.dock_gesture.is_none() {
+                    self.dock_gesture =
+                        docking::Gesture::begin(&layout, read.source, read.index, read.tab, false)
+                            .ok();
+                }
+                if self
+                    .dock_gesture
+                    .as_ref()
+                    .is_some_and(|g| !g.source_matches(read.source, read.index, read.tab))
+                {
+                    self.cancel_docking();
+                    return;
+                }
+                if let Some(gesture) = self.dock_gesture.as_mut() {
+                    gesture.hover(&layout, point, false);
+                }
+            }
+            DockEvent::Release => {
+                let intent = self.dock_gesture.take().and_then(|gesture| {
+                    gesture.release(
+                        &layout,
+                        read.source,
+                        read.index,
+                        read.tab,
+                        read.point,
+                        false,
+                    )
+                });
+                self.clear_dock_preview();
+                if let Some(intent) = intent {
+                    use crate::workspace::{Axis, Side};
+                    let action = match intent {
+                        docking::Intent::Move {
+                            tab_id,
+                            pane_id,
+                            index,
+                        } => WorkspaceAction::Move {
+                            tab_id,
+                            pane_id,
+                            index,
+                        },
+                        docking::Intent::Split {
+                            tab_id,
+                            target_pane_id,
+                            edge,
+                        } => {
+                            let (axis, side) = match edge {
+                                docking::Edge::Left => (Axis::Horizontal, Side::Before),
+                                docking::Edge::Right => (Axis::Horizontal, Side::After),
+                                docking::Edge::Top => (Axis::Vertical, Side::Before),
+                                docking::Edge::Bottom => (Axis::Vertical, Side::After),
+                            };
+                            WorkspaceAction::Split {
+                                tab_id,
+                                target_pane_id,
+                                axis,
+                                side,
+                            }
+                        }
+                    };
+                    if let Err(e) = self.submit_inner(
+                        Box::new(move |m| m.workspace_action(action)),
+                        false,
+                        false,
+                    ) {
+                        self.model.status = e;
+                    }
+                }
+            }
+        }
+    }
     pub(crate) fn presenter_ready(&self) -> bool {
         self.active_path.is_some()
             && self.campaign.is_some()
@@ -10604,6 +10988,8 @@ impl State {
     pub(crate) fn shell_mode_allowed(&self) -> bool {
         !self.blocked()
             && !self.draft_dirty()
+            && !self.tab_drag_active()
+            && self.dock_gesture.is_none()
             && !self.show_recovery
             && self.pending.is_none()
             && self.pending_workspace.is_none()
@@ -10621,6 +11007,8 @@ impl State {
             shell::Mode::Gm => shell::Mode::Presenter,
             shell::Mode::Presenter => shell::Mode::Gm,
         };
+        self.cancel_docking();
+        self.dock_measurements.clear();
         self.mode_generation = self.mode_generation.wrapping_add(1);
         self.navigation_attempt = None;
         self.show_keyboard_help = false;
@@ -10820,7 +11208,9 @@ impl State {
             campaign_ready: self.campaign.is_some(),
             dirty: self.draft_dirty(),
             blocked: self.blocked(),
-            dragging: self.display_pointer.is_some(),
+            dragging: self.display_pointer.is_some()
+                || self.tab_drag_active()
+                || self.dock_gesture.is_some(),
             text_focused: false,
             composing: false,
             repeat: tx.key_repeat(),
@@ -10848,6 +11238,7 @@ impl State {
                 self.toggle_keyboard_help();
                 tx.focus_when_shown("keyboard-help-close", true);
             }
+            A::CancelDock => self.cancel_docking(),
             A::CloseSurface => {
                 self.show_keyboard_help = false;
                 tx.focus_when_shown("keyboard-help-open", true);
@@ -11460,6 +11851,7 @@ impl State {
         }
     }
     fn request_stop(&mut self) {
+        self.cancel_docking();
         if let Some(map) = self.model.active_map.as_mut() {
             map.canvas.cancel_pan();
         }
@@ -12952,6 +13344,8 @@ impl State {
             workspace.state.working.tree.collect_panes(&mut panes);
         }
         self.tab_drag.retain(|pane, _| panes.contains(pane));
+        self.dock_measurements
+            .retain(|pane, _| panes.contains(pane));
         for pane in panes {
             self.tab_drag.entry(pane).or_default();
         }
@@ -13092,6 +13486,10 @@ impl State {
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         self.model.workspace_clock = now;
         let mut changed = self.check_projector(tx);
+        if (self.dock_gesture.is_some() || self.tab_drag_active()) && !self.dock_allowed() {
+            self.cancel_docking();
+            changed = true;
+        }
         if self.reveal_late_gm_draft() {
             changed = true;
         }
@@ -13204,7 +13602,11 @@ impl State {
         self.sync_heartbeat(Instant::now());
         // The worker wake callback schedules adoption when ready; do not
         // poll continuously or keep idle native windows drawing.
-        if self.busy() || self.display_pointer.is_some() {
+        if self.busy()
+            || self.display_pointer.is_some()
+            || self.dock_gesture.is_some()
+            || self.tab_drag_active()
+        {
             return changed;
         }
         if !self.blocked() {
@@ -14546,6 +14948,65 @@ mod tests {
         });
         ui.sync_editors(false).unwrap();
         ui
+    }
+    #[test]
+    fn docking_adapter_rejects_stale_geometry_and_hidden_mode_without_host_action() {
+        let mut ui = npc_editor_fixture();
+        if let crate::workspace::Node::Pane { tabs, .. } =
+            &mut ui.model.workspace.as_mut().unwrap().state.working.tree
+        {
+            let mut other = tabs[0].clone();
+            other.id = 4;
+            other.destination = crate::workspace::Destination::Inventory {};
+            tabs.push(other);
+        } else {
+            panic!("synthetic pane");
+        }
+        assert!(ui.dock_allowed());
+        let scope = ui.dock_scope().unwrap();
+        let pane = docking::Pane {
+            id: 2,
+            body: docking::Rect {
+                x: 10.,
+                y: 100.,
+                width: 300.,
+                height: 300.,
+            },
+            tabs: vec![3, 4],
+        };
+        let sequence = ui.dock_event_sequence;
+        let status = ui.status.clone();
+        let read = || DockRead {
+            scope: scope.clone(),
+            sequence,
+            source: 2,
+            index: 1,
+            tab: 4,
+            point: Some([304., 250.]),
+            event: DockEvent::Hover,
+            remaining: 0,
+            panes: vec![pane.clone()],
+            missing: false,
+        };
+        ui.finish_dock_read(read());
+        assert!(matches!(
+            ui.docking_preview(2),
+            Some(docking::Intent::Split {
+                edge: docking::Edge::Right,
+                ..
+            })
+        ));
+        assert_eq!(ui.status, status);
+        ui.dock_measurement(2, [10., 100., 310., 300.], 1.);
+        assert!(ui.docking_preview(2).is_none());
+        let mut released = read();
+        released.event = DockEvent::Release;
+        ui.finish_dock_read(released);
+        assert_eq!(ui.status, status);
+        assert!(!ui.busy());
+        ui.toggle_shell_mode();
+        assert_eq!(ui.shell_mode, shell::Mode::Presenter);
+        assert!(!ui.dock_allowed());
     }
     #[test]
     fn shell_modes_readiness_and_late_private_draft_stay_local() {

@@ -18,7 +18,7 @@ use crate::{
 use rune::{El, ScrollSpec, col, el, row, text, tok::type_};
 use rune_kit::{
     Button, ButtonVariant, Kit, SplitAxis, SplitPane, TabStrip,
-    shell::{TabItem, TabOrientation, TabOverflow},
+    shell::{TabItem, TabOrientation, TabOverflow, TearOutSpec},
 };
 
 fn button(kit: &Kit, key: &str, label: &str, primary: bool, enabled: bool, action: Action) -> El {
@@ -1388,6 +1388,7 @@ fn pane(
         TabItem::<State>::new(format!("tab-{}", tab.id), title(state, &tab.destination))
             .marked(!focused && Some(tab.id) == active_id)
     });
+    let order_scope = state.dock_scope();
     let strip = TabStrip::<State>::new(format!("pane-{pane_id}-tabs"), TabOrientation::Horizontal)
         .tabs(items)
         // Clicking the active content in a background pane must still focus
@@ -1400,6 +1401,12 @@ fn pane(
         // make the workspace inert before an actual reorder completes. A
         // Move acknowledgement focuses the moved tab itself.
         .select_on_drag_start(false)
+        .tear_out(Some(TearOutSpec {
+            lone: true,
+            ..TearOutSpec::default()
+        }))
+        .on_tear_move(move |state, event, tx| state.dock_hover(pane_id, event, tx))
+        .on_tear_out(move |state, event, tx| state.dock_release(pane_id, event, tx))
         .on_select(|state, tab, _| {
             if let Some(tab_id) = parse_tab(tab) {
                 state.report(move |state| state.workspace_action(Action::Focus { tab_id }));
@@ -1411,15 +1418,7 @@ fn pane(
             }
         })
         .on_reorder(move |state, reorder, _| {
-            if let Some(tab_id) = parse_tab(&reorder.id) {
-                state.report(move |state| {
-                    state.workspace_action(Action::Move {
-                        tab_id,
-                        pane_id,
-                        index: reorder.to,
-                    })
-                });
-            }
+            state.dock_reorder(order_scope.as_ref(), pane_id, reorder)
         });
     let strip = if let Some(drag) = state.tab_drag.get(&pane_id) {
         strip.drag_state(drag, move |state| {
@@ -1434,12 +1433,19 @@ fn pane(
     .max_h(34.0)
     .w_full();
 
-    let focus_label = muted(if focused {
-        "Focused pane"
-    } else {
-        "Background pane"
-    })
-    .key(format!("pane-{pane_id}-focus-state"));
+    let preview = state.docking_preview(pane_id);
+    let dock_label = match preview {
+        Some(crate::workspace_docking::Intent::Move { .. }) => "Dock here",
+        Some(crate::workspace_docking::Intent::Split { edge, .. }) => match edge {
+            crate::workspace_docking::Edge::Left => "Dock ←",
+            crate::workspace_docking::Edge::Right => "Dock →",
+            crate::workspace_docking::Edge::Top => "Dock ↑",
+            crate::workspace_docking::Edge::Bottom => "Dock ↓",
+        },
+        None if focused => "Focused pane",
+        None => "Background pane",
+    };
+    let focus_label = muted(dock_label).key(format!("pane-{pane_id}-focus-state"));
     let mut controls = row()
         .w_full()
         .min_w(0.0)
@@ -1514,7 +1520,9 @@ fn pane(
         .padding(6.0)
         .border(
             if focused { 1.5 } else { 1.0 },
-            if focused {
+            if preview.is_some() {
+                tint("#e7be78")
+            } else if focused {
                 tint("#91a9a5")
             } else {
                 tint("#3e5056")
@@ -1532,6 +1540,9 @@ fn pane(
         .child({
             let viewport = col()
                 .key(format!("pane-{pane_id}-viewport"))
+                .on_layout_tx(move |state: &mut State, rect, tx| {
+                    state.dock_measurement(pane_id, rect, tx.scale())
+                })
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)

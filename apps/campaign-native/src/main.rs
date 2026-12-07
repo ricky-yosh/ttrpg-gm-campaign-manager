@@ -45,6 +45,7 @@ mod state;
 mod thread_editor;
 mod thread_origin_view;
 mod workspace;
+mod workspace_docking;
 mod workspace_view;
 
 use client::{Playback, PresenterAction, PublicBaseFrame, PublicFrame, StageSelection};
@@ -1913,6 +1914,11 @@ fn main() {
         });
         vec![
             WindowSpec::from_app("gm", app)
+                .on_focus(|state, focused, _| {
+                    if !focused {
+                        state.cancel_docking();
+                    }
+                })
                 .on_close_request(|state, _| {
                     if state.request_exit(false) {
                         CloseResponse::Close
