@@ -23,7 +23,20 @@ out = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path(tempfile.mkdtem
 out.mkdir(parents=True, exist_ok=True)
 work = Path(tempfile.mkdtemp(prefix="map-packages-", dir=out))
 
-def capture(name, window, checkpoint):
+def artwork_rect(tree):
+    matches = [e["rect"] for e in tree["elements"]
+               if e.get("key") == "gm-map-canvas-image" and not e.get("exiting")]
+    assert len(matches) == 1 and matches[0][2] > 0 and matches[0][3] > 0, matches
+    return matches[0]
+
+
+def artwork_point(rect, x, y):
+    assert 0 <= x <= 1 and 0 <= y <= 1
+    left, top, width, height = rect
+    return left + x * width, top + y * height
+
+
+def capture(name, window, checkpoint, rect=None):
     package = work / f"{name}.campaign"
     ids = json.loads(subprocess.check_output([sys.executable, str(app_dir / "scripts/map-fixture.py"), str(package)]))
     events = []
@@ -40,13 +53,24 @@ def capture(name, window, checkpoint):
     tap(6.5,"stage-map")
     tap(10.0,"play")
     tap(13.0,"pause")
-    events.append(dict(t=14.5,type="drag",x=453,y=670,dx=54,dy=40,dur=.4,window="gm"))
-    tap(16.0,"map-commit")
-    tap(17.5,"save-campaign")
-    tap(21.0,"map-reveal-right")
-    tap(22.5,"save-campaign")
-    tap(26.0,"resume")
-    tap(29.0,"map-zoom-in")
+    # Measure the actual rendered artwork on an independent disposable
+    # package before deriving the original normalized marker gesture.
+    # Shell layout is not a map coordinate: preserve exact (.25,.35) to (.4,.5).
+    if rect is not None:
+        start = artwork_point(rect, .25, .35)
+        end = artwork_point(rect, .4, .5)
+        events.append(dict(t=14.5,type="drag",x=start[0],y=start[1],
+                           dx=end[0]-start[0],dy=end[1]-start[1],dur=.4,window="gm"))
+        tap(16.0,"map-commit")
+        tap(17.5,"save-campaign")
+        tap(21.0,"map-reveal-right")
+        tap(22.5,"save-campaign")
+        # This local mode transition only exposes the independent Presenter
+        # preview. The held player frame must not change until Resume.
+        tap(24.0,"shell-mode-presenter")
+        tap(26.0,"resume")
+        tap(29.5,"shell-mode-gm")
+        tap(31.0,"map-zoom-in")
     script=work / f"{name}.json"
     script.write_text(json.dumps(dict(events=events)))
     with (out/f"{name}.log").open("w") as log:
@@ -83,23 +107,31 @@ def public_tree(tree,hidden):
     assert has(tree,"public-name","Lantern Road") and has(tree,"public-map-raster")
     assert has(tree,"public-marker-label-0","Scout")
 
-preview= capture("preview","gm",15.7)
+geometry = capture("geometry", "gm", 13.8)
+rect = artwork_rect(geometry[2])
+assert has(geometry[2], "presenter-status", "Paused")
+preview = capture("preview", "gm", 15.7, rect)
+assert artwork_rect(preview[2]) == rect
 assert has(preview[2],"gm-map-canvas-image")
 assert has(preview[2],"gm-map-canvas-preview-label","Verified preview")
 assert has(preview[2],"status","no token moved yet")
 _,tokens,_,_,_=readback(*preview[:2])
 assert point(tokens,preview[1]["left"])==(.25,.35)
-held=capture("held","player",25.5)
+held=capture("held","player",25.5,rect)
 public_tree(held[2],True)
-nxt=capture("next","gm",25.5)
+nxt=capture("next","gm",25.5,rect)
+assert has(nxt[2],"presenter-status","Paused")
 assert has(nxt[2],"preview-mode","NEXT") and has(nxt[2],"gm-preview-marker-label-1","FOG_HIDDEN_CANARY")
-resumed=capture("resumed","player",28.5)
+resumed=capture("resumed","player",28.5,rect)
 public_tree(resumed[2],False)
-final=capture("final","gm",30.2)
+final=capture("final","gm",33.0,rect)
 _,tokens,workspace,presenter,live=readback(*final[:2])
 x,y=point(tokens,final[1]["left"])
 assert abs(x-.4)<.01 and abs(y-.5)<.01,(x,y)
 assert point(tokens,final[1]["right"])==(.75,.35)
+assert has(final[2],"gm-map-canvas-image")
+zoomed_rect=artwork_rect(final[2])
+assert abs(zoomed_rect[2]-1.25*rect[2])<.02 and abs(zoomed_rect[3]-1.25*rect[3])<.02
 assert workspace["persisted"]
 assert workspace["state"]["working"]["tree"]["tabs"][-1]["position"]["camera"]=={"x":.5,"y":.5,"zoom":1.25}
 assert live is None and presenter["status"]=="stopped"
@@ -109,17 +141,20 @@ assert [m["label"] for m in presenter["live"]["markers"]]==["Scout","FOG_HIDDEN_
 # A fresh ordinary GUI process must restore the focused map and actual
 # zoom geometry from the accepted persisted workspace, without Play.
 package=final[0]
-events=[dict(t=.35,type="tap",window="gm",key="open-path",hold=.03),
+events=[dict(t=.1,type="resize",dw=0,dh=340,dur=.2,window="gm"),
+        dict(t=.35,type="tap",window="gm",key="open-path",hold=.03),
         dict(t=.5,type="type",window="gm",text=str(package),every=.01)]
 t=len(str(package))*.01+1.1
 events.append(dict(t=t,type="tap",window="gm",key="open-campaign",hold=.03))
 script=work/"restore.json"
 script.write_text(json.dumps(dict(events=events)))
 with (out/"restore.log").open("w") as log:
-    subprocess.run([binary,"--realtime","--window","gm","--scale","1","--script",str(script),"--at",str(t+.8),
+    subprocess.run([binary,"--realtime","--window","gm","--scale","1","--script",str(script),"--at",str(t+1.4),
                     "--snap",str(out/"restore.png"),"--tree",str(out/"restore.json")],stdout=log,stderr=subprocess.STDOUT,check=True)
 restored=json.loads((out/"restore.json").read_text())
 assert has(restored,"gm-map-canvas-image")
+assert abs(artwork_rect(restored)[2]-zoomed_rect[2])<.02
+assert abs(artwork_rect(restored)[3]-zoomed_rect[3])<.02
 assert any("1.25×" in (e.get("text") or "") for e in restored["elements"])
 assert has(restored,"presenter-status","Stopped")
 
@@ -130,6 +165,8 @@ assert live is None and checkpoint["checkpointPaused"]
 assert [m["label"] for m in checkpoint["live"]["markers"]]==["Scout"]
 assert [m["label"] for m in checkpoint["next"]["markers"]]==["Scout","FOG_HIDDEN_CANARY"]
 assert point(held_tokens,held[1]["left"])[0]>.39
+hx,hy=point(held_tokens,held[1]["left"])
+assert abs(hx-.4)<.01 and abs(hy-.5)<.01,(hx,hy)
 def rgb(frame):
     url=frame["imageUrl"]
     assert url.startswith("data:image/webp;base64,")
