@@ -131,6 +131,15 @@ pub(crate) struct PreparedImage {
     hash: String,
 }
 impl PreparedImage {
+    pub(crate) fn from_job(image: crate::image_jobs::Prepared) -> Result<Self, String> {
+        let (url, width, height, hash) = image.into_scene_parts()?;
+        Ok(Self {
+            url,
+            width,
+            height,
+            hash,
+        })
+    }
     /// Worker only. Validate exactly the core prepareImage response, without
     /// conversion or ancillary stripping; WebP with metadata is rejected.
     pub(crate) fn verify(url: String, width: u32, height: u32) -> Result<Self, String> {
@@ -376,6 +385,9 @@ impl Editor {
     pub(crate) fn begin_prepare(&mut self) -> Result<PrepareTicket, String> {
         let d = self.draft.as_mut().ok_or("Scene draft closed.")?;
         if d.pending.is_some()
+            || d.path.is_composing()
+            || d.name.is_composing()
+            || d.title.is_composing()
             || d.path.text.is_empty()
             || d.path.text.len() > MAX_PATH_BYTES
             || d.path.text.contains('\0')
@@ -390,6 +402,16 @@ impl Editor {
         d.prepared = None;
         d.pending = Some(ticket.clone());
         Ok(ticket)
+    }
+    pub(crate) fn prepare_current(&self, ticket: &PrepareTicket) -> bool {
+        self.draft.as_ref().is_some_and(|d| {
+            d.pending.as_ref() == Some(ticket)
+                && d.guard == ticket.guard
+                && d.path.text == ticket.path
+                && !d.path.is_composing()
+                && !d.name.is_composing()
+                && !d.title.is_composing()
+        })
     }
     pub(crate) fn cancel_prepare(&mut self, ticket: &PrepareTicket) {
         if let Some(d) = &mut self.draft
@@ -536,6 +558,11 @@ enum Field {
 pub(crate) struct Actions<S> {
     pub browse: fn(&mut S, &mut rune::Tx),
     pub prepare: fn(&mut S),
+    pub cancel: fn(&mut S, &crate::image_jobs::Ticket),
+    pub image_ticket: Option<crate::image_jobs::Ticket>,
+    pub image_available: bool,
+    pub image_cancel_available: bool,
+    pub image_status: String,
     pub apply: fn(&mut S),
     pub discard: fn(&mut S),
 }
@@ -556,6 +583,11 @@ pub(crate) fn editor_view<S: 'static>(
     };
     let e = d.guard.draft_epoch;
     let field = |key: &str, label: &str, value: &TextEdit, which: Field| {
+        if d.pending.is_some() {
+            return text(value.text.clone())
+                .key(format!("{prefix}-{key}"))
+                .wrap();
+        }
         text_input(value, rune::tok::type_::BODY)
             .key(format!("{prefix}-{key}"))
             .label(label)
@@ -640,9 +672,14 @@ pub(crate) fn editor_view<S: 'static>(
         .child(text("Public artwork file path"))
         .child(field("path", "Choose or enter an explicit image path", &d.path, Field::Path))
         .child(text(current))
+        .child(text(actions.image_status.clone()))
         .child(row().gap(5.).flex_wrap()
            .child(browse)
-           .child(button("prepare","Prepare image",d.pending.is_none()&&!d.path.text.is_empty(),actions.prepare))
+           .child(button("prepare","Prepare image",actions.image_available&&d.pending.is_none()&&!d.path.text.is_empty(),actions.prepare))
+           .child(Button::new("Cancel preparation").variant(ButtonVariant::Ghost)
+                .disabled(!actions.image_cancel_available || d.pending.is_none())
+                .on_press(move|s:&mut S|{if let Some(ticket)=&actions.image_ticket {(actions.cancel)(s,ticket);}})
+                .build(kit).key(format!("{prefix}-cancel-prepare")))
            .child(clear))
         .child(row().gap(5.)
            .child(button("apply","Apply cue", editor.can_submit()&&editor.is_dirty(), actions.apply))
@@ -879,6 +916,11 @@ mod tests {
                     let t = s.editor.begin_prepare().unwrap();
                     s.editor.accept_prepared(&t, prepared()).unwrap();
                 },
+                cancel: |_, _| {},
+                image_ticket: None,
+                image_available: true,
+                image_cancel_available: false,
+                image_status: String::new(),
                 apply: |s| s.submitted.push(s.editor.candidate("c", 3).unwrap()),
                 discard: |s| s.editor.discard(),
             },
@@ -900,6 +942,27 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         settle(rt);
+    }
+    #[test]
+    fn image_prepare_rejects_uncommitted_scene_path_composition() {
+        let mut editor = Editor::default();
+        editor.begin("c", 3, None).unwrap();
+        let mut rt = rune::Runtime::new(
+            Fixture {
+                editor,
+                submitted: vec![],
+            },
+            view,
+            (800., 700.),
+            rune::Env::new(true, 1.),
+        );
+        settle(&mut rt);
+        tap(&mut rt, "cue-browse");
+        tap(&mut rt, "cue-path");
+        rt.ime(rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+        settle(&mut rt);
+        assert!(rt.state.editor.begin_prepare().is_err());
+        assert!(rt.state.submitted.is_empty());
     }
     #[test]
     fn actual_rune_input_separates_browse_prepare_and_apply() {

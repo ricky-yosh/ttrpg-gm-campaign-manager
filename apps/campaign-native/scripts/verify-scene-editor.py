@@ -86,13 +86,13 @@ def count(trace, method):
 
 
 tree, trace, _, scenes, presenter, live, _ = capture("prepared-only", 9.3)
-assert count(trace, "asset.prepareImage") == 1
+assert count(trace, "operation.start") == count(trace, "operation.takeResult") == 1 and count(trace, "operation.status") >= 1 and count(trace, "asset.prepareImage") == 0
 assert count(trace, "scene.create") == count(trace, "campaign.save") == count(trace, "presentation.stage") == count(trace, "presentation.tabs.apply") == 0
 assert scenes["scenes"] == [] and presenter["live"] == {"kind":"blank"} and live is None
 assert any("Prepared explicit clean public Scene artwork" in (e.get("text") or "") for e in tree["elements"]), tree
 
 tree, trace, opened, scenes, presenter, live, workspace = capture("saved-scene", 22.2)
-assert count(trace, "asset.prepareImage") == count(trace, "scene.create") == count(trace, "campaign.save") == 1
+assert count(trace, "operation.start") == count(trace, "operation.takeResult") == count(trace, "scene.create") == count(trace, "campaign.save") == 1 and count(trace, "operation.status") >= 1 and count(trace, "asset.prepareImage") == 0
 assert count(trace, "presentation.stage") == count(trace, "presentation.tabs.apply") == count(trace, "presentation.play") == count(trace, "presentation.stop") == 1
 scene = opened["campaign"]["scenes"][0]
 assert scenes["scenes"] == [{"id":scene["id"],"gmName":"PRIVATE_SCENE_CANARY","publicTitle":"Moonrise","width":400,"height":240}]

@@ -335,15 +335,24 @@ impl MapCreateEditor {
     }
     pub fn begin_prepare(&mut self) -> Result<PrepareTicket, String> {
         let d = self.draft.as_mut().ok_or("No map creation draft.")?;
-        if d.pending.is_some() {
-            return Err("Image preparation already pending.".into());
+        if d.pending.is_some() || d.name.is_composing() {
+            return Err("Finish pending image preparation and input composition first.".into());
         }
         let ticket = PrepareTicket {
             guard: d.guard.clone(),
             request: epoch(),
         };
+        d.prepared = None;
         d.pending = Some(ticket.clone());
         Ok(ticket)
+    }
+    pub(crate) fn preparing(&self) -> bool {
+        self.draft.as_ref().is_some_and(|d| d.pending.is_some())
+    }
+    pub(crate) fn prepare_current(&self, ticket: &PrepareTicket) -> bool {
+        self.draft.as_ref().is_some_and(|d| {
+            d.pending.as_ref() == Some(ticket) && d.guard == ticket.guard && !d.name.is_composing()
+        })
     }
     pub fn cancel_prepare(&mut self, ticket: &PrepareTicket) {
         if let Some(d) = &mut self.draft
@@ -1333,6 +1342,10 @@ fn field<S: 'static>(
 /// picker/prepare flow; the Create callback must obtain guarded candidate().
 pub struct CreateActions<S> {
     pub choose_image: fn(&mut S),
+    pub cancel_image: fn(&mut S, &crate::image_jobs::Ticket),
+    pub image_ticket: Option<crate::image_jobs::Ticket>,
+    pub image_available: bool,
+    pub image_cancel_available: bool,
     pub confirm: fn(&mut S),
     pub discard: fn(&mut S),
 }
@@ -1346,6 +1359,10 @@ pub fn create_view<S: 'static>(
 ) -> El {
     let CreateActions {
         choose_image,
+        cancel_image,
+        image_ticket,
+        image_available,
+        image_cancel_available,
         confirm,
         discard,
     } = actions;
@@ -1358,12 +1375,13 @@ pub fn create_view<S: 'static>(
         .padding(8.)
         .w_full()
         .child(label("New map · no record created until confirmed"))
-        .child(field(
-            format!("{prefix}-name"),
-            "Map name",
-            &d.name,
-            move |s| lens(s).bound_name(epoch),
-        ))
+        .child(if d.pending.is_some() {
+            label(&d.name.text).key(format!("{prefix}-name"))
+        } else {
+            field(format!("{prefix}-name"), "Map name", &d.name, move |s| {
+                lens(s).bound_name(epoch)
+            })
+        })
         .child(label("Map kind"));
     let mut kinds = row().gap(4.).scroll_x();
     for kind in MapKind::ALL {
@@ -1372,7 +1390,7 @@ pub fn create_view<S: 'static>(
             format!("{prefix}-kind-{}", kind.label()),
             kind.label(),
             d.kind == kind,
-            true,
+            d.pending.is_none(),
             move |s| {
                 if lens(s).guard().is_some_and(|g| g.draft_epoch == epoch) {
                     lens(s).set_kind(kind);
@@ -1391,7 +1409,7 @@ pub fn create_view<S: 'static>(
             format!("{prefix}-location-{index}"),
             &choice.name,
             d.location_ids.contains(&id),
-            true,
+            d.pending.is_none(),
             move |s| {
                 if lens(s).guard().is_some_and(|g| g.draft_epoch == epoch) {
                     let _ = lens(s).toggle_location(&id, &cat);
@@ -1412,10 +1430,22 @@ pub fn create_view<S: 'static>(
                 format!("{prefix}-image"),
                 "Prepare selected image",
                 false,
-                true,
+                image_available && d.pending.is_none(),
                 move |s| {
                     if lens(s).guard().is_some_and(|g| g.draft_epoch == epoch) {
                         choose_image(s);
+                    }
+                },
+            ))
+            .child(button(
+                kit,
+                format!("{prefix}-cancel-image"),
+                "Cancel preparation",
+                false,
+                image_cancel_available && d.pending.is_some(),
+                move |s| {
+                    if let Some(ticket) = &image_ticket {
+                        cancel_image(s, ticket);
                     }
                 },
             ))
@@ -2089,6 +2119,10 @@ mod tests {
                         let t = s.create.begin_prepare().unwrap();
                         s.create.accept_prepared(&t, prepared_fixture()).unwrap();
                     },
+                    cancel_image: |_, _| {},
+                    image_ticket: None,
+                    image_available: true,
+                    image_cancel_available: false,
                     confirm: |s| {
                         s.created = Some(s.create.candidate("synthetic", 7, &s.catalog).unwrap());
                         s.creating = false;
@@ -2150,6 +2184,32 @@ mod tests {
         settle(rt);
     }
 
+    #[test]
+    fn image_prepare_rejects_uncommitted_map_name_composition() {
+        let mut editor = MapEditor::default();
+        editor.open("synthetic", 7, wire()).unwrap();
+        let mut create = MapCreateEditor::default();
+        create.begin("synthetic", 7).unwrap();
+        let mut rt = rune::Runtime::new(
+            UiFixture {
+                editor,
+                create,
+                catalog: catalog(),
+                creating: true,
+                created: None,
+                updates: vec![],
+            },
+            fixture_view,
+            (1100., 1700.),
+            rune::Env::new(true, 1.),
+        );
+        settle(&mut rt);
+        tap(&mut rt, "new-name");
+        rt.ime(rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+        settle(&mut rt);
+        assert!(rt.state.create.begin_prepare().is_err());
+        assert!(!rt.state.create.preparing());
+    }
     #[test]
     fn actual_rune_input_prepares_create_and_confirms_ghost_once() {
         let mut editor = MapEditor::default();

@@ -149,7 +149,7 @@ assert "Record applied" in status(snapshots[8]),status(snapshots[8])
 assert "Undid" in status(snapshots[9]),status(snapshots[9])
 assert "Redid" in status(snapshots[10]),status(snapshots[10])
 assert "Campaign saved" in status(tree),status(tree)
-assert count(wire,"asset.prepareImage")==1 and count(wire,"map.create")==1 and count(wire,"map.update")==3,wire
+assert count(wire,"operation.start")==count(wire,"operation.takeResult")==1 and count(wire,"operation.status")>=1 and count(wire,"asset.prepareImage")==0 and count(wire,"map.create")==1 and count(wire,"map.update")==3,wire
 assert count(wire,"campaign.save")==1 and count(wire,"history.undo")==1 and count(wire,"history.redo")==1,wire
 assert count(wire,"asset.import")==0 and count(wire,"presentation.stage")==0
 loc,market,archive,shortcut,archived_map=ids

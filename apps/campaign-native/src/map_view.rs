@@ -484,12 +484,17 @@ pub fn create_map_panel(state: &State, kit: &Kit) -> El {
                     .grow(1.)
                     .min_w(0.),
                 )
-                .child(crate::browse_button(
-                    kit,
-                    "browse-map-image",
-                    crate::file_picker::Purpose::Image,
-                )),
+                .child(if state.map_create.preparing() {
+                    text("Image path held during preparation")
+                } else {
+                    crate::browse_button(
+                        kit,
+                        "browse-map-image",
+                        crate::file_picker::Purpose::Image,
+                    )
+                }),
         )
+        .child(text(state.image_job_status()))
         .child(map_authoring::create_view(
             &state.map_create,
             &state.map_catalog(),
@@ -498,6 +503,10 @@ pub fn create_map_panel(state: &State, kit: &Kit) -> El {
             State::map_create_lens,
             map_authoring::CreateActions {
                 choose_image: State::prepare_map_image,
+                cancel_image: State::cancel_image_job,
+                image_ticket: state.image_job_ticket(),
+                image_available: state.image_job_available() && !state.blocked(),
+                image_cancel_available: state.image_job_cancel_available(),
                 confirm: State::confirm_map_creation,
                 discard: State::discard_map_creation,
             },

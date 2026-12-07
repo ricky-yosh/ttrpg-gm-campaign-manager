@@ -806,7 +806,6 @@ pub struct Model {
     pub(crate) read_only_record: Option<ReadOnlyRecord>,
     pub(crate) scene_directory: Option<scene_editor::Directory>,
     scene_verified: Option<scene_editor::Accepted>,
-    scene_prepared: Option<(scene_editor::PrepareTicket, scene_editor::PreparedImage)>,
     scene_ack: Option<scene_editor::VerifiedAck>,
     saved_scene_sources: Option<(String, Vec<crate::client::SceneRegistryEntry>)>,
     saved_map_sources: Option<(String, Vec<(String, String)>)>,
@@ -815,6 +814,7 @@ pub struct Model {
     artwork_ack: Option<artwork::Ack>,
     artwork_prepared: Option<(artwork::PrepareTicket, Result<artwork::Prepared, String>)>,
     note_media_result: Option<NoteMediaResult>,
+    image_job_reply: Option<Result<crate::image_jobs::Reply, crate::image_jobs::Failure>>,
     knowledge_snapshot: Option<knowledge::Snapshot>,
     player_link_snapshot: Option<player_links::Snapshot>,
     card_ack: Option<(CardSubmission, CardInspection, bool)>,
@@ -822,7 +822,6 @@ pub struct Model {
     relationship_ack: Option<(RelationshipSubmission, bool)>,
     editor_ack: Option<EditorAck>,
     map_measure_ack: Option<(RulerRequest, RulerResult)>,
-    map_prepared: Option<(PrepareTicket, PreparedImage)>,
     map_created: Option<(MapCreateSubmission, u64, serde_json::Value)>,
     editor_discarded: bool,
     pub active_path: Option<PathBuf>,
@@ -880,7 +879,6 @@ impl Model {
             read_only_record: None,
             scene_directory: None,
             scene_verified: None,
-            scene_prepared: None,
             scene_ack: None,
             saved_scene_sources: None,
             saved_map_sources: None,
@@ -889,6 +887,7 @@ impl Model {
             artwork_ack: None,
             artwork_prepared: None,
             note_media_result: None,
+            image_job_reply: None,
             knowledge_snapshot: None,
             player_link_snapshot: None,
             card_ack: None,
@@ -896,7 +895,6 @@ impl Model {
             relationship_ack: None,
             editor_ack: None,
             map_measure_ack: None,
-            map_prepared: None,
             map_created: None,
             editor_discarded: false,
             active_path: None,
@@ -954,7 +952,6 @@ impl Model {
             read_only_record: self.read_only_record.clone(),
             scene_directory: self.scene_directory.clone(),
             scene_verified: self.scene_verified.clone(),
-            scene_prepared: None,
             scene_ack: None,
             saved_scene_sources: self.saved_scene_sources.clone(),
             saved_map_sources: self.saved_map_sources.clone(),
@@ -963,6 +960,7 @@ impl Model {
             artwork_ack: None,
             artwork_prepared: None,
             note_media_result: None,
+            image_job_reply: None,
             knowledge_snapshot: self.knowledge_snapshot.clone(),
             player_link_snapshot: self.player_link_snapshot.clone(),
             card_ack: None,
@@ -970,7 +968,6 @@ impl Model {
             relationship_ack: None,
             editor_ack: None,
             map_measure_ack: None,
-            map_prepared: None,
             map_created: None,
             editor_discarded: false,
             active_path: self.active_path.clone(),
@@ -6326,6 +6323,9 @@ pub struct State {
     pub map_image_path: TextEdit,
     stale_image_path: TextEdit,
     pending_map_prepare: Option<(PrepareTicket, String)>,
+    image_jobs: Option<crate::image_jobs::Controller>,
+    image_job_ticket: Option<crate::image_jobs::Ticket>,
+    image_job_request: Option<(crate::host_worker::Ticket, crate::image_jobs::Request)>,
     prepared_map_path: Option<String>,
     pub show_map_authoring: bool,
     stale_canvas: MapCanvas,
@@ -6495,6 +6495,9 @@ impl State {
             map_image_path: TextEdit::new(""),
             stale_image_path: TextEdit::new(""),
             pending_map_prepare: None,
+            image_jobs: None,
+            image_job_ticket: None,
+            image_job_request: None,
             prepared_map_path: None,
             show_map_authoring: false,
             stale_canvas: MapCanvas::new(
@@ -7504,6 +7507,7 @@ impl State {
                     && !stopping
                     && model.host_baseline_ack.is_none()
                     && model.note_media_result.is_none()
+                    && model.image_job_reply.is_none()
                 {
                     model.refresh_record_controls()
                 } else {
@@ -7868,6 +7872,11 @@ impl State {
             outcome.model.status =
                 "Launch folder selected. Choose Open to confirm; no campaign opened.".into();
         }
+        self.image_jobs =
+            crate::image_jobs::Controller::new(self.generation, baseline.cursor.host_epoch.clone())
+                .ok();
+        self.image_job_ticket = None;
+        self.image_job_request = None;
         self.model = outcome.model;
         self.host_baseline = Some(baseline);
         self.starting = false;
@@ -8880,6 +8889,7 @@ impl State {
         }
     }
     pub(crate) fn scene_lens(&mut self) -> &mut SceneEditor {
+        self.editor_generation = self.editor_generation.wrapping_add(1);
         &mut self.scene_editor
     }
     fn artwork_scope(&self) -> Option<artwork::Scope> {
@@ -9248,8 +9258,295 @@ impl State {
     pub(crate) fn browse_scene_image(&mut self, tx: &mut Tx) {
         self.browse(Purpose::SceneImage, tx);
     }
+    pub(crate) fn image_job_available(&self) -> bool {
+        !self.failed
+            && self
+                .image_jobs
+                .as_ref()
+                .is_some_and(|jobs| !jobs.occupied() && jobs.blocked().is_none())
+    }
+    pub(crate) fn image_job_ticket(&self) -> Option<crate::image_jobs::Ticket> {
+        self.image_job_ticket.clone()
+    }
+    pub(crate) fn image_job_cancel_available(&self) -> bool {
+        self.image_job_ticket.is_some()
+            && self
+                .image_jobs
+                .as_ref()
+                .is_some_and(|jobs| !jobs.cancellation_pending() && jobs.blocked().is_none())
+    }
+    pub(crate) fn image_job_status(&self) -> &'static str {
+        if self.failed {
+            return "Image preparation unavailable; host outcome not confirmed.";
+        }
+        match &self.image_jobs {
+            Some(j) if j.blocked().is_some() => {
+                "Image preparation unavailable for this host. Restart the application explicitly for a new owned host; no retry."
+            }
+            Some(j) if j.cancellation_pending() => {
+                "Discard requested; waiting for codec/slot to finish."
+            }
+            Some(j) if j.occupied() => "Preparing image… no record or asset has changed.",
+            _ => "",
+        }
+    }
+    fn current_image_scope(&self) -> Option<crate::image_jobs::Scope> {
+        use crate::image_jobs::Target;
+        if self.shell_mode != shell::Mode::Gm {
+            return None;
+        }
+        let (target, draft_generation, source_path, campaign, revision) =
+            if let Some((ticket, path)) = &self.pending_map_prepare {
+                if !self.model.maps_focused()
+                    || !self.map_create.prepare_current(ticket)
+                    || self.map_image_path.text != *path
+                    || self.map_image_path.is_composing()
+                {
+                    return None;
+                }
+                (
+                    Target::MapDraft,
+                    ticket.guard.draft_epoch,
+                    path.clone(),
+                    ticket.guard.campaign_id.clone(),
+                    ticket.guard.expected_revision,
+                )
+            } else if let Some(ticket) = &self.pending_scene_prepare {
+                if !self.scene_editor.prepare_current(ticket)
+                    || match &ticket.guard.scene_id {
+                        Some(id) => {
+                            self.model.focused_editor_target()
+                                != Some(EditorTarget::Scene { id: id.clone() })
+                        }
+                        None => !self.model.scenes_focused(),
+                    }
+                {
+                    return None;
+                }
+                (
+                    Target::SceneDraft {
+                        scene_id: ticket.guard.scene_id.clone(),
+                    },
+                    ticket.guard.draft_epoch,
+                    ticket.path.clone(),
+                    ticket.guard.campaign_id.clone(),
+                    ticket.guard.expected_revision,
+                )
+            } else {
+                return None;
+            };
+        if self.failed
+            || self.model.campaign.as_ref().map(|c| c.id.as_str()) != Some(campaign.as_str())
+            || self.model.revision != revision
+        {
+            return None;
+        }
+        Some(crate::image_jobs::Scope {
+            host_generation: self.generation,
+            host_epoch: self.host_baseline.as_ref()?.cursor.host_epoch.clone(),
+            campaign_id: campaign,
+            campaign_revision: revision,
+            package_path: self
+                .model
+                .active_path
+                .as_ref()
+                .map(|p| p.as_os_str().to_os_string()),
+            target,
+            editor_generation: self.editor_generation,
+            draft_generation,
+            source_path: source_path.into(),
+        })
+    }
+    fn clear_image_local(&mut self) {
+        if let Some((ticket, _)) = self.pending_map_prepare.take() {
+            self.map_create.cancel_prepare(&ticket)
+        }
+        if let Some(ticket) = self.pending_scene_prepare.take() {
+            self.scene_editor.cancel_prepare(&ticket)
+        }
+    }
+    pub(crate) fn cancel_image_job(&mut self, rendered: &crate::image_jobs::Ticket) {
+        if let Some(ticket) = &self.image_job_ticket
+            && ticket == rendered
+            && let Some(jobs) = &mut self.image_jobs
+            && jobs.cancel(ticket)
+        {
+            self.clear_image_local();
+            self.model.status="Image preparation discarded locally; waiting for the host slot to finish. No codec interruption promised.".into();
+        }
+    }
+    fn begin_image_job(&mut self) {
+        let result = (|| {
+            let scope = self
+                .current_image_scope()
+                .ok_or("Image draft no longer current.")?;
+            let request = self
+                .image_jobs
+                .as_mut()
+                .ok_or("Image job host unavailable.")?
+                .begin(scope, Instant::now())?;
+            self.image_job_ticket = Some(request.ticket().clone());
+            self.submit_image_job(request);
+            Ok::<(), String>(())
+        })();
+        if let Err(e) = result {
+            self.clear_image_local();
+            self.model.status = e;
+        }
+    }
+    fn submit_image_job(&mut self, request: crate::image_jobs::Request) {
+        let sent = request.clone();
+        let task = Task {
+            model: Model::empty(),
+            operation: Box::new(move |m| {
+                m.image_job_reply = Some(match m.host() {
+                    Ok(host) => host.image_job(&sent),
+                    Err(e) => Err(crate::image_jobs::Failure::BeforeSend(e)),
+                });
+                Ok(())
+            }),
+            stopping: false,
+            submitted_preview: self.model.preview_mode,
+        };
+        let guard = self.guard();
+        let admitted = self
+            .worker
+            .as_mut()
+            .and_then(|w| w.submit(guard, task).ok());
+        if let Some(worker_ticket) = admitted {
+            self.image_job_request = Some((worker_ticket, request));
+        } else {
+            let current = self.current_image_scope();
+            if let Some(j) = &mut self.image_jobs {
+                let outcome = j.fail(
+                    &request,
+                    crate::image_jobs::Failure::BeforeSend("Image request not admitted.".into()),
+                    current.as_ref(),
+                );
+                self.finish_image_job(outcome);
+            }
+        }
+    }
+    fn finish_image_job(&mut self, outcome: crate::image_jobs::Outcome) {
+        use crate::image_jobs::Outcome;
+        match outcome {
+            Outcome::Pending | Outcome::Ignored => return,
+            Outcome::Prepared { ticket, image } => {
+                let current = self.current_image_scope();
+                if current.as_ref().is_some_and(|scope| ticket.matches(scope)) {
+                    if let Some((local, path)) = self.pending_map_prepare.take() {
+                        let (data_url, width, height) = image.into_parts();
+                        match self.map_create.accept_prepared(
+                            &local,
+                            PreparedImage {
+                                data_url,
+                                width,
+                                height,
+                            },
+                        ) {
+                            Ok(()) => {
+                                self.prepared_map_path = Some(path);
+                                self.model.status="Prepared artwork for this local draft. No asset or map created; Confirm Create explicitly.".into();
+                            }
+                            Err(e) => self.model.status = e,
+                        }
+                    } else if let Some(local) = self.pending_scene_prepare.take() {
+                        match scene_editor::PreparedImage::from_job(image).and_then(|i|self.scene_editor.accept_prepared(&local,i)){
+                            Ok(())=>self.model.status="Prepared explicit clean public Scene artwork. Apply separately; no asset, record, or output has changed.".into(),
+                            Err(e)=>{self.scene_editor.cancel_prepare(&local);self.model.status=e;}
+                        }
+                    }
+                } else {
+                    self.clear_image_local();
+                }
+            }
+            Outcome::Discarded => {
+                self.clear_image_local();
+                self.model.status =
+                    "Image preparation discarded; no asset or record changed.".into();
+            }
+            Outcome::Failed(e) | Outcome::Blocked(e) => {
+                self.clear_image_local();
+                self.model.status = e;
+            }
+        }
+        self.image_job_ticket = None;
+    }
+    fn process_image_jobs(&mut self, tx: &mut Tx) -> bool {
+        let current = self.current_image_scope();
+        if self
+            .image_job_ticket
+            .as_ref()
+            .is_some_and(|t| current.as_ref().is_none_or(|s| !t.matches(s)))
+        {
+            self.clear_image_local();
+        }
+        let idle = !self.busy()
+            && !self.failed
+            && self.reconcile_required.is_none()
+            && !self.stop_requested
+            && !self.dialog_pending();
+        let Some(j) = &mut self.image_jobs else {
+            return false;
+        };
+        if j.blocked().is_some() || !j.occupied() {
+            return false;
+        }
+        match j.next(Instant::now(), idle, current.as_ref()) {
+            Ok(Some(request)) => {
+                self.submit_image_job(request);
+                true
+            }
+            Ok(None) => {
+                if idle {
+                    tx.wake_after(crate::image_jobs::POLL_INTERVAL);
+                }
+                false
+            }
+            Err(e) => {
+                self.clear_image_local();
+                self.image_job_ticket = None;
+                self.model.status = e;
+                true
+            }
+        }
+    }
+    fn adopt_image_job(
+        &mut self,
+        request: crate::image_jobs::Request,
+        ticket: crate::host_worker::Ticket,
+        mut outcome: Outcome,
+    ) {
+        if let Some(e) = outcome.uncertain.or(outcome.unavailable) {
+            self.clear_image_local();
+            self.fail_closed(e);
+            return;
+        }
+        if ticket.guard.host_generation != self.generation {
+            self.clear_image_local();
+            self.fail_closed("Stale image job host receipt.".into());
+            return;
+        }
+        let current = self.current_image_scope();
+        let Some(j) = &mut self.image_jobs else {
+            return;
+        };
+        let result = match outcome.model.image_job_reply.take() {
+            Some(Ok(reply)) => j.complete(&request, reply, current.as_ref(), Instant::now()),
+            Some(Err(e)) => j.fail(&request, e, current.as_ref()),
+            None => j.fail(
+                &request,
+                crate::image_jobs::Failure::Unsupported("Missing image job receipt.".into()),
+                current.as_ref(),
+            ),
+        };
+        self.finish_image_job(result);
+        if self.stop_requested {
+            self.submit_stop();
+        }
+    }
     pub(crate) fn prepare_scene_image(&mut self) {
-        if self.blocked() {
+        if self.blocked() || !self.image_job_available() {
             return;
         }
         let ticket = match self.scene_editor.begin_prepare() {
@@ -9259,20 +9556,8 @@ impl State {
                 return;
             }
         };
-        let request = ticket.clone();
-        let worker_path = PathBuf::from(&ticket.path);
-        self.pending_scene_prepare = Some(ticket.clone());
-        if let Err(e)=self.submit_inner(Box::new(move|m|{
-            if m.campaign.as_ref().map(|c|c.id.as_str())!=Some(request.guard.campaign_id.as_str())||m.revision!=request.guard.expected_revision{return Err("Scene prepare guard changed.".into());}
-            let bytes=file_picker::read_image_for_prepare_literal(&worker_path)?;
-            use base64::Engine as _;
-            let image=m.host()?.prepare_map_image(base64::engine::general_purpose::STANDARD.encode(bytes))?;
-            let prepared=scene_editor::PreparedImage::verify(image.data_url,image.width,image.height)?;
-            m.scene_prepared=Some((request,prepared));
-            m.status="Prepared explicit clean public Scene artwork. Apply separately; no asset, record, or output has changed.".into();Ok(())
-        }),false,false){
-            self.pending_scene_prepare=None;self.scene_editor.cancel_prepare(&ticket);self.model.status=e;
-        }
+        self.pending_scene_prepare = Some(ticket);
+        self.begin_image_job();
     }
     pub(crate) fn apply_scene(&mut self) {
         if self.blocked() || !self.scene_editor.is_dirty() {
@@ -10291,10 +10576,14 @@ impl State {
         self.model.status = "Map creation draft discarded; no record or asset was created.".into();
     }
     pub fn prepare_map_image(&mut self) {
-        if self.blocked() || !self.model.maps_focused() {
+        if self.blocked() || !self.image_job_available() || !self.model.maps_focused() {
             return;
         }
         let raw = self.map_image_path.text.clone();
+        if self.map_image_path.is_composing() {
+            self.model.status = "Finish image path input composition before Prepare.".into();
+            return;
+        }
         if raw.trim().is_empty() {
             self.model.status = "Choose an image file path first.".into();
             return;
@@ -10306,22 +10595,9 @@ impl State {
                 return;
             }
         };
-        let request = ticket.clone();
-        let worker_path = PathBuf::from(&raw);
-        self.pending_map_prepare = Some((ticket.clone(), raw));
-        if let Err(e)=self.submit_inner(Box::new(move |m| {
-            if m.campaign.as_ref().map(|c|c.id.as_str()) != Some(request.guard.campaign_id.as_str()) || m.revision!=request.guard.expected_revision {return Err("Map image draft changed.".into());}
-            let bytes=file_picker::read_image_for_prepare_literal(&worker_path)?;
-            use base64::Engine as _;
-            let data=m.host()?.prepare_map_image(base64::engine::general_purpose::STANDARD.encode(bytes))?;
-            m.map_prepared=Some((request,data));
-            m.status="Prepared artwork for this local draft. No asset or map created; Confirm Create explicitly.".into();
-            Ok(())
-        }),false,false) {
-            self.pending_map_prepare=None;
-            self.map_create.cancel_prepare(&ticket);
-            self.model.status=e;
-        }
+        self.pending_map_prepare = Some((ticket, raw));
+        self.prepared_map_path = None;
+        self.begin_image_job();
     }
     pub fn confirm_map_creation(&mut self) {
         if self.blocked() || !self.model.maps_focused() {
@@ -11525,6 +11801,7 @@ impl State {
         self.blocked()
             && (self.heartbeat_pending.is_none()
                 && !matches!(self.note_media_pending, Some(NoteMediaPending::Render(_)))
+                && self.image_job_request.is_none()
                 || self.starting
                 || self.dialog_pending()
                 || self.failed
@@ -11719,8 +11996,10 @@ impl State {
             return;
         }
         if self.blocked()
-            || (purpose == Purpose::SceneImage && self.scene_editor.guard().is_none())
-            || (purpose == Purpose::Image && self.map_create.guard().is_none())
+            || (purpose == Purpose::SceneImage
+                && (self.scene_editor.guard().is_none() || self.pending_scene_prepare.is_some()))
+            || (purpose == Purpose::Image
+                && (self.map_create.guard().is_none() || self.map_create.preparing()))
         {
             return;
         }
@@ -14066,6 +14345,9 @@ impl State {
         });
     }
     fn fail_closed(&mut self, error: String) {
+        self.clear_image_local();
+        self.image_job_request = None;
+        self.image_job_ticket = None;
         self.cancel_note_media();
         if let Some(q) = self.camera_queue.take() {
             self.rollback_camera(&q.accepted().scope, q.accepted().camera());
@@ -14114,6 +14396,14 @@ impl State {
         }
     }
     fn adopt(&mut self, ticket: crate::host_worker::Ticket, mut outcome: Outcome) {
+        if let Some((worker_ticket, request)) = self.image_job_request.take() {
+            if worker_ticket != ticket {
+                self.fail_closed("Unmatched image worker receipt.".into());
+                return;
+            }
+            self.adopt_image_job(request, ticket, outcome);
+            return;
+        }
         if let Some(pending) = self.note_media_pending.take() {
             self.adopt_note_media(pending, ticket, outcome);
             return;
@@ -14288,9 +14578,7 @@ impl State {
         let card_ack = outcome.model.card_ack.take();
         let ack = outcome.model.editor_ack.take();
         let measure_ack = outcome.model.map_measure_ack.take();
-        let prepared = outcome.model.map_prepared.take();
         let map_created = outcome.model.map_created.take();
-        let scene_prepared = outcome.model.scene_prepared.take();
         let scene_ack = outcome.model.scene_ack.take();
         let discarded = outcome.model.editor_discarded
             && self.editor_generation == self.submitted_editor_generation;
@@ -14612,45 +14900,6 @@ impl State {
         let invalid_ack = ack
             .as_ref()
             .is_some_and(|ack| !ack.submission.matches_ack(&ack.accepted));
-        if let Some((ticket, path)) = self.pending_map_prepare.take() {
-            if let Some((returned, image)) = prepared {
-                if ticket == returned
-                    && same_campaign
-                    && self.map_create.guard().as_ref() == Some(&ticket.guard)
-                    && self.revision == ticket.guard.expected_revision
-                    && self.map_image_path.text == path
-                {
-                    match self.map_create.accept_prepared(&returned, image) {
-                        Ok(()) => self.prepared_map_path = Some(path),
-                        Err(error) => self.model.status = error,
-                    }
-                } else {
-                    self.map_create.cancel_prepare(&ticket);
-                    self.model.status =
-                        "Stale prepared image ignored; local draft retained.".into();
-                }
-            } else {
-                self.map_create.cancel_prepare(&ticket);
-            }
-        }
-        if let Some(ticket) = self.pending_scene_prepare.take() {
-            if let Some((returned, image)) = scene_prepared {
-                if ticket == returned
-                    && same_campaign
-                    && self.revision == ticket.guard.expected_revision
-                    && self.scene_editor.guard() == Some(&ticket.guard)
-                {
-                    if let Err(e) = self.scene_editor.accept_prepared(&returned, image) {
-                        self.model.status = e;
-                    }
-                } else {
-                    self.scene_editor.cancel_prepare(&ticket);
-                    self.model.status = "Stale Scene image preparation ignored.".into();
-                }
-            } else {
-                self.scene_editor.cancel_prepare(&ticket);
-            }
-        }
         let scene_result = if let Some(ack) = scene_ack {
             // Adoption never reruns validation or decodes a raster on the UI.
             self.scene_editor.accept(ack).map(|()| {
@@ -15431,6 +15680,7 @@ impl State {
                 tx.wake_after(remaining);
             }
         }
+        changed |= self.process_image_jobs(tx);
         changed
     }
 }

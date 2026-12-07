@@ -1232,7 +1232,7 @@ fn pane_record_content(
             if focused && let Some(c)=&state.campaign && let Some(directory)=&state.scene_directory{
                 if state.scene_editor.guard().is_some_and(|g|g.scene_id.is_none()){
                     crate::scene_editor::editor_view(&state.scene_editor,kit,"scene",State::scene_lens,crate::scene_editor::Actions{
-                        browse:State::browse_scene_image,prepare:State::prepare_scene_image,apply:State::apply_scene,discard:State::discard_scene
+                        browse:State::browse_scene_image,prepare:State::prepare_scene_image,cancel:State::cancel_image_job,image_ticket:state.image_job_ticket(),image_available:state.image_job_available(),image_cancel_available:state.image_job_cancel_available(),image_status:state.image_job_status().into(),apply:State::apply_scene,discard:State::discard_scene
                     },state.blocked(),state.workspace_input_blocked())
                 }else{
                     crate::scene_editor::directory_view(directory,&crate::scene_editor::DirectoryScope{campaign_id:c.id.clone(),revision:state.revision},kit,"scene-library",State::scene_directory_event,state.blocked()||state.draft_dirty())
@@ -1242,7 +1242,7 @@ fn pane_record_content(
         Destination::Record{record_kind:RecordKind::Scene,..}=>{
             if focused && state.editor_ready(&tab.destination){
                 crate::scene_editor::editor_view(&state.scene_editor,kit,"scene",State::scene_lens,crate::scene_editor::Actions{
-                    browse:State::browse_scene_image,prepare:State::prepare_scene_image,apply:State::apply_scene,discard:State::discard_scene
+                    browse:State::browse_scene_image,prepare:State::prepare_scene_image,cancel:State::cancel_image_job,image_ticket:state.image_job_ticket(),image_available:state.image_job_available(),image_cancel_available:state.image_job_cancel_available(),image_status:state.image_job_status().into(),apply:State::apply_scene,discard:State::discard_scene
                 },state.blocked(),state.workspace_input_blocked())
             }else{
                 col().w_full().padding(12.).child(heading(&title(state,&tab.destination))).child(if focused{muted("Accepted Scene unavailable; refresh explicitly.")}else{button(kit,&format!("focus-pane-{pane_id}"),"Focus Scene",true,true,Action::Focus{tab_id:tab.id})})

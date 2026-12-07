@@ -5,7 +5,7 @@ use crate::host_transport::{Limits, RpcError, Transport, TransportError};
 use crate::inventory_editor::InventorySubmission;
 use crate::location_faction::{DossierKind, DossierSubmission, LocationSummary, NamedSummary};
 use crate::map_authoring::{
-    CreateSubmission as MapCreateSubmission, PreparedImage, UpdateSubmission as MapUpdateSubmission,
+    CreateSubmission as MapCreateSubmission, UpdateSubmission as MapUpdateSubmission,
 };
 use crate::player_layers_view::{
     Composition, DirectoryEntry, DirectoryKind, Presence, Spotlight, ViewHint,
@@ -919,6 +919,56 @@ impl Client {
         }
     }
 
+    pub(crate) fn image_job(
+        &mut self,
+        request: &crate::image_jobs::Request,
+    ) -> Result<crate::image_jobs::Reply, crate::image_jobs::Failure> {
+        use crate::image_jobs::Failure;
+        if let Some(error) = &self.uncertain {
+            return Err(Failure::Uncertain(error.clone()));
+        }
+        let params = if request.method() == "operation.start" {
+            let bytes = crate::file_picker::read_image_for_prepare_literal(
+                &std::path::PathBuf::from(&request.ticket().scope().source_path),
+            )
+            .map_err(Failure::BeforeSend)?;
+            serde_json::to_value(request.start_params(&bytes).map_err(Failure::BeforeSend)?)
+        } else {
+            serde_json::to_value(
+                request
+                    .identity_params()
+                    .ok_or_else(|| Failure::BeforeSend("Missing operation identity.".into()))?,
+            )
+        }
+        .map_err(|e| Failure::BeforeSend(e.to_string()))?;
+        match self.transport.call::<_, Value>(request.method(), params) {
+            Ok(value) => request.decode(value).map_err(Failure::Unsupported),
+            Err(TransportError::BeforeSend(error)) => {
+                if self.transport.is_closed() {
+                    self.unavailable = Some(error.clone());
+                }
+                Err(Failure::BeforeSend(error))
+            }
+            Err(TransportError::Rejected(error)) => {
+                let code = error
+                    .data
+                    .as_ref()
+                    .and_then(|d| d.get("code"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("rpc")
+                    .to_owned();
+                Err(Failure::Rejected {
+                    code,
+                    message: error.message,
+                })
+            }
+            Err(TransportError::Uncertain(error)) => {
+                self.uncertain = Some(error.clone());
+                Err(Failure::Uncertain(error))
+            }
+        }
+    }
+
     pub fn inspect(&mut self) -> Result<CampaignState, String> {
         self.call("campaign.inspect", json!({}))
     }
@@ -1326,9 +1376,6 @@ impl Client {
             crate::map_display_tools::MeasureRequest::METHOD,
             &request.params,
         )
-    }
-    pub fn prepare_map_image(&mut self, base64: String) -> Result<PreparedImage, String> {
-        self.call("asset.prepareImage", json!({"base64":base64}))
     }
     pub fn create_map(&mut self, candidate: &MapCreateSubmission) -> Result<MapResponse, String> {
         self.call(MapCreateSubmission::METHOD, &candidate.params)

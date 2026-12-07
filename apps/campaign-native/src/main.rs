@@ -11,6 +11,7 @@ mod file_picker;
 mod host_reconciliation;
 mod host_transport;
 mod host_worker;
+mod image_jobs;
 mod inventory_editor;
 mod item_catalog_view;
 mod item_editor;
