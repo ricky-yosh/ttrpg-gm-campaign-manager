@@ -1151,6 +1151,24 @@ impl Checkpoint {
         Ok(changed)
     }
 
+    pub(super) fn validate_version(version: i64, document: &str) -> Result<(), String> {
+        if document.len() > MAX_CHECKPOINT_JSON_BYTES {
+            return Err("Presenter checkpoint exceeds its serialized byte limit.".into());
+        }
+        if version < 30 {
+            let raw: serde_json::Value =
+                serde_json::from_str(document).map_err(|e| e.to_string())?;
+            if ["live", "next"]
+                .into_iter()
+                .any(|side| raw[side]["layers"].get("temporaryImageSpotlight").is_some())
+            {
+                return Err(
+                    "Temporary note image spotlight requires campaign database version 30.".into(),
+                );
+            }
+        }
+        Ok(())
+    }
     /// Bound raw checkpoint bytes before deserializing nested frame metadata.
     pub(super) fn decode(document: &str) -> Result<Self, String> {
         if document.len() > MAX_CHECKPOINT_JSON_BYTES {
@@ -1667,6 +1685,22 @@ impl Presenter {
                 match action {
                     LayerAction::SetSpotlight { selection } => {
                         layers.set_spotlight(selection, campaign, folder)?
+                    }
+                    LayerAction::SetNoteImageSpotlight {
+                        source,
+                        expected_sha256,
+                        confirmed,
+                        ..
+                    } => {
+                        if !confirmed {
+                            return Err("Confirm the exact preview before presenting.".into());
+                        }
+                        layers.set_note_image_spotlight(
+                            &source,
+                            &expected_sha256,
+                            campaign,
+                            folder,
+                        )?
                     }
                     LayerAction::DismissSpotlight {} => layers.dismiss_spotlight(),
                     LayerAction::SetPresence { settings } => {

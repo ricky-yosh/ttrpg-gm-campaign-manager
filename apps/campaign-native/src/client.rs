@@ -840,6 +840,7 @@ impl Client {
                 | "presentation.faction"
                 | "presentation.status"
                 | "presentation.live"
+                | "presentation.noteImage.preview"
                 | "presentation.tabs.navigation"
                 | "inventory.get"
                 | "presentation.inventory"

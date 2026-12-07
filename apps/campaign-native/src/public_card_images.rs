@@ -88,10 +88,11 @@ impl PublicCardImages {
         if let PublicFrame::Composition(composition) = frame {
             if let Some(spotlight) = &composition.spotlight {
                 let url = match spotlight {
-                    Spotlight::Npc { portrait_url, .. } => portrait_url,
+                    Spotlight::Npc { portrait_url, .. } => portrait_url.as_deref(),
                     Spotlight::Location { image_url, .. }
-                    | Spotlight::Faction { image_url, .. } => image_url,
-                    Spotlight::Item { .. } | Spotlight::Thread { .. } => &None,
+                    | Spotlight::Faction { image_url, .. } => image_url.as_deref(),
+                    Spotlight::Image { image_url, .. } => Some(image_url.as_str()),
+                    Spotlight::Item { .. } | Spotlight::Thread { .. } => None,
                 };
                 if let Some(url) = url {
                     add(ImageSlot::Spotlight, url);
@@ -176,7 +177,7 @@ fn bounded_webp_container(bytes: &[u8]) -> bool {
     offset == bytes.len() && chunks != 0
 }
 
-fn decode_public_card(url: &str, remaining_pixels: u64) -> Result<Pixels, String> {
+pub(crate) fn decode_public_card(url: &str, remaining_pixels: u64) -> Result<Pixels, String> {
     let (header, encoded) = url.split_once(',').ok_or("Invalid public raster.")?;
     let format = match header {
         "data:image/png;base64" => ImageFormat::Png,

@@ -34,6 +34,7 @@ mod note_image_authoring;
 mod note_image_rendering;
 mod note_mentions;
 mod note_plain_copy;
+mod note_spotlight_ui;
 mod npc_identity_links;
 mod npc_private_reference;
 mod party_knowledge_view;

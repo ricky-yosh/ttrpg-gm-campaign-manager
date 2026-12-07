@@ -463,10 +463,22 @@ fn validate_views(views: &[AvailableView]) -> Result<(), String> {
     deny_unknown_fields
 )]
 pub(crate) enum LayerAction {
-    SetSpotlight { selection: SpotlightSelection },
+    SetSpotlight {
+        selection: SpotlightSelection,
+    },
+    SetNoteImageSpotlight {
+        source: super::super::note_image_spotlight::Source,
+        expected_sha256: String,
+        expected_revision: u64,
+        confirmed: bool,
+    },
     DismissSpotlight {},
-    SetPresence { settings: PresenceSettings },
-    ConfigureHint { enabled_views: Vec<AvailableView> },
+    SetPresence {
+        settings: PresenceSettings,
+    },
+    ConfigureHint {
+        enabled_views: Vec<AvailableView>,
+    },
     ShowHint {},
     DismissHint {},
     TickHint {},
@@ -531,6 +543,23 @@ impl ViewHint {
     }
 }
 
+/// Owned, explicitly confirmed raster; no private note identity or metadata.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TemporaryImageSpotlight {
+    image: FrameImage,
+    width: u32,
+    height: u32,
+}
+impl TemporaryImageSpotlight {
+    fn validate_metadata(&self) -> Result<(), String> {
+        super::super::note_image_spotlight::validate_dimensions(self.width, self.height)
+    }
+    fn validate(&self) -> Result<(), String> {
+        self.validate_metadata()?;
+        super::super::scene::validate_loaded_raster(&self.image.url, self.width, self.height)
+    }
+}
 /// Private composition state persisted separately in both Live and Next.
 /// Defaults allow historical checkpoints without layers to decode unchanged.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -538,6 +567,8 @@ impl ViewHint {
 pub(super) struct Layers {
     #[serde(default)]
     spotlight: Option<Spotlight>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    temporary_image_spotlight: Option<TemporaryImageSpotlight>,
     #[serde(default)]
     presence: PresenceLayer,
     #[serde(default = "default_views")]
@@ -550,6 +581,7 @@ impl Default for Layers {
     fn default() -> Self {
         Self {
             spotlight: None,
+            temporary_image_spotlight: None,
             presence: PresenceLayer::default(),
             enabled_views: default_views(),
             hint: None,
@@ -565,6 +597,11 @@ impl Default for Layers {
     deny_unknown_fields
 )]
 pub(super) enum PublicSpotlight<'a> {
+    Image {
+        image_url: &'a str,
+        width: u32,
+        height: u32,
+    },
     Npc {
         name: &'a str,
         description: &'a str,
@@ -658,6 +695,8 @@ pub(super) enum LayerOutput<'a> {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct LayerControls<'a> {
     spotlight_selection: Option<&'a SpotlightSelection>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    temporary_image_spotlight: bool,
     presence: PresenceSettings,
     enabled_views: &'a [AvailableView],
 }
@@ -678,6 +717,12 @@ impl Layers {
         // persisted asset reference is read, including duplicate identities.
         if let Some(spotlight) = &self.spotlight {
             spotlight.validate_metadata()?;
+        }
+        if let Some(image) = &self.temporary_image_spotlight {
+            if self.spotlight.is_some() {
+                return Err("Only one spotlight can be active.".into());
+            }
+            image.validate_metadata()?;
         }
         validate_presence_selectors(self.presence.entries.iter().map(|entry| &entry.selector))?;
         for entry in &self.presence.entries {
@@ -701,12 +746,22 @@ impl Layers {
         if let Some(spotlight) = &self.spotlight {
             spotlight.validate()?;
         }
+        if let Some(image) = &self.temporary_image_spotlight {
+            image.validate()?;
+        }
         self.presence.validate()
     }
 
     pub(super) fn validate_stored_images(&self) -> Result<(), String> {
         if let Some(spotlight) = &self.spotlight {
             spotlight.frame.validate_stored_images()?;
+        }
+        if let Some(image) = &self.temporary_image_spotlight {
+            if super::super::assets::validate_player_asset_reference(&image.image.url)?
+                != "image/webp"
+            {
+                return Err("Temporary note spotlight requires managed WebP.".into());
+            }
         }
         for entry in &self.presence.entries {
             if let PresenceSnapshot::Public {
@@ -754,6 +809,9 @@ impl Layers {
             if let Some(image) = image {
                 hydrate(image)?;
             }
+        }
+        if let Some(image) = &mut self.temporary_image_spotlight {
+            hydrate(&mut image.image)?;
         }
         for entry in &mut self.presence.entries {
             if let PresenceSnapshot::Public {
@@ -812,11 +870,34 @@ impl Layers {
         folder: &Path,
     ) -> Result<(), String> {
         self.spotlight = Some(Spotlight::project(selection, campaign, folder)?);
+        self.temporary_image_spotlight = None;
         Ok(())
     }
 
+    pub(super) fn set_note_image_spotlight(
+        &mut self,
+        source: &super::super::note_image_spotlight::Source,
+        expected_sha256: &str,
+        campaign: &Campaign,
+        folder: &Path,
+    ) -> Result<(), String> {
+        let prepared = super::super::note_image_spotlight::preview(campaign, folder, source)?;
+        if prepared.sha256 != expected_sha256 {
+            return Err("Reviewed note image changed; preview again.".into());
+        }
+        let image = TemporaryImageSpotlight {
+            image: FrameImage::from_url(&prepared.image_url, folder)?,
+            width: prepared.width,
+            height: prepared.height,
+        };
+        image.validate()?;
+        self.spotlight = None;
+        self.temporary_image_spotlight = Some(image);
+        Ok(())
+    }
     pub(super) fn dismiss_spotlight(&mut self) {
         self.spotlight = None;
+        self.temporary_image_spotlight = None;
     }
 
     pub(super) fn set_presence(
@@ -915,6 +996,7 @@ impl Layers {
                 .spotlight
                 .as_ref()
                 .map(|spotlight| &spotlight.selection),
+            temporary_image_spotlight: self.temporary_image_spotlight.is_some(),
             presence: self.presence.settings(),
             enabled_views: &self.enabled_views,
         }
@@ -929,6 +1011,7 @@ impl Layers {
     ) -> LayerOutput<'a> {
         let presence = self.presence.output();
         if self.spotlight.is_none()
+            && self.temporary_image_spotlight.is_none()
             && presence.is_none()
             && self.hint.is_none()
             && viewport.is_none()
@@ -941,7 +1024,16 @@ impl Layers {
             spotlight: self
                 .spotlight
                 .as_ref()
-                .and_then(|spotlight| PublicSpotlight::from_frame(&spotlight.frame)),
+                .and_then(|spotlight| PublicSpotlight::from_frame(&spotlight.frame))
+                .or_else(|| {
+                    self.temporary_image_spotlight
+                        .as_ref()
+                        .map(|image| PublicSpotlight::Image {
+                            image_url: &image.image.url,
+                            width: image.width,
+                            height: image.height,
+                        })
+                }),
             presence,
             hint: self.hint.as_ref().map(ViewHint::output),
             viewport,

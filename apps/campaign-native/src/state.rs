@@ -1264,6 +1264,7 @@ pub struct Model {
     pub(crate) archive_directory: Option<LifecycleDirectory>,
     pub(crate) read_only_record: Option<ReadOnlyRecord>,
     note_backlinks: Option<(RecordScope, ConnectionPage)>,
+    note_spotlight_preview: Option<crate::note_spotlight_ui::Preview>,
     comparison_result: Option<crate::visible_records::Cache>,
     pub(crate) scene_directory: Option<scene_editor::Directory>,
     scene_verified: Option<scene_editor::Accepted>,
@@ -1351,6 +1352,7 @@ impl Model {
             archive_directory: None,
             read_only_record: None,
             note_backlinks: None,
+            note_spotlight_preview: None,
             comparison_result: None,
             scene_directory: None,
             scene_verified: None,
@@ -1438,6 +1440,7 @@ impl Model {
             archive_directory: self.archive_directory.clone(),
             read_only_record: self.read_only_record.clone(),
             note_backlinks: self.note_backlinks.clone(),
+            note_spotlight_preview: self.note_spotlight_preview.clone(),
             comparison_result: None,
             scene_directory: self.scene_directory.clone(),
             scene_verified: self.scene_verified.clone(),
@@ -7527,6 +7530,26 @@ impl Model {
                     .is_some(),
                 _ => contains(selection),
             },
+            LayerAction::SetNoteImageSpotlight {
+                source,
+                expected_sha256,
+                expected_revision,
+                confirmed,
+            } => {
+                *confirmed
+                    && !self.campaign_dirty
+                    && !self.draft_dirty()
+                    && *expected_revision == self.revision
+                    && self.note_spotlight_preview.as_ref().is_some_and(|p| {
+                        p.scope.source == *source
+                            && p.sha256 == *expected_sha256
+                            && p.scope.note.revision == self.revision
+                            && self.layer_guard().is_some_and(|g| {
+                                g.campaign_id == p.scope.note.campaign_id
+                                    && g.presentation_revision == p.scope.presentation_revision
+                            })
+                    })
+            }
             LayerAction::SetPresence { settings } => settings.entries.iter().all(|entry| {
                 contains(&SpotlightSelection::Npc {
                     npc_id: entry.npc_id.clone(),
@@ -7562,6 +7585,64 @@ impl Model {
             self.host()?.require_reconcile(LayerRequest::METHOD);
             self.blank_player();
             return Err("Unexpected Presenter layer acknowledgement; refresh explicitly.".into());
+        }
+        if (matches!(request.action, LayerAction::SetNoteImageSpotlight { .. })
+            || (matches!(request.action, LayerAction::DismissSpotlight {})
+                && self.presenter.as_ref().is_some_and(|p| {
+                    p.next_layers.temporary_image_spotlight
+                        || p.live_layers.temporary_image_spotlight
+                })))
+            && self.presenter.as_ref().is_none_or(|prior| {
+                status.status != prior.status
+                    || status.checkpoint_paused != prior.checkpoint_paused
+                    || if status.checkpoint_paused {
+                        status.live != prior.live
+                            || status.live_layers != prior.live_layers
+                            || status.live_selection != prior.live_selection
+                    } else {
+                        status.live != status.next
+                            || status.live_layers != status.next_layers
+                            || status.live_selection != status.next_selection
+                    }
+            })
+        {
+            self.host()?.require_reconcile(LayerRequest::METHOD);
+            self.blank_player();
+            return Err("Temporary image spotlight acknowledgement changed held Live or failed to publish exact Next.".into());
+        }
+        if matches!(request.action, LayerAction::DismissSpotlight {})
+            && self
+                .presenter
+                .as_ref()
+                .is_some_and(|p| p.next_layers.temporary_image_spotlight)
+            && (status.next_layers.temporary_image_spotlight
+                || status.next_layers.spotlight_selection.is_some()
+                || matches!(&status.next,PublicFrame::Composition(c) if c.spotlight.is_some()))
+        {
+            self.host()?.require_reconcile(LayerRequest::METHOD);
+            self.blank_player();
+            return Err("Temporary image Clear acknowledgement retained a spotlight.".into());
+        }
+        if let LayerAction::SetNoteImageSpotlight {
+            source,
+            expected_sha256,
+            ..
+        } = &request.action
+        {
+            use crate::player_layers_view::Spotlight;
+            let correct = status.next_layers.temporary_image_spotlight
+                && status.next_layers.spotlight_selection.is_none()
+                && matches!(&status.next,PublicFrame::Composition(c) if matches!(&c.spotlight,Some(Spotlight::Image{image_url,width,height}) if source.digest(image_url).is_ok_and(|d|&d==expected_sha256)
+                    && self.note_spotlight_preview.as_ref().is_some_and(|p|p.pixels.size()==(*width,*height))));
+            if !correct {
+                self.host()?.require_reconcile(LayerRequest::METHOD);
+                self.blank_player();
+                return Err(
+                    "Temporary image spotlight acknowledgement does not match the reviewed raster."
+                        .into(),
+                );
+            }
+            self.note_spotlight_preview = None;
         }
         self.adopt_presenter_with_hint(
             status,
@@ -8597,6 +8678,8 @@ pub struct State {
     pub(crate) recovery_view: RecoveryView,
     pub(crate) show_recovery: bool,
     show_note_mentions: bool,
+    show_note_spotlight: bool,
+    note_spotlight_epoch: u64,
     mention_panel_epoch: u64,
     note_mention_search: TextEdit,
     stale_mention_search: TextEdit,
@@ -9246,6 +9329,8 @@ impl State {
             recovery_view: RecoveryView::default(),
             show_recovery: false,
             show_note_mentions: false,
+            show_note_spotlight: false,
+            note_spotlight_epoch: 0,
             mention_panel_epoch: 0,
             note_mention_search: TextEdit::new("").with_input_budget(rune::InputBudget::chars(512)),
             stale_mention_search: TextEdit::new(""),
@@ -12862,6 +12947,195 @@ impl State {
                 Some(editor.image_scope(scope))
             })
             .collect()
+    }
+    fn note_spotlight_scope_current(&self, scope: &crate::note_spotlight_ui::Scope) -> bool {
+        self.show_note_spotlight
+            && self.note_spotlight_epoch == scope.panel_epoch
+            && !self.campaign_dirty
+            && !self.draft_dirty()
+            && self.active_path.is_some()
+            && self.current_note_scopes().contains(&scope.note)
+            && self.model.layer_guard().is_some_and(|g| {
+                g.campaign_id == scope.note.campaign_id
+                    && g.presentation_revision == scope.presentation_revision
+            })
+            && self.note_editors(&scope.note.owner).is_some_and(|e| {
+                crate::note_spotlight_ui::image_paths(e.document().as_value())
+                    .contains(&scope.source.path)
+            })
+            && scope.source
+                == crate::note_spotlight_ui::Source::new(
+                    &scope.note.owner,
+                    scope.source.path.clone(),
+                )
+    }
+    fn toggle_note_spotlight(&mut self, guard: &RecordScope) {
+        if !self.blocked()
+            && self.shell_mode == shell::Mode::Gm
+            && self.focused_record_scope().as_ref() == Some(guard)
+        {
+            self.show_note_spotlight = !self.show_note_spotlight;
+            self.note_spotlight_epoch = self.note_spotlight_epoch.wrapping_add(1);
+            self.model.note_spotlight_preview = None;
+        }
+    }
+    fn preview_note_spotlight(&mut self, scope: crate::note_spotlight_ui::Scope) {
+        if self.blocked() || !self.note_spotlight_scope_current(&scope) {
+            return;
+        }
+        self.model.note_spotlight_preview = None;
+        self.report(move|m|{
+            let wire:crate::note_spotlight_ui::PreviewWire=m.host()?.call("presentation.noteImage.preview",serde_json::json!({"campaignId":scope.note.campaign_id,"expectedRevision":scope.note.revision,"expectedPresentationRevision":scope.presentation_revision,"source":scope.source}))?;
+            m.note_spotlight_preview=Some(crate::note_spotlight_ui::Preview::verify(scope,wire)?);
+            m.status="Review the exact image, then explicitly confirm temporary publication.".into();
+            Ok(())
+        });
+    }
+    fn confirm_note_spotlight(&mut self, scope: crate::note_spotlight_ui::Scope, digest: String) {
+        if self.blocked()
+            || !self.note_spotlight_scope_current(&scope)
+            || !self
+                .model
+                .note_spotlight_preview
+                .as_ref()
+                .is_some_and(|p| p.scope == scope && p.sha256 == digest)
+        {
+            return;
+        }
+        let guard = self.model.layer_guard().expect("validated presenter");
+        self.submit_layer_request(LayerRequest::new(
+            &guard,
+            LayerAction::SetNoteImageSpotlight {
+                source: scope.source,
+                expected_sha256: digest,
+                expected_revision: scope.note.revision,
+                confirmed: true,
+            },
+        ));
+    }
+    pub(crate) fn note_spotlight_panel(&self, kit: &rune_kit::Kit) -> Option<rune::El> {
+        use crate::{enabled_action_button, muted, note_spotlight_ui as spot};
+        let record = self.focused_record_scope()?;
+        let mut images = vec![];
+        for scope in self.current_note_scopes() {
+            let Some(editor) = self.note_editors(&scope.owner) else {
+                continue;
+            };
+            for path in spot::image_paths(editor.document().as_value()) {
+                images.push((scope.clone(), path));
+                if images.len() >= 64 {
+                    break;
+                }
+            }
+            if images.len() >= 64 {
+                break;
+            }
+        }
+        if images.is_empty() {
+            return None;
+        }
+        let guard = self.model.layer_guard()?;
+        let toggle = record.clone();
+        let ready = !self.blocked()
+            && !self.campaign_dirty
+            && !self.draft_dirty()
+            && self.active_path.is_some();
+        let mut panel = rune::col()
+            .key("note-spotlight-panel")
+            .gap(5.)
+            .padding(6.)
+            .child(enabled_action_button(
+                kit,
+                "note-spotlight-toggle",
+                if self.show_note_spotlight {
+                    "Close note image spotlight review"
+                } else {
+                    "Temporary note image spotlight…"
+                },
+                false,
+                !self.blocked(),
+                move |s| s.toggle_note_spotlight(&toggle),
+            ));
+        if !self.show_note_spotlight {
+            return Some(panel);
+        }
+        panel=panel.child(muted("Select an exact saved note image. Review its raster, then confirm separately. No note text, caption, title, source path, or permanent Scene is published."));
+        if !ready {
+            panel = panel.child(muted(
+                "Apply and Save any working changes before previewing.",
+            ));
+        }
+        for (i, (note, path)) in images.into_iter().enumerate() {
+            let scope = spot::Scope {
+                source: spot::Source::new(&note.owner, path),
+                note,
+                presentation_revision: guard.presentation_revision,
+                panel_epoch: self.note_spotlight_epoch,
+            };
+            panel = panel.child(enabled_action_button(
+                kit,
+                &format!("note-spotlight-select-{i}"),
+                &format!(
+                    "Preview saved image {} · {}",
+                    i + 1,
+                    scope.note.owner.field()
+                ),
+                false,
+                ready,
+                move |s| s.preview_note_spotlight(scope.clone()),
+            ));
+        }
+        if let Some(preview) = self
+            .model
+            .note_spotlight_preview
+            .as_ref()
+            .filter(|p| self.note_spotlight_scope_current(&p.scope))
+        {
+            let (w, h) = preview.pixels.size();
+            let scale = (440. / w as f32).min(300. / h as f32);
+            panel = panel
+                .child(muted(
+                    "Review exact player-safe raster (no publication yet)",
+                ))
+                .child(
+                    rune::el()
+                        .key("note-spotlight-review-raster")
+                        .label("Reviewed note image")
+                        .role("image")
+                        .size(w as f32 * scale, h as f32 * scale)
+                        .pixels(&preview.pixels),
+                );
+            let scope = preview.scope.clone();
+            let digest = preview.sha256.clone();
+            panel = panel.child(enabled_action_button(
+                kit,
+                "note-spotlight-confirm",
+                "Confirm temporary image spotlight",
+                true,
+                ready,
+                move |s| s.confirm_note_spotlight(scope.clone(), digest.clone()),
+            ));
+        }
+        if self
+            .presenter
+            .as_ref()
+            .is_some_and(|status| status.next_layers.temporary_image_spotlight)
+        {
+            panel = panel.child(enabled_action_button(
+                kit,
+                "note-spotlight-clear",
+                "Clear temporary spotlight",
+                false,
+                !self.blocked(),
+                move |s| {
+                    s.submit_layer_request(LayerRequest::new(
+                        &guard,
+                        LayerAction::DismissSpotlight {},
+                    ))
+                },
+            ));
+        }
+        Some(panel)
     }
     pub(crate) fn mention_navigation(
         &self,
@@ -23332,6 +23606,9 @@ impl State {
             self.recovery_view.clear();
             self.show_recovery = false;
             self.show_note_mentions = false;
+            self.show_note_spotlight = false;
+            self.model.note_spotlight_preview = None;
+            self.note_spotlight_epoch = self.note_spotlight_epoch.wrapping_add(1);
             self.mention_owner = None;
             self.note_mention_search =
                 TextEdit::new("").with_input_budget(rune::InputBudget::chars(512));

@@ -1244,6 +1244,10 @@ fn pane_content(state: &State, kit: &Kit, pane_id: Id, active: Option<&Tab>, foc
             if let Some(mentions) = state.note_mentions_panel(kit) {
                 view = view.child(mentions);
             }
+            if let Some(spotlight) = state.note_spotlight_panel(kit) {
+                view = view.child(spotlight);
+            }
+
             view = view.child(content);
             if let Some(record) = state.read_only_record.as_ref().filter(|r| r.scope == scope) {
                 view = view.child(crate::record_lifecycle_view::read_only_record_view(record));

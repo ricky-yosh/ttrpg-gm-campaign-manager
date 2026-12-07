@@ -161,3 +161,16 @@ The same player-safe data projection can later serve an interactive player compa
 ## Accessibility reference
 
 - [W3C: Use of Color](https://www.w3.org/WAI/WCAG22/Understanding/use-of-color) explains why the speaking state should use a shape, label, or marker in addition to color and opacity.
+
+## Temporary private note image (native v30)
+
+From a focused saved NPC, session or thread note, open the temporary image
+spotlight review, select an exact image, inspect the prepared raster, then
+explicitly confirm. This does not create a Scene or publish captions, alt
+text, source IDs or other note content. Clear and Pause/Resume obey the
+existing exact Live/Next contract. An independently confirmed image is an
+owned checkpoint raster until Clear or New Presentation; Stop closes the
+player surface, and explicit Play after reopen restores the held checkpoint
+rather than automatically opening a window. See the
+[headless contract](headless-development.md#temporary-saved-note-image-spotlight-v30)
+and [actual native proof](native-note-spotlight-v30-proof.md).

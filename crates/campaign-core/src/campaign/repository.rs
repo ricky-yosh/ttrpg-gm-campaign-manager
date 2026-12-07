@@ -247,6 +247,27 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
 /// even when the reference UI echoes stale native values on later autosaves.
 /// Prune only objects the legacy UI actually removes/relinks; reject unsafe
 /// artwork changes and new-package nondefault visibility (use Save Copy).
+fn validate_legacy_checkpoint_version(
+    connection: &Connection,
+    campaign_id: &str,
+    version: i64,
+) -> Result<(), String> {
+    if version >= 30 || !table_exists(connection, "presentation_checkpoint")? {
+        return Ok(());
+    }
+    let raw: Option<String> = connection
+        .query_row(
+            "SELECT checkpoint_json FROM presentation_checkpoint WHERE campaign_id=?1",
+            [campaign_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    if let Some(raw) = raw {
+        presenter::Checkpoint::validate_version(version, &raw)?;
+    }
+    Ok(())
+}
 fn reject_legacy_mention_write(folder: &Path, campaign_id: &str) -> Result<(), String> {
     let path = folder.join("campaign.sqlite");
     if !path.is_file() {
@@ -254,6 +275,10 @@ fn reject_legacy_mention_write(folder: &Path, campaign_id: &str) -> Result<(), S
     }
     let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|e| e.to_string())?;
+    let version: i64 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(|e| e.to_string())?;
+    validate_legacy_checkpoint_version(&connection, campaign_id, version)?;
     for (table,sql) in [
         ("npc_notes","SELECT n.document_json FROM npc_notes n JOIN npc ON n.npc_id=npc.id WHERE npc.campaign_id=?1"),
         ("story_thread","SELECT record_json FROM story_thread WHERE campaign_id=?1"),
@@ -284,7 +309,7 @@ fn reconcile_legacy_map_native_state(
         let version: i32 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(|error| error.to_string())?;
-        if version > 29 {
+        if version > 30 {
             return Err(format!(
                 "Campaign database version {version} is newer than this app supports."
             ));
@@ -1227,7 +1252,7 @@ pub(super) fn read_campaign(folder: &Path) -> Result<Campaign, String> {
     let version: i32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(|e| e.to_string())?;
-    if !(1..=29).contains(&version) {
+    if !(1..=30).contains(&version) {
         return Err(format!("Unsupported campaign database version {version}."));
     }
     let mut statement = connection.prepare("SELECT id,name,schema_version,created_at,updated_at,section,sidebar_width,sidebar_open FROM campaign").map_err(|e| e.to_string())?;
@@ -1248,6 +1273,7 @@ pub(super) fn read_campaign(folder: &Path) -> Result<Campaign, String> {
         .map_err(|e| e.to_string())?
         .ok_or("Campaign database has no campaign record.")?;
     let (id, name, schema_version, created_at, updated_at, section, width, open) = campaign_row;
+    validate_legacy_checkpoint_version(&connection, &id, i64::from(version))?;
     let statblock_field_set = if table_exists(&connection, "campaign_settings")? {
         connection
             .query_row(

@@ -1585,6 +1585,15 @@ struct PresenterLayersInput {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct NoteImagePreviewInput {
+    campaign_id: String,
+    expected_revision: u64,
+    expected_presentation_revision: u64,
+    source: note_image_spotlight::Source,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WorkspaceInput {
     campaign_id: String,
     expected_workspace_revision: u64,
@@ -1709,6 +1718,7 @@ impl Session {
         method!("presentation.live" => Empty, presenter::LiveResult<'static>);
         method!("presentation.stage" => StagePresenter, presenter::PresenterStatus<'static>);
         method!("presentation.layers.apply" => PresenterLayersInput, presenter::PresenterStatus<'static>);
+        method!("presentation.noteImage.preview" => NoteImagePreviewInput, note_image_spotlight::Preview);
         method!("presentation.tabs.navigation" => Empty, presenter::NavigationView<'static>);
         method!("presentation.tabs.apply" => PresenterTabsInput, presenter::PresenterStatus<'static>);
         method!("presentation.play" => PresenterInput, presenter::PresenterStatus<'static>);
@@ -1808,7 +1818,7 @@ impl Session {
                 "system.describe", "operation.status", "state.subscribe", "state.events", "campaign.inspect", "recovery.inspect", "recovery.autoList", "workspace.status", "asset.prepareImage", "npc.list", "npc.get", "presentation.npc",
                 "location.list", "location.get", "presentation.location", "knowledge.list", "knowledge.get", "playerLink.list",
                 "faction.list", "faction.get", "faction.members", "presentation.faction",
-                "presentation.status", "presentation.live", "presentation.tabs.navigation",
+                "presentation.status", "presentation.live", "presentation.noteImage.preview", "presentation.tabs.navigation",
                 "inventory.get", "presentation.inventory", "item.list", "item.get", "thread.list", "thread.get", "thread.origin.get", "record.publicCard.get",
                 "session.list", "session.get", "session.references", "session.backlinks",
                 "record.search", "record.references", "record.backlinks", "record.lifecycle.get", "record.lifecycle.list", "record.deletePreview",
@@ -2186,8 +2196,47 @@ impl Session {
                 )
                 .await
             }
+            "presentation.noteImage.preview" => {
+                let input = parse::<NoteImagePreviewInput>(params)?;
+                self.check_revision(input.expected_revision)?;
+                self.check_presenter_guard(&PresenterInput {
+                    campaign_id: input.campaign_id,
+                    expected_presentation_revision: input.expected_presentation_revision,
+                })?;
+                if self.dirty {
+                    return Err(CoreError::new(
+                        "validation",
+                        "Save accepted note authoring before previewing a spotlight.",
+                    ));
+                }
+                let campaign = self.saved_campaign.as_ref().ok_or_else(|| {
+                    CoreError::new("no_storage", "Save campaign before presenting.")
+                })?;
+                let storage = self.storage.as_ref().ok_or_else(|| {
+                    CoreError::new("no_storage", "Save campaign before presenting.")
+                })?;
+                let preview =
+                    note_image_spotlight::preview(campaign, &storage.folder, &input.source)
+                        .map_err(|e| CoreError::new("validation", e))?;
+                encode_output(preview)
+            }
             "presentation.layers.apply" => {
                 let layers = parse::<PresenterLayersInput>(params)?;
+                if let presenter::LayerAction::SetNoteImageSpotlight {
+                    expected_revision,
+                    confirmed,
+                    ..
+                } = &layers.action
+                {
+                    self.check_revision(*expected_revision)?;
+                    if self.dirty || !*confirmed {
+                        return Err(CoreError::new(
+                            "validation",
+                            "Save and explicitly confirm the reviewed note image first.",
+                        ));
+                    }
+                }
+
                 self.presenter_action(
                     presenter::Action::Layer(layers.action),
                     PresenterInput {
@@ -8639,6 +8688,7 @@ mod discovery_tests {
             "presentation.heartbeat",
             "thread.origin.get",
             "presentation.live",
+            "presentation.noteImage.preview",
             "presentation.status",
             "presentation.stage",
             "presentation.layers.apply",
@@ -9141,7 +9191,15 @@ mod discovery_tests {
                 variant["properties"]["kind"]["const"].as_str().unwrap()
             })
             .collect::<Vec<_>>();
-        assert_eq!(kinds, ["npc", "location", "faction", "item", "thread"]);
+        assert_eq!(
+            kinds,
+            ["image", "npc", "location", "faction", "item", "thread"]
+        );
+        let image = &spotlight["oneOf"][0]["properties"];
+        assert_eq!(image.as_object().unwrap().len(), 4);
+        for key in ["kind", "imageUrl", "width", "height"] {
+            assert!(image.get(key).is_some());
+        }
         let close = &outputs["campaign.close"];
         for field in ["revision", "dirty", "path", "campaign"] {
             assert_required(close, field);

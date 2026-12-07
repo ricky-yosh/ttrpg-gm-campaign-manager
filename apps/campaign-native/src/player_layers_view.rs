@@ -43,6 +43,11 @@ pub(crate) struct DirectoryEntry {
     deny_unknown_fields
 )]
 pub(crate) enum Spotlight {
+    Image {
+        image_url: String,
+        width: u32,
+        height: u32,
+    },
     Npc {
         name: String,
         description: String,
@@ -309,6 +314,32 @@ pub(crate) fn directory_view(
 }
 
 fn spotlight_view(spotlight: &Spotlight, images: &PublicCardImages, key: &str, full: bool) -> El {
+    if let Spotlight::Image { width, height, .. } = spotlight {
+        let card = col()
+            .key(format!("{key}-spotlight"))
+            .w_full()
+            .min_w(0.)
+            .padding(8.)
+            .radius(10.)
+            .fill(tint("#1a2931"))
+            .border(1., tint("#d9bc7d"));
+        if let Some(pixels) = images
+            .get(ImageSlot::Spotlight)
+            .filter(|p| p.size() == (*width, *height))
+        {
+            return card.child(
+                el().key(format!("{key}-spotlight-image"))
+                    .label("Temporary projected image")
+                    .role("image")
+                    .w_full()
+                    .min_w(0.)
+                    .aspect_ratio(*width as f32 / *height as f32)
+                    .max_h(if full { 300. } else { 140. })
+                    .pixels_fit(pixels, rune::SurfaceFit::Fit),
+            );
+        }
+        return card.child(image_placeholder("Image preview unavailable", full));
+    }
     let (kind, name, description, has_image) = match spotlight {
         Spotlight::Npc {
             name,
@@ -327,6 +358,7 @@ fn spotlight_view(spotlight: &Spotlight, images: &PublicCardImages, key: &str, f
         } => ("FACTION", name, description, image_url.is_some()),
         Spotlight::Item { title, description } => ("ITEM", title, description, false),
         Spotlight::Thread { title, description } => ("STORY", title, description, false),
+        Spotlight::Image { .. } => unreachable!("image handled above"),
     };
     let mut card = col()
         .key(format!("{key}-spotlight"))
@@ -526,7 +558,15 @@ pub(crate) fn composition_view<B>(
             } else {
                 0.42
             })
-            .max_w(if full { 420.0 } else { 250.0 })
+            .max_w(
+                if full && matches!(layers.spotlight.as_ref(), Some(Spotlight::Image { .. })) {
+                    600.0
+                } else if full {
+                    420.0
+                } else {
+                    250.0
+                },
+            )
             .gap(6.0)
             .pin(None, Some(8.0), Some(8.0), None);
         if let Some(spotlight) = &layers.spotlight {

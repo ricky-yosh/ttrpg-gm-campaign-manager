@@ -199,6 +199,8 @@ fn enabled_views<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<AvailableView>, 
 pub(crate) struct LayerControls {
     pub spotlight_selection: Option<SpotlightSelection>,
     #[serde(default)]
+    pub temporary_image_spotlight: bool,
+    #[serde(default)]
     pub presence: PresenceSettings,
     #[serde(default, deserialize_with = "enabled_views")]
     pub enabled_views: Vec<AvailableView>,
@@ -214,6 +216,12 @@ pub(crate) struct LayerControls {
 pub(crate) enum LayerAction {
     SetSpotlight {
         selection: SpotlightSelection,
+    },
+    SetNoteImageSpotlight {
+        source: crate::note_spotlight_ui::Source,
+        expected_sha256: String,
+        expected_revision: u64,
+        confirmed: bool,
     },
     DismissSpotlight {},
     SetPresence {
@@ -500,7 +508,13 @@ pub(crate) fn presenter_controls_view<S: 'static>(
         next.spotlight_selection
             .as_ref()
             .map(|selection| source_name(selection, saved_sources))
-            .unwrap_or_else(|| "No spotlight".into()),
+            .unwrap_or_else(|| {
+                if next.temporary_image_spotlight {
+                    "Temporary note image".into()
+                } else {
+                    "No spotlight".into()
+                }
+            }),
     ));
     if let Some(selection) = &next.spotlight_selection {
         spot = spot.child(muted(format!(
@@ -512,7 +526,7 @@ pub(crate) fn presenter_controls_view<S: 'static>(
         "dismiss-spotlight",
         "Dismiss spotlight",
         false,
-        next.spotlight_selection.is_none(),
+        next.spotlight_selection.is_none() && !next.temporary_image_spotlight,
         LayerAction::DismissSpotlight {},
     ));
 
@@ -933,7 +947,14 @@ mod tests {
             LayerAction::SetSpotlight { selection } => {
                 runtime.state.controls.spotlight_selection = Some(selection)
             }
-            LayerAction::DismissSpotlight {} => runtime.state.controls.spotlight_selection = None,
+            LayerAction::SetNoteImageSpotlight { .. } => {
+                runtime.state.controls.spotlight_selection = None;
+                runtime.state.controls.temporary_image_spotlight = true;
+            }
+            LayerAction::DismissSpotlight {} => {
+                runtime.state.controls.spotlight_selection = None;
+                runtime.state.controls.temporary_image_spotlight = false;
+            }
             LayerAction::ConfigureHint { enabled_views } => {
                 runtime.state.controls.enabled_views = enabled_views
             }
