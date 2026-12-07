@@ -339,6 +339,8 @@ after verification; do not infer a pass from a test name or another checkout.
 
 | Selected private decorative-map and recovery regressions | Exact synthetic report `/tmp/native-regression-decorative-more-1796629798/report.json` (SHA-256 `0953406b85bde04cb6242fec1d2a32c3c0bb1f21a5986be8750b9e1a7dbbb1bf`), complete 6/6 PASS: creature-markers 41.84s, creature-recovery 20.49s, compound-pin-recovery 27.90s, map-fog 154.33s, worker 48.79s and recovery 104.18s. Exact native 9268d2689c14a09453101f0dc19fb2f2b6a732de33055bb6b47db9bdc722fb63 and v27 host cecef426f63ee0fadd20c1624c5f6cd2c031d0561dea1ca50b196b68cd3dc6bf; clean 6d5322c verifier checkout at start; no drift (not independent build-provenance evidence). Bounded selected cases, not calibrated/attack gameplay, physical monitor or release qualification. |
 
+| Selected directory tab-position regression batch | Exact synthetic report `/tmp/native-regression-tab-positions-more-1796630864/report.json` (SHA-256 `a70c6a7de35dc8187aa675351c1474c1a8d2cd9ef86991b5525dabd6668844e1`), complete 4/4 PASS: visible-records 81.10s, tab-view-positions 21.71s, docking 36.85s, search 45.37s. Exact native cfa0ef967cb614487ca902c8427416d8eacf5ae742c95057986b1935f43d464d and v27 host cecef426f63ee0fadd20c1624c5f6cd2c031d0561dea1ca50b196b68cd3dc6bf; clean 201abdd checkout at verifier start; no binary/tracked verifier drift (not build provenance). Selected cases only; remaining per-record/general horizontal tab positions and physical/release acceptance not claimed. |
+
 Standard checks from repo root:
 
 ```sh
