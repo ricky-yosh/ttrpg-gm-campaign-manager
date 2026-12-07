@@ -53,8 +53,10 @@ define scope, not evidence of implementation.
   coordinates or IDs, unrelated fields, player navigation or input. Public
   output is saved-only; Pause holds the exact already-visible frame, and
   revoked links must not be stale-reexposed. Preserve legacy campaigns and
-  default existing relationships to private. The additive core model and
-  native authoring/rendering remain to be implemented.
+  default existing relationships to private. The additive v26 core and
+  native implementation were subsequently verified; consult the
+  [migration checklist](../rust-migration-checklist.md) for exact scope
+  and evidence rather than the historical assessment status.
 - **Item and story-thread publishing:** both remain GM-only by default.
   A player version requires a separately, explicitly authored public card or
   description and explicit reveal. Never publish an existing private
@@ -66,6 +68,43 @@ define scope, not evidence of implementation.
   Detailed runtime, packaging, isolation and authoring acceptance remain to
   be designed; this does not approve campaign DB integration or a player
   input channel.
+
+## Current migration decisions and open owner questions
+
+This register accompanies the historical assessment below. The
+[requirements and acceptance checklist](../rust-migration-checklist.md)
+is the authority for what is implemented and verified; a decision alone
+does not establish parity or release qualification.
+
+- **Archive-first record lifecycle (owner-approved):** archive by default,
+  preserving historical links and identities; offer permanent deletion
+  only with explicit confirmation. Historical references remain readable
+  even when the target is unavailable or archived.
+- **Initial native release:** Linux first, Windows/macOS later; original
+  packages and the React/Tauri behavioral reference are retained until
+  verified cutover. Native proof on private virtual X11 is not physical
+  projector/hardware acceptance.
+- **Puzzles:** the owner-approved ephemeral, GM-operated design above does
+  not select a runtime or grant arbitrary plugin execution. The
+  [runtime feasibility research](../puzzle-runtime-feasibility.md) awaits
+  owner review; no runtime has been selected.
+- **Recovery:** explicit verified recovery checkpoints, detached restoration,
+  and immutable Save Copy are implemented in bounded scope. The choice of
+  automatic snapshot timing and durable edit history versus explicit-only
+  recovery is pending owner direction; do not assume automatic writes or
+  persistent Undo.
+- **Artwork metadata:** the documented optional NPC focal positions and
+  the historical session-only faction GM banner need the owner's decisions
+  on persisted private faction banners and whether a saved portrait focal
+  point also affects player rendering. Static GM artwork display is
+  independent. Do not assume a new storage schema, public crop, private
+  banner publication or asset recompression before that decision.
+
+The Apache-2.0 application license is decided; dependency notices,
+source-availability obligations and the current optimized Linux release
+remain separate gates.
+
+## Historical assessment
 
 Priority order:
 
