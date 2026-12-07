@@ -907,12 +907,40 @@ impl ComparisonScrollVisual {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum OrdinaryPosition {
+    Scroll { x: f64, y: f64 },
+    ImageCamera(Camera),
+}
+
+impl OrdinaryPosition {
+    fn scroll(self) -> Option<(f64, f64)> {
+        match self {
+            Self::Scroll { x, y } => Some((x, y)),
+            _ => None,
+        }
+    }
+    fn camera(self) -> Option<Camera> {
+        match self {
+            Self::ImageCamera(camera) => Some(camera),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct DirectoryScroll {
     scope: DirectoryScrollScope,
-    x: f64,
-    y: f64,
+    desired: OrdinaryPosition,
     due: Instant,
+}
+
+#[derive(Clone, Debug)]
+struct ComparisonImageMount {
+    scope: DirectoryScrollScope,
+    image_size: (u32, u32),
+    viewport: Option<crate::map_canvas::Viewport>,
+    pan: Option<crate::comparison_image::Pan>,
 }
 
 impl DirectoryScroll {
@@ -922,11 +950,27 @@ impl DirectoryScroll {
             .status_tab(prior)
             .ok_or("Directory scroll tab changed.")?;
         let mut position = tab.position.clone();
-        if (position.scroll_x - self.x).abs() < 0.5 && (position.scroll_y - self.y).abs() < 0.5 {
-            return Ok(prior.clone());
+        match self.desired {
+            OrdinaryPosition::Scroll { x, y } => {
+                if (position.scroll_x - x).abs() < 0.5 && (position.scroll_y - y).abs() < 0.5 {
+                    return Ok(prior.clone());
+                }
+                position.scroll_x = x;
+                position.scroll_y = y;
+            }
+            OrdinaryPosition::ImageCamera(camera) => {
+                if self.scope.focused
+                    || tab.destination.map_id().is_none()
+                    || camera.normalized() != Some(camera)
+                {
+                    return Err("Comparison artwork camera scope or value changed.".into());
+                }
+                if position.camera.unwrap_or_default() == camera {
+                    return Ok(prior.clone());
+                }
+                position.camera = Some(camera);
+            }
         }
-        position.scroll_x = self.x;
-        position.scroll_y = self.y;
         exact_position_checkpoint(
             prior,
             host,
@@ -7676,6 +7720,7 @@ pub struct State {
     note_copy_epoch: crate::note_plain_copy::AuthorityEpoch,
     directory_pane_epochs: RefCell<BTreeMap<Id, u64>>,
     comparison_scroll_visual: Rc<RefCell<BTreeMap<Id, ComparisonScrollVisual>>>,
+    comparison_image_mounts: RefCell<BTreeMap<Id, ComparisonImageMount>>,
     directory_next_pane_epoch: Cell<u64>,
     directory_focused_mounted: Cell<bool>,
     directory_checkpoint_pending: Option<DirectoryScroll>,
@@ -7764,7 +7809,279 @@ impl State {
     }
     pub(crate) fn visible_record_view(&self, pane: Id, tab: &Tab) -> Option<rune::El> {
         let scope = self.exact_visible_record_scope(pane, tab)?;
+        if let Some(viewer) = self.comparison_image_view(pane, tab, &scope) {
+            return self.visible_records.artwork_view(&scope, viewer);
+        }
         self.visible_records.view(&scope)
+    }
+
+    fn comparison_image_candidate(
+        &self,
+        pane: Id,
+        tab: &Tab,
+    ) -> Option<crate::visible_records::Scope> {
+        if tab.destination.map_id().is_none()
+            || self.editor_archived(&tab.destination)
+            || tab
+                .position
+                .camera
+                .is_some_and(|camera| camera.normalized() != Some(camera))
+        {
+            return None;
+        }
+        let scope = self.exact_visible_record_scope(pane, tab)?;
+        self.visible_records.artwork(&scope)?;
+        Some(scope)
+    }
+
+    pub(crate) fn comparison_image_available(&self, pane: Id, tab: &Tab) -> bool {
+        self.comparison_image_candidate(pane, tab).is_some()
+            && self.directory_mounts().iter().any(|(p, t, d, focused)| {
+                *p == pane && *t == tab.id && d == &tab.destination && !focused
+            })
+    }
+
+    fn comparison_image_view(
+        &self,
+        pane: Id,
+        tab: &Tab,
+        record: &crate::visible_records::Scope,
+    ) -> Option<rune::El> {
+        if !self.comparison_image_available(pane, tab) {
+            return None;
+        }
+        let scope = self.ordinary_position_scope(pane, tab)?;
+        let pixels = self.visible_records.artwork(record)?;
+        let size = pixels.size();
+        let mut mounts = self.comparison_image_mounts.borrow_mut();
+        let mount = mounts.entry(pane).or_insert_with(|| ComparisonImageMount {
+            scope: scope.clone(),
+            image_size: size,
+            viewport: None,
+            pan: None,
+        });
+        if mount.scope != scope || mount.image_size != size {
+            *mount = ComparisonImageMount {
+                scope: scope.clone(),
+                image_size: size,
+                viewport: None,
+                pan: None,
+            };
+        }
+        let viewport = mount.viewport;
+        let preview = mount.pan.map(|p| p.preview);
+        drop(mounts);
+        self.directory_observer_scope
+            .borrow_mut()
+            .insert(pane, scope.clone());
+        let camera = preview.or_else(|| self.comparison_camera(&scope))?;
+        let key = format!(
+            "comparison-image-{}-{}-{}-{}-{}-{}-{}-{}",
+            scope.host_generation,
+            scope.mode_generation,
+            scope.mount_epoch,
+            scope.pane_epoch,
+            scope.layout_id,
+            scope.pane_id,
+            scope.tab_id,
+            scope.campaign_revision
+        );
+        let measure_scope = scope.clone();
+        let wheel_scope = scope.clone();
+        let pan_scope = scope.clone();
+        Some(crate::comparison_image::view(
+            pixels,
+            &key,
+            crate::comparison_image::ViewContext {
+                viewport,
+                camera,
+                enabled: self.comparison_image_admitted(&scope),
+            },
+            move |s: &mut State, rect| s.comparison_image_measure(&measure_scope, rect),
+            move |s: &mut State, event, tx| s.comparison_image_wheel(&wheel_scope, event, tx),
+            move |s: &mut State, drag, tx| s.comparison_image_pan(&pan_scope, drag, tx),
+        ))
+    }
+
+    fn comparison_image_exact(&self, scope: &DirectoryScrollScope) -> bool {
+        !scope.focused
+            && scope.destination.map_id().is_some()
+            && self.directory_observer_scope.borrow().get(&scope.pane_id) == Some(scope)
+            && self.directory_scope_current(scope)
+            && self
+                .comparison_image_mounts
+                .borrow()
+                .get(&scope.pane_id)
+                .is_some_and(|m| &m.scope == scope)
+    }
+
+    fn comparison_image_admitted(&self, scope: &DirectoryScrollScope) -> bool {
+        self.comparison_image_exact(scope)
+            && !self.workspace_input_blocked()
+            && self.palette.is_none()
+            && self.settings.is_none()
+            && !self.show_recovery
+            && !self.show_keyboard_help
+            && self.model.pending.is_none()
+            && self.model.pending_workspace.is_none()
+            && self.sidebar_drag.is_none()
+            && self.dock_gesture.is_none()
+            && !self.tab_drag_active()
+    }
+
+    fn comparison_camera(&self, scope: &DirectoryScrollScope) -> Option<Camera> {
+        let tab = scope.tab(&self.model)?;
+        self.directory_scroll
+            .borrow()
+            .get(&scope.pane_id)
+            .filter(|pending| &pending.scope == scope)
+            .and_then(|pending| pending.desired.camera())
+            .or_else(|| {
+                self.directory_checkpoint_pending
+                    .as_ref()
+                    .filter(|pending| &pending.scope == scope)
+                    .and_then(|pending| pending.desired.camera())
+            })
+            .or(Some(tab.position.camera.unwrap_or_default()))
+    }
+
+    fn comparison_image_measure(&mut self, scope: &DirectoryScrollScope, rect: [f32; 4]) {
+        if !self.comparison_image_exact(scope) {
+            return;
+        }
+        let mut mounts = self.comparison_image_mounts.borrow_mut();
+        let Some(mount) = mounts.get_mut(&scope.pane_id) else {
+            return;
+        };
+        let vp = crate::map_canvas::Viewport::new(f64::from(rect[2]), f64::from(rect[3]));
+        let next =
+            crate::comparison_image::geometry(mount.image_size, vp, Camera::default()).map(|_| vp);
+        if mount.viewport != next {
+            mount.viewport = next;
+            mount.pan = None;
+        }
+    }
+
+    fn queue_comparison_camera(
+        &mut self,
+        scope: &DirectoryScrollScope,
+        camera: Camera,
+        tx: &mut Tx,
+    ) {
+        if !self.comparison_image_admitted(scope)
+            || camera.normalized() != Some(camera)
+            || self.comparison_camera(scope) == Some(camera)
+        {
+            return;
+        }
+        let mut queue = self.directory_scroll.borrow_mut();
+        if !queue.contains_key(&scope.pane_id) && queue.len() >= Self::MAX_DIRECTORY_MOUNTS {
+            return;
+        }
+        queue.insert(
+            scope.pane_id,
+            DirectoryScroll {
+                scope: scope.clone(),
+                desired: OrdinaryPosition::ImageCamera(camera),
+                due: Instant::now() + Duration::from_millis(220),
+            },
+        );
+        drop(queue);
+        tx.wake_after(Duration::from_millis(220));
+    }
+
+    fn comparison_image_wheel(
+        &mut self,
+        scope: &DirectoryScrollScope,
+        event: rune::WheelEvent,
+        tx: &mut Tx,
+    ) {
+        if !self.comparison_image_admitted(scope) {
+            return;
+        }
+        let next = {
+            let mounts = self.comparison_image_mounts.borrow();
+            let Some(mount) = mounts.get(&scope.pane_id).filter(|m| m.pan.is_none()) else {
+                return;
+            };
+            mount.viewport.and_then(|vp| {
+                self.comparison_camera(scope).and_then(|camera| {
+                    crate::comparison_image::wheel(mount.image_size, vp, camera, event)
+                })
+            })
+        };
+        if let Some(camera) = next {
+            self.queue_comparison_camera(scope, camera, tx);
+        }
+    }
+
+    fn comparison_image_pan(
+        &mut self,
+        scope: &DirectoryScrollScope,
+        drag: &mut rune::Drag,
+        tx: &mut Tx,
+    ) {
+        if !self.comparison_image_admitted(scope) {
+            if let Some(m) = self
+                .comparison_image_mounts
+                .borrow_mut()
+                .get_mut(&scope.pane_id)
+                .filter(|m| &m.scope == scope)
+            {
+                m.pan = None;
+            }
+            return;
+        }
+        let Some(id) = crate::comparison_image::drag_identity(drag) else {
+            return;
+        };
+        let current = self.comparison_camera(scope);
+        let mut mounts = self.comparison_image_mounts.borrow_mut();
+        let Some(mount) = mounts.get_mut(&scope.pane_id) else {
+            return;
+        };
+        let Some(vp) = mount.viewport else {
+            return;
+        };
+        if (vp.width - f64::from(drag.w)).abs() >= 0.5
+            || (vp.height - f64::from(drag.h)).abs() >= 0.5
+        {
+            mount.pan = None;
+            return;
+        }
+        match drag.phase {
+            rune::Phase::Down => {
+                if tx.button() != rune::PointerButton::Middle {
+                    return;
+                }
+                mount.pan = current.map(|camera| crate::comparison_image::Pan::new(id, camera, vp));
+            }
+            rune::Phase::Move => {
+                if let Some(pan) = mount.pan.as_mut().filter(|p| p.id == id)
+                    && !pan.update(mount.image_size, drag.dx, drag.dy)
+                {
+                    mount.pan = None;
+                }
+            }
+            rune::Phase::Up => {
+                if !mount.pan.as_ref().is_some_and(|p| p.id == id) {
+                    return;
+                }
+                let Some(mut pan) = mount.pan.take() else {
+                    return;
+                };
+                if drag.cancelled()
+                    || !pan.update(mount.image_size, drag.dx, drag.dy)
+                    || (drag.dx.abs() < 0.5 && drag.dy.abs() < 0.5)
+                    || pan.preview == pan.start
+                {
+                    return;
+                }
+                let camera = pan.preview;
+                drop(mounts);
+                self.queue_comparison_camera(scope, camera, tx);
+            }
+        }
     }
 
     fn comparison_read_only(&self) -> bool {
@@ -8033,6 +8350,7 @@ impl State {
             note_copy_epoch: Default::default(),
             directory_pane_epochs: RefCell::new(BTreeMap::new()),
             comparison_scroll_visual: Rc::new(RefCell::new(BTreeMap::new())),
+            comparison_image_mounts: RefCell::new(BTreeMap::new()),
             directory_next_pane_epoch: Cell::new(0),
             directory_focused_mounted: Cell::new(false),
             directory_checkpoint_pending: None,
@@ -8171,6 +8489,7 @@ impl State {
         self.directory_mount_epoch
             .set(self.directory_mount_epoch.get().wrapping_add(1));
         self.directory_observer_scope.borrow_mut().clear();
+        self.comparison_image_mounts.borrow_mut().clear();
         if self.blocked() || self.creature_dirty() {
             return;
         }
@@ -9345,7 +9664,11 @@ impl State {
                     )
                     && !self.editor_archived(&tab.destination)
                     && self.exact_visible_record_scope(pane, tab).is_some();
-                (self.ordinary_scroll_eligible(&tab.destination, focused) || ordinary_comparison)
+                let image_comparison =
+                    !focused && self.comparison_image_candidate(pane, tab).is_some();
+                (self.ordinary_scroll_eligible(&tab.destination, focused)
+                    || ordinary_comparison
+                    || image_comparison)
                     .then(|| (pane, tab.id, tab.destination.clone(), focused))
             })
             .take(Self::MAX_DIRECTORY_MOUNTS)
@@ -9542,11 +9865,7 @@ impl State {
             self.report(move |m| m.open_hierarchy_record(scope, id));
         }
     }
-    pub(crate) fn directory_scroll_view(
-        &self,
-        pane_id: Id,
-        tab: &Tab,
-    ) -> Option<(DirectoryScrollScope, String, f32, f32)> {
+    fn ordinary_position_scope(&self, pane_id: Id, tab: &Tab) -> Option<DirectoryScrollScope> {
         let w = self.workspace.as_ref()?;
         let focused = pane_id == w.state.working.focused_pane;
         if !self.directory_mounts().iter().any(|(p, t, d, f)| {
@@ -9570,6 +9889,18 @@ impl State {
             destination: tab.destination.clone(),
         };
         scope.tab(&self.model)?;
+        Some(scope)
+    }
+    pub(crate) fn directory_scroll_view(
+        &self,
+        pane_id: Id,
+        tab: &Tab,
+    ) -> Option<(DirectoryScrollScope, String, f32, f32)> {
+        if tab.destination.map_id().is_some() {
+            return None;
+        }
+        let scope = self.ordinary_position_scope(pane_id, tab)?;
+        let focused = scope.focused;
         let mut path_hash = std::collections::hash_map::DefaultHasher::new();
         scope.path.hash(&mut path_hash);
         let key = format!(
@@ -9592,9 +9923,8 @@ impl State {
             .borrow()
             .get(&pane_id)
             .filter(|s| s.scope == scope)
-            .map_or((tab.position.scroll_x, tab.position.scroll_y), |s| {
-                (s.x, s.y)
-            });
+            .and_then(|s| s.desired.scroll())
+            .unwrap_or((tab.position.scroll_x, tab.position.scroll_y));
         Some((scope, key, x as f32, y as f32))
     }
     pub(crate) fn directory_scroll_observer(
@@ -9659,8 +9989,7 @@ impl State {
                 scope.pane_id,
                 DirectoryScroll {
                     scope: scope.clone(),
-                    x,
-                    y,
+                    desired: OrdinaryPosition::Scroll { x, y },
                     due: Instant::now() + Duration::from_millis(220),
                 },
             );
@@ -9673,6 +10002,7 @@ impl State {
     pub(crate) fn invalidate_directory_scroll_mount(&self) {
         self.note_copy_epoch.revoke();
         self.hierarchy_mounts.borrow_mut().clear();
+        self.comparison_image_mounts.borrow_mut().clear();
         if !self.directory_observer_scope.borrow().is_empty() {
             self.directory_observer_scope.borrow_mut().clear();
             self.directory_pane_epochs.borrow_mut().clear();
@@ -9710,6 +10040,18 @@ impl State {
                     })
             })
         });
+        self.comparison_image_mounts
+            .borrow_mut()
+            .retain(|p, mount| {
+                mount.scope.mount_epoch == self.directory_mount_epoch.get()
+                    && self.directory_pane_epochs.borrow().get(p) == Some(&mount.scope.pane_epoch)
+                    && mounts.iter().any(|(pane, tab, dest, focused)| {
+                        pane == p
+                            && *tab == mount.scope.tab_id
+                            && !focused
+                            && dest == &mount.scope.destination
+                    })
+            });
         self.comparison_scroll_visual
             .borrow_mut()
             .retain(|p, visual| {
@@ -10185,6 +10527,7 @@ impl State {
             self.shell_mode = shell::Mode::Gm;
             self.mode_generation = self.mode_generation.wrapping_add(1);
             self.directory_observer_scope.borrow_mut().clear();
+            self.comparison_image_mounts.borrow_mut().clear();
             self.navigation_attempt = None;
             outcome.model.close_player();
         }
@@ -15818,6 +16161,7 @@ impl State {
                 self.directory_scroll.borrow_mut().remove(&pane);
                 self.directory_pane_epochs.borrow_mut().remove(&pane);
                 self.comparison_scroll_visual.borrow_mut().remove(&pane);
+                self.comparison_image_mounts.borrow_mut().remove(&pane);
                 self.directory_observer_scope.borrow_mut().remove(&pane);
             }
             return Err(
@@ -16780,6 +17124,7 @@ impl State {
         }
         self.mode_generation = self.mode_generation.wrapping_add(1);
         self.directory_observer_scope.borrow_mut().clear();
+        self.comparison_image_mounts.borrow_mut().clear();
         self.model.decorations_loaded = None;
         self.navigation_attempt = None;
         self.show_keyboard_help = false;
@@ -17965,6 +18310,9 @@ impl State {
             self.comparison_scroll_visual
                 .borrow_mut()
                 .remove(&scroll.scope.pane_id);
+            self.comparison_image_mounts
+                .borrow_mut()
+                .remove(&scroll.scope.pane_id);
             self.directory_observer_scope
                 .borrow_mut()
                 .remove(&scroll.scope.pane_id);
@@ -18028,6 +18376,9 @@ impl State {
             self.comparison_scroll_visual
                 .borrow_mut()
                 .remove(&sent.scope.pane_id);
+            self.comparison_image_mounts
+                .borrow_mut()
+                .remove(&sent.scope.pane_id);
             self.directory_observer_scope
                 .borrow_mut()
                 .remove(&sent.scope.pane_id);
@@ -18041,6 +18392,17 @@ impl State {
                     && self.directory_scope_current(&next.scope)
                 {
                     next.scope.workspace_revision = ack.workspace_revision;
+                }
+            }
+            // A verified position-only revision keeps the image mount but
+            // cancels any incomplete pointer claim. Queued released cameras
+            // above survive exact rebase; an old Up callback cannot commit.
+            for mount in self.comparison_image_mounts.borrow_mut().values_mut() {
+                if mount.scope.workspace_revision == sent.scope.workspace_revision
+                    && self.directory_scope_current(&mount.scope)
+                {
+                    mount.scope.workspace_revision = ack.workspace_revision;
+                    mount.pan = None;
                 }
             }
             // Retire callbacks capturing the old revision immediately, before
@@ -20308,6 +20670,7 @@ impl State {
         self.shell_mode = shell::Mode::Gm;
         self.mode_generation = self.mode_generation.wrapping_add(1);
         self.directory_observer_scope.borrow_mut().clear();
+        self.comparison_image_mounts.borrow_mut().clear();
         self.navigation_attempt = None;
         self.model.status = "Returned to GM to retain late private editor input.".into();
         true
@@ -22080,7 +22443,17 @@ mod tests {
         stale(event);
         assert!(ui.directory_scroll.borrow().is_empty());
         fresh(event);
-        assert_eq!(ui.directory_scroll.borrow().get(&pane).unwrap().y, 20.);
+        assert_eq!(
+            ui.directory_scroll
+                .borrow()
+                .get(&pane)
+                .unwrap()
+                .desired
+                .scroll()
+                .unwrap()
+                .1,
+            20.
+        );
         ui.directory_scroll.borrow_mut().clear();
         // A top-level replacement view invalidates the active registry
         // even when the host and focused tab are unchanged.
@@ -22410,6 +22783,208 @@ mod tests {
     }
 
     #[test]
+    fn comparison_artwork_actual_rune_camera_only_and_exact_workspace_readback() {
+        use crate::workspace::{Action, Axis, DirectoryKind, Side};
+        let mut model = Model::connect();
+        model.campaign_name = TextEdit::new("Synthetic decorative comparison");
+        model.request_new().unwrap();
+        let image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAFklEQVR4nGOQS9nyH4T/MzCAMQPpAgBxxCGZy1uojAAAAABJRU5ErkJggg==";
+        let prepared: serde_json::Value = model
+            .host()
+            .unwrap()
+            .call(
+                "asset.prepareImage",
+                serde_json::json!({"base64":image.split_once(',').unwrap().1}),
+            )
+            .unwrap();
+        let revision = model.revision;
+        let raw: serde_json::Value = model
+            .host()
+            .unwrap()
+            .call(
+                "map.create",
+                serde_json::json!({
+                    "expectedRevision":revision,"name":"Decorative artwork","kind":"City",
+                    "image":{"type":"img","url":prepared["dataUrl"]},"width":4,"height":4,
+                    "locationIds":[],"pins":[],"party":null
+                }),
+            )
+            .unwrap();
+        let map_id = raw["map"]["id"].as_str().unwrap().to_owned();
+        let snapshot = model.host().unwrap().inspect().unwrap();
+        model.accept_snapshot(snapshot, false);
+        model.refresh_maps().unwrap();
+        model
+            .workspace_action(Action::Open {
+                destination: Destination::Record {
+                    record_kind: RecordKind::Map,
+                    record_id: map_id,
+                },
+                pane_id: None,
+            })
+            .unwrap();
+        let tab = model
+            .workspace
+            .as_ref()
+            .unwrap()
+            .focused_tab()
+            .unwrap()
+            .clone();
+        let root = model.workspace.as_ref().unwrap().state.working.focused_pane;
+        let mut remembered = tab.position.clone();
+        remembered.scroll_x = 17.;
+        remembered.scroll_y = 39.;
+        remembered.filter = "opaque kept preference".into();
+        model
+            .workspace_action(Action::SetPosition {
+                tab_id: tab.id,
+                position: remembered.clone(),
+            })
+            .unwrap();
+        model
+            .workspace_action(Action::Open {
+                destination: Destination::Directory {
+                    directory: DirectoryKind::Characters,
+                },
+                pane_id: None,
+            })
+            .unwrap();
+        let focused = model.workspace.as_ref().unwrap().focused_tab().unwrap().id;
+        model
+            .workspace_action(Action::Split {
+                tab_id: tab.id,
+                target_pane_id: root,
+                axis: Axis::Horizontal,
+                side: Side::After,
+            })
+            .unwrap();
+        let pane = model.workspace.as_ref().unwrap().state.working.focused_pane;
+        model
+            .workspace_action(Action::Focus { tab_id: focused })
+            .unwrap();
+        let mut ui = State::new();
+        ui.starting = false;
+        ui.model = model;
+        let tab = ui
+            .workspace
+            .as_ref()
+            .unwrap()
+            .state
+            .working
+            .tree
+            .active_tab(pane)
+            .unwrap()
+            .clone();
+        assert!(!ui.comparison_image_available(pane, &tab));
+        let wanted = ui.model.comparison_scopes(ui.generation);
+        let rev = ui.workspace.as_ref().unwrap().workspace_revision;
+        ui.visible_records
+            .refresh(ui.model.host().unwrap(), wanted, rev)
+            .unwrap();
+        assert!(ui.comparison_image_available(pane, &tab));
+        assert!(ui.directory_scroll_view(pane, &tab).is_none());
+        fn view(state: &State, _: &mut rune::Cx<State>) -> rune::El {
+            state.begin_directory_scroll_render();
+            let w = state.workspace.as_ref().unwrap();
+            let p = state.model.comparison_scopes(state.generation)[0].pane;
+            let tab = w.state.working.tree.active_tab(p).unwrap();
+            rune::col()
+                .w_full()
+                .h_full()
+                .child(state.visible_record_view(p, tab).unwrap_or_else(rune::el))
+        }
+        let mut rt = rune::Runtime::new(ui, view, (680., 500.), rune::Env::new(true, 1.));
+        for _ in 0..30 {
+            rt.frame(1. / 60.);
+        }
+        let scope = rt
+            .state
+            .directory_observer_scope
+            .borrow()
+            .get(&pane)
+            .unwrap()
+            .clone();
+        let key = format!(
+            "comparison-image-{}-{}-{}-{}-{}-{}-{}-{}",
+            scope.host_generation,
+            scope.mode_generation,
+            scope.mount_epoch,
+            scope.pane_epoch,
+            scope.layout_id,
+            scope.pane_id,
+            scope.tab_id,
+            scope.campaign_revision
+        );
+        let (x, y) = rt.find(&key).unwrap();
+        assert!(rt.find(&format!("{key}-pixels")).is_some());
+        assert!(rt.state.directory_scroll.borrow().is_empty());
+        // Real middle click without movement does not stage a position.
+        rt.button_down(x, y, rune::PointerButton::Middle);
+        rt.button_up(x, y, rune::PointerButton::Middle);
+        rt.frame(1. / 60.);
+        assert!(rt.state.directory_scroll.borrow().is_empty());
+        rt.wheel_event(rune::WheelEvent::new(0., 120.).at(x, y));
+        for _ in 0..10 {
+            rt.frame(1. / 60.);
+        }
+        let zoom = rt
+            .state
+            .directory_scroll
+            .borrow()
+            .get(&pane)
+            .unwrap()
+            .desired
+            .camera()
+            .unwrap();
+        assert!(zoom.zoom > 1.);
+        rt.button_down(x, y, rune::PointerButton::Middle);
+        rt.pointer_move(x + 40., y + 25.);
+        for _ in 0..3 {
+            rt.frame(1. / 60.);
+        }
+        rt.button_up(x + 40., y + 25., rune::PointerButton::Middle);
+        for _ in 0..8 {
+            rt.frame(1. / 60.);
+        }
+        let sent = rt
+            .state
+            .directory_scroll
+            .borrow_mut()
+            .remove(&pane)
+            .unwrap();
+        let camera = sent.desired.camera().unwrap();
+        assert_ne!(camera.x, zoom.x);
+        assert_eq!(camera.zoom, zoom.zoom);
+        let prior = rt.state.workspace.as_ref().unwrap().clone();
+        let guard = rt.state.guard();
+        let ack = sent.apply(&prior, rt.state.model.host().unwrap()).unwrap();
+        let mut outcome = Model::empty();
+        outcome.workspace = Some(ack);
+        rt.state.adopt_directory_checkpoint(
+            sent,
+            crate::host_worker::Ticket { id: 1, guard },
+            success_outcome(outcome),
+        );
+        let after = rt.state.workspace.as_ref().unwrap();
+        let next = after.state.working.tree.active_tab(pane).unwrap();
+        remembered.camera = Some(camera);
+        assert_eq!(next.position, remembered);
+        assert_eq!(after.state.working.focused_pane, root);
+        assert_eq!(after.focused_tab().unwrap().id, focused);
+        rt.invalidate();
+        for _ in 0..8 {
+            rt.frame(1. / 60.);
+        }
+        assert!(rt.state.directory_scroll.borrow().is_empty());
+        assert!(!rt.state.comparison_image_exact(&scope));
+        rt.state.visible_records.clear();
+        rt.invalidate();
+        rt.frame(1. / 60.);
+        assert!(rt.state.directory_scroll.borrow().is_empty());
+        assert!(!rt.state.comparison_image_available(pane, &tab));
+    }
+
+    #[test]
     fn comparison_scroll_requires_exact_cache_and_effective_visual_motion() {
         use crate::workspace::{Action, Axis, DirectoryKind, Side};
         let mut model = Model::connect();
@@ -22510,7 +23085,17 @@ mod tests {
         assert!(ui.directory_scroll.borrow().is_empty());
         pos.offset[1] = 149.;
         observe(pos);
-        assert_eq!(ui.directory_scroll.borrow().get(&pane).unwrap().y, 149.);
+        assert_eq!(
+            ui.directory_scroll
+                .borrow()
+                .get(&pane)
+                .unwrap()
+                .desired
+                .scroll()
+                .unwrap()
+                .1,
+            149.
+        );
         ui.directory_scroll.borrow_mut().clear();
         // Content geometry change is not meaningful movement even if
         // the toolkit attributes the callback to a direct gesture.
@@ -22521,7 +23106,7 @@ mod tests {
         pos.offset[1] = 190.;
         observe(pos);
         let sent = ui.directory_scroll.borrow_mut().remove(&pane).unwrap();
-        assert_eq!((sent.x, sent.y), (17., 190.));
+        assert_eq!(sent.desired.scroll().unwrap(), (17., 190.));
         let prior = ui.workspace.as_ref().unwrap().clone();
         let guard = ui.guard();
         let ack = sent.apply(&prior, ui.model.host().unwrap()).unwrap();
@@ -22672,11 +23257,18 @@ mod tests {
             rebased.scope.workspace_revision,
             prior.workspace_revision + 1
         );
-        assert_eq!((rebased.x, rebased.y), (360., 480.));
+        assert_eq!(rebased.desired.scroll().unwrap(), (360., 480.));
         pos.offset = [999., 999.];
         cobs(pos);
         assert_eq!(
-            ui.directory_scroll.borrow().get(&character_pane).unwrap().x,
+            ui.directory_scroll
+                .borrow()
+                .get(&character_pane)
+                .unwrap()
+                .desired
+                .scroll()
+                .unwrap()
+                .0,
             360.
         );
         ui.begin_directory_scroll_render();
@@ -22815,7 +23407,17 @@ mod tests {
             ui.directory_scroll.borrow().get(&pane_id).unwrap().scope,
             fresh_scope
         );
-        assert_eq!(ui.directory_scroll.borrow().get(&pane_id).unwrap().y, 50.);
+        assert_eq!(
+            ui.directory_scroll
+                .borrow()
+                .get(&pane_id)
+                .unwrap()
+                .desired
+                .scroll()
+                .unwrap()
+                .1,
+            50.
+        );
         assert!(!ui.directory_scope_current(&scope));
         ui.directory_scroll
             .borrow_mut()
@@ -22841,8 +23443,7 @@ mod tests {
         let old_ws = ui.workspace.as_ref().unwrap().clone();
         let scroll = DirectoryScroll {
             scope: scope.clone(),
-            x: 24.,
-            y: 360.,
+            desired: OrdinaryPosition::Scroll { x: 24., y: 360. },
             due: Instant::now(),
         };
         #[cfg(unix)]

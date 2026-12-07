@@ -544,6 +544,33 @@ impl Cache {
             .find(|r| &r.scope == scope)
             .map(Record::view)
     }
+    pub(crate) fn artwork(&self, scope: &Scope) -> Option<&Pixels> {
+        if scope.destination.map_id().is_none() || scope.archived {
+            return None;
+        }
+        self.records
+            .iter()
+            .find(|r| &r.scope == scope)
+            .and_then(|r| r.image.as_ref().map(|(pixels, _)| pixels))
+    }
+    /// Only the bounded verified image and ordinary owner title reach the
+    /// interactive comparison. No map metadata, record or overlay is mounted.
+    pub(crate) fn artwork_view(&self, scope: &Scope, viewer: El) -> Option<El> {
+        self.artwork(scope)?;
+        let record = self.records.iter().find(|r| &r.scope == scope)?;
+        Some(
+            col()
+                .w_full()
+                .grow(1.)
+                .min_h(0.)
+                .min_w(0.)
+                .gap(6.)
+                .child(heading(&record.title))
+                .child(muted("GM read-only comparison · private artwork only"))
+                .child(muted("Wheel to zoom; middle drag to pan."))
+                .child(viewer),
+        )
+    }
     pub(crate) fn needs_refresh(&self, wanted: &[Scope]) -> bool {
         self.attempted != wanted
     }

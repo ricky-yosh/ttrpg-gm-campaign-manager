@@ -50,6 +50,7 @@ CASES = {
     "tab-view-positions": Case("verify-tab-view-positions-x11.py", "system-python", timeout=900, group="shell"),
     "nonfocused-directory-positions": Case("verify-nonfocused-directory-positions-x11.py", "system-python", timeout=900, group="shell"),
     "comparison-record-positions": Case("verify-comparison-record-positions-x11.py", "system-python", timeout=900, group="shell"),
+    "comparison-image": Case("verify-comparison-image-x11.py", "system-python", timeout=900, group="shell"),
     "record-editor-view-positions": Case("verify-record-editor-view-positions-x11.py", "system-python", timeout=900, group="shell"),
     "docking": Case("verify-docking-x11.py", "system-python", group="shell"),
     "accessibility": Case("verify-accessibility-x11.py", "system-python", group="shell"),

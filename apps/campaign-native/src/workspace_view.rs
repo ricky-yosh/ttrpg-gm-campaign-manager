@@ -898,10 +898,16 @@ fn pane_content(state: &State, kit: &Kit, pane_id: Id, active: Option<&Tab>, foc
         return pane_record_content(state, kit, pane_id, active, focused);
     };
     if !focused && crate::visible_records::supported(&tab.destination) {
-        return col()
+        let panel = col()
             .key(format!("pane-{pane_id}-comparison-tab-{}", tab.id))
             .w_full()
-            .min_w(0.)
+            .min_w(0.);
+        let panel = if state.comparison_image_available(pane_id, tab) {
+            panel.grow(1.).min_h(0.)
+        } else {
+            panel
+        };
+        return panel
             .padding(12.)
             .gap(6.)
             .child(button(
@@ -1967,7 +1973,12 @@ fn pane(
                 .min_h(0.0)
                 .min_w(0.0);
             let content = pane_content(state, kit, pane_id, active, focused);
-            if let Some((scope, key, x, y)) =
+            if !focused && active.is_some_and(|tab| state.comparison_image_available(pane_id, tab))
+            {
+                // Wheel belongs to the decorative artwork viewport, not a
+                // competing outer record scroll or the focused owner.
+                viewport.child(content)
+            } else if let Some((scope, key, x, y)) =
                 active.and_then(|tab| state.directory_scroll_view(pane_id, tab))
             {
                 let restore = key.clone();
