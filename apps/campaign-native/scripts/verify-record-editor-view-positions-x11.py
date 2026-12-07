@@ -194,11 +194,11 @@ def proof():
     # Private temporary XDG dirs and bus; no global accessibility setting or user profile changes.
     with tempfile.TemporaryDirectory(prefix="campaign-a11y-") as private:
         runtime = Path(private)
-        for name in ("runtime", "cache", "config", "data"):
+        for name in ("runtime", "cache", "config", "data", "state", "home"):
             (runtime / name).mkdir(mode=0o700)
         env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime / "runtime"),
                    XDG_CACHE_HOME=str(runtime / "cache"), XDG_CONFIG_HOME=str(runtime / "config"),
-                   XDG_DATA_HOME=str(runtime / "data"), GSETTINGS_BACKEND="memory", NO_AT_BRIDGE="0")
+                   XDG_DATA_HOME=str(runtime / "data"), XDG_STATE_HOME=str(runtime / "state"), HOME=str(runtime / "home"), GSETTINGS_BACKEND="memory", NO_AT_BRIDGE="0")
         for name in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XAUTHORITY",
                      "AT_SPI_BUS_ADDRESS", "DBUS_SESSION_BUS_ADDRESS", "DBUS_STARTER_ADDRESS",
                      "DBUS_STARTER_BUS_TYPE", "CAMPAIGN_DEVELOPMENT_FIXTURE_PATH"):
@@ -261,12 +261,22 @@ def proof():
                 descend(gm_ref)
                 return found
             def rows():return wait(light_rows)
-            def keyed(key):return wait(lambda:node(access,tuple(pick(rows(),key)["ref"])))
+            def find_ref(key):
+                def descend(ref):
+                    try:
+                        if properties(access,ref,A).get("AccessibleId","")==key:return ref
+                        kids=children(access,ref)
+                    except GLib.Error:return None
+                    for child in kids:
+                        if result:=descend(child):return result
+                    return None
+                return descend(gm_ref)
+            def keyed(key):return wait(lambda:node(access,ref) if (ref:=find_ref(key)) else None)
             def click(key):
                 r=wait(lambda:r if (r:=keyed(key)) and ENABLED in r["states"] else None)
                 do_click(access,r)
-            def exists(key): return any(r["id"]==key for r in rows())
-            def enabled(key): return exists(key) and ENABLED in keyed(key)["states"]
+            def exists(key): return find_ref(key) is not None
+            def enabled(key): return bool((ref:=find_ref(key)) and ENABLED in state(access,ref))
             def wire():return [json.loads(x) for x in WIRE.read_text().splitlines() if x.endswith("}")]
             def actions(): return [r["params"]["action"] for r in wire() if r["phase"]=="sent" and r["method"]=="workspace.apply"]
             def last_ws():
@@ -281,7 +291,7 @@ def proof():
             def position(tab_id):
                 return find_tab(last_ws(),tab_id)[1]["position"]
             def offset(tab_id):return position(tab_id)["scrollY"]
-            def settle_dirty_scroll(before,tab,initial):
+            def settle_scroll(before,tab,initial,increasing,final=None):
                 # A notched wheel eases across frames. The application may
                 # persist more than one admitted direct/momentum checkpoint
                 # if a slow native frame straddles the 220ms debounce.
@@ -295,8 +305,8 @@ def proof():
                     assert len(delta)<=8,delta
                     assert all(a["kind"]=="setPosition" and a["tabId"]==tab for a in delta),delta
                     points=[a["position"]["scrollY"] for a in delta]
-                    assert all(b<a for a,b in zip([initial]+points,points)),points
-                    if points and wire_count("workspace.apply")==len(actions()) and offset(tab)==points[-1]:
+                    assert all((b>a if increasing else b<a) for a,b in zip([initial]+points,points)),points
+                    if points and wire_count("workspace.apply")==len(actions()) and offset(tab)==points[-1] and (final is None or points[-1]==final):
                         current=(len(delta),points[-1])
                         if current!=signature:
                             signature=current;quiet_since=time.monotonic()
@@ -350,6 +360,8 @@ def proof():
                     if crop(second):
                         diff=subprocess.run(["compare","-metric","AE",str(OUT/(first+"-content.png")),str(OUT/(second+"-content.png")),"null:"],capture_output=True,text=True)
                         if diff.returncode==0:return
+                        (OUT/(second+f"-attempt-{attempt}-content.png")).write_bytes((OUT/(second+"-content.png")).read_bytes())
+                    (OUT/(second+f"-attempt-{attempt}.png")).write_bytes((OUT/(second+".png")).read_bytes())
                 raise AssertionError((first,second,"no pixel-identical settled crop"))
             def scroll(tab,notches):
                 pointer(910,720)
@@ -405,7 +417,9 @@ def proof():
                 # state. A fixed sleep cannot prove the mode changed.
                 count=wire_count("presentation.heartbeat")
                 wait(lambda:wire_count("presentation.heartbeat")>count,10)
-                time.sleep(.25);wait(lambda:enabled(key));click(key)
+                time.sleep(.25);wait(lambda:enabled(key))
+                x,y,w,h=call(access,tuple(keyed(key)["ref"]),COMPONENT,"GetExtents",GLib.Variant("(u)",(1,)))[0]
+                physical(int(x+w/2),int(y+h/2))
                 wait(lambda:20 in keyed(key)["states"])
             select_mode_once("shell-mode-presenter");screenshot("presenter-mode")
             select_mode_once("shell-mode-gm");wait(lambda:enabled("npc-edit"))
@@ -428,38 +442,100 @@ def proof():
             # checkpoint. This must preserve the draft and focus, never
             # auto-apply it, and must leave navigation/mode guarded.
             field_key="npc-notes-leaf-0-c0"
-            click("npc-edit");wait(lambda:enabled(field_key))
-            field=keyed(field_key)
-            original=field["text"]
-            assert call(access,tuple(field["ref"]),COMPONENT,"GrabFocus")[0]
-            wait(lambda:FOCUSED in keyed(field_key)["states"])
-            xdo("key","End");xdo("type"," LOCAL_DRAFT")
-            wait(lambda:"LOCAL_DRAFT" in keyed(field_key)["text"])
-            assert not enabled("shell-mode-presenter")
+            original_y=ny
+            # At the restored scrolled offset the Edit header is above the
+            # clip. Explicit actual wheel up to 0, then physically click the
+            # measured enabled exact header. Every extra position checkpoint
+            # is independently raw-audited below, never a hidden setup write.
+            owner=find_tab(last_ws(),reopened)[1]["destination"].copy()
+            assert owner==dict(kind="record",recordKind="npc",recordId=BASELINE["npcs"][0]["id"])
+            reveal_before=len(actions())
+            pointer(1100,700);xdo("click","--repeat",2,"--delay",35,4)
+            top,reveal_points=settle_scroll(reveal_before,reopened,ny,False,0.)
+            assert top==0.
+            screenshot("visible-edit-header")
+            def fresh_elapsed_ack():
+                count=wire_count("presentation.heartbeat")
+                wait(lambda:wire_count("presentation.heartbeat")>count
+                     and wire_count("presentation.heartbeat",sent=True)==wire_count("presentation.heartbeat"),10)
+            def visible_control(key,editable=False):
+                ref=find_ref(key)
+                if not ref:return None
+                try:
+                    st=state(access,ref)
+                    if ENABLED not in st or (editable and EDITABLE not in st):return None
+                    x,y,w,h=call(access,ref,COMPONENT,"GetExtents",GLib.Variant("(u)",(1,)))[0]
+                    if w<=0 or h<=0 or x+w/2<270 or y+h/2<475 or x+w/2>1440 or y+h/2>1102:
+                        print("invisible",key,(x,y,w,h),st,flush=True)
+                        return None
+                    r=dict(ref=ref,states=st)
+                    if editable:r["text"]=call(access,ref,TEXT,"GetText",GLib.Variant("(ii)",(0,-1)))[0]
+                    return r,(int(x+w/2),int(y+h/2))
+                except GLib.Error as e:
+                    print("read-only accessibility retry",key,str(e),flush=True)
+                    return None
+            fresh_elapsed_ack()
+            assert 20 in keyed("shell-mode-gm")["states"] and find_tab(last_ws(),reopened)[1]["destination"]==owner
+            before_edit=copy.deepcopy(last_ws())
+            _,pt=wait(lambda:visible_control("npc-edit"))
+            physical(*pt) # exactly one actual visible Edit gesture
+            wait(lambda:enabled("discard") and not exists("npc-edit"))
+            assert last_ws()==before_edit
+            # Restore real viewport offset in the clean Edit mode to expose
+            # the private note leaf for real input, then exercise one genuine
+            # dirty upward gesture with the same focused editable node.
+            restore_before=len(actions())
+            pointer(1100,700);xdo("click","--repeat",2,"--delay",35,5)
+            edit_y,restore_points=settle_scroll(restore_before,reopened,0.,True)
+            assert edit_y==original_y and edit_y>100
+            screenshot("visible-edit-note")
+            field,pt=wait(lambda:visible_control(field_key,True))
+            original=field["text"];field_ref=tuple(field["ref"])
+            physical(*pt)
+            wait(lambda:FOCUSED in state(access,field_ref))
+            xdo("key","ctrl+End");xdo("type"," LOCAL_DRAFT")
+            screenshot("typed-local-draft")
+            def exact_first_input():
+                text=call(access,field_ref,TEXT,"GetText",GLib.Variant("(ii)",(0,-1)))[0]
+                if text!=original+" LOCAL_DRAFT":
+                    print("actual input",repr(text),"expected",repr(original+" LOCAL_DRAFT"),flush=True)
+                    return False
+                return True
+            wait(exact_first_input)
+            assert 20 in keyed("shell-mode-gm")["states"]
             before_dirty=len(actions())
-            before_dirty_y=ny
+            before_dirty_y=edit_y
             pointer(1100,700);xdo("click",4)
             xdo("type","_STILL_LOCAL")
-            ny,dirty_points=settle_dirty_scroll(before_dirty,reopened,before_dirty_y)
-            wait(lambda:"LOCAL_DRAFT_STILL_LOCAL" in keyed(field_key)["text"])
-            assert FOCUSED in keyed(field_key)["states"]
-            assert not enabled("shell-mode-presenter")
+            ny,dirty_points=settle_scroll(before_dirty,reopened,before_dirty_y,False)
+            wait(lambda:call(access,field_ref,TEXT,"GetText",GLib.Variant("(ii)",(0,-1)))[0]==original+" LOCAL_DRAFT_STILL_LOCAL")
+            assert FOCUSED in state(access,field_ref)
+            assert 20 in keyed("shell-mode-gm")["states"]
             settled_count=before_dirty+len(dirty_points)
             screenshot("dirty-scroll")
             no_workspace_change(settled_count,reopened,ny,.3)
             assert not wire_count("npc.update",sent=True) and not wire_count("campaign.save",sent=True)
-            click("discard")
-            wait(lambda:keyed(field_key)["text"]==original and enabled("shell-mode-presenter"))
+            fresh_elapsed_ack();click("discard")
+            wait(lambda:keyed(field_key)["text"]==original and enabled("npc-edit") and enabled("shell-mode-presenter"))
             no_workspace_change(settled_count,reopened,ny)
             screenshot("discarded-local-draft")
-            click("save-layout");time.sleep(.45)
+            fresh_elapsed_ack();click("save-layout")
+            wait(lambda:enabled("layout-confirm-confirm"))
             screenshot("save-confirmation")
-            wait_action("layout-confirm-confirm","saveLayout")
+            fresh_elapsed_ack()
+            assert len(actions())==settled_count and offset(reopened)==ny
+            expected_save=copy.deepcopy(last_ws())
+            expected_save["workspaceRevision"]+=1;expected_save["layoutDirty"]=False
+            saved=next(x for x in expected_save["state"]["layouts"] if x["id"]==expected_save["state"]["activeLayout"])
+            saved["saved"]=copy.deepcopy(expected_save["state"]["working"])
+            click("layout-confirm-confirm")
+            wait(lambda:len(actions())==wire_count("workspace.apply")==settled_count+1)
+            assert actions()[-1]=={"kind":"saveLayout"} and last_ws()==expected_save
             capture(player_wid,"held-after")
             pixel_diff=subprocess.run(["compare","-metric","AE",str(OUT/"held-before.png"),str(OUT/"held-after.png"),"null:"],capture_output=True,text=True)
             assert pixel_diff.returncode==0,pixel_diff.stderr
             click("stop");wait(lambda:wire_count("presentation.stop")==1 and not window("Player preview"))
-            (OUT/"measurements.json").write_text(json.dumps(dict(session=sy,thread=cy,npc=ny,npc_clean=before_dirty_y,dirty_scroll_points=dirty_points,dirty_draft_retained=True,session_tab=ST,thread_tab=CT,npc_tab=reopened,native_sha256=HASHES["native"],host_sha256=HASHES["host"]),indent=2))
+            (OUT/"measurements.json").write_text(json.dumps(dict(session=sy,thread=cy,npc=ny,npc_clean=original_y,edit_clean=before_dirty_y,reveal_scroll_points=reveal_points,restore_scroll_points=restore_points,dirty_scroll_points=dirty_points,dirty_draft_retained=True,session_tab=ST,thread_tab=CT,npc_tab=reopened,native_sha256=HASHES["native"],host_sha256=HASHES["host"]),indent=2))
         finally:
             for p in reversed(PROCESSES):
                 if p.poll() is None:p.terminate()
@@ -485,14 +561,21 @@ state=rr[1]["state"]
 assert next(layout["saved"] for layout in state["layouts"] if layout["id"]==state["activeLayout"])==state["working"]
 trace=[json.loads(l) for l in WIRE.read_text().splitlines()]
 assert all(r["ok"] for r in trace if r["phase"]=="ack")
+save_index=next(i for i,r in enumerate(trace) if r["phase"]=="sent" and r["method"]=="workspace.apply" and r["params"]["action"]=={"kind":"saveLayout"})
+save_result=trace[save_index+1]["result"]
+assert save_result["state"]==rr[1]["state"] and save_result["campaignId"]==rr[1]["campaignId"]
 sent=[r for r in trace if r["phase"]=="sent"]
 actions=[r["params"]["action"] for r in sent if r["method"]=="workspace.apply"]
-points=m["dirty_scroll_points"]
-assert 1<=len(points)<=8 and points[-1]==m["npc"]
-assert all(b<a for a,b in zip([m["npc_clean"]]+points,points)),points
-assert [action["kind"] for action in actions]==["setPosition","focus","setPosition","focus","setPosition","focus","navigate","navigate","navigate","navigate","close","reopen","split","move"]+["setPosition"]*len(points)+["saveLayout"]
-assert [a["tabId"] for a in actions if a["kind"]=="setPosition"]==[NT,CT,ST]+[m["npc_tab"]]*len(points)
-assert [a["position"]["scrollY"] for a in actions if a["kind"]=="setPosition"]==[m["npc_clean"],m["thread"],m["session"]]+points
+reveal=m["reveal_scroll_points"];restore=m["restore_scroll_points"];points=m["dirty_scroll_points"]
+assert all(1<=len(p)<=8 for p in (reveal,restore,points))
+assert reveal[-1]==0 and restore[-1]==m["edit_clean"] and points[-1]==m["npc"]
+assert all(b<a for a,b in zip([m["npc_clean"]]+reveal,reveal)),reveal
+assert all(b>a for a,b in zip([0.]+restore,restore)),restore
+assert all(b<a for a,b in zip([m["edit_clean"]]+points,points)),points
+extra=reveal+restore+points
+assert [action["kind"] for action in actions]==["setPosition","focus","setPosition","focus","setPosition","focus","navigate","navigate","navigate","navigate","close","reopen","split","move"]+["setPosition"]*len(extra)+["saveLayout"]
+assert [a["tabId"] for a in actions if a["kind"]=="setPosition"]==[NT,CT,ST]+[m["npc_tab"]]*len(extra)
+assert [a["position"]["scrollY"] for a in actions if a["kind"]=="setPosition"]==[m["npc_clean"],m["thread"],m["session"]]+extra
 # Every checkpoint is an exact independently read-back position-only
 # mutation on the intended focused record. Reconstruct the whole raw status
 # rather than allowing arbitrary workspace writes in the dirty interval.

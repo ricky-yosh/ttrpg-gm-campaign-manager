@@ -491,6 +491,8 @@ after verification; do not infer a pass from a test name or another checkout.
 
 | Current v30 nonfocused directory scroll/remount follow-up (E1/E2) | Strict actual private X11 full journey passes with exact delayed dual-axis checkpoints, retained local dirty input, physically revealed Cancel, local mode round-trip, confirmed named layout and fresh independent CLI/native reopen, AE=0 unchanged player and translated/mode/reopen pixels, raw wire audit; reviewed. [Proof](native-nonfocused-directory-positions-proof.md). Other historical failures retained. |
 
+| Current v30 focused record editor scroll/remount follow-up (E1/E2) | Full strict actual X11 session/thread/NPC offsets, exact history/tab/reopen/dock/mode restoration, real wheel reveal/Edit and retained dirty private note text/focus with no authoring write, explicit saved layout, complete raw workspace audit, exact content/held-player pixels and fresh independent CLI readback pass; [proof](native-record-editor-view-positions-proof.md). Historical failures preserved. |
+
 Standard checks from repo root:
 
 ```sh

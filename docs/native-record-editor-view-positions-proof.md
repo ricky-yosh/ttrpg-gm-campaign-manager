@@ -118,3 +118,36 @@ and actual screenshot/trace cross-check approved.
 - [Dirty private text retained during scroll checkpoint](../apps/campaign-native/evidence/record-position-dirty-scroll.png)
 - [Explicit Save Layout confirmation](../apps/campaign-native/evidence/record-position-save-confirmation.png)
 - [Unchanged held separate player window](../apps/campaign-native/evidence/record-position-held-after.png)
+
+## Current v30 strict follow-up
+
+The exact `9a72789` native development candidate completed this full
+actual private Linux X11 workflow again after the draft and passive
+mode-history corrections. The verifier now resolves exact controls
+without an expensive complete-tree scan, crosses the restored scrolled
+viewport with real wheel input to physically reveal Edit, uses one
+visible Edit gesture and actual Ctrl+End typing into the visible exact
+multiline note field, and retains the same focused field and exact
+text across dirty wheel input. The GM remains in GM mode during typing;
+the new owner's mode decision is verified by the separate draft
+navigation proof, not a legacy disabled-button expectation.
+
+Evidence: `/tmp/v30-record-ctrlend`; measurements SHA-256
+`02df138682324057cde82a940f004dac810b969547fae1abda7d1cec2c0f23ae`,
+full wire SHA-256
+`7ce7d6fe9dac2fee2c961bd65053c5bf91282a8c617bcb8885105c6a692fca71`;
+exact native SHA-256
+`5f3ff9b2594f99603c823e99d1c5e582e1cdea1e3a31b48c54a75f0b373db6f6`,
+host SHA-256
+`bdcb57f4221db9cbc774899cac760e2c95850242ffb659bfe2e3f46359fcee01`.
+Session y=480, Thread y=240, NPC clean y=480, real Edit reveal y=0,
+Edit clean y=480, retained dirty draft after wheel y=270.75. The
+complete retrospective before/after/readback audit includes every extra
+physical reveal/restore checkpoint. All history/tab/reopen/dock/mode
+restorations, exact same-state content pixels, held player equality,
+explicit layout confirmation and fresh independent CLI reopen passed.
+
+Earlier v30 attempts remain at `/tmp/v30-record-current`,
+`/tmp/v30-record-current-final` (Edit visibility/AX observation) and
+`/tmp/v30-record-cancel` (multiline End append). The final pass is
+additive evidence, not a rewrite of any earlier failure.
