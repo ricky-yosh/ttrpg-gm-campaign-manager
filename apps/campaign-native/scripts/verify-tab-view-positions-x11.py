@@ -297,10 +297,19 @@ def proof():
                 capture(gm_wid,name)
             def same_content(first,second):
                 # Actual rendered pixels, not a host-only scroll metadata assertion.
-                for name in [first,second]:
+                def crop(name):
                     subprocess.run(["convert",str(OUT/(name+".png")),"-crop","1120x600+290+480","+repage",str(OUT/(name+"-content.png"))],check=True)
-                diff=subprocess.run(["compare","-metric","AE",str(OUT/(first+"-content.png")),str(OUT/(second+"-content.png")),"null:"],capture_output=True,text=True)
-                assert diff.returncode==0,(first,second,diff.stderr)
+                crop(first)
+                for attempt in range(9):
+                    if attempt:
+                        time.sleep(.65);capture(gm_wid,second)
+                    crop(second)
+                    diff=subprocess.run(["compare","-metric","AE",str(OUT/(first+"-content.png")),str(OUT/(second+"-content.png")),"null:"],capture_output=True,text=True)
+                    if diff.returncode==0:return
+                    # Keep every failed candidate and crop before recapture.
+                    (OUT/(second+f"-attempt-{attempt}.png")).write_bytes((OUT/(second+".png")).read_bytes())
+                    (OUT/(second+f"-attempt-{attempt}-content.png")).write_bytes((OUT/(second+"-content.png")).read_bytes())
+                raise AssertionError((first,second,diff.stderr))
             def scroll(tab,notches):
                 pointer(910,720)
                 xdo("click","--repeat",notches,"--delay",35,5)

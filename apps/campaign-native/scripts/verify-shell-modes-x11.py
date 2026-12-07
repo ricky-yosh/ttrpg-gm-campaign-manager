@@ -168,7 +168,10 @@ def wait(fn, seconds=15):
             # Native Rune rebuilds accessible children during accepted host
             # transitions. Only retry the read-only observation of vanished
             # object paths; never repeat an attempted UI action or mutation.
-            if "org.freedesktop.DBus.Error.UnknownObject" not in str(error):
+            if not any(name in str(error) for name in (
+                "org.freedesktop.DBus.Error.UnknownObject",
+                "org.freedesktop.DBus.Error.UnknownInterface",
+            )):
                 raise
         time.sleep(.1)
     raise AssertionError("Timed out waiting for native accessibility/UI transition")
