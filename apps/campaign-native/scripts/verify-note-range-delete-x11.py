@@ -380,7 +380,7 @@ def proof():
                 click("npc-edit");wait(lambda:enabled(KEY+"copy-open"))
             def open_range():
                 nclick("copy-open");wait(lambda:enabled(KEY+"range-open-1"))
-                assert not exists(KEY+"range-open-5"),"single paragraph after unknown barrier must not enter range deletion"
+                assert exists(KEY+"range-open-5"),"single canonical paragraph must allow an independent range"
                 nclick("range-open-1");wait(lambda:exists(KEY+"range-discard"))
                 assert not exists(KEY+"copy-close") and not exists(KEY+"leaf-1-c0")
             def caret(side,prefix,index,*,check_highlight=False):

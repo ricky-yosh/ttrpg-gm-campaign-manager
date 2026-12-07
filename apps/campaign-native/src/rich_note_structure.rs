@@ -202,12 +202,13 @@ pub(crate) enum RangeKind {
 }
 enum RangeReplacement<'a> {
     Paste(&'a str),
+    Rich(&'a [Value]),
     Delete,
 }
 impl RangeReplacement<'_> {
     fn kind(&self) -> RangeKind {
         match self {
-            Self::Paste(_) => RangeKind::Paste,
+            Self::Paste(_) | Self::Rich(_) => RangeKind::Paste,
             Self::Delete => RangeKind::Delete,
         }
     }
@@ -534,36 +535,99 @@ fn retained_suffix(leaves: &[Value], at: usize) -> Result<Vec<Value>, String> {
     }
     Ok(out)
 }
+/// Private application-specific clipboard format; no HTML interpretation.
+pub(crate) const RICH_RANGE_MIME: &str = "application/x-campaign-private-note-fragment+json";
+const MAX_RICH_FRAGMENT_BYTES: usize = 128 * 1024;
+
+fn validate_rich_fragment(blocks: &[Value]) -> Result<String, String> {
+    if blocks.is_empty() || blocks.len() > MAX_REPLACEMENT_PARAGRAPHS {
+        return Err("Rich clipboard requires 1–32 canonical paragraphs.".into());
+    }
+    let mut leaf_count = 0usize;
+    for block in blocks {
+        let leaves = canonical_paragraph_leaves(block)
+            .ok_or("Rich clipboard contains unsupported or metadata-bearing blocks or marks.")?;
+        leaf_count += leaves.len();
+        if leaf_count > MAX_RANGE_LEAVES
+            || leaves.iter().any(|leaf| {
+                leaf["text"].as_str().unwrap().is_empty()
+                    && (leaves.len() != 1 || leaf.as_object().unwrap().len() != 1)
+            })
+        {
+            return Err("Rich clipboard contains too many leaves or ambiguous empty marks.".into());
+        }
+    }
+    let literal = range_result_text(blocks);
+    validate_range_replacement(&literal)?;
+    if serde_json::to_vec(blocks).map_err(|e| e.to_string())?.len() > MAX_RICH_FRAGMENT_BYTES {
+        return Err("Rich clipboard exceeds the bounded fragment budget.".into());
+    }
+    Ok(literal)
+}
+
+pub(crate) fn decode_rich_fragment(bytes: Vec<u8>) -> Result<(Vec<Value>, String), String> {
+    if bytes.len() > MAX_RICH_FRAGMENT_BYTES {
+        return Err("Rich clipboard exceeds the bounded fragment budget.".into());
+    }
+    let blocks: Vec<Value> =
+        serde_json::from_slice(&bytes).map_err(|_| "Invalid private rich clipboard JSON.")?;
+    // Only accept the exact canonical encoding emitted by our native copy
+    // action. In particular a duplicate JSON object key must not collapse.
+    if serde_json::to_vec(&blocks).map_err(|e| e.to_string())? != bytes {
+        return Err("Rich clipboard JSON is not in exact canonical native format.".into());
+    }
+    let text = validate_rich_fragment(&blocks)?;
+    Ok((blocks, text))
+}
+
 fn range_after(
     guard: &RangeGuard,
     replacement: RangeReplacement<'_>,
 ) -> Result<Vec<Value>, String> {
     // Empty clipboard text is never deletion. Only this explicit typed
     // deletion path may merge the surviving boundary leaves without insertion.
-    let replacement = match replacement {
+    let inserted = match replacement {
         RangeReplacement::Paste(text) => {
             validate_range_replacement(text)?;
-            text
+            text.split('\n')
+                .map(|line| {
+                    if line.is_empty() {
+                        vec![]
+                    } else {
+                        vec![json!({"text":line})]
+                    }
+                })
+                .collect::<Vec<_>>()
         }
-        RangeReplacement::Delete => "",
+        RangeReplacement::Rich(blocks) => {
+            validate_rich_fragment(blocks)?;
+            blocks
+                .iter()
+                .map(|block| {
+                    canonical_paragraph_leaves(block)
+                        .expect("validated")
+                        .iter()
+                        .filter(|leaf| !leaf["text"].as_str().unwrap().is_empty())
+                        .cloned()
+                        .collect()
+                })
+                .collect()
+        }
+        RangeReplacement::Delete => vec![vec![]],
     };
     let (first, _) = range_paragraph(guard.before.first().ok_or("Range unavailable.")?)?;
     let (last, _) = range_paragraph(guard.before.last().ok_or("Range unavailable.")?)?;
     let prefix = retained_prefix(first, guard.start.byte)?;
     let suffix = retained_suffix(last, guard.end.byte)?;
-    let lines: Vec<_> = replacement.split('\n').collect();
+    let count = inserted.len();
     let mut result = Vec::new();
-    for (i, line) in lines.iter().enumerate() {
+    for (i, line) in inserted.into_iter().enumerate() {
         let mut leaves = if i == 0 { prefix.clone() } else { Vec::new() };
-        if !line.is_empty() {
-            leaves.push(json!({"text":line}));
-        }
-        if i + 1 == lines.len() {
+        leaves.extend(line);
+        if i + 1 == count {
             leaves.extend(suffix.iter().cloned());
         }
         if leaves.is_empty() {
-            // An explicit empty line is a canonical paragraph, never silently
-            // collapsed or interpreted as markup.
             leaves.push(json!({"text":""}));
         }
         result.push(json!({"type":"p","children":leaves}));
@@ -1477,9 +1541,12 @@ impl StructureHistory {
         start: RangeEndpoint,
         end: RangeEndpoint,
     ) -> Result<RangeGuard, String> {
-        if start.root >= end.root || end.root - start.root >= MAX_RANGE_PARAGRAPHS {
+        if start.root > end.root
+            || (start.root == end.root && start.byte >= end.byte)
+            || end.root - start.root >= MAX_RANGE_PARAGRAPHS
+        {
             return Err(
-                "Choose two ordered caret endpoints in different adjacent paragraphs.".into(),
+                "Choose two ordered, distinct caret endpoints in the same or adjacent canonical paragraphs.".into(),
             );
         }
         let document_hash = fingerprint(document.as_value())?.0;
@@ -1507,7 +1574,11 @@ impl StructureHistory {
             if bytes > MAX_RANGE_BYTES || leaf_count > MAX_RANGE_LEAVES {
                 return Err("Selected range exceeds its bounded text/leaf limit.".into());
             }
-            let piece = if i == 0 {
+            let piece = if raw.len() == 1 {
+                literal
+                    .get(start.byte..end.byte)
+                    .ok_or("Selected carets are outside UTF-8 boundaries.")?
+            } else if i == 0 {
                 literal
                     .get(start.byte..)
                     .ok_or("Start caret is outside UTF-8 boundaries.")?
@@ -1556,6 +1627,40 @@ impl StructureHistory {
         replacement: &str,
     ) -> Result<RangePlan, String> {
         self.review_range_edit(document, guard, RangeReplacement::Paste(replacement))
+    }
+    pub(crate) fn copy_rich_range(
+        &self,
+        document: &RichNoteDocument,
+        guard: &RangeGuard,
+    ) -> Result<Vec<u8>, String> {
+        self.range_current(document, guard)?;
+        let count = guard.before.len();
+        let mut blocks = Vec::new();
+        for (i, block) in guard.before.iter().enumerate() {
+            let (leaves, _) = range_paragraph(block)?;
+            let from = if i == 0 { guard.start.byte } else { 0 };
+            let mut selected = retained_suffix(leaves, from)?;
+            if i + 1 == count {
+                selected = retained_prefix(&selected, guard.end.byte - from)?;
+            }
+            if selected.is_empty() {
+                selected.push(json!({"text":""}));
+            }
+            blocks.push(json!({"type":"p","children":selected}));
+        }
+        let literal = validate_rich_fragment(&blocks)?;
+        if literal != guard.removed() {
+            return Err("Rich clipboard selection no longer matches the exact range.".into());
+        }
+        serde_json::to_vec(&blocks).map_err(|e| e.to_string())
+    }
+    pub(crate) fn review_rich_range(
+        &self,
+        document: &RichNoteDocument,
+        guard: RangeGuard,
+        blocks: &[Value],
+    ) -> Result<RangePlan, String> {
+        self.review_range_edit(document, guard, RangeReplacement::Rich(blocks))
     }
     pub(crate) fn review_range_deletion(
         &self,
@@ -1907,6 +2012,76 @@ line tail kept"
             json!({
                 "type":"p","children":[{"text":"left αX","bold":true},{"text":"START","italic":false},{"text":"MIDDLE","code":true}]
             })
+        );
+    }
+
+    #[test]
+    fn native_rich_fragment_preserves_exact_marks_and_same_paragraph_boundaries() {
+        let raw = json!([
+            {"type":"p","children":[{"text":"αLEFT","bold":true},{"text":"RIGHT β","italic":false}]},
+            {"type":"future","opaque":{"keep":true}},
+            {"type":"p","children":[{"text":"QsourceZ","underline":true}]}
+        ]);
+        let doc = RichNoteDocument::from_value(raw.clone()).unwrap();
+        let mut h = StructureHistory::default();
+        let source = h
+            .range_guard(
+                &doc,
+                RangeEndpoint {
+                    root: 0,
+                    byte: "α".len(),
+                },
+                RangeEndpoint {
+                    root: 0,
+                    byte: "αLEFTRIGHT".len(),
+                },
+            )
+            .unwrap();
+        assert_eq!(source.removed(), "LEFTRIGHT");
+        let bytes = h.copy_rich_range(&doc, &source).unwrap();
+        let (fragment, literal) = decode_rich_fragment(bytes).unwrap();
+        assert_eq!(literal, "LEFTRIGHT");
+        assert_eq!(
+            json!(fragment),
+            json!([{"type":"p","children":[{"text":"LEFT","bold":true},{"text":"RIGHT","italic":false}]}])
+        );
+        let target = h
+            .range_guard(
+                &doc,
+                RangeEndpoint { root: 2, byte: 1 },
+                RangeEndpoint { root: 2, byte: 7 },
+            )
+            .unwrap();
+        let plan = h.review_rich_range(&doc, target, &fragment).unwrap();
+        let change = h.apply_range(&doc, &plan).unwrap();
+        assert_eq!(
+            change.document.as_value(),
+            &json!([raw[0],raw[1],{"type":"p","children":[{"text":"Q","underline":true},{"text":"LEFT","bold":true},{"text":"RIGHT","italic":false},{"text":"Z","underline":true}]}])
+        );
+        assert!(h.copy_rich_range(&change.document, &source).is_err());
+        let undo = h.undo(&change.document).unwrap();
+        assert_eq!(undo.document.as_value(), &raw);
+        let redo = h.redo(&undo.document).unwrap();
+        assert_eq!(redo.document, change.document);
+        for invalid in [
+            json!([{"type":"p","children":[{"text":"x","future":true}]}]),
+            json!([{"type":"p","children":[{"text":"","bold":true}]}]),
+            json!([{"type":"p","children":[{"text":"x","bold":"yes"}]}]),
+            json!([{"type":"img","children":[{"text":"x"}]}]),
+            json!([{"type":"p","children":[{"text":"x"}],"id":"unexpected"}]),
+            json!([{"type":"p","children":[{"text":"x\0"}]}]),
+        ] {
+            assert!(
+                decode_rich_fragment(serde_json::to_vec(&invalid).unwrap()).is_err(),
+                "{invalid}"
+            );
+        }
+        assert!(decode_rich_fragment(vec![b' '; MAX_RICH_FRAGMENT_BYTES + 1]).is_err());
+        assert!(
+            decode_rich_fragment(
+                br#"[{"children":[{"bold":true,"bold":false,"text":"x"}],"type":"p"}]"#.to_vec()
+            )
+            .is_err()
         );
     }
 

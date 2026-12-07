@@ -198,6 +198,7 @@ struct RangeWork {
     active: bool,
     pending: Option<RangeTicket>,
     replacement: Option<String>,
+    rich_replacement: Option<Vec<serde_json::Value>>,
     normalized_crlf: bool,
     review: Option<RangePlan>,
 }
@@ -360,6 +361,19 @@ impl RichNotesEditor {
             ));
             if let Some((preedit, _)) = self.stale_input.preedit() {
                 fields.push((format!("{label} detached composition"), preedit.into()));
+            }
+        }
+        if let Some(work) = &self.range_work {
+            if let Some(blocks) = &work.rich_replacement {
+                fields.push((
+                    format!("{label} unapplied rich range fragment"),
+                    serde_json::Value::Array(blocks.clone()).to_string(),
+                ));
+            } else if let Some(replacement) = &work.replacement {
+                fields.push((
+                    format!("{label} unapplied range replacement"),
+                    replacement.clone(),
+                ));
             }
         }
         fields
@@ -730,7 +744,7 @@ impl RichNotesEditor {
             .sections
             .iter()
             .find_map(|section| match section {
-                plain::Section::Run(run) if run.start == start && run.paragraphs.len() >= 2 => {
+                plain::Section::Run(run) if run.start == start && !run.paragraphs.is_empty() => {
                     Some(run.clone())
                 }
                 _ => None,
@@ -745,7 +759,7 @@ impl RichNotesEditor {
             return Err("Private copy run changed; open it again.".into());
         }
         let start = RangePicker::new(&run, 0)?;
-        let end = RangePicker::new(&run, 1)?;
+        let end = RangePicker::new(&run, usize::from(run.paragraphs.len() > 1))?;
         // Retire the selectable copy projection. Endpoints are now chosen in
         // separate read-only caret fields, not inferred from copied text.
         self.close_copy_mode();
@@ -759,6 +773,7 @@ impl RichNotesEditor {
             active: true,
             pending: None,
             replacement: None,
+            rich_replacement: None,
             normalized_crlf: false,
             review: None,
         });
@@ -893,6 +908,7 @@ impl RichNotesEditor {
         match result {
             Ok((value, normalized_crlf)) => {
                 work.replacement = Some(value);
+                work.rich_replacement = None;
                 work.normalized_crlf = normalized_crlf;
                 self.error = None;
             }
@@ -908,6 +924,61 @@ impl RichNotesEditor {
         }
         self.nonce = self.nonce.wrapping_add(1);
     }
+    fn rich_range_offer(&self, g: UiGuard) -> Result<rune::ClipboardOffer, String> {
+        if self.ui_guard() != g {
+            return Err("Private range control changed.".into());
+        }
+        let doc = self.range_document()?;
+        let work = self.range_work.as_ref().expect("range checked");
+        if work.pending.is_some() {
+            return Err("Wait for the pending clipboard read.".into());
+        }
+        let (start, end) = work.endpoints()?;
+        let guard = self.history.range_guard(&doc, start, end)?;
+        let bytes = self.history.copy_rich_range(&doc, &guard)?;
+        Ok(rune::ClipboardOffer::new()
+            .mime(structure::RICH_RANGE_MIME, bytes)
+            .text(guard.removed()))
+    }
+    fn finish_rich_range_paste(&mut self, ticket: RangeTicket, bytes: Option<Vec<u8>>) {
+        if self.ui_guard() != ticket.ui
+            || self.range_work.as_ref().is_none_or(|w| {
+                w.pending.as_ref() != Some(&ticket)
+                    || w.nonce != ticket.work_nonce
+                    || w.scope != ticket.scope
+            })
+        {
+            return;
+        }
+        let result = (|| {
+            let doc = self.range_document()?;
+            self.history.range_current(&doc, &ticket.guard)?;
+            let bytes = bytes.ok_or(
+                "Clipboard has no native private rich fragment; no other format was read.",
+            )?;
+            structure::decode_rich_fragment(bytes)
+        })();
+        let work = self.range_work.as_mut().expect("exact pending ticket");
+        work.pending = None;
+        match result {
+            Ok((blocks, text)) => {
+                work.replacement = Some(text);
+                work.rich_replacement = Some(blocks);
+                work.normalized_crlf = false;
+                self.error = None;
+            }
+            Err(error) => {
+                self.error = Some(if work.replacement.is_some() {
+                    format!(
+                        "{error} Previous pasted text retained; review it or explicitly paste again."
+                    )
+                } else {
+                    error
+                });
+            }
+        }
+        self.nonce = self.nonce.wrapping_add(1);
+    }
     fn review_range(&mut self, kind: RangeKind) -> Result<(), String> {
         let doc = self.range_document()?;
         let work = self.range_work.as_ref().expect("range checked");
@@ -916,9 +987,15 @@ impl RichNotesEditor {
         }
         let (start, end) = work.endpoints()?;
         let replacement = work.replacement.clone();
+        let rich_replacement = work.rich_replacement.clone();
         self.range_work.as_mut().expect("range checked").review = None;
         let guard = self.history.range_guard(&doc, start, end)?;
         let plan = match kind {
+            RangeKind::Paste if rich_replacement.is_some() => self.history.review_rich_range(
+                &doc,
+                guard,
+                rich_replacement.as_deref().expect("rich checked"),
+            )?,
             RangeKind::Paste => self.history.review_range(
                 &doc,
                 guard,
@@ -1496,10 +1573,10 @@ fn rich_notes_view_inner<S: 'static>(
                         })
                         .selection_copy_html(|_| None);
                     body = body.child(group);
-                    if paragraph_count >= 2 {
+                    if paragraph_count >= 1 {
                         body = body.child(renderer.button(
                             &format!("range-open-{run_start}"),
-                            "Replace text across these paragraphs…",
+                            "Edit or copy exact rich text range…",
                             true,
                             Event::BeginRange(run_start),
                         ));
@@ -1876,7 +1953,7 @@ impl<S: 'static> Renderer<'_, S> {
         let current = self.editor.range_scope_current(work);
         let mut panel = col().w_full().min_w(0.).gap(8.)
             .key(format!("{}-range-panel-{}", self.prefix, work.nonce))
-            .child(muted("Private range draft · choose explicit collapsed caret endpoints. Replace with pasted plain text or review deletion without touching the clipboard. Retained leaf marks and other raw blocks stay unchanged. Nothing changes until local Confirm."))
+            .child(muted("Private range draft · choose explicit collapsed caret endpoints. Copy exact rich text, replace with plain or native rich text, or review deletion without touching the clipboard. Retained leaf marks and other raw blocks stay unchanged. Nothing changes until local Confirm."))
             .child(self.button("range-discard", "Discard range draft", true, Event::DiscardRange));
         if let Some(error) = &self.editor.error {
             panel =
@@ -1925,10 +2002,62 @@ impl<S: 'static> Renderer<'_, S> {
                 })
                 .build(&Kit::neutral(true))
                 .key(format!("{}-range-paste", self.prefix));
+            let lens = self.lens.as_ref().map(Rc::clone);
+            let gate = self.admission.as_ref().map(Rc::clone);
+            let copy = Button::new("Copy rich range")
+                .variant(ButtonVariant::Ghost)
+                .disabled(work.pending.is_some() || work.endpoints().is_err() || lens.is_none())
+                .on_press_tx(move |s: &mut S, tx| {
+                    let (Some(lens), Some(gate)) = (&lens, &gate) else {
+                        return;
+                    };
+                    if !gate(s) {
+                        return;
+                    }
+                    match lens(s).rich_range_offer(guard) {
+                        Ok(offer) => tx.copy_formats(offer),
+                        Err(error) => lens(s).reject_image_candidate(guard, error),
+                    }
+                })
+                .build(&Kit::neutral(true))
+                .key(format!("{}-range-copy-rich", self.prefix));
+            let lens = self.lens.as_ref().map(Rc::clone);
+            let gate = self.admission.as_ref().map(Rc::clone);
+            let rich_paste = Button::new("Paste rich range")
+                .variant(ButtonVariant::Ghost)
+                .disabled(work.pending.is_some() || work.endpoints().is_err() || lens.is_none())
+                .on_press_tx(move |s: &mut S, tx| {
+                    let (Some(lens), Some(gate)) = (&lens, &gate) else {
+                        return;
+                    };
+                    if !gate(s) {
+                        return;
+                    }
+                    match lens(s).start_range_paste(guard) {
+                        Ok(ticket) => {
+                            let lens = lens.clone();
+                            let gate = gate.clone();
+                            tx.read_clipboard_format::<S>(
+                                structure::RICH_RANGE_MIME,
+                                move |s, bytes, _| {
+                                    if gate(s) {
+                                        lens(s).finish_rich_range_paste(ticket, bytes);
+                                    } else {
+                                        lens(s).cancel_range_paste(ticket);
+                                    }
+                                },
+                            );
+                        }
+                        Err(error) => lens(s).reject_image_candidate(guard, error),
+                    }
+                })
+                .build(&Kit::neutral(true))
+                .key(format!("{}-range-paste-rich", self.prefix));
+            panel = panel.child(copy).child(rich_paste);
             panel = panel.child(paste);
             if work.pending.is_some() {
                 panel = panel.child(
-                    muted("Waiting for explicit plain-text clipboard read…")
+                    muted("Waiting for explicit clipboard read…")
                         .key(format!("{}-range-pending", self.prefix)),
                 );
             }
@@ -1939,12 +2068,26 @@ impl<S: 'static> Renderer<'_, S> {
                     .key(format!("{}-range-normalized", self.prefix)));
             }
             panel = panel
-                .child(muted("Pasted plain text · not inserted"))
+                .child(muted(if work.rich_replacement.is_some() {
+                    "Pasted native rich text · marks retained · not inserted"
+                } else {
+                    "Pasted plain text · not inserted"
+                }))
                 .child(
                     text(replacement)
                         .selectable(true)
                         .wrap()
                         .key(format!("{}-range-replacement", self.prefix)),
+                );
+        }
+        if let Some(blocks) = &work.rich_replacement {
+            panel = panel
+                .child(muted("Exact native fragment and mark values"))
+                .child(
+                    text(serde_json::Value::Array(blocks.clone()).to_string())
+                        .selectable(true)
+                        .wrap()
+                        .key(format!("{}-range-rich-fragment", self.prefix)),
                 );
         }
         if current {
