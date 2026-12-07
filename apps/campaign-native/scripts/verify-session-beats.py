@@ -84,14 +84,14 @@ def tap(k,wait=.85):
 def typ(s,wait=.8):
  global t
  e.append(dict(t=round(t,2),type='type',text=s,every=0,window='gm'));t+=wait
-def all():
+def select_all():
  global t
  e.append(dict(t=round(t,2),type='key',name='a',cmd=True,window='gm'));t+=.28
 def scroll(d):
  global t
  e.append(dict(t=round(t,2),type='scroll',key='pane-2-viewport',dy=d,dur=.6,window='gm'));t+=1.0
 def replace(k,s):
- tap(k,.3);all();typ(s)
+ tap(k,.3);select_all();typ(s)
 tap('browse-open',.5);e.append(dict(t=t,type='file-dialog',path=str(package),window='gm'));t+=.6;tap('open-campaign',2.0)
 tap('session-edit',1.0);replace('session-title','Market day revised');replace('session-whereLeftOff-leaf-0-c0','PRIVATE_TOP_LEVEL revised')
 tap('session-beats-row-0');scroll(-1000);replace('session-beats-title','Retained beat revised');replace('session-beats-notes-leaf-0-c0','PRIVATE_RETAINED revised');tap('session-beats-skipped')
