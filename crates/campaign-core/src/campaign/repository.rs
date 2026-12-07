@@ -47,6 +47,24 @@ pub(super) fn write_campaign(folder: &Path, mut campaign: Campaign) -> Result<()
     // persisted source after acquiring the package writer lock.
     let supplied_factions = strip_native_faction_fields(&mut campaign);
     let supplied_public_cards = strip_native_public_cards(&mut campaign);
+    let supplied_artwork = campaign
+        .npcs
+        .iter()
+        .any(|npc| npc.presentation.has_gm_focal())
+        || campaign
+            .factions
+            .iter()
+            .any(|faction| faction.gm_banner.is_some());
+    for npc in &mut campaign.npcs {
+        npc.presentation.gm_banner_focal = None;
+        npc.presentation.gm_portrait_focal = None;
+    }
+    for faction in &mut campaign.factions {
+        faction.gm_banner = None;
+    }
+    if supplied_artwork && !folder.join("campaign.sqlite").is_file() {
+        return Err("Use native campaign.saveCopy to copy private GM artwork metadata.".into());
+    }
     campaign.validate()?;
     if folder.extension().and_then(|ext| ext.to_str()) != Some("campaign") {
         return Err("Choose a folder ending in .campaign.".into());
@@ -240,7 +258,7 @@ fn reconcile_legacy_map_native_state(
         let version: i32 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(|error| error.to_string())?;
-        if version > 27 {
+        if version > 28 {
             return Err(format!(
                 "Campaign database version {version} is newer than this app supports."
             ));
@@ -640,6 +658,9 @@ fn reconcile_legacy_factions(
     }
     let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|error| error.to_string())?;
+    let version: i64 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(|e| e.to_string())?;
     if table_exists(&connection, "npc_presentation")? {
         let mut statement = connection.prepare(
             "SELECT n.id,p.presentation_json FROM npc n JOIN npc_presentation p ON p.npc_id=n.id WHERE n.campaign_id=?1"
@@ -652,8 +673,9 @@ fn reconcile_legacy_factions(
         for row in rows {
             let (id, json) = row.map_err(|error| error.to_string())?;
             let echoed_native = supplied.npcs.remove(&id);
-            let saved: NpcPresentation =
-                serde_json::from_str(&json).map_err(|error| error.to_string())?;
+            let raw: Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+            validation::validate_artwork_raw_version(version, "npc", &raw)?;
+            let saved: NpcPresentation = serde_json::from_value(raw).map_err(|e| e.to_string())?;
             if !saved.native_faction_affiliations
                 && saved
                     .factions
@@ -661,6 +683,33 @@ fn reconcile_legacy_factions(
                     .any(|link| link.classification.is_some())
             {
                 return Err("Stored faction membership lacks authoritative ownership.".into());
+            }
+            if let Some(npc) = campaign.npcs.iter_mut().find(|npc| npc.id == id) {
+                // Compare original image bytes rather than hydrated URL vs stored asset reference.
+                let same =
+                    |old: &Option<NpcImage>, new: &Option<NpcImage>| -> Result<bool, String> {
+                        match (old, new) {
+                            (Some(old), Some(new)) => Ok(old == new
+                                || (old.kind == new.kind
+                                    && old.url.starts_with("assets/")
+                                    && assets::read_image_data_url(&old.url, folder)? == new.url)),
+                            (None, None) => Ok(true),
+                            _ => Ok(false),
+                        }
+                    };
+                if saved.gm_banner_focal.is_some() && same(&saved.banner, &npc.presentation.banner)?
+                {
+                    npc.presentation.gm_banner_focal = saved.gm_banner_focal;
+                }
+                if saved.gm_portrait_focal.is_some()
+                    && same(&saved.portrait, &npc.presentation.portrait)?
+                {
+                    npc.presentation.gm_portrait_focal = saved.gm_portrait_focal;
+                }
+            } else if saved.has_gm_focal() {
+                return Err(
+                    "Legacy snapshot would remove an NPC with private GM artwork metadata.".into(),
+                );
             }
             // A native edit can itself have been undone and saved. A stale
             // explicit native echo must not become ordinary legacy links
@@ -686,7 +735,9 @@ fn reconcile_legacy_factions(
         for row in rows {
             let (id, json) = row.map_err(|error| error.to_string())?;
             supplied.factions.remove(&id);
-            let saved: Faction = serde_json::from_str(&json).map_err(|error| error.to_string())?;
+            let raw: Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+            validation::validate_artwork_raw_version(version, "faction", &raw)?;
+            let saved: Faction = serde_json::from_value(raw).map_err(|e| e.to_string())?;
             if id != saved.id {
                 return Err("Faction ID does not match its stored ID.".into());
             }
@@ -696,7 +747,8 @@ fn reconcile_legacy_factions(
                 .find(|faction| faction.id == id)
             {
                 faction.structure = saved.structure;
-            } else if saved.structure.is_some() {
+                faction.gm_banner = saved.gm_banner;
+            } else if saved.structure.is_some() || saved.gm_banner.is_some() {
                 return Err("Legacy snapshot would remove a faction with native structure.".into());
             }
         }
@@ -1149,7 +1201,7 @@ pub(super) fn read_campaign(folder: &Path) -> Result<Campaign, String> {
     let version: i32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(|e| e.to_string())?;
-    if !(1..=27).contains(&version) {
+    if !(1..=28).contains(&version) {
         return Err(format!("Unsupported campaign database version {version}."));
     }
     let mut statement = connection.prepare("SELECT id,name,schema_version,created_at,updated_at,section,sidebar_width,sidebar_open FROM campaign").map_err(|e| e.to_string())?;
@@ -1220,9 +1272,11 @@ pub(super) fn read_campaign(folder: &Path) -> Result<Campaign, String> {
         let mut saved_presentations = HashMap::new();
         for row in rows {
             let (npc_id, json) = row.map_err(|e| e.to_string())?;
+            let raw: Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+            validation::validate_artwork_raw_version(i64::from(version), "npc", &raw)?;
             saved_presentations.insert(
                 npc_id,
-                serde_json::from_str::<NpcPresentation>(&json).map_err(|e| e.to_string())?,
+                serde_json::from_value::<NpcPresentation>(raw).map_err(|e| e.to_string())?,
             );
         }
         for npc in &mut npcs {
@@ -1276,7 +1330,9 @@ pub(super) fn read_campaign(folder: &Path) -> Result<Campaign, String> {
             .map_err(|e| e.to_string())?;
         for row in rows {
             let (record_id, json) = row.map_err(|e| e.to_string())?;
-            let faction: Faction = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+            let raw: Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+            validation::validate_artwork_raw_version(i64::from(version), "faction", &raw)?;
+            let faction: Faction = serde_json::from_value(raw).map_err(|e| e.to_string())?;
             if faction.id != record_id {
                 return Err("Faction record ID does not match its stored ID.".into());
             }

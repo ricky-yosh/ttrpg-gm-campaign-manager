@@ -269,6 +269,10 @@ impl DossierSubmission {
             return false;
         };
         expected["name"] = json!(name.trim());
+        if self.kind == DossierKind::Faction && expected.get("gmBanner").is_some_and(Value::is_null)
+        {
+            expected.as_object_mut().unwrap().remove("gmBanner");
+        }
         let rev = if expected == self.original {
             Some(self.expected_revision)
         } else {
@@ -462,9 +466,7 @@ impl DossierDraft {
     fn artwork_record(&self) -> Result<Value, String> {
         let mut record = self.original.clone();
         for (slot, value, _) in &self.artwork {
-            *record
-                .pointer_mut(slot.pointer())
-                .ok_or("Artwork slot no longer exists.")? = value.clone();
+            slot.set(&mut record, value.clone())?;
         }
         Ok(record)
     }
@@ -584,10 +586,7 @@ impl DossierEditor {
         {
             return Err("Artwork candidate does not match the local dossier.".into());
         }
-        let original = d
-            .original
-            .pointer(slot.pointer())
-            .ok_or("Missing artwork slot.")?;
+        let original = slot.value(&d.original).ok_or("Missing artwork slot.")?;
         let value = submission.slot_value().clone();
         d.artwork.retain(|(s, _, _)| *s != slot);
         if &value != original {

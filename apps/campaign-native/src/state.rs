@@ -549,6 +549,16 @@ impl NpcSubmission {
         record["name"] = serde_json::Value::String(self.name.clone());
         record["notes"] = self.notes.clone();
         record["presentation"] = self.presentation.clone();
+        if let Some(presentation) = record["presentation"].as_object_mut() {
+            for key in ["gmBannerFocal", "gmPortraitFocal"] {
+                if presentation
+                    .get(key)
+                    .is_some_and(serde_json::Value::is_null)
+                {
+                    presentation.remove(key);
+                }
+            }
+        }
         Ok(record)
     }
     fn matches_receipt(&self, revision: u64, record: &serde_json::Value) -> bool {
@@ -8643,6 +8653,7 @@ pub struct State {
     stale_npc_name: TextEdit,
     npc_link_pages: [usize; 3],
     npc_artwork_slots: Vec<(artwork::Slot, serde_json::Value, Option<String>)>,
+    npc_focal_edits: Vec<(artwork::Slot, Option<crate::artwork_rendering::Focal>)>,
     npc_artwork_subeditor: Option<ReferenceScope>,
     stale_npc_reference_input: TextEdit,
     note_media_pending: Option<NoteMediaPending>,
@@ -9289,6 +9300,7 @@ impl State {
             stale_npc_name: TextEdit::new("").with_input_budget(rune::InputBudget::chars(4096)),
             npc_link_pages: [0; 3],
             npc_artwork_slots: Vec::new(),
+            npc_focal_edits: Vec::new(),
             npc_artwork_subeditor: None,
             stale_npc_reference_input: TextEdit::new("")
                 .with_input_budget(rune::InputBudget::chars(16 * 1024)),
@@ -12207,6 +12219,7 @@ impl State {
             .as_ref()
             .is_some_and(PrivateReferenceDraft::is_dirty)
             || self.npc_name_draft.as_ref().is_some_and(NameDraft::dirty)
+            || !self.npc_focal_edits.is_empty()
             || self.npc_reference_detached_dirty()
     }
     fn npc_reference_detached_dirty(&self) -> bool {
@@ -12293,6 +12306,7 @@ impl State {
         self.npc_name_draft = None;
         self.npc_link_pages = [0; 3];
         self.npc_artwork_slots.clear();
+        self.npc_focal_edits.clear();
         self.npc_artwork_subeditor = None;
     }
     fn mount_npc_reference(&mut self, record: &AcceptedEditor, _preserve_open: bool) {
@@ -12363,6 +12377,59 @@ impl State {
         {
             self.discard_draft();
         }
+    }
+    pub(crate) fn npc_focal(
+        &self,
+        slot: artwork::Slot,
+    ) -> Option<Option<crate::artwork_rendering::Focal>> {
+        use crate::artwork_rendering::Focal;
+        Focal::field(slot)?;
+        let record = &self.loaded_editor.as_ref()?.record;
+        if slot.value(record).is_none_or(serde_json::Value::is_null)
+            || self
+                .npc_artwork_slots
+                .iter()
+                .any(|(changed, _, _)| *changed == slot)
+        {
+            return None;
+        }
+        Some(
+            self.npc_focal_edits
+                .iter()
+                .find(|(s, _)| *s == slot)
+                .map(|(_, f)| *f)
+                .unwrap_or_else(|| Focal::from_record(record, slot)),
+        )
+    }
+    pub(crate) fn set_npc_focal(
+        &mut self,
+        scope: &ReferenceScope,
+        epochs: (u64, u64),
+        slot: artwork::Slot,
+        value: Option<crate::artwork_rendering::Focal>,
+    ) {
+        if self.blocked()
+            || !self.npc_editing()
+            || !self.npc_reference_panel_allowed()
+            || self.npc_edit_scope.as_ref() != Some(scope)
+            || self.npc_page_epochs(scope) != epochs
+            || self.npc_focal(slot).is_none()
+            || value.is_some_and(|f| !(0.0..=1.0).contains(&f.x) || !(0.0..=1.0).contains(&f.y))
+        {
+            return;
+        }
+        let original = crate::artwork_rendering::Focal::from_record(
+            &self.loaded_editor.as_ref().unwrap().record,
+            slot,
+        );
+        self.npc_focal_edits.retain(|(s, _)| *s != slot);
+        if original != value {
+            self.npc_focal_edits.push((slot, value));
+        }
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        self.model.status =
+            "GM-only crop staged locally. Apply the whole NPC page to preview; Save separately."
+                .into();
     }
     pub(crate) fn npc_name_input(&self) -> Option<&TextEdit> {
         self.npc_name_draft.as_ref().and_then(NameDraft::edit)
@@ -12520,6 +12587,29 @@ impl State {
             *record
                 .pointer_mut(slot.pointer())
                 .ok_or("NPC artwork slot no longer exists.")? = value.clone();
+        }
+        // Replacement/removal must not inherit an anchor for a different image.
+        for (slot, _, _) in &self.npc_artwork_slots {
+            if let Some(key) = crate::artwork_rendering::Focal::field(*slot)
+                && record["presentation"].get(key).is_some()
+            {
+                record["presentation"][key] = serde_json::Value::Null;
+            }
+        }
+        for (slot, focal) in &self.npc_focal_edits {
+            if self
+                .npc_artwork_slots
+                .iter()
+                .any(|(changed, _, _)| changed == slot)
+            {
+                continue;
+            }
+            if let Some(key) = crate::artwork_rendering::Focal::field(*slot) {
+                record["presentation"][key] = focal.map_or(
+                    serde_json::Value::Null,
+                    crate::artwork_rendering::Focal::value,
+                );
+            }
         }
         Ok(record["presentation"].clone())
     }
@@ -13709,6 +13799,7 @@ impl State {
                     self.npc_artwork_slots
                         .retain(|(slot, _, _)| *slot != guard.slot);
                     if &value != original {
+                        self.npc_focal_edits.retain(|(slot, _)| *slot != guard.slot);
                         self.npc_artwork_slots.push((
                             guard.slot,
                             value,

@@ -1,4 +1,4 @@
-//! Isolated GM-only artwork preparation for seven existing record slots.
+//! Isolated GM-only artwork preparation for eight record slots.
 //! No file I/O on the UI thread, no implicit save, stage or publication.
 //! The caller must mount an authoritative same-revision full dossier and
 //! serialize this draft with all other editor drafts. Unknown untouched
@@ -49,7 +49,7 @@ impl Kind {
         match self {
             Self::Npc => &[Slot::NpcBanner, Slot::NpcPortrait, Slot::NpcToken],
             Self::Location => &[Slot::LocationBanner, Slot::LocationImage],
-            Self::Faction => &[Slot::FactionImage],
+            Self::Faction => &[Slot::FactionBanner, Slot::FactionImage],
             Self::Item => &[Slot::ItemImage],
         }
     }
@@ -61,6 +61,7 @@ pub(crate) enum Slot {
     NpcToken,
     LocationBanner,
     LocationImage,
+    FactionBanner,
     FactionImage,
     ItemImage,
 }
@@ -69,7 +70,7 @@ impl Slot {
         match self {
             Self::NpcBanner | Self::NpcPortrait | Self::NpcToken => Kind::Npc,
             Self::LocationBanner | Self::LocationImage => Kind::Location,
-            Self::FactionImage => Kind::Faction,
+            Self::FactionBanner | Self::FactionImage => Kind::Faction,
             Self::ItemImage => Kind::Item,
         }
     }
@@ -80,6 +81,7 @@ impl Slot {
             Self::NpcToken => "NPC token artwork",
             Self::LocationBanner => "Location banner (GM)",
             Self::LocationImage => "Location image (player-card eligible)",
+            Self::FactionBanner => "Faction banner (GM only)",
             Self::FactionImage => "Faction image (player-card eligible)",
             Self::ItemImage => "Item artwork (GM)",
         }
@@ -96,8 +98,25 @@ impl Slot {
             Self::NpcPortrait => "/presentation/portrait",
             Self::NpcToken => "/presentation/statblock/tokenImage",
             Self::LocationBanner => "/banner",
+            Self::FactionBanner => "/gmBanner",
             Self::LocationImage | Self::FactionImage | Self::ItemImage => "/image",
         }
+    }
+    // The v28 GM banner is optional on the wire; absent means no banner.
+    pub(crate) fn value(self, record: &Value) -> Option<&Value> {
+        record
+            .pointer(self.pointer())
+            .or_else(|| (self == Self::FactionBanner && record.is_object()).then_some(&Value::Null))
+    }
+    pub(crate) fn set(self, record: &mut Value, value: Value) -> Result<(), String> {
+        if self == Self::FactionBanner && record.is_object() {
+            record["gmBanner"] = value;
+            return Ok(());
+        }
+        *record
+            .pointer_mut(self.pointer())
+            .ok_or("Artwork slot no longer exists.")? = value;
+        Ok(())
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -244,6 +263,10 @@ impl Submission {
     /// registry and readback before adopting. Never auto-retry an uncertain ack.
     pub(crate) fn verify_ack(&self, scope: &Scope, response: Value) -> Result<Ack, String> {
         let kind = self.guard.slot.kind();
+        let mut expected_record = self.after.clone();
+        if self.guard.slot == Slot::FactionBanner && expected_record["gmBanner"].is_null() {
+            expected_record.as_object_mut().unwrap().remove("gmBanner");
+        }
         let object = response
             .as_object()
             .ok_or("Malformed artwork acknowledgement.")?;
@@ -280,7 +303,7 @@ impl Submission {
             || object.len() != keys.len()
             || !keys.iter().all(|k| object.contains_key(*k))
             || response["revision"].as_u64() != Some(expected)
-            || response[kind.key()] != self.after
+            || response[kind.key()] != expected_record
             || !extra_valid
         {
             return Err(
@@ -350,7 +373,7 @@ impl Editor {
             .filter(|s| !s.trim().is_empty())
             .ok_or("Artwork record has invalid identity.")?;
         if scope.campaign_id.is_empty()
-            || !record.pointer(slot.pointer()).is_some_and(valid_node)
+            || !slot.value(&record).is_some_and(valid_node)
             || match slot.kind() {
                 Kind::Item => !item_fields.as_ref().is_some_and(Value::is_array),
                 _ => item_fields.is_some(),
@@ -565,7 +588,7 @@ impl Editor {
         else {
             return false;
         };
-        let Some(old) = d.record.pointer(d.guard.slot.pointer()) else {
+        let Some(old) = d.guard.slot.value(&d.record) else {
             return false;
         };
         match &d.candidate {
@@ -597,9 +620,7 @@ impl Editor {
             _ => return Err("Prepare a replacement or explicitly remove existing artwork.".into()),
         };
         let mut after = d.record.clone();
-        *after
-            .pointer_mut(d.guard.slot.pointer())
-            .ok_or("Artwork slot no longer exists.")? = value;
+        d.guard.slot.set(&mut after, value)?;
         if after == d.record {
             return Err("Artwork is unchanged.".into());
         }
@@ -706,11 +727,7 @@ pub(crate) fn view<S: 'static>(
             "Removal staged; not applied".into()
         }
         _ if d.pending.is_some() => "Preparing artwork…".into(),
-        _ if d
-            .record
-            .pointer(guard.slot.pointer())
-            .is_some_and(|v| !v.is_null()) =>
-        {
+        _ if guard.slot.value(&d.record).is_some_and(|v| !v.is_null()) => {
             "Accepted artwork retained".into()
         }
         _ => "No accepted artwork".into(),
@@ -809,14 +826,18 @@ mod tests {
         resp
     }
     #[test]
-    fn seven_slots_replace_only_exact_field_and_verify_ack() {
+    fn eight_slots_replace_only_exact_field_and_verify_ack() {
         for kind in [Kind::Npc, Kind::Location, Kind::Faction, Kind::Item] {
             for &slot in kind.slots() {
                 let (mut editor, sub) = ready(slot);
                 let (base, _) = baseline(kind);
                 let mut back = sub.expected_record().clone();
-                *back.pointer_mut(slot.pointer()).unwrap() =
-                    base.pointer(slot.pointer()).unwrap().clone();
+                if slot == Slot::FactionBanner && base.get("gmBanner").is_none() {
+                    back.as_object_mut().unwrap().remove("gmBanner");
+                } else {
+                    slot.set(&mut back, slot.value(&base).unwrap().clone())
+                        .unwrap();
+                }
                 assert_eq!(back, base, "{slot:?}");
                 let p = sub.params();
                 assert_eq!(sub.method(), kind.method());

@@ -891,6 +891,91 @@ fn npc_link_cards(state: &State, kit: &Kit, scope: &npc_private_reference::Refer
     cards
 }
 
+fn npc_focal_controls(
+    state: &State,
+    kit: &Kit,
+    scope: &npc_private_reference::ReferenceScope,
+    slot: artwork_editor::Slot,
+) -> Option<El> {
+    use artwork_rendering::Focal;
+    if !state.npc_editing() {
+        return None;
+    }
+    let current = state.npc_focal(slot)?;
+    let focal = current.unwrap_or(Focal { x: 0.5, y: 0.5 });
+    let prefix = format!("npc-focal-{slot:?}");
+    let epochs = state.npc_page_epochs(scope);
+    let enabled = !state.blocked();
+    let control = |key: &str, label: &str, value: Option<Focal>| {
+        let scope = scope.clone();
+        enabled_action_button(
+            kit,
+            &format!("{prefix}-{key}"),
+            label,
+            false,
+            enabled,
+            move |s| s.set_npc_focal(&scope, epochs, slot, value),
+        )
+    };
+    let step = |v: f64, delta: f64| ((v * 10.0).round() + delta).clamp(0.0, 10.0) / 10.0;
+    Some(
+        col()
+            .key(prefix.clone())
+            .gap(4.)
+            .child(muted(format!(
+                "GM-only crop • {} · Apply page to preview; does not affect players.",
+                current.map_or("Default".into(), |f| format!(
+                    "{:.0}% horizontal, {:.0}% vertical",
+                    f.x * 100.0,
+                    f.y * 100.0
+                ))
+            )))
+            .child(
+                row()
+                    .gap(4.)
+                    .flex_wrap()
+                    .child(control(
+                        "left",
+                        "Left",
+                        Some(Focal {
+                            x: step(focal.x, -1.0),
+                            y: focal.y,
+                        }),
+                    ))
+                    .child(control(
+                        "right",
+                        "Right",
+                        Some(Focal {
+                            x: step(focal.x, 1.0),
+                            y: focal.y,
+                        }),
+                    ))
+                    .child(control(
+                        "up",
+                        "Up",
+                        Some(Focal {
+                            x: focal.x,
+                            y: step(focal.y, -1.0),
+                        }),
+                    ))
+                    .child(control(
+                        "down",
+                        "Down",
+                        Some(Focal {
+                            x: focal.x,
+                            y: step(focal.y, 1.0),
+                        }),
+                    ))
+                    .child(control(
+                        "center",
+                        "Center crop",
+                        Some(Focal { x: 0.5, y: 0.5 }),
+                    ))
+                    .child(control("reset", "Reset crop", None)),
+            ),
+    )
+}
+
 fn editor(state: &State, kit: &Kit, pane_id: workspace::Id, controls: El) -> El {
     use artwork_editor::Slot;
     use npc_private_reference::Section;
@@ -911,6 +996,9 @@ fn editor(state: &State, kit: &Kit, pane_id: workspace::Id, controls: El) -> El 
     };
     if let Some(banner) = state.private_artwork_slot_view(Slot::NpcBanner) {
         body = body.child(banner);
+    }
+    if let Some(controls) = npc_focal_controls(state, kit, &scope, Slot::NpcBanner) {
+        body = body.child(controls);
     }
     let editing = state.npc_editing();
     body = body.child(heading(&selection.name).key("selected-npc"));
@@ -997,7 +1085,7 @@ fn editor(state: &State, kit: &Kit, pane_id: workspace::Id, controls: El) -> El 
         })
         .key("draft-status"),
     );
-    let portrait = col()
+    let mut portrait = col()
         .w_full()
         .min_w(0.)
         .gap(5.)
@@ -1008,6 +1096,9 @@ fn editor(state: &State, kit: &Kit, pane_id: workspace::Id, controls: El) -> El 
                 .private_artwork_slot_view(Slot::NpcPortrait)
                 .unwrap_or_else(|| muted("No portrait selected.")),
         );
+    if let Some(controls) = npc_focal_controls(state, kit, &scope, Slot::NpcPortrait) {
+        portrait = portrait.child(controls);
+    }
     let mut description = col()
         .w_full()
         .min_w(0.)

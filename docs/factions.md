@@ -22,6 +22,15 @@ source faction, reject parent cycles, retain historical missing targets and
 participate in ordinary campaign history. No private relationship data is
 projected. Native GUI integration follows separately.
 
+## Native private GM banner (v28)
+
+The optional `gmBanner` is a separate managed image from the existing
+player-card-eligible `image`. The focused native faction page offers
+Prepare/Apply artwork as part of the single local dossier draft, followed by
+Apply to campaign and explicit Save. Removing one slot does not alter the
+other. Player projections never read the GM banner. See
+[native artwork acceptance](native-private-artwork-v28-proof.md).
+
 ## Frontend design prototype
 
 The faction dossier now follows the NPC/location layout, stacking its columns in narrow panels. It adds an optional GM banner, type, headquarters, parent faction, tags, Members & roles, Allies & rivals, and an expandable organization chart. The directory supports name search.

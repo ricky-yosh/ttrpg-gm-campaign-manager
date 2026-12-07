@@ -31,9 +31,45 @@ fn source(record: &Value, slot: Slot) -> Option<&str> {
     object.get("url")?.as_str()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Focal {
+    pub x: f64,
+    pub y: f64,
+}
+impl Focal {
+    pub(crate) fn field(slot: Slot) -> Option<&'static str> {
+        match slot {
+            Slot::NpcBanner => Some("gmBannerFocal"),
+            Slot::NpcPortrait => Some("gmPortraitFocal"),
+            _ => None,
+        }
+    }
+    pub(crate) fn from_record(record: &Value, slot: Slot) -> Option<Self> {
+        let v = record["presentation"].get(Self::field(slot)?)?;
+        let (x, y) = (v["x"].as_f64()?, v["y"].as_f64()?);
+        ((0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y)).then_some(Self { x, y })
+    }
+    pub(crate) fn value(self) -> Value {
+        serde_json::json!({"x":self.x,"y":self.y})
+    }
+}
+fn crop_at(rgba: image::RgbaImage, aspect: u32, focal: Focal) -> image::RgbaImage {
+    let w = rgba
+        .width()
+        .min(rgba.height().saturating_mul(aspect))
+        .max(1);
+    let h = (w / aspect).max(1).min(rgba.height());
+    // Focal point is a source-space anchor, clamped to the legal crop.
+    let x = ((rgba.width() as f64 * focal.x - w as f64 / 2.).round() as i64)
+        .clamp(0, (rgba.width() - w) as i64) as u32;
+    let y = ((rgba.height() as f64 * focal.y - h as f64 / 2.).round() as i64)
+        .clamp(0, (rgba.height() - h) as i64) as u32;
+    image::imageops::crop_imm(&rgba, x, y, w, h).to_image()
+}
+
 pub(crate) struct Request {
     pub scope: Scope,
-    inputs: Vec<(Slot, Arc<str>)>,
+    inputs: Vec<(Slot, Arc<str>, Option<Focal>)>,
 }
 impl Request {
     pub(crate) fn capture(scope: Scope, record: &Value) -> Self {
@@ -53,7 +89,7 @@ impl Request {
                     )
                 {
                     remaining -= url.len();
-                    inputs.push((slot, Arc::from(url)));
+                    inputs.push((slot, Arc::from(url), Focal::from_record(record, slot)));
                 }
             }
         }
@@ -67,20 +103,21 @@ impl Request {
     pub(crate) fn render(self) -> Cache {
         let mut remaining = MAX_PIXELS;
         let mut images = Vec::new();
-        for (slot, url) in self.inputs {
+        for (slot, url, focal) in self.inputs {
             if let Ok(rgba) = decode_private_rgba(&url, remaining) {
                 remaining -= u64::from(rgba.width()) * u64::from(rgba.height());
-                let rgba = if slot == Slot::LocationBanner {
-                    let w = rgba.width().min(rgba.height().saturating_mul(4)).max(1);
-                    let h = (w / 4).max(1).min(rgba.height());
-                    let (x, y) = ((rgba.width() - w) / 2, (rgba.height() - h) / 2);
-                    image::imageops::crop_imm(&rgba, x, y, w, h).to_image()
-                } else {
-                    rgba
+                let rgba = match (slot, focal) {
+                    (Slot::NpcBanner, Some(focal)) => crop_at(rgba, 4, focal),
+                    (Slot::NpcPortrait, Some(focal)) => crop_at(rgba, 1, focal),
+                    (Slot::LocationBanner | Slot::FactionBanner, _) => {
+                        crop_at(rgba, 4, Focal { x: 0.5, y: 0.5 })
+                    }
+                    _ => rgba,
                 };
                 images.push((
                     slot,
                     url,
+                    focal,
                     Pixels::from_rgba(rgba.width(), rgba.height(), rgba.into_raw()),
                 ));
             }
@@ -93,12 +130,15 @@ impl Request {
 }
 
 fn is_banner(slot: Slot) -> bool {
-    matches!(slot, Slot::NpcBanner | Slot::LocationBanner)
+    matches!(
+        slot,
+        Slot::NpcBanner | Slot::LocationBanner | Slot::FactionBanner
+    )
 }
 
 pub(crate) struct Cache {
     pub scope: Scope,
-    images: Vec<(Slot, Arc<str>, Pixels)>,
+    images: Vec<(Slot, Arc<str>, Option<Focal>, Pixels)>,
 }
 impl Cache {
     fn get(&self, scope: &Scope, record: &Value, slot: Slot) -> Option<&Pixels> {
@@ -111,8 +151,10 @@ impl Cache {
         let url = source(record, slot)?;
         self.images
             .iter()
-            .find(|(s, u, _)| *s == slot && u.as_ref() == url)
-            .map(|(_, _, p)| p)
+            .find(|(s, u, focal, _)| {
+                *s == slot && u.as_ref() == url && *focal == Focal::from_record(record, slot)
+            })
+            .map(|(_, _, _, p)| p)
     }
 }
 
@@ -264,6 +306,42 @@ mod tests {
         assert!(c.get(&s, &record, Slot::NpcBanner).is_none());
         record["id"] = serde_json::json!("other");
         assert!(c.get(&s, &record, Slot::NpcPortrait).is_none());
+    }
+    #[test]
+    fn private_focal_crop_moves_only_the_exact_slot_and_preserves_source() {
+        let url = image_url();
+        let mut record = serde_json::json!({"id":"npc-1","presentation":{
+            "banner":{"type":"img","url":url},"portrait":{"type":"img","url":url},
+            "gmBannerFocal":{"x":0.5,"y":0.5},"statblock":{"tokenImage":null}
+        }});
+        let scope = scope();
+        let center = Request::capture(scope.clone(), &record).render();
+        let pixels = center.get(&scope, &record, Slot::NpcBanner).unwrap();
+        assert_eq!(pixels.size(), (32, 8));
+        assert!(
+            pixels
+                .rgba()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| *p == [33, 55, 77, 255])
+        );
+        record["presentation"]["gmBannerFocal"]["y"] = serde_json::json!(0.0);
+        assert!(center.get(&scope, &record, Slot::NpcBanner).is_none());
+        let top = Request::capture(scope.clone(), &record).render();
+        assert!(
+            top.get(&scope, &record, Slot::NpcBanner)
+                .unwrap()
+                .rgba()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| *p == [10, 20, 30, 255])
+        );
+        assert_eq!(
+            top.get(&scope, &record, Slot::NpcPortrait).unwrap().size(),
+            (32, 32)
+        );
     }
     #[test]
     fn no_external_managed_path_or_malformed_fallback() {

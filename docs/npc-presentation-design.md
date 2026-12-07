@@ -120,3 +120,15 @@ The first implementation can keep Live/Next in memory; durable restoration of th
 - Should the player view include the banner, or stay limited to portrait and **Description for Players**?
 - What aspect ratio and minimum source quality should the token image picker recommend?
 - What minimum panel width allows the statblock and narrative column to remain comfortable before switching to the narrow stacked order?
+
+
+## Native v28 GM-only focal positions
+
+The accepted artwork metadata stores optional normalized `gmBannerFocal`
+and `gmPortraitFocal` source-space x/y anchors. Edit the NPC page, adjust the
+private crop in tenth-step increments or reset it, and Apply the whole page
+to see the resulting GM crop. Save explicitly to persist it. A replaced or
+removed artwork slot does not inherit an old crop. Default artwork layout
+remains unchanged; the player card always uses the existing original
+portrait source and does not read either private anchor. See
+[native artwork acceptance](native-private-artwork-v28-proof.md).

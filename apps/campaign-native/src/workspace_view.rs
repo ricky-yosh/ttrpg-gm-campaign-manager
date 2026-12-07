@@ -2314,7 +2314,7 @@ fn pane_record_content(
                     dossier_view(&state.dossier,&state.dossier_index(),kit,"dossier",crate::location_faction::PageView {
                         editing, edit_entry: scope.is_some() && state.local_edit_entry_allowed(), enabled: scope.is_some() && !state.blocked() && (editing || !state.draft_dirty()),
                         wide: state.npc_wide_dossier(pane_id),
-                        banner: if faction {None} else {state.private_artwork_slot_view(crate::artwork_editor::Slot::LocationBanner)},
+                        banner: state.private_artwork_slot_view(if faction {crate::artwork_editor::Slot::FactionBanner} else {crate::artwork_editor::Slot::LocationBanner}),
                         image: state.private_artwork_slot_view(if faction {crate::artwork_editor::Slot::FactionImage} else {crate::artwork_editor::Slot::LocationImage}),
                         navigation: if !faction&&!editing {scope.as_ref().map(|owner| location_link_cards(state,kit,owner))} else {None},
                         controls, lens: State::dossier_lens,

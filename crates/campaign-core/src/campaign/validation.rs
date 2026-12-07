@@ -69,6 +69,22 @@ pub(super) fn validate_layout(layout: &Value, components: &[&str]) -> Result<(),
     visit(&grid["root"], panels)
 }
 
+pub(super) fn validate_artwork_raw_version(
+    version: i64,
+    kind: &str,
+    value: &Value,
+) -> Result<(), String> {
+    if version < 28
+        && match kind {
+            "npc" => value.get("gmBannerFocal").is_some() || value.get("gmPortraitFocal").is_some(),
+            "faction" => value.get("gmBanner").is_some(),
+            _ => false,
+        }
+    {
+        return Err("Private GM artwork metadata requires campaign database version 28.".into());
+    }
+    Ok(())
+}
 impl Campaign {
     pub(super) fn validate(&self) -> Result<(), String> {
         self.record_lifecycle.validate(self)?;
@@ -392,10 +408,10 @@ impl Campaign {
             {
                 return Err("Factions must have unique IDs and nonempty names.".into());
             }
-            if faction
-                .image
-                .as_ref()
-                .is_some_and(|image| !valid_image(image))
+            if [faction.image.as_ref(), faction.gm_banner.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|image| !valid_image(image))
             {
                 return Err("Faction images must use type 'img' and an imported URL.".into());
             }
@@ -431,6 +447,20 @@ impl Campaign {
                 || npc.presentation.statblock.field_set_version == 0
             {
                 return Err("NPC statblock field set is invalid.".into());
+            }
+            for (focal, image) in [
+                (npc.presentation.gm_banner_focal, &npc.presentation.banner),
+                (
+                    npc.presentation.gm_portrait_focal,
+                    &npc.presentation.portrait,
+                ),
+            ] {
+                if focal.is_some_and(|focal| !focal.valid() || image.is_none()) {
+                    return Err(
+                        "GM artwork focal point requires its image and normalized x/y coordinates."
+                            .into(),
+                    );
+                }
             }
             for image in [
                 npc.presentation.banner.as_ref(),

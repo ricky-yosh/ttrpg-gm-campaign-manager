@@ -2345,7 +2345,7 @@ impl Session {
                 encode_output(self.npc_card(&input.npc_id)?)
             }
             "npc.create" => self.npc_create(parse::<CreateNpc>(params)?),
-            "npc.update" => self.npc_update(parse::<EditNpc>(params)?),
+            "npc.update" => self.npc_update(params),
             "npc.undo" => self.npc_history(parse::<HistoryStep>(params)?, false),
             "npc.redo" => self.npc_history(parse::<HistoryStep>(params)?, true),
             "knowledge.list" => {
@@ -3280,7 +3280,8 @@ impl Session {
         })
     }
 
-    fn npc_update(&mut self, mut input: EditNpc) -> Result<Value, CoreError> {
+    fn npc_update(&mut self, params: Value) -> Result<Value, CoreError> {
+        let mut input = parse::<EditNpc>(params.clone())?;
         self.check_revision(input.expected_revision)?;
         let current = self.campaign()?.clone();
         require_active(&current, LifecycleKind::Npc, &input.npc_id)?;
@@ -3291,6 +3292,21 @@ impl Session {
             .cloned()
             .ok_or_else(|| CoreError::new("not_found", "NPC not found."))?;
         if let Some(presentation) = &mut input.presentation {
+            // Old clients may omit native-only fields. Keep the anchor only
+            // for the exact retained image; explicit null resets it.
+            let supplied = &params["presentation"];
+            if supplied.get("gmBannerFocal").is_none() {
+                presentation.gm_banner_focal = (presentation.banner == npc.presentation.banner)
+                    .then_some(npc.presentation.gm_banner_focal)
+                    .flatten();
+            }
+            if supplied.get("gmPortraitFocal").is_none() {
+                presentation.gm_portrait_focal = (presentation.portrait
+                    == npc.presentation.portrait)
+                    .then_some(npc.presentation.gm_portrait_focal)
+                    .flatten();
+            }
+
             require_new_relationships(
                 &current,
                 LifecycleKind::Npc,
@@ -3550,6 +3566,7 @@ impl Session {
         self.check_revision(input.expected_revision)?;
         let current = self.campaign()?.clone();
         let faction = Faction {
+            gm_banner: None,
             id: self.ids.next_id(),
             name: input.name.trim().into(),
             image: None,
@@ -3585,6 +3602,9 @@ impl Session {
         let mut faction = input.faction;
         faction.name = faction.name.trim().into();
         let before = current.factions[index].clone();
+        if params["faction"].get("gmBanner").is_none() {
+            faction.gm_banner.clone_from(&before.gm_banner);
+        }
         if params["faction"].get("structure").is_some() && faction.structure != before.structure {
             return Err(CoreError::new(
                 "validation",

@@ -139,10 +139,34 @@ struct NpcPresentation {
     native_faction_affiliations: bool,
     banner: Option<NpcImage>,
     portrait: Option<NpcImage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "omittable_option_schema::<ArtworkFocal>")]
+    gm_banner_focal: Option<ArtworkFocal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "omittable_option_schema::<ArtworkFocal>")]
+    gm_portrait_focal: Option<ArtworkFocal>,
     player_description: String,
     #[serde(alias = "reference")]
     gm_reference: NpcGmReference,
     statblock: NpcStatblock,
+}
+
+/// Non-destructive GM-only crop anchor in normalized source coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ArtworkFocal {
+    x: f64,
+    y: f64,
+}
+impl ArtworkFocal {
+    fn valid(self) -> bool {
+        (0.0..=1.0).contains(&self.x) && (0.0..=1.0).contains(&self.y)
+    }
+}
+impl NpcPresentation {
+    fn has_gm_focal(&self) -> bool {
+        self.gm_banner_focal.is_some() || self.gm_portrait_focal.is_some()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -390,6 +414,9 @@ struct Faction {
     id: String,
     name: String,
     image: Option<NpcImage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "omittable_option_schema::<NpcImage>")]
+    gm_banner: Option<NpcImage>,
     description: String,
     gm_notes: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -760,7 +787,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            27
+            28
         );
         assert!(table_exists(&db, "item_catalog").unwrap());
     }
@@ -859,7 +886,7 @@ mod tests {
             database
                 .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            27
+            28
         );
     }
 
@@ -956,7 +983,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            27
+            28
         );
     }
 
@@ -1191,7 +1218,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            27
+            28
         );
         assert!(table_exists(&db, "location").unwrap());
     }
@@ -1270,6 +1297,7 @@ mod tests {
         let path = folder.path().join("factions.campaign");
         let mut campaign = example();
         campaign.factions.push(Faction {
+            gm_banner: None,
             id: "faction-1".into(),
             name: "Harrow Glen Wardens".into(),
             image: Some(NpcImage {
@@ -1322,6 +1350,7 @@ mod tests {
     fn invalid_factions_and_duplicate_faction_links_are_rejected() {
         let mut campaign = example();
         campaign.factions.push(Faction {
+            gm_banner: None,
             id: "loc-1".into(),
             name: " ".into(),
             image: None,
@@ -1373,7 +1402,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            27
+            28
         );
         assert!(table_exists(&db, "faction").unwrap());
     }
@@ -1528,7 +1557,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
                 .unwrap(),
-            27
+            28
         );
     }
 }
