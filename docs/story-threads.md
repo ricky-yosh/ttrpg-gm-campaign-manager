@@ -6,7 +6,7 @@ Story threads are saved campaign dossiers for ongoing situations. Open **Story T
 
 Each dossier opens in read mode. **Edit / Save changes / Cancel** manages one shared draft, including all connections. Drafts survive navigation and tab closure within the current campaign; reopening the thread resumes editing. Drafts reset when the campaign is replaced or the app reloads. Only Save changes updates the campaign and normal autosave; writing in a draft does not save it. A title is required. No-op saves do not dirty the campaign.
 
-- **Player reminder:** Short prose to read or paraphrase when players forget the context. It stays private GM reference and does not publish to the player display or track party knowledge.
+- **Player reminder:** Short prose to read or paraphrase when players forget the context. It stays private GM reference and does not publish to the player display or track party knowledge. Owner-approved thread publication is GM-only by default and requires a separate explicitly authored public card/description and explicit reveal. The existing private reminder, notes, and GM plans are never automatically published.
 - **How it started:** Written origin and an optional source label (rumor, encounter, backstory, or anything useful).
 - **Where things stand:** Plate notes for the current situation and unresolved loose ends.
 - **GM possibilities:** Plate notes for secrets, motives, pressures, and potential developments.

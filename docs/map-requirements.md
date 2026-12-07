@@ -545,10 +545,16 @@ approved answers.
 
 ## 13. Puzzles are deferred
 
-The user wants to explore puzzles as plugin-like experiences. React versus Rune,
-plugin execution, storage/package format, and AI generation remain undecided.
-Do not implement the earlier suggested declarative puzzle model, choose a plugin
-runtime, or make puzzles a prerequisite for this map work.
+The owner approved the architectural boundary for eventual puzzles:
+TypeScript/web mini-games, ephemeral runtime without campaign database
+access, GM-operated interaction, and safe read-only visuals on the player
+projector. Detailed isolation/runtime packaging and acceptance still need
+design; puzzle implementation remains deferred until that work is scoped.
+
+The specific embedded web execution host, plugin storage/package format,
+isolation mechanism, and AI generation remain undecided. Do not implement the
+earlier suggested declarative puzzle model, choose a specific plugin runtime
+without approval, or make puzzles a prerequisite for independent map work.
 
 ## 14. Remaining core work after this slice
 

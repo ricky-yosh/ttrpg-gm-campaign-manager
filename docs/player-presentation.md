@@ -123,6 +123,11 @@ Known directories exclude archives without altering their stored knowledge. See 
 
 The player window should receive an explicit player-safe **Live** state assembled by the GM app. Private fields must be excluded from that state rather than merely hidden by styling. The GM's single preview should render either Live or a separately assembled, player-safe Next state, with a clear label. Ordinary GM navigation and private edits are never mirrored to the player window; deliberate Presenter tab selection while running is a live cue.
 
+Owner-approved item and story-thread publication is GM-only by default.
+Publishing either requires a separate explicitly authored public card or
+description and an explicit reveal, never a fallback to the existing
+private reminder, notes, or catalog text.
+
 The campaign should have one source record for each NPC, faction, and location. The player directory is a filtered projection of those records, not a separate copy that the GM has to maintain. The GM controls whether a record is known to players and edits its public details separately from private notes.
 
 ## Questions to discuss

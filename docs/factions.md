@@ -1,5 +1,15 @@
 # Factions
 
+## Approved relationship ownership
+
+NPC faction affiliations are the canonical relationship source. Membership
+is one shared value editable from either an NPC or faction page, and a
+faction's members are computed from those affiliations rather than stored
+independently. Friendly/enemy affiliations are not membership. Faction
+hierarchy, ally and rival links are separately authored relationships, not
+inferred from NPC labels or membership. These decisions settle ownership;
+the following historical prototype is not production persistence evidence.
+
 ## Frontend design prototype
 
 The faction dossier now follows the NPC/location layout, stacking its columns in narrow panels. It adds an optional GM banner, type, headquarters, parent faction, tags, Members & roles, Allies & rivals, and an expandable organization chart. The directory supports name search.

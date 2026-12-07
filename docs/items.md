@@ -16,7 +16,7 @@ Delete requires a confirmation naming the item. Deletion removes its catalog rec
 
 New definitions are staged with the item draft and committed together on Save changes. Cancel discards them. Definitions are separate from item values so other items can reuse them. Removing a property removes only that item's value; its shared definition remains available. Editing/deleting definitions, changing types, and templates are deferred. Empty values sort last in either direction; numbers sort numerically, checkboxes by No/Yes, and choices follow their configured order. Zero and false remain distinct from an unset value.
 
-All catalog data stays in the GM workspace in this pass. It is excluded from player-window payloads. Inventory remains name-based and separate; catalog import does not award items. Player presentation, inventory links, imports/exports, templates, crafting, advanced filters, and spreadsheet-style editing are deferred.
+All catalog data stays in the GM workspace in this pass. It is excluded from player-window payloads. Owner-approved future player publishing is GM-only by default and requires a separately explicitly authored public card/description and explicit reveal; existing private catalog text and GM notes are never silently reused. Inventory remains name-based and separate; catalog import does not award items. Player presentation, inventory links, imports/exports, templates, crafting, advanced filters, and spreadsheet-style editing are deferred.
 
 ## Persistence
 

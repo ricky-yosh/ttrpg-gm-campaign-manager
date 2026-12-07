@@ -1,10 +1,9 @@
 # Product decisions
 
-This file contains only unresolved product questions with meaningful
+This file records owner-approved decisions and the historical assessment of unresolved product questions with meaningful
 consequences. Technical choices such as Rust type layout, JSON-RPC naming, or
-crate boundaries are deliberately excluded. Every recommendation below is
-**not approved**; the report records a recommendation for human review, not a
-new requirement.
+crate boundaries are deliberately excluded. Historical recommendations are **not approved** unless explicitly identified
+as owner-approved; assessment recommendations are not new requirements.
 
 > **Implementation update after this assessment.** The core/CLI part of D1 has
 > been implemented: game sessions persist through schema version 8 and the
@@ -25,6 +24,28 @@ permanent exclusion. Actual Linux packaging, accessibility and hardware
 monitor targeting remain to be verified; virtual displays do not establish
 physical multi-monitor acceptance. This decision supersedes any historical
 cross-platform assumption in the assessment below.
+
+## Owner-approved relationship, publication and puzzle boundaries
+
+These decisions supersede conflicting historical recommendations below; they
+define scope, not evidence of implementation.
+
+- **Faction relationships:** NPC faction affiliations are canonical. There
+  is one shared membership editable from either NPC or faction pages; faction
+  members are computed from that source rather than separately duplicated.
+  Friendly/enemy affiliations are not membership. Faction hierarchy and
+  ally/rival links are independently authored relationships.
+- **Item and story-thread publishing:** both remain GM-only by default.
+  A player version requires a separately, explicitly authored public card or
+  description and explicit reveal. Never publish an existing private
+  story-thread reminder, GM notes, or other private catalog/thread content
+  implicitly.
+- **Puzzles:** eventual TypeScript/web mini-games execute in an ephemeral
+  runtime without access to the campaign database. The GM operates the
+  puzzle; the player projector receives safe read-only visuals only.
+  Detailed runtime, packaging, isolation and authoring acceptance remain to
+  be designed; this does not approve campaign DB integration or a player
+  input channel.
 
 Priority order:
 
