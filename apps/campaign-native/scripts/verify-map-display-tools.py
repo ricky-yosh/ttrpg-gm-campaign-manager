@@ -22,7 +22,17 @@ out=Path(sys.argv[1]).resolve() if len(sys.argv)>1 else Path(tempfile.mkdtemp())
 out.mkdir(parents=True,exist_ok=True)
 proxy=app/"scripts/worker-host-proxy.py"
 
-def capture(name,window,at,tree_at=None):
+def artwork_rect(tree):
+    matches=[e["rect"] for e in tree["elements"] if e.get("key")=="gm-map-canvas-image" and not e.get("exiting")]
+    assert len(matches)==1 and matches[0][2]>0 and matches[0][3]>0,matches
+    return matches[0]
+
+def image_point(rect,x,y):
+    assert 0<=x<=1 and 0<=y<=1
+    left,top,width,height=rect
+    return left+x*width,top+y*height
+
+def capture(name,window,at,tree_at=None,rect=None):
     work=Path(tempfile.mkdtemp(prefix="display-tools-",dir=out));package=work/"Fixture.campaign"
     ids=json.loads(subprocess.check_output([sys.executable,str(app/"scripts/map-fixture.py"),str(package)],env=dict(os.environ,CAMPAIGN_HOST=str(host))))
     env=dict(os.environ,CAMPAIGN_HOST=str(proxy),CAMPAIGN_REAL_HOST=str(host),CAMPAIGN_WORKER_TEST_MODE="normal",CAMPAIGN_WORKER_TEST_LOG=str(out/f"{name}-wire.jsonl"))
@@ -32,22 +42,39 @@ def capture(name,window,at,tree_at=None):
     def point(t,x,y):e.append(dict(t=t,window="gm",type="tap",x=x,y=y,hold=.04))
     def replace(t,key,value):
         tap(t,key);e.append(dict(t=t+.12,window="gm",type="key",name="a",cmd=True));e.append(dict(t=t+.24,window="gm",type="type",text=value,every=.02))
-    def stroke(t):e.append(dict(t=t,window="gm",type="drag",x=743,y=654,dx=20,dy=0,dur=.4))
-    e.append(dict(t=.1,type="resize",dw=240,dh=540,dur=.2,window="gm"))
+    if window=="player":
+        # The selected player window gets --size below; resize the separate
+        # default 1200x760 GM window to the same measured 1440x1700 layout.
+        e.append(dict(t=.1,type="resize",dw=240,dh=940,dur=.2,window="gm"))
     tap(.5,"browse-open");e.append(dict(t=.9,type="file-dialog",path=str(package),window="gm"));tap(1.4,"open-campaign")
     tap(3.0,"workspace-maps");tap(4.5,"directory-2-map-0")
     tap(6.5,"stage-map");tap(10.0,"play");tap(13.0,"pause")
     tap(15.0,"toggle-map-tools");tap(15.7,"map-tools-configure");tap(16.2,"map-tools-grid-Square");tap(16.7,"map-tools-show-grid")
     replace(17.2,"map-tools-grid-size","50");tap(18.0,"map-tools-snap");tap(18.6,"map-tools-confirm")
-    tap(20.0,"map-tools-calibrate");point(20.6,573,626.5);point(21.1,708,694)
-    replace(21.6,"map-tools-reference-distance","13.25");tap(22.4,"map-tools-units-metres");tap(23.0,"map-tools-confirm")
-    tap(24.4,"map-tools-ruler");point(24.9,573,626.5);point(25.3,708,694);tap(26.0,"map-tools-measure")
-    tap(27.2,"map-toggle-gm-fog");tap(27.8,"map-tools-reveal");stroke(28.3)
-    tap(29.3,"save-campaign");tap(30.0,"map-tools-discard")
-    tap(30.8,"map-tools-reveal");stroke(31.4);tap(32.4,"map-tools-confirm")
-    tap(34.2,"save-campaign");tap(38.0,"resume")
+    # An independent disposable prefix run measures the actual artwork.
+    # Keep the original 150-by-75 source-pixel calibration segment and the
+    # exact original normalized fog stroke on the synthetic map.
+    if rect is not None:
+        start=image_point(rect,.25,.25)
+        end=image_point(rect,.625,.5)
+        fog_start=image_point(rect,260/360,95/270)
+        fog_end=image_point(rect,280/360,95/270)
+        def stroke(t):
+            e.append(dict(t=t,window="gm",type="drag",x=fog_start[0],y=fog_start[1],
+                          dx=fog_end[0]-fog_start[0],dy=fog_end[1]-fog_start[1],dur=.4))
+        tap(20.0,"map-tools-calibrate");point(20.6,*start);point(21.1,*end)
+        replace(21.6,"map-tools-reference-distance","13.25");tap(22.4,"map-tools-units-metres");tap(23.0,"map-tools-confirm")
+        tap(24.4,"map-tools-ruler");point(24.9,*start);point(25.3,*end);tap(26.0,"map-tools-measure")
+        tap(27.2,"map-toggle-gm-fog");tap(27.8,"map-tools-reveal");stroke(28.3)
+        tap(29.3,"save-campaign");tap(30.0,"map-tools-discard")
+        tap(30.8,"map-tools-reveal");stroke(31.4);tap(32.4,"map-tools-confirm")
+        # The dedicated Presenter workspace now owns the Preview. Switching
+        # locally must not stage or resume; inspect saved-only Next before
+        # and after Save, then explicitly Resume.
+        tap(34.0,"shell-mode-presenter")
+        tap(36.2,"save-campaign");tap(40.0,"resume")
     script=work/"journey.json";script.write_text(json.dumps(dict(events=e)))
-    args=[binary,"--realtime","--window",window,"--scale","1","--fps","30","--script",script,"--at",str(at),
+    args=[binary,"--realtime","--window",window,"--size","1440x1700" if window=="gm" else "720x520","--scale","1","--fps","30","--script",script,"--at",str(at),
           "--tree",out/f"{name}.json","--snap",out/f"{name}.png"]
     if tree_at:args+=["--tree-at",tree_at]
     with (out/f"{name}.log").open("w") as log:subprocess.run(args,env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
@@ -78,8 +105,12 @@ def pixel(frame,x,y):
     image=Image.open(io.BytesIO(base64.b64decode(frame["imageUrl"].split(",",1)[1])))
     return image.convert("RGB").getpixel((x,y))
 
-package,ids,tree,wire=capture("display-gm","gm",41.2,"19.8,23.9,26.9,28.9,29.7,30.5,32.0,33.8,37.5")
-snapshots=[json.loads((out/f"display-gm.{i}.json").read_text()) for i in range(9)]
+_,_,geometry_tree,_=capture("display-geometry","gm",19.8)
+rect=artwork_rect(geometry_tree)
+assert "Record applied" in status(geometry_tree),status(geometry_tree)
+package,ids,tree,wire=capture("display-gm","gm",42.8,"19.8,23.9,26.9,28.9,29.7,30.5,32.0,33.2,35.5,39.2",rect)
+snapshots=[json.loads((out/f"display-gm.{i}.json").read_text()) for i in range(10)]
+assert all(artwork_rect(t)==rect for t in snapshots[:8])
 assert "Record applied" in status(snapshots[0]),status(snapshots[0])
 assert has(snapshots[0],"gm-map-canvas-display-overlay")
 assert "Record applied" in status(snapshots[1]),status(snapshots[1])
@@ -92,8 +123,9 @@ assert "Display-tool draft discarded" in status(snapshots[5]),status(snapshots[5
 assert "fog rectangles staged" in status(snapshots[6]),status(snapshots[6])
 assert "Record applied" in status(snapshots[7]),status(snapshots[7])
 # Before save, neither paused preview nor output gains private/hidden markers.
-assert not has(snapshots[7],"gm-preview-marker-label-1","FOG_HIDDEN_CANARY")
-assert has(snapshots[8],"preview-mode","NEXT") and has(snapshots[8],"gm-preview-marker-label-1","FOG_HIDDEN_CANARY")
+assert has(snapshots[8],"preview-mode","NEXT") and has(snapshots[8],"gm-preview-marker-label-0","Scout")
+assert not has(snapshots[8],"gm-preview-marker-label-1","FOG_HIDDEN_CANARY")
+assert has(snapshots[9],"preview-mode","NEXT") and has(snapshots[9],"gm-preview-marker-label-1","FOG_HIDDEN_CANARY")
 assert count(wire,"map.configure")==1 and count(wire,"map.calibrate")==1
 assert count(wire,"map.measure")==1 and count(wire,"map.fog.paint")==1 and count(wire,"campaign.save")==1
 assert count(wire,"presentation.stage")==1 and count(wire,"presentation.resume")==1
@@ -111,14 +143,19 @@ assert revealed(64,64) and revealed(192,89) and not revealed(240,200)
 assert live is None and presenter["status"]=="stopped"
 assert [m["label"] for m in presenter["live"]["markers"]]==["Scout","FOG_HIDDEN_CANARY"]
 # Independent held and resumed actual player captures; no GM overlay/notes.
-held,held_ids,held_tree,held_wire=capture("display-held","player",37.5)
+held,held_ids,held_tree,held_wire=capture("display-held","player",39.2,rect=rect)
 public(held_tree,True)
-_,_,held_checkpoint,held_live=readback(held,held_ids)
+_,held_map,held_checkpoint,held_live=readback(held,held_ids)
+assert held_map["map"]["calibration"]==record["calibration"]
+assert held_map["map"]["visibility"]["fog"]==record["visibility"]["fog"]
 assert held_live is None and held_checkpoint["checkpointPaused"]
 assert [m["label"] for m in held_checkpoint["live"]["markers"]]==["Scout"]
 assert [m["label"] for m in held_checkpoint["next"]["markers"]]==["Scout","FOG_HIDDEN_CANARY"]
 assert pixel(held_checkpoint["live"],300,105)!=pixel(held_checkpoint["next"],300,105)
 assert pixel(held_checkpoint["live"],380,250)==pixel(held_checkpoint["next"],380,250)
-_,_,resumed_tree,resumed_wire=capture("display-resumed","player",41.2)
+resumed,resumed_ids,resumed_tree,resumed_wire=capture("display-resumed","player",42.8,rect=rect)
 public(resumed_tree,False)
+_,resumed_map,_,_=readback(resumed,resumed_ids)
+assert resumed_map["map"]["calibration"]==record["calibration"]
+assert resumed_map["map"]["visibility"]["fog"]==record["visibility"]["fog"]
 print(f"Native generic display tools: exact calibration/grid, read-only ruler, confirmed fog brush, held public raster and independent readback verified: {out}")
