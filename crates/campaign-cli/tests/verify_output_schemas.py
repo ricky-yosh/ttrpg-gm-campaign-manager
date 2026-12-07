@@ -45,6 +45,14 @@ EXPECTED = {
     "knowledge.list", "knowledge.get", "knowledge.set",
     "presentation.npc", "presentation.location", "presentation.faction", "presentation.inventory",
     "history.undo", "history.redo",
+    "npc.create", "npc.update", "npc.undo", "npc.redo", "location.create", "location.update",
+    "faction.create", "faction.update", "inventory.update", "item.create", "item.update",
+    "thread.create", "thread.update", "session.create", "session.update", "session.capture",
+    "session.visit.record", "session.visit.update", "session.visit.remove", "session.visit.reorder",
+    "session.beat.setPlace", "map.create", "map.update", "map.calibrate", "map.configure",
+    "map.fog.paint", "map.visibility.set", "map.visibility.setTitle", "map.visibility.reset",
+    "creature.definition.create", "creature.instance.create", "creature.instance.update",
+    "scene.create", "scene.update",
 }
 
 
@@ -186,13 +194,38 @@ def main():
             first = c.call("npc.create", name="Guide A", expectedRevision=rev)
             rev = first["revision"]
             npc = first["npc"]["id"]
+            # Creation undo removes the selected NPC; both repeated NPC
+            # fields are required null rather than omitted. Redo restores it.
+            removed_npc = c.call("npc.undo", npcId=npc, expectedRevision=rev)
+            assert removed_npc["npc"] is None and removed_npc["history"]["npc"] is None
+            assert removed_npc["label"] == "Create NPC"
+            for mutate in (
+                lambda v: v.pop("npc"),
+                lambda v: v["history"].pop("npc"),
+                lambda v: v["history"].pop("undoLabel"),
+            ):
+                malformed = copy.deepcopy(removed_npc)
+                mutate(malformed)
+                c.reject("npc.undo", malformed)
+            restored_npc = c.call("npc.redo", npcId=npc, expectedRevision=removed_npc["revision"])
+            assert restored_npc["npc"] == first["npc"] == restored_npc["history"]["npc"]
+            rev = restored_npc["revision"]
             raw_notes = [{"type": "extension-node", "pluginState": {"arbitrary": [0, False, None]},
                           "children": [{"text": "Fixture leaf", "customMark": {"x": 1}}]}]
             dossier = first["npc"]["presentation"]
             raw_statblock = {"custom": {"array": [1, None, "raw"], "flags": [True, False]}}
             dossier["statblock"]["data"] = raw_statblock
-            rev = c.call("npc.update", npcId=npc, notes=raw_notes, presentation=dossier,
-                         expectedRevision=rev)["revision"]
+            edited_npc = c.call("npc.update", npcId=npc, notes=raw_notes, presentation=dossier,
+                                expectedRevision=rev)
+            assert edited_npc["npc"] == edited_npc["history"]["npc"]
+            assert edited_npc["history"]["redoLabel"] is None
+            malformed = copy.deepcopy(edited_npc)
+            malformed["npc"] = None
+            c.reject("npc.update", malformed)
+            malformed = copy.deepcopy(edited_npc)
+            malformed["history"]["npc"] = None
+            c.reject("npc.update", malformed)
+            rev = edited_npc["revision"]
             second = c.call("npc.create", name="Guide B", expectedRevision=rev)
             rev = second["revision"]
             session = c.call(
@@ -252,7 +285,12 @@ def main():
             c.call("record.deletePreview", target=target)
 
             location = c.call("location.create", name="Harbor", expectedRevision=rev)
+            loc_edit = copy.deepcopy(location["location"])
+            loc_edit["gmNotes"] = "Private location note"
+            location = c.call("location.update", location=loc_edit, expectedRevision=location["revision"])
             rev = location["revision"]
+            # Existing full-record no-op returns the identical DTO.
+            assert c.call("location.update", location=location["location"], expectedRevision=rev) == location
             faction = c.call("faction.create", name="Wardens", expectedRevision=rev)
             rev = faction["revision"]
             faction_id = faction["faction"]["id"]
@@ -271,6 +309,11 @@ def main():
                                expectedRevision=related["revision"])
             rev = structure["revision"]
             assert structure["faction"]["structure"]["parentId"] == related["faction"]["id"]
+            faction_edit = copy.deepcopy(structure["faction"])
+            faction_edit["gmNotes"] = "Private faction note"
+            faction = c.call("faction.update", faction=faction_edit, expectedRevision=rev)
+            rev = faction["revision"]
+            assert faction["faction"]["structure"] == structure["faction"]["structure"]
             map_record = c.call("map.create", name="Public map", kind="World",
                                 width=image["width"], height=image["height"],
                                 image={"type": "img", "url": image["dataUrl"]},
@@ -281,6 +324,24 @@ def main():
                                 party={"x": 0.25, "y": 0.75}, expectedRevision=rev)
             rev = map_record["revision"]
             map_id = map_record["map"]["id"]
+            map_edit = copy.deepcopy(map_record["map"])
+            map_edit["name"] = "Renamed private map"
+            map_record = c.call("map.update", map=map_edit, expectedRevision=rev)
+            rev = map_record["revision"]
+            calibrated = c.call("map.calibrate", mapId=map_id,
+                                pointA={"x": 0.0, "y": 0.0}, pointB={"x": 1.0, "y": 0.0},
+                                knownDistance=3.0, units="metres", expectedRevision=rev)
+            rev = calibrated["revision"]
+            configured_map = c.call("map.configure", mapId=map_id, expectedRevision=rev,
+                                    grid={"mode":"square","visible":True,"size":2.0,
+                                          "offsetX":0.0,"offsetY":0.0,"orientation":"pointy"},
+                                    snap=False)
+            rev = configured_map["revision"]
+            titled = c.call("map.visibility.setTitle", mapId=map_id, publicTitle="Temporary title",
+                            expectedRevision=rev)
+            reset = c.call("map.visibility.reset", mapId=map_id, expectedRevision=titled["revision"])
+            rev = reset["revision"]
+            assert c.call("map.visibility.reset", mapId=map_id, expectedRevision=rev) == reset
             token = c.call("token.create", mapId=map_id, sourceKind="npc", sourceId=npc,
                            x=0.75, y=0.25, expectedRevision=rev)
             rev = token["revision"]
@@ -292,12 +353,50 @@ def main():
                                   ({"kind": "party"}, None)):
                 rev = c.call("map.visibility.set", mapId=map_id, target=marker,
                              visible=True, publicLabel=label, expectedRevision=rev)["revision"]
+            session_edit = c.call("session.get", sessionId=session_id)["session"]
+            session_edit["date"] = "2026-12-07"
+            edited_session = c.call("session.update", session=session_edit, expectedRevision=rev)
+            rev = edited_session["revision"]
+            captured = c.call("session.capture", sessionId=session_id, text="Literal private <note>",
+                              expectedRevision=rev)
+            assert captured["session"]["happened"][-1]["children"][0]["text"] == "Literal private <note>"
+            rev = captured["revision"]
+            place = {"kind": "location", "locationId": location["location"]["id"]}
+            first_visit = c.call("session.visit.record", sessionId=session_id, place=place,
+                                 note="First visit", expectedRevision=rev)
+            first_visit_id = first_visit["session"]["visits"][0]["id"]
+            second_visit = c.call("session.visit.record", sessionId=session_id,
+                                  place={"kind":"pin","mapId":map_id,"pinId":"PRIVATE_PIN"},
+                                  note="Second visit", expectedRevision=first_visit["revision"])
+            second_visit_id = second_visit["session"]["visits"][1]["id"]
+            corrected = c.call("session.visit.update", sessionId=session_id, visitId=first_visit_id,
+                               note="Corrected private visit", expectedRevision=second_visit["revision"])
+            reordered = c.call("session.visit.reorder", sessionId=session_id, visitId=second_visit_id,
+                               index=0, expectedRevision=corrected["revision"])
+            assert reordered["session"]["visits"][0]["id"] == second_visit_id
+            removed_visit = c.call("session.visit.remove", sessionId=session_id, visitId=second_visit_id,
+                                   expectedRevision=reordered["revision"])
+            assert len(removed_visit["session"]["visits"]) == 1
+            planned = c.call("session.beat.setPlace", sessionId=session_id, beatId="beat",
+                             place=place, expectedRevision=removed_visit["revision"])
+            cleared = c.call("session.beat.setPlace", sessionId=session_id, beatId="beat",
+                             place=None, expectedRevision=planned["revision"])
+            assert cleared["session"]["beats"][0]["place"] is None
+            malformed = copy.deepcopy(cleared)
+            del malformed["session"]["beats"][0]["place"]
+            c.reject("session.beat.setPlace", malformed)
+            rev = cleared["revision"]
             inventory_value = {"gold": 7, "entries": [{"id": "rope", "name": "Rope",
                                 "kind": "item", "quantity": 1, "note": "Public"}]}
             rev = c.call("inventory.update", inventory=inventory_value, expectedRevision=rev)["revision"]
             scene = c.call("scene.create", gmName="PRIVATE_SCENE_CUE",
                            imageUrl=image["dataUrl"], expectedRevision=rev)
-            rev = scene["revision"]
+            # Scene mutation returns the full record, unlike metadata-only list.
+            scene_updated = c.call("scene.update", sceneId=scene["scene"]["id"],
+                                   gmName="PRIVATE_SCENE_CUE", publicTitle=None,
+                                   imageUrl=image["dataUrl"], expectedRevision=scene["revision"])
+            assert scene_updated == scene
+            rev = scene_updated["revision"]
             rev = c.call("knowledge.set", target=target, state="known",
                          expectedRevision=rev)["revision"]
 
@@ -309,8 +408,14 @@ def main():
                 {"id": "fixture-text", "label": "Text", "kind": "text", "options": []},
                 {"id": "fixture-number", "label": "Number", "kind": "number", "options": []},
                 {"id": "fixture-flag", "label": "Flag", "kind": "checkbox", "options": []}]
-            rev = c.call("item.update", item=item_value, newFields=item_fields,
-                         expectedRevision=item_fixture["revision"])["revision"]
+            item_edited = c.call("item.update", item=item_value, newFields=item_fields,
+                                 expectedRevision=item_fixture["revision"])
+            assert item_edited["item"]["values"] == item_value["values"]
+            assert item_edited["itemFields"] == item_fields
+            malformed = copy.deepcopy(item_edited)
+            del malformed["itemFields"]
+            c.reject("item.update", malformed)
+            rev = item_edited["revision"]
             rev = c.call("record.archive", target={"kind": "item", "id": item_value["id"]},
                          expectedRevision=rev)["revision"]
             definition = c.call("creature.definition.create", sourceId="fixture-catalog",
@@ -319,6 +424,8 @@ def main():
                                            "data": {"custom": ["fixture"]}}, expectedRevision=rev)
             instance = c.call("creature.instance.create", definitionId=definition["definition"]["id"],
                               name="Local fixture", expectedRevision=definition["revision"])
+            instance = c.call("creature.instance.update", instanceId=instance["instance"]["id"],
+                              notes="Private local note", expectedRevision=instance["revision"])
             rev = instance["revision"]
             public_item = c.call("item.create", name="PRIVATE_ITEM_TITLE", expectedRevision=rev)
             rev = public_item["revision"]

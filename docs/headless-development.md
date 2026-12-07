@@ -1512,11 +1512,22 @@ public serialization types with singleton discriminators; no raw dossier,
 ID or private data is added. Knowledge is a GM-only inspection/mutation
 result; global Undo/Redo includes label and actual typed history status.
 
+The sixth batch advertises the actual ordinary record create/update
+results, including map calibration/configuration/visibility authoring,
+private session capture and visit/place edits, and creature/scene
+authoring. Matching getter/mutation result shapes share the same
+serializer type. Compound item edit still returns the accepted item
+and shared field definitions, including a no-op. NPC update includes the
+non-null record and repeated history record with nullable labels; the
+compatibility NPC Undo/Redo result includes a label and both required
+nullable NPC fields (undoing creation removes the record). These are
+GM authoring results, not player publication.
+
 Unmigrated methods remain absent rather than advertising permissive
-placeholders. Direct record mutation acknowledgements, session-reference
-and place projections, token/geometry/overlay query and edit results,
-NPC-specific edit history, and the discovery envelope remain subsequent
-typed-result work. No database or result wire shape changes are introduced.
+placeholders. The remaining session-reference/place query projections,
+token/geometry/overlay query/edit replies and the discovery envelope
+remain subsequent typed-result work. No database or result wire shape
+changes are introduced.
 
 The Cargo registry regression checks exact coverage and required-nullable
 fields. For standards-based consumer validation against a real default CLI
@@ -1547,7 +1558,10 @@ fixtures also exercise empty/nonempty record lists, exact archived getter
 versus active list, scene metadata-only summaries, strict domain keys,
 working-copy stateless public previews, knowledge state and history actions,
 and recursive workspace split/pane/position/history serialization through
-actual status/apply calls. The discovery map remains a partial contract until the
+actual status/apply calls. Direct mutation fixtures exercise real changed
+and no-op record results, compound item definitions, nullable NPC creation
+Undo and restored Redo, private literal capture, historical visit and
+beat plan edits, map display authoring and scene/creature updates. The discovery map remains a partial contract until the
 remaining actual output DTOs are migrated.
 
 ### Storage and compatibility

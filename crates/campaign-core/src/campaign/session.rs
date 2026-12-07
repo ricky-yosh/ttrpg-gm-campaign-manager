@@ -291,6 +291,44 @@ struct ItemListResult<'a> {
 
 #[derive(Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ItemEditResult<'a> {
+    revision: u64,
+    item: &'a CampaignItem,
+    item_fields: &'a [ItemFieldDefinition],
+}
+
+/// The compatibility NPC history result deliberately repeats the selected
+/// record. A creation undo can remove that record, so the action result
+/// uses required nullable NPC fields while a dossier update does not.
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct NpcHistorySnapshot<'a, N> {
+    npc: N,
+    can_undo: bool,
+    can_redo: bool,
+    undo_label: Option<&'a str>,
+    redo_label: Option<&'a str>,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct NpcEditResult<'a> {
+    revision: u64,
+    npc: &'a Npc,
+    history: NpcHistorySnapshot<'a, &'a Npc>,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct NpcHistoryActionResult<'a> {
+    revision: u64,
+    npc: Option<&'a Npc>,
+    label: &'a str,
+    history: NpcHistorySnapshot<'a, Option<&'a Npc>>,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SceneListResult<'a> {
     revision: u64,
     scenes: Vec<scene::SceneSummary<'a>>,
@@ -1280,23 +1318,23 @@ impl Session {
         method!("npc.list" => Empty, NpcListResult<'static>);
         method!("npc.get" => GetNpc, NpcResult<'static>);
         method!("presentation.npc" => GetNpc, presentation::NpcCard<'static>);
-        method!("npc.create" => CreateNpc);
-        method!("npc.update" => EditNpc);
-        method!("npc.undo" => HistoryStep);
-        method!("npc.redo" => HistoryStep);
+        method!("npc.create" => CreateNpc, NpcResult<'static>);
+        method!("npc.update" => EditNpc, NpcEditResult<'static>);
+        method!("npc.undo" => HistoryStep, NpcHistoryActionResult<'static>);
+        method!("npc.redo" => HistoryStep, NpcHistoryActionResult<'static>);
         method!("knowledge.list" => KnowledgeList, KnowledgeListResult<'static>);
         method!("knowledge.get" => KnowledgeGet, KnowledgeResult);
         method!("knowledge.set" => KnowledgeSet, KnowledgeResult);
         method!("location.list" => Empty, LocationListResult<'static>);
         method!("location.get" => GetLocation, LocationResult<'static>);
         method!("presentation.location" => GetLocation, presentation::LocationCard<'static>);
-        method!("location.create" => CreateLocation);
-        method!("location.update" => UpdateLocation);
+        method!("location.create" => CreateLocation, LocationResult<'static>);
+        method!("location.update" => UpdateLocation, LocationResult<'static>);
         method!("faction.list" => Empty, FactionListResult<'static>);
         method!("faction.get" => GetFaction, FactionResult<'static>);
         method!("presentation.faction" => GetFaction, presentation::FactionCard<'static>);
-        method!("faction.create" => CreateFaction);
-        method!("faction.update" => UpdateFaction);
+        method!("faction.create" => CreateFaction, FactionResult<'static>);
+        method!("faction.update" => UpdateFaction, FactionResult<'static>);
         method!("faction.members" => faction_relationships::MemberQuery, faction_relationships::MemberPage<'static>);
         method!("faction.affiliation.set" => SetFactionAffiliation, AffiliationResult);
         method!("faction.structure.set" => SetFactionStructure, FactionStructureResult);
@@ -1314,11 +1352,11 @@ impl Session {
         method!("presentation.stop" => PresenterInput, presenter::PresenterStatus<'static>);
         method!("presentation.new" => PresenterInput, presenter::PresenterStatus<'static>);
         method!("presentation.heartbeat" => PresenterInput, HeartbeatResult<'static>);
-        method!("inventory.update" => UpdateInventory);
+        method!("inventory.update" => UpdateInventory, InventoryResult<'static>);
         method!("item.list" => Empty, ItemListResult<'static>);
         method!("item.get" => GetItem, ItemResult<'static>);
-        method!("item.create" => CreateItem);
-        method!("item.update" => UpdateItem);
+        method!("item.create" => CreateItem, ItemResult<'static>);
+        method!("item.update" => UpdateItem, ItemEditResult<'static>);
         method!("item.delete" => DeleteItem, DeleteAck);
         method!("thread.list" => Empty, ThreadListResult<'static>);
         method!("thread.get" => GetThread, ThreadResult<'static>);
@@ -1326,8 +1364,8 @@ impl Session {
         method!("record.publicCard.get" => PublicCardTargetInput, PublicCardResult);
         method!("record.publicCard.set" => SetPublicCard, PublicCardResult);
         method!("record.publicCard.reveal" => RevealPublicCard, PublicCardResult);
-        method!("thread.create" => CreateThread);
-        method!("thread.update" => UpdateThread);
+        method!("thread.create" => CreateThread, ThreadResult<'static>);
+        method!("thread.update" => UpdateThread, ThreadResult<'static>);
         method!("session.list" => Empty, SessionListResult<'static>);
         method!("session.get" => GetSession, SessionResult<'static>);
         method!("record.search" => record_search::SearchQuery, record_search::SearchPage);
@@ -1341,16 +1379,16 @@ impl Session {
         method!("record.deletePermanent" => PermanentDeleteRecord, DeleteRecordResult);
         method!("session.references" => GetSessionReferences);
         method!("session.backlinks" => GetSessionBacklinks);
-        method!("session.create" => CreateSession);
-        method!("session.update" => UpdateSession);
-        method!("session.capture" => CaptureSessionNote);
+        method!("session.create" => CreateSession, SessionResult<'static>);
+        method!("session.update" => UpdateSession, SessionResult<'static>);
+        method!("session.capture" => CaptureSessionNote, SessionResult<'static>);
         method!("session.places" => GetSession);
         method!("session.placeBacklinks" => GetSessionPlaceBacklinks);
-        method!("session.visit.record" => RecordSessionVisit);
-        method!("session.visit.update" => UpdateSessionVisit);
-        method!("session.visit.remove" => RemoveSessionVisit);
-        method!("session.visit.reorder" => ReorderSessionVisit);
-        method!("session.beat.setPlace" => SetSessionBeatPlace);
+        method!("session.visit.record" => RecordSessionVisit, SessionResult<'static>);
+        method!("session.visit.update" => UpdateSessionVisit, SessionResult<'static>);
+        method!("session.visit.remove" => RemoveSessionVisit, SessionResult<'static>);
+        method!("session.visit.reorder" => ReorderSessionVisit, SessionResult<'static>);
+        method!("session.beat.setPlace" => SetSessionBeatPlace, SessionResult<'static>);
         method!("map.list" => Empty, MapListResult<'static>);
         method!("map.get" => GetMap, MapResult<'static>);
         method!("template.preview" => PreviewTemplate);
@@ -1361,26 +1399,26 @@ impl Session {
         method!("template.remove" => RemoveTemplate);
         method!("map.snap" => SnapMap);
         method!("map.measure" => MeasureMap);
-        method!("map.create" => CreateMap);
-        method!("map.update" => UpdateMap);
-        method!("map.calibrate" => CalibrateMap);
-        method!("map.configure" => ConfigureMap);
+        method!("map.create" => CreateMap, MapResult<'static>);
+        method!("map.update" => UpdateMap, MapResult<'static>);
+        method!("map.calibrate" => CalibrateMap, MapResult<'static>);
+        method!("map.configure" => ConfigureMap, MapResult<'static>);
         method!("map.delete" => DeleteMap, DeleteAck);
-        method!("map.fog.paint" => PaintMapFog);
-        method!("map.visibility.set" => SetMapVisibility);
-        method!("map.visibility.setTitle" => SetMapPublicTitle);
-        method!("map.visibility.reset" => ResetMapVisibility);
+        method!("map.fog.paint" => PaintMapFog, MapResult<'static>);
+        method!("map.visibility.set" => SetMapVisibility, MapResult<'static>);
+        method!("map.visibility.setTitle" => SetMapPublicTitle, MapResult<'static>);
+        method!("map.visibility.reset" => ResetMapVisibility, MapResult<'static>);
         method!("creature.definition.list" => Empty, DefinitionListResult<'static>);
         method!("creature.definition.get" => GetCreatureDefinition, DefinitionResult<'static>);
-        method!("creature.definition.create" => CreateCreatureDefinition);
+        method!("creature.definition.create" => CreateCreatureDefinition, DefinitionResult<'static>);
         method!("scene.list" => Empty, SceneListResult<'static>);
         method!("scene.get" => GetScene, SceneResult<'static>);
-        method!("scene.create" => CreateScene);
-        method!("scene.update" => UpdateScene);
+        method!("scene.create" => CreateScene, SceneResult<'static>);
+        method!("scene.update" => UpdateScene, SceneResult<'static>);
         method!("creature.instance.list" => Empty, InstanceListResult<'static>);
         method!("creature.instance.get" => GetCreatureInstance, InstanceResult<'static>);
-        method!("creature.instance.create" => CreateCreatureInstance);
-        method!("creature.instance.update" => UpdateCreatureInstance);
+        method!("creature.instance.create" => CreateCreatureInstance, InstanceResult<'static>);
+        method!("creature.instance.update" => UpdateCreatureInstance, InstanceResult<'static>);
         method!("token.list" => ListTokens);
         method!("token.get" => GetToken);
         method!("token.previewMove" => PreviewTokenMove);
@@ -2705,7 +2743,10 @@ impl Session {
             Some(position),
         );
         self.commit(current, next, "Create NPC", vec![change])?;
-        Ok(json!({"revision": self.revision, "npc": npc}))
+        encode_output(NpcResult {
+            revision: self.revision,
+            npc: &npc,
+        })
     }
 
     fn npc_update(&mut self, mut input: EditNpc) -> Result<Value, CoreError> {
@@ -2769,17 +2810,17 @@ impl Session {
             self.campaign = Some(next);
             self.changed();
         }
-        Ok(json!({
-            "revision": self.revision,
-            "npc": result.npc,
-            "history": {
-                "npc": result.npc.clone(),
-                "canUndo": result.can_undo,
-                "canRedo": result.can_redo,
-                "undoLabel": result.undo_label,
-                "redoLabel": result.redo_label,
-            }
-        }))
+        encode_output(NpcEditResult {
+            revision: self.revision,
+            npc: &result.npc,
+            history: NpcHistorySnapshot {
+                npc: &result.npc,
+                can_undo: result.can_undo,
+                can_redo: result.can_redo,
+                undo_label: result.undo_label.as_deref(),
+                redo_label: result.redo_label.as_deref(),
+            },
+        })
     }
 
     fn npc_history(&mut self, input: HistoryStep, redo: bool) -> Result<Value, CoreError> {
@@ -2799,18 +2840,18 @@ impl Session {
             .cloned();
         self.campaign = Some(outcome.campaign);
         self.changed();
-        Ok(json!({
-            "revision": self.revision,
-            "npc": npc,
-            "label": outcome.label,
-            "history": {
-                "npc": npc.clone(),
-                "canUndo": outcome.status.can_undo,
-                "canRedo": outcome.status.can_redo,
-                "undoLabel": outcome.status.undo_label,
-                "redoLabel": outcome.status.redo_label,
+        encode_output(NpcHistoryActionResult {
+            revision: self.revision,
+            npc: npc.as_ref(),
+            label: &outcome.label,
+            history: NpcHistorySnapshot {
+                npc: npc.as_ref(),
+                can_undo: outcome.status.can_undo,
+                can_redo: outcome.status.can_redo,
+                undo_label: outcome.status.undo_label.as_deref(),
+                redo_label: outcome.status.redo_label.as_deref(),
             },
-        }))
+        })
     }
 
     fn knowledge_set(&mut self, input: KnowledgeSet) -> Result<Value, CoreError> {
@@ -2897,7 +2938,10 @@ impl Session {
             Some(position),
         );
         self.commit(current, next, "Create location", vec![change])?;
-        Ok(json!({"revision": self.revision, "location": location}))
+        encode_output(LocationResult {
+            revision: self.revision,
+            location: &location,
+        })
     }
 
     fn location_update(&mut self, input: UpdateLocation) -> Result<Value, CoreError> {
@@ -2945,10 +2989,16 @@ impl Session {
             &location,
         )?
         else {
-            return Ok(json!({"revision": self.revision, "location": location}));
+            return encode_output(LocationResult {
+                revision: self.revision,
+                location: &location,
+            });
         };
         self.commit(current, next, &label, vec![change])?;
-        Ok(json!({"revision": self.revision, "location": location}))
+        encode_output(LocationResult {
+            revision: self.revision,
+            location: &location,
+        })
     }
 
     fn faction_get(&self, input: GetFaction) -> Result<Value, CoreError> {
@@ -2984,7 +3034,10 @@ impl Session {
             Some(position),
         );
         self.commit(current, next, "Create faction", vec![change])?;
-        Ok(json!({"revision": self.revision, "faction": faction}))
+        encode_output(FactionResult {
+            revision: self.revision,
+            faction: &faction,
+        })
     }
 
     fn faction_update(&mut self, params: Value) -> Result<Value, CoreError> {
@@ -3016,10 +3069,16 @@ impl Session {
             &faction,
         )?
         else {
-            return Ok(json!({"revision": self.revision, "faction": faction}));
+            return encode_output(FactionResult {
+                revision: self.revision,
+                faction: &faction,
+            });
         };
         self.commit(current, next, &label, vec![change])?;
-        Ok(json!({"revision": self.revision, "faction": faction}))
+        encode_output(FactionResult {
+            revision: self.revision,
+            faction: &faction,
+        })
     }
 
     fn faction_members(
@@ -3184,7 +3243,10 @@ impl Session {
         let before = serde_json::to_value(&current.inventory).map_err(json_error)?;
         let after = serde_json::to_value(&inventory).map_err(json_error)?;
         if before == after {
-            return Ok(json!({"revision": self.revision, "inventory": inventory}));
+            return encode_output(InventoryResult {
+                revision: self.revision,
+                inventory: &inventory,
+            });
         }
         let mut next = current.clone();
         next.inventory = inventory.clone();
@@ -3194,7 +3256,10 @@ impl Session {
             after,
         );
         self.commit(current, next, "Update inventory", vec![change])?;
-        Ok(json!({"revision": self.revision, "inventory": inventory}))
+        encode_output(InventoryResult {
+            revision: self.revision,
+            inventory: &inventory,
+        })
     }
 
     fn item_get(&self, input: GetItem) -> Result<Value, CoreError> {
@@ -3223,7 +3288,10 @@ impl Session {
             Some(position),
         );
         self.commit(current, next, "Create item", vec![change])?;
-        Ok(json!({"revision": self.revision, "item": item}))
+        encode_output(ItemResult {
+            revision: self.revision,
+            item: &item,
+        })
     }
 
     fn item_update(&mut self, params: Value) -> Result<Value, CoreError> {
@@ -3269,18 +3337,18 @@ impl Session {
             ));
         }
         if changes.is_empty() {
-            return Ok(json!({
-                "revision": self.revision,
-                "item": item,
-                "itemFields": next.item_fields,
-            }));
+            return encode_output(ItemEditResult {
+                revision: self.revision,
+                item: &item,
+                item_fields: &next.item_fields,
+            });
         }
         self.commit(current, next.clone(), &label, changes)?;
-        Ok(json!({
-            "revision": self.revision,
-            "item": item,
-            "itemFields": next.item_fields,
-        }))
+        encode_output(ItemEditResult {
+            revision: self.revision,
+            item: &item,
+            item_fields: &next.item_fields,
+        })
     }
 
     fn public_card_get(&self, input: PublicCardTargetInput) -> Result<Value, CoreError> {
@@ -3505,7 +3573,10 @@ impl Session {
             Some(position),
         );
         self.commit(current, next, "Create story thread", vec![change])?;
-        Ok(json!({"revision": self.revision, "thread": thread}))
+        encode_output(ThreadResult {
+            revision: self.revision,
+            thread: &thread,
+        })
     }
 
     fn thread_origin_get(&self, input: GetThread) -> Result<Value, CoreError> {
@@ -3573,10 +3644,16 @@ impl Session {
             &thread,
         )?
         else {
-            return Ok(json!({"revision": self.revision, "thread": thread}));
+            return encode_output(ThreadResult {
+                revision: self.revision,
+                thread: &thread,
+            });
         };
         self.commit(current, next, &label, vec![change])?;
-        Ok(json!({"revision": self.revision, "thread": thread}))
+        encode_output(ThreadResult {
+            revision: self.revision,
+            thread: &thread,
+        })
     }
 
     fn session_get(&self, input: GetSession) -> Result<Value, CoreError> {
@@ -3711,7 +3788,10 @@ impl Session {
             Some(position),
         );
         self.commit(current, next, "Create session", vec![change])?;
-        Ok(json!({"revision": self.revision, "session": session}))
+        encode_output(SessionResult {
+            revision: self.revision,
+            session: &session,
+        })
     }
 
     fn session_update(&mut self, params: Value) -> Result<Value, CoreError> {
@@ -3762,10 +3842,16 @@ impl Session {
             &session,
         )?
         else {
-            return Ok(json!({"revision": self.revision, "session": session}));
+            return encode_output(SessionResult {
+                revision: self.revision,
+                session: &session,
+            });
         };
         self.commit(current, next, &label, vec![change])?;
-        Ok(json!({"revision": self.revision, "session": session}))
+        encode_output(SessionResult {
+            revision: self.revision,
+            session: &session,
+        })
     }
 
     /// Explicit during-play private note append. Preserve all previously
@@ -3809,7 +3895,10 @@ impl Session {
         )?
         .ok_or_else(|| CoreError::new("internal", "Quick capture failed to append its note."))?;
         self.commit(current, next, "Capture private session note", vec![change])?;
-        Ok(json!({"revision":self.revision,"session":session}))
+        encode_output(SessionResult {
+            revision: self.revision,
+            session: &session,
+        })
     }
 
     fn session_places(&self, input: GetSession) -> Result<Value, CoreError> {
@@ -3877,12 +3966,18 @@ impl Session {
             &session,
         )?
         else {
-            return Ok(json!({"revision": self.revision, "session": session}));
+            return encode_output(SessionResult {
+                revision: self.revision,
+                session: &session,
+            });
         };
         let mut next = current.clone();
         next.sessions[index] = session.clone();
         self.commit(current, next, label, vec![change])?;
-        Ok(json!({"revision": self.revision, "session": session}))
+        encode_output(SessionResult {
+            revision: self.revision,
+            session: &session,
+        })
     }
 
     fn session_visit_record(&mut self, input: RecordSessionVisit) -> Result<Value, CoreError> {
@@ -4042,7 +4137,10 @@ impl Session {
             Some(position),
         );
         self.commit(current, next, "Create map", vec![change])?;
-        Ok(json!({"revision": self.revision, "map": map}))
+        encode_output(MapResult {
+            revision: self.revision,
+            map: &map,
+        })
     }
 
     fn map_update(&mut self, input: UpdateMap) -> Result<Value, CoreError> {
@@ -4163,10 +4261,16 @@ impl Session {
             &map,
         )?
         else {
-            return Ok(json!({"revision": self.revision, "map": map}));
+            return encode_output(MapResult {
+                revision: self.revision,
+                map: &map,
+            });
         };
         self.commit(current, next, &label, vec![change])?;
-        Ok(json!({"revision": self.revision, "map": map}))
+        encode_output(MapResult {
+            revision: self.revision,
+            map: &map,
+        })
     }
 
     fn template_preview(&self, input: PreviewTemplate) -> Result<Value, CoreError> {
@@ -4384,14 +4488,20 @@ impl Session {
             CoreError::new(code, error)
         })?;
         if !changed {
-            return Ok(json!({"revision":self.revision,"map":before}));
+            return encode_output(MapResult {
+                revision: self.revision,
+                map: &before,
+            });
         }
         let change = update_change(RecordTarget::new(RecordKind::Map, map_id), &before, map)?
             .ok_or_else(|| {
                 CoreError::new("internal", "Map visibility edit did not change the map.")
             })?;
         self.commit(current, next, label, vec![change])?;
-        Ok(json!({"revision":self.revision,"map":self.campaign()?.maps[index]}))
+        encode_output(MapResult {
+            revision: self.revision,
+            map: &self.campaign()?.maps[index],
+        })
     }
 
     fn map_calibrate(&mut self, input: CalibrateMap) -> Result<Value, CoreError> {
@@ -4420,13 +4530,16 @@ impl Session {
             &next.maps[index],
         )?
         else {
-            return Ok(json!({"revision": self.revision, "map": before}));
+            return encode_output(MapResult {
+                revision: self.revision,
+                map: &before,
+            });
         };
         self.commit(current, next, "Calibrate map", vec![change])?;
-        Ok(json!({
-            "revision": self.revision,
-            "map": self.campaign()?.maps[index],
-        }))
+        encode_output(MapResult {
+            revision: self.revision,
+            map: &self.campaign()?.maps[index],
+        })
     }
 
     fn map_configure(&mut self, input: ConfigureMap) -> Result<Value, CoreError> {
@@ -4487,7 +4600,10 @@ impl Session {
             }
         }
         if !changed_units && !changed_grid && !changed_snap {
-            return Ok(json!({"revision": self.revision, "map": before}));
+            return encode_output(MapResult {
+                revision: self.revision,
+                map: &before,
+            });
         }
         let label = match (changed_units, changed_grid, changed_snap) {
             (true, false, false) => "Change map units",
@@ -4503,10 +4619,16 @@ impl Session {
             &map,
         )?
         else {
-            return Ok(json!({"revision": self.revision, "map": before}));
+            return encode_output(MapResult {
+                revision: self.revision,
+                map: &before,
+            });
         };
         self.commit(current, next, label, vec![change])?;
-        Ok(json!({"revision": self.revision, "map": map}))
+        encode_output(MapResult {
+            revision: self.revision,
+            map: &map,
+        })
     }
 
     fn map_snap(&self, input: SnapMap) -> Result<Value, CoreError> {
@@ -4611,7 +4733,10 @@ impl Session {
             Some(position),
         );
         self.commit(current, next, "Create scene cue", vec![change])?;
-        Ok(json!({"revision":self.revision,"scene":scene}))
+        encode_output(SceneResult {
+            revision: self.revision,
+            scene: &scene,
+        })
     }
 
     fn scene_update(&mut self, input: UpdateScene) -> Result<Value, CoreError> {
@@ -4644,12 +4769,18 @@ impl Session {
             &scene,
         )?
         else {
-            return Ok(json!({"revision":self.revision,"scene":scene}));
+            return encode_output(SceneResult {
+                revision: self.revision,
+                scene: &scene,
+            });
         };
         let mut next = current.clone();
         next.scenes[index] = scene.clone();
         self.commit(current, next, "Update scene cue", vec![change])?;
-        Ok(json!({"revision":self.revision,"scene":scene}))
+        encode_output(SceneResult {
+            revision: self.revision,
+            scene: &scene,
+        })
     }
 
     fn creature_definition_get(&self, input: GetCreatureDefinition) -> Result<Value, CoreError> {
@@ -4706,7 +4837,10 @@ impl Session {
             Some(position),
         );
         self.commit(current, next, "Create creature definition", vec![change])?;
-        Ok(json!({"revision": self.revision, "definition": definition}))
+        encode_output(DefinitionResult {
+            revision: self.revision,
+            definition: &definition,
+        })
     }
 
     fn creature_instance_get(&self, input: GetCreatureInstance) -> Result<Value, CoreError> {
@@ -4767,7 +4901,10 @@ impl Session {
             Some(position),
         );
         self.commit(current, next, "Create creature instance", vec![change])?;
-        Ok(json!({"revision": self.revision, "instance": instance}))
+        encode_output(InstanceResult {
+            revision: self.revision,
+            instance: &instance,
+        })
     }
 
     fn creature_instance_update(
@@ -4813,10 +4950,16 @@ impl Session {
             &updated,
         )?
         else {
-            return Ok(json!({"revision": self.revision, "instance": before}));
+            return encode_output(InstanceResult {
+                revision: self.revision,
+                instance: &before,
+            });
         };
         self.commit(current, next, label, vec![change])?;
-        Ok(json!({"revision": self.revision, "instance": updated}))
+        encode_output(InstanceResult {
+            revision: self.revision,
+            instance: &updated,
+        })
     }
 
     fn token_create(&mut self, input: CreateToken) -> Result<Value, CoreError> {
@@ -7697,6 +7840,40 @@ mod discovery_tests {
             "presentation.inventory",
             "history.undo",
             "history.redo",
+            "npc.create",
+            "npc.update",
+            "npc.undo",
+            "npc.redo",
+            "location.create",
+            "location.update",
+            "faction.create",
+            "faction.update",
+            "inventory.update",
+            "item.create",
+            "item.update",
+            "thread.create",
+            "thread.update",
+            "session.create",
+            "session.update",
+            "session.capture",
+            "session.visit.record",
+            "session.visit.update",
+            "session.visit.remove",
+            "session.visit.reorder",
+            "session.beat.setPlace",
+            "map.create",
+            "map.update",
+            "map.calibrate",
+            "map.configure",
+            "map.fog.paint",
+            "map.visibility.set",
+            "map.visibility.setTitle",
+            "map.visibility.reset",
+            "creature.definition.create",
+            "creature.instance.create",
+            "creature.instance.update",
+            "scene.create",
+            "scene.update",
         ];
         assert_eq!(outputs.len(), expected.len());
         for method in expected {
@@ -7779,6 +7956,82 @@ mod discovery_tests {
                 .unwrap()
                 .contains(&json!({"type":"null"}))
         );
+        for (getter, mutations) in [
+            ("npc.get", &["npc.create"][..]),
+            ("location.get", &["location.create", "location.update"][..]),
+            ("faction.get", &["faction.create", "faction.update"][..]),
+            ("inventory.get", &["inventory.update"][..]),
+            ("item.get", &["item.create"][..]),
+            ("thread.get", &["thread.create", "thread.update"][..]),
+            (
+                "session.get",
+                &[
+                    "session.create",
+                    "session.update",
+                    "session.capture",
+                    "session.visit.record",
+                    "session.visit.update",
+                    "session.visit.remove",
+                    "session.visit.reorder",
+                    "session.beat.setPlace",
+                ][..],
+            ),
+            (
+                "map.get",
+                &[
+                    "map.create",
+                    "map.update",
+                    "map.calibrate",
+                    "map.configure",
+                    "map.fog.paint",
+                    "map.visibility.set",
+                    "map.visibility.setTitle",
+                    "map.visibility.reset",
+                ][..],
+            ),
+            ("scene.get", &["scene.create", "scene.update"][..]),
+            (
+                "creature.definition.get",
+                &["creature.definition.create"][..],
+            ),
+            (
+                "creature.instance.get",
+                &["creature.instance.create", "creature.instance.update"][..],
+            ),
+        ] {
+            for mutation in mutations {
+                assert_eq!(outputs[*mutation], outputs[getter], "{mutation}");
+            }
+        }
+        let item_edit = &outputs["item.update"];
+        assert_required(item_edit, "itemFields");
+        assert_eq!(item_edit["properties"]["itemFields"]["type"], "array");
+        let npc_edit = &outputs["npc.update"];
+        assert_eq!(npc_edit["properties"]["npc"], json!({"$ref":"#/$defs/Npc"}));
+        let edit_history = &npc_edit["$defs"]["NpcHistorySnapshot"];
+        assert_eq!(
+            edit_history["properties"]["npc"],
+            json!({"$ref":"#/$defs/Npc"})
+        );
+        let npc_action = &outputs["npc.undo"];
+        assert_eq!(&outputs["npc.redo"], npc_action);
+        let action_history = &npc_action["$defs"]["NpcHistorySnapshot"];
+        for schema in [npc_action, action_history] {
+            assert_required(schema, "npc");
+            assert!(schema["properties"]["npc"]["anyOf"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({"type":"null"})));
+        }
+        for schema in [edit_history, action_history] {
+            for field in ["undoLabel", "redoLabel"] {
+                assert_required(schema, field);
+                assert!(schema["properties"][field]["type"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("null")));
+            }
+        }
         let workspace = &outputs["workspace.status"];
         assert_eq!(&outputs["workspace.apply"], workspace);
         for field in [
