@@ -7,6 +7,9 @@
 //! An unacknowledged request may already have applied; preserve draft and
 //! reconcile explicitly. A rejected RPC carries authoritative error data.
 
+#[path = "request_deadlines.rs"]
+mod request_deadlines;
+use request_deadlines::Policy;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{
@@ -21,7 +24,7 @@ use std::{
 pub(crate) struct Limits {
     pub request_bytes: usize,
     pub response_bytes: usize,
-    pub request_timeout: Duration,
+    deadlines: Policy,
     pub shutdown_grace: Duration,
 }
 
@@ -33,7 +36,7 @@ impl Default for Limits {
             // Full saved campaign or two redacted map frames can be larger
             // than a request; still reject unbounded response streams.
             response_bytes: 128 * 1024 * 1024,
-            request_timeout: Duration::from_secs(30),
+            deadlines: Policy::default(),
             shutdown_grace: Duration::from_secs(2),
         }
     }
@@ -136,7 +139,6 @@ impl Transport {
     pub(crate) fn spawn(command: &mut Command, limits: Limits) -> Result<Self, TransportError> {
         if limits.request_bytes == 0
             || limits.response_bytes == 0
-            || limits.request_timeout.is_zero()
             || limits.shutdown_grace.is_zero()
         {
             return Err(TransportError::BeforeSend(
@@ -237,7 +239,7 @@ impl Transport {
             .write_all(b"\n")
             .map_err(|error| TransportError::BeforeSend(error.to_string()))?;
         let deadline = Instant::now()
-            .checked_add(self.limits.request_timeout)
+            .checked_add(self.limits.deadlines.timeout(method))
             .ok_or_else(|| TransportError::BeforeSend("Invalid request deadline.".into()))?;
         if writer.try_send(buffer.bytes).is_err() {
             let _ = self.abort();
@@ -405,7 +407,12 @@ mod tests {
         Limits {
             response_bytes: 1024,
             request_bytes: 1024,
-            request_timeout: Duration::from_millis(250),
+            deadlines: Policy::bounded(
+                Duration::from_millis(250),
+                Duration::from_millis(250),
+                Duration::from_millis(250),
+            )
+            .unwrap(),
             shutdown_grace: Duration::from_millis(250),
         }
     }
@@ -503,6 +510,62 @@ read -r line; exit 0"#,
             ));
             assert!(start.elapsed() < Duration::from_secs(3));
             assert!(host.is_closed());
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod deadline_transport_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn delayed_host(delay: &str) -> Transport {
+        // Launch the delay script directly as the owned child; no shell subprocess.
+        let mut command = Command::new("python3");
+        command.args(["-c", "import json,sys,time\nr=json.loads(sys.stdin.readline());time.sleep(float(sys.argv[1]));print(json.dumps(dict(jsonrpc='2.0',id=r['id'],result={'method':r['method']})),flush=True);sys.stdin.read()", delay]);
+        let config = Limits {
+            deadlines: Policy::bounded(
+                Duration::from_millis(250),
+                Duration::from_millis(1000),
+                Duration::from_millis(1500),
+            )
+            .unwrap(),
+            shutdown_grace: Duration::from_millis(250),
+            ..Limits::default()
+        };
+        Transport::spawn(&mut command, config).unwrap()
+    }
+
+    #[test]
+    fn heavy_response_beyond_normal_deadline_is_accepted() {
+        let mut host = delayed_host("0.5");
+        let start = Instant::now();
+        assert_eq!(
+            host.call::<_, Value>("presentation.stage", json!({}))
+                .unwrap(),
+            json!({"method":"presentation.stage"})
+        );
+        assert!(start.elapsed() > Duration::from_millis(250));
+        assert!(host.shutdown().unwrap().unwrap().success());
+    }
+
+    #[test]
+    fn unknown_and_control_methods_keep_normal_deadline_and_frame_cap_is_finite() {
+        for (method, delay) in [
+            ("presentation.unknown", "0.5"),
+            ("presentation.stop", "0.5"),
+            ("presentation.stage", "1.7"),
+        ] {
+            let mut host = delayed_host(delay);
+            assert!(
+                matches!(host.call::<_,Value>(method,json!({})),Err(TransportError::Uncertain(reason)) if reason == "Host request timed out.")
+            );
+            assert!(host.is_closed());
+            assert!(host.shutdown().unwrap().is_none());
+            assert!(matches!(
+                host.call::<_, Value>(method, json!({})),
+                Err(TransportError::BeforeSend(_))
+            ));
         }
     }
 }
