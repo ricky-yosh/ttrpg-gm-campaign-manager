@@ -856,6 +856,57 @@ impl DirectoryScrollScope {
         self.status_tab(model.workspace.as_ref()?)
     }
 }
+/// Actual visible comparison geometry, not its remembered tab preference.
+/// A shorter read-only view may clamp a larger focused-editor offset.
+#[derive(Clone, Copy)]
+struct ComparisonScrollVisual {
+    mount_epoch: u64,
+    pane_epoch: u64,
+    y: f64,
+    max_y: f64,
+    viewport_y: f64,
+}
+impl ComparisonScrollVisual {
+    fn observed(
+        prior: Option<Self>,
+        scope: &DirectoryScrollScope,
+        pos: rune::ScrollPos,
+        admitted: bool,
+    ) -> (Self, bool) {
+        let next = Self {
+            mount_epoch: scope.mount_epoch,
+            pane_epoch: scope.pane_epoch,
+            y: f64::from(pos.offset[1].clamp(0., pos.max[1].max(0.))),
+            max_y: f64::from(pos.max[1].max(0.)),
+            viewport_y: f64::from(pos.viewport[1]),
+        };
+        let Some(old) = prior
+            .filter(|old| old.mount_epoch == next.mount_epoch && old.pane_epoch == next.pane_epoch)
+        else {
+            return (next, false);
+        };
+        // A first layout, resize, programmatic restoration or elastic return
+        // establishes only the actual visible position, never a preference.
+        if !admitted
+            || !matches!(
+                pos.source,
+                rune::ScrollSource::Direct | rune::ScrollSource::Momentum
+            )
+            || (old.max_y - next.max_y).abs() >= 0.5
+            || (old.viewport_y - next.viewport_y).abs() >= 0.5
+        {
+            return (next, false);
+        }
+        // Preserve a high remembered offset at the edge of a shorter view.
+        // Accumulate subpixel movement until it is effective; a no-motion
+        // direct wheel/momentum notification must not persist a clamp.
+        if (old.y - next.y).abs() < 0.5 {
+            return (old, false);
+        }
+        (next, true)
+    }
+}
+
 #[derive(Clone, Debug)]
 struct DirectoryScroll {
     scope: DirectoryScrollScope,
@@ -7459,6 +7510,7 @@ pub struct State {
     directory_scroll: Rc<RefCell<BTreeMap<Id, DirectoryScroll>>>,
     directory_mount_epoch: Cell<u64>,
     directory_pane_epochs: RefCell<BTreeMap<Id, u64>>,
+    comparison_scroll_visual: Rc<RefCell<BTreeMap<Id, ComparisonScrollVisual>>>,
     directory_next_pane_epoch: Cell<u64>,
     directory_focused_mounted: Cell<bool>,
     directory_checkpoint_pending: Option<DirectoryScroll>,
@@ -7530,7 +7582,11 @@ impl DerefMut for State {
     }
 }
 impl State {
-    pub(crate) fn visible_record_view(&self, pane: Id, tab: &Tab) -> Option<rune::El> {
+    fn exact_visible_record_scope(
+        &self,
+        pane: Id,
+        tab: &Tab,
+    ) -> Option<crate::visible_records::Scope> {
         if self.shell_mode != shell::Mode::Gm || self.failed || self.reconcile_required.is_some() {
             return None;
         }
@@ -7539,6 +7595,10 @@ impl State {
             .comparison_scopes(self.generation)
             .into_iter()
             .find(|s| s.pane == pane && s.tab == tab.id && s.destination == tab.destination)?;
+        self.visible_records.has_exact(&scope).then_some(scope)
+    }
+    pub(crate) fn visible_record_view(&self, pane: Id, tab: &Tab) -> Option<rune::El> {
+        let scope = self.exact_visible_record_scope(pane, tab)?;
         self.visible_records.view(&scope)
     }
 
@@ -7806,6 +7866,7 @@ impl State {
             directory_scroll: Rc::new(RefCell::new(BTreeMap::new())),
             directory_mount_epoch: Cell::new(0),
             directory_pane_epochs: RefCell::new(BTreeMap::new()),
+            comparison_scroll_visual: Rc::new(RefCell::new(BTreeMap::new())),
             directory_next_pane_epoch: Cell::new(0),
             directory_focused_mounted: Cell::new(false),
             directory_checkpoint_pending: None,
@@ -9103,7 +9164,22 @@ impl State {
             .filter_map(|pane| {
                 let tab = w.state.working.tree.active_tab(pane)?;
                 let focused = pane == focus;
-                self.ordinary_scroll_eligible(&tab.destination, focused)
+                let ordinary_comparison = !focused
+                    && matches!(
+                        &tab.destination,
+                        Destination::Record {
+                            record_kind: RecordKind::Npc
+                                | RecordKind::Session
+                                | RecordKind::Thread
+                                | RecordKind::Location
+                                | RecordKind::Faction
+                                | RecordKind::Scene,
+                            ..
+                        }
+                    )
+                    && !self.editor_archived(&tab.destination)
+                    && self.exact_visible_record_scope(pane, tab).is_some();
+                (self.ordinary_scroll_eligible(&tab.destination, focused) || ordinary_comparison)
                     .then(|| (pane, tab.id, tab.destination.clone(), focused))
             })
             .take(Self::MAX_DIRECTORY_MOUNTS)
@@ -9364,6 +9440,8 @@ impl State {
             .insert(scope.pane_id, scope.clone());
         let active = self.directory_observer_scope.clone();
         let events = self.directory_scroll.clone();
+        let visual = self.comparison_scroll_visual.clone();
+        let comparison = !scope.focused && matches!(&scope.destination, Destination::Record { .. });
         let wake = self.waker.clone();
         let blocked = self.workspace_input_blocked();
         // A record editor wraps to the pane, so it has a vertical-only
@@ -9372,8 +9450,28 @@ impl State {
             .then(|| scope.tab(&self.model).map(|tab| tab.position.scroll_x))
             .flatten();
         move |pos| {
-            if blocked
-                || active.borrow().get(&scope.pane_id) != Some(&scope)
+            if active.borrow().get(&scope.pane_id) != Some(&scope) {
+                return;
+            }
+            if comparison {
+                if !pos.offset[1].is_finite()
+                    || !pos.max[1].is_finite()
+                    || !pos.viewport[1].is_finite()
+                {
+                    return;
+                }
+                let mut visual = visual.borrow_mut();
+                let (next, moved) = ComparisonScrollVisual::observed(
+                    visual.get(&scope.pane_id).copied(),
+                    &scope,
+                    pos,
+                    !blocked,
+                );
+                visual.insert(scope.pane_id, next);
+                if !moved {
+                    return;
+                }
+            } else if blocked
                 || !matches!(
                     pos.source,
                     rune::ScrollSource::Direct | rune::ScrollSource::Momentum
@@ -9411,6 +9509,7 @@ impl State {
         if !self.directory_observer_scope.borrow().is_empty() {
             self.directory_observer_scope.borrow_mut().clear();
             self.directory_pane_epochs.borrow_mut().clear();
+            self.comparison_scroll_visual.borrow_mut().clear();
             self.directory_focused_mounted.set(false);
             self.directory_mount_epoch
                 .set(self.directory_mount_epoch.get().wrapping_add(1));
@@ -9443,6 +9542,15 @@ impl State {
                     })
             })
         });
+        self.comparison_scroll_visual
+            .borrow_mut()
+            .retain(|p, visual| {
+                visual.mount_epoch == self.directory_mount_epoch.get()
+                    && self.directory_pane_epochs.borrow().get(p) == Some(&visual.pane_epoch)
+                    && mounts.iter().any(|(pane, _, dest, focused)| {
+                        pane == p && !focused && matches!(dest, Destination::Record { .. })
+                    })
+            });
     }
     fn directory_scope_current(&self, scope: &DirectoryScrollScope) -> bool {
         self.shell_mode == shell::Mode::Gm
@@ -15453,6 +15561,7 @@ impl State {
             for pane in stale {
                 self.directory_scroll.borrow_mut().remove(&pane);
                 self.directory_pane_epochs.borrow_mut().remove(&pane);
+                self.comparison_scroll_visual.borrow_mut().remove(&pane);
                 self.directory_observer_scope.borrow_mut().remove(&pane);
             }
             return Err(
@@ -17582,6 +17691,9 @@ impl State {
             self.directory_pane_epochs
                 .borrow_mut()
                 .remove(&scroll.scope.pane_id);
+            self.comparison_scroll_visual
+                .borrow_mut()
+                .remove(&scroll.scope.pane_id);
             self.directory_observer_scope
                 .borrow_mut()
                 .remove(&scroll.scope.pane_id);
@@ -17640,6 +17752,9 @@ impl State {
                 .borrow_mut()
                 .remove(&sent.scope.pane_id);
             self.directory_pane_epochs
+                .borrow_mut()
+                .remove(&sent.scope.pane_id);
+            self.comparison_scroll_visual
                 .borrow_mut()
                 .remove(&sent.scope.pane_id);
             self.directory_observer_scope
@@ -21991,6 +22106,166 @@ mod tests {
             assert!(ui.directory_scroll_view(pane + 1000, tab).is_none());
             model = std::mem::replace(&mut ui.model, Model::empty());
         }
+    }
+
+    #[test]
+    fn comparison_scroll_requires_exact_cache_and_effective_visual_motion() {
+        use crate::workspace::{Action, Axis, DirectoryKind, Side};
+        let mut model = Model::connect();
+        model.campaign_name = TextEdit::new("Synthetic comparison scroll");
+        model.request_new().unwrap();
+        model
+            .create_story(RecordKind::Session, "Synthetic session".into())
+            .unwrap();
+        let tab = model
+            .workspace
+            .as_ref()
+            .unwrap()
+            .focused_tab()
+            .unwrap()
+            .clone();
+        let focus = model.workspace.as_ref().unwrap().state.working.focused_pane;
+        let mut remembered = tab.position.clone();
+        remembered.scroll_x = 17.;
+        remembered.scroll_y = 10_000.;
+        remembered.filter = "retained preference".into();
+        model
+            .workspace_action(Action::SetPosition {
+                tab_id: tab.id,
+                position: remembered.clone(),
+            })
+            .unwrap();
+        model
+            .workspace_action(Action::Open {
+                destination: Destination::Directory {
+                    directory: DirectoryKind::Characters,
+                },
+                pane_id: None,
+            })
+            .unwrap();
+        let focused_id = model.workspace.as_ref().unwrap().focused_tab().unwrap().id;
+        model
+            .workspace_action(Action::Split {
+                tab_id: tab.id,
+                target_pane_id: focus,
+                axis: Axis::Horizontal,
+                side: Side::After,
+            })
+            .unwrap();
+        let pane = model.workspace.as_ref().unwrap().state.working.focused_pane;
+        model
+            .workspace_action(Action::Focus { tab_id: focused_id })
+            .unwrap();
+        let mut ui = State::new();
+        ui.starting = false;
+        ui.model = model;
+        ui.begin_directory_scroll_render();
+        let tab = ui
+            .workspace
+            .as_ref()
+            .unwrap()
+            .state
+            .working
+            .tree
+            .active_tab(pane)
+            .unwrap()
+            .clone();
+        assert!(
+            ui.directory_scroll_view(pane, &tab).is_none(),
+            "Unavailable comparison must not mount preference observer"
+        );
+        let wanted = ui.model.comparison_scopes(ui.generation);
+        assert_eq!(wanted.len(), 1);
+        let rev = ui.workspace.as_ref().unwrap().workspace_revision;
+        ui.visible_records
+            .refresh(ui.model.host().unwrap(), wanted, rev)
+            .unwrap();
+        ui.begin_directory_scroll_render();
+        let (scope, key, x, y) = ui.directory_scroll_view(pane, &tab).unwrap();
+        assert!(!scope.focused);
+        assert_eq!((x, y), (17., 10_000.));
+        let observe = ui.directory_scroll_observer(scope.clone());
+        let mut pos = rune::ScrollPos::default();
+        pos.viewport = [400., 500.];
+        pos.max = [0., 150.];
+        pos.offset = [0., 150.];
+        // Restore is locally clamped, yet neither it nor a no-movement
+        // direct edge event is authorized to replace remembered y10000.
+        for source in [
+            rune::ScrollSource::None,
+            rune::ScrollSource::Programmatic,
+            rune::ScrollSource::EdgeReturn,
+            rune::ScrollSource::Direct,
+            rune::ScrollSource::Momentum,
+        ] {
+            pos.source = source;
+            observe(pos);
+            assert!(ui.directory_scroll.borrow().is_empty());
+        }
+        assert_eq!(tab.position, remembered);
+        pos.source = rune::ScrollSource::Direct;
+        pos.offset[1] = 149.8;
+        observe(pos);
+        assert!(ui.directory_scroll.borrow().is_empty());
+        pos.offset[1] = 149.;
+        observe(pos);
+        assert_eq!(ui.directory_scroll.borrow().get(&pane).unwrap().y, 149.);
+        ui.directory_scroll.borrow_mut().clear();
+        // Content geometry change is not meaningful movement even if
+        // the toolkit attributes the callback to a direct gesture.
+        pos.max[1] = 200.;
+        pos.offset[1] = 200.;
+        observe(pos);
+        assert!(ui.directory_scroll.borrow().is_empty());
+        pos.offset[1] = 190.;
+        observe(pos);
+        let sent = ui.directory_scroll.borrow_mut().remove(&pane).unwrap();
+        assert_eq!((sent.x, sent.y), (17., 190.));
+        let prior = ui.workspace.as_ref().unwrap().clone();
+        let guard = ui.guard();
+        let ack = sent.apply(&prior, ui.model.host().unwrap()).unwrap();
+        let mut outcome = Model::empty();
+        outcome.workspace = Some(ack);
+        ui.adopt_directory_checkpoint(
+            sent,
+            crate::host_worker::Ticket { id: 1, guard },
+            success_outcome(outcome),
+        );
+        assert_eq!(
+            ui.workspace.as_ref().unwrap().state.working.focused_pane,
+            focus
+        );
+        let tab = ui
+            .workspace
+            .as_ref()
+            .unwrap()
+            .state
+            .working
+            .tree
+            .active_tab(pane)
+            .unwrap()
+            .clone();
+        remembered.scroll_y = 190.;
+        assert_eq!(tab.position, remembered);
+        // Same accepted immutable cache, new workspace revision, same visual mount.
+        pos.offset[1] = 180.;
+        observe(pos);
+        assert!(ui.directory_scroll.borrow().is_empty());
+        ui.begin_directory_scroll_render();
+        let (fresh, stable, _, _) = ui.directory_scroll_view(pane, &tab).unwrap();
+        assert_ne!(fresh, scope);
+        assert_eq!(stable, key);
+        let current = ui.directory_scroll_observer(fresh);
+        pos.offset[1] = 190.;
+        current(pos);
+        assert!(ui.directory_scroll.borrow().is_empty());
+        ui.visible_records.clear();
+        ui.begin_directory_scroll_render();
+        assert!(ui.directory_scroll_view(pane, &tab).is_none());
+        pos.offset[1] = 160.;
+        current(pos);
+        assert!(ui.directory_scroll.borrow().is_empty());
+        assert!(!ui.comparison_scroll_visual.borrow().contains_key(&pane));
     }
 
     #[test]

@@ -533,6 +533,11 @@ impl Cache {
     pub(crate) fn clear(&mut self) {
         *self = Self::default();
     }
+    /// Only an independently verified immutable comparison record is eligible
+    /// for a position-bearing viewport. The unavailable placeholder is not.
+    pub(crate) fn has_exact(&self, scope: &Scope) -> bool {
+        self.records.iter().any(|record| &record.scope == scope)
+    }
     pub(crate) fn view(&self, scope: &Scope) -> Option<El> {
         self.records
             .iter()
