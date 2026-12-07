@@ -71,6 +71,7 @@ CASES = {
     "dossier-art": Case("verify-dossier-art-x11.py", "system-python", timeout=900),
     "npc-dossier-page": Case("verify-dossier-art-x11.py", "system-python", args=("--npc-page",), timeout=900),
     "npc-dossier-art-page": Case("verify-dossier-art-x11.py", "system-python", args=("--npc-art-page",), timeout=900),
+    "npc-literal-metadata": Case("verify-dossier-art-x11.py", "system-python", args=("--npc-metadata",), timeout=900),
     "note-clipboard-art-bearing": Case("verify-note-clipboard-x11.py", "system-python", args=("--with-dossier-art",), timeout=900),
     "creature-markers": Case("verify-creature-markers.py", group="atlas"),
     "creature-recovery": Case("verify-creature-recovery.py", group="atlas"),

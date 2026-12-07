@@ -189,26 +189,68 @@ pub(crate) enum StatField {
     Name,
     SizeAndType,
     Alignment,
+    ArmorClass,
+    HitPoints,
+    Speed,
+    Strength,
+    Dexterity,
+    Constitution,
+    Intelligence,
+    Wisdom,
+    Charisma,
+    SavingThrows,
     Skills,
+    DamageResistances,
+    DamageImmunities,
+    ConditionImmunities,
     Senses,
     Languages,
+    Challenge,
 }
 impl StatField {
-    // This narrow native milestone edits only literal descriptive metadata.
+    // Fixed legacy paths only, with no interpretation or derived values.
     // Every other stored tagged value remains read-only and is preserved.
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 20] = [
         Self::Name,
         Self::SizeAndType,
         Self::Alignment,
+        Self::ArmorClass,
+        Self::HitPoints,
+        Self::Speed,
+        Self::Strength,
+        Self::Dexterity,
+        Self::Constitution,
+        Self::Intelligence,
+        Self::Wisdom,
+        Self::Charisma,
+        Self::SavingThrows,
         Self::Skills,
+        Self::DamageResistances,
+        Self::DamageImmunities,
+        Self::ConditionImmunities,
         Self::Senses,
         Self::Languages,
+        Self::Challenge,
     ];
     fn path(self) -> &'static [&'static str] {
         match self {
             Self::Name => &["name"],
             Self::SizeAndType => &["sizeAndType"],
             Self::Alignment => &["alignment"],
+            Self::ArmorClass => &["armorClass"],
+            Self::HitPoints => &["hitPoints"],
+            Self::Speed => &["speed"],
+            Self::Strength => &["abilityScores", "strength"],
+            Self::Dexterity => &["abilityScores", "dexterity"],
+            Self::Constitution => &["abilityScores", "constitution"],
+            Self::Intelligence => &["abilityScores", "intelligence"],
+            Self::Wisdom => &["abilityScores", "wisdom"],
+            Self::Charisma => &["abilityScores", "charisma"],
+            Self::SavingThrows => &["savingThrows"],
+            Self::DamageResistances => &["damageResistances"],
+            Self::DamageImmunities => &["damageImmunities"],
+            Self::ConditionImmunities => &["conditionImmunities"],
+            Self::Challenge => &["challenge"],
             Self::Skills => &["skills"],
             Self::Senses => &["senses"],
             Self::Languages => &["languages"],
@@ -219,6 +261,20 @@ impl StatField {
             Self::Name => "Reference name",
             Self::SizeAndType => "Size and type",
             Self::Alignment => "Alignment",
+            Self::ArmorClass => "Armor class",
+            Self::HitPoints => "Hit points",
+            Self::Speed => "Speed",
+            Self::Strength => "Strength",
+            Self::Dexterity => "Dexterity",
+            Self::Constitution => "Constitution",
+            Self::Intelligence => "Intelligence",
+            Self::Wisdom => "Wisdom",
+            Self::Charisma => "Charisma",
+            Self::SavingThrows => "Saving throws",
+            Self::DamageResistances => "Damage resistances",
+            Self::DamageImmunities => "Damage immunities",
+            Self::ConditionImmunities => "Condition immunities",
+            Self::Challenge => "Challenge description",
             Self::Skills => "Skills (literal description)",
             Self::Senses => "Senses",
             Self::Languages => "Languages",
@@ -299,9 +355,16 @@ fn patch_path(root: &mut Value, path: &[&str], value: Value) -> Result<(), Strin
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LiteralKind {
+    Text,
+    Number,
+    Opaque,
+}
+
 struct LiteralDraft {
     field: Field,
-    literal_text: bool,
+    kind: LiteralKind,
     original_text: Option<String>,
     edit: Option<TextEdit>,
     replacement_started: bool,
@@ -309,15 +372,19 @@ struct LiteralDraft {
 }
 impl LiteralDraft {
     fn new(field: Field, original: Lookup<'_>) -> Self {
-        let (literal_text, text, display) = match original {
-            Lookup::Absent => (true, Some(String::new()), "Not entered".into()),
+        let (kind, text, display) = match original {
+            Lookup::Absent => (LiteralKind::Text, Some(String::new()), "Not entered".into()),
             Lookup::Present(Value::String(value)) => {
                 let text = (value.len() <= field.limit()).then(|| value.clone());
-                (true, text, bounded(value))
+                (LiteralKind::Text, text, bounded(value))
             }
-            Lookup::Present(value) => (false, None, opaque_summary(value)),
+            Lookup::Present(Value::Number(value)) if matches!(field, Field::Stat(_)) => {
+                let text = value.to_string();
+                (LiteralKind::Number, Some(text.clone()), text)
+            }
+            Lookup::Present(value) => (LiteralKind::Opaque, None, opaque_summary(value)),
             Lookup::UnsupportedParent => (
-                false,
+                LiteralKind::Opaque,
                 None,
                 "Unsupported stored parent; retained unchanged.".into(),
             ),
@@ -327,7 +394,7 @@ impl LiteralDraft {
             .map(|text| TextEdit::new(text).with_input_budget(InputBudget::chars(field.limit())));
         Self {
             field,
-            literal_text,
+            kind,
             original_text: text,
             edit,
             replacement_started: false,
@@ -335,7 +402,7 @@ impl LiteralDraft {
         }
     }
     fn long_original(&self) -> bool {
-        self.literal_text && self.original_text.is_none() && !self.replacement_started
+        self.kind == LiteralKind::Text && self.original_text.is_none() && !self.replacement_started
     }
     fn dirty(&self) -> bool {
         self.replacement_started
@@ -363,10 +430,17 @@ impl LiteralDraft {
                 self.field.limit()
             ));
         }
-        if !self.literal_text {
-            return Err("Unsupported value is read only.".into());
+        match self.kind {
+            LiteralKind::Text => Ok(Some(Value::String(edit.text.clone()))),
+            LiteralKind::Number => match serde_json::from_str::<Value>(&edit.text) {
+                Ok(Value::Number(number)) => Ok(Some(Value::Number(number))),
+                _ => Err(format!(
+                    "{} was stored as a number; enter a JSON number to retain its type.",
+                    self.field.title()
+                )),
+            },
+            LiteralKind::Opaque => Err("Unsupported value is read only.".into()),
         }
-        Ok(Some(Value::String(edit.text.clone())))
     }
 }
 
@@ -589,7 +663,7 @@ impl PrivateReferenceDraft {
         }
     }
     fn populated(item: &LiteralDraft) -> bool {
-        !item.literal_text
+        item.kind == LiteralKind::Opaque
             || item
                 .original_text
                 .as_ref()
@@ -738,6 +812,7 @@ impl PrivateReferenceDraft {
             bytes = bytes
                 .checked_add(match &value {
                     Value::String(text) => text.len(),
+                    Value::Number(number) => number.to_string().len(),
                     _ => 0,
                 })
                 .filter(|n| *n <= MAX_CHANGED_BYTES)
@@ -920,7 +995,7 @@ pub(crate) fn private_reference_section_view<S: 'static>(
                 "Non-object statblock data is retained read-only; it is never converted.",
             ));
         } else {
-            view=view.child(muted("Literal descriptive fields only. All other stored data is retained read only; no gameplay calculations."));
+            view=view.child(muted("Manually entered fictional reference values only. Other stored data is retained read only; no gameplay calculations."));
         }
     }
     if draft.inline
@@ -1001,6 +1076,11 @@ pub(crate) fn private_reference_section_view<S: 'static>(
                         .return_inserts_newline(true)
                         .on_edit(move |state: &mut S| lens(state, &request)),
                 );
+                if item.kind == LiteralKind::Number {
+                    block = block.child(muted(
+                        "Stored as a number; enter a number to retain its type.",
+                    ));
+                }
                 if edit.text.len() > field.limit() {
                     block = block.child(muted(
                         "Field exceeds the UTF-8 byte limit; shorten it before applying.",
@@ -1166,7 +1246,7 @@ mod tests {
         expected["presentation"]["statblock"]["data"]["senses"] = json!("Detailed observation");
         draft.apply_to(&scope(), &mut candidate).unwrap();
         assert_eq!(candidate, expected);
-        // Every unexposed historical value, including existing JSON numbers,
+        // Every unedited historical value, including existing JSON numbers,
         // remains exact rather than being retyped or independently interpreted.
         assert_eq!(
             candidate["presentation"]["statblock"]["data"]["abilityScores"],
@@ -1177,6 +1257,112 @@ mod tests {
             original["presentation"]["statblock"]["data"]["armorClass"]
         );
     }
+    #[test]
+    fn private_metadata_patches_exact_string_and_numeric_leaves_only() {
+        let original = fixture();
+        let mut draft = PrivateReferenceDraft::new(scope(), &original).unwrap();
+        section(&mut draft, Section::Statistics);
+        edit(&mut draft, Field::Stat(StatField::ArmorClass), "11");
+        edit(
+            &mut draft,
+            Field::Stat(StatField::HitPoints),
+            "Manually entered value",
+        );
+        edit(&mut draft, Field::Stat(StatField::Strength), "12");
+        edit(&mut draft, Field::Stat(StatField::Intelligence), "13.5");
+        edit(
+            &mut draft,
+            Field::Stat(StatField::Charisma),
+            "Descriptive entry",
+        );
+        let mut candidate = original.clone();
+        let mut expected = original.clone();
+        let data = &mut expected["presentation"]["statblock"]["data"];
+        data["armorClass"] = json!(11);
+        data["hitPoints"] = json!("Manually entered value");
+        data["abilityScores"]["strength"] = json!("12");
+        data["abilityScores"]["intelligence"] = json!(13.5);
+        data["abilityScores"]["charisma"] = json!("Descriptive entry");
+        draft.apply_to(&scope(), &mut candidate).unwrap();
+        assert_eq!(candidate, expected);
+    }
+    #[test]
+    fn invalid_numeric_input_rejects_entire_candidate() {
+        let original = fixture();
+        for value in [
+            "",
+            "not a number",
+            "true",
+            "null",
+            "\"12\"",
+            "[12]",
+            "1e9999",
+        ] {
+            let mut draft = PrivateReferenceDraft::new(scope(), &original).unwrap();
+            edit(
+                &mut draft,
+                Field::Narrative(ReferenceField::Wants),
+                "Private story",
+            );
+            section(&mut draft, Section::Statistics);
+            edit(&mut draft, Field::Stat(StatField::ArmorClass), value);
+            let mut candidate = original.clone();
+            assert!(draft.apply_to(&scope(), &mut candidate).is_err());
+            assert_eq!(candidate, original);
+        }
+    }
+    #[test]
+    fn nested_optional_values_only_initialize_on_edit_and_opaque_parents_are_retained() {
+        let mut original = fixture();
+        original["presentation"]["statblock"]["data"] = json!({"other": [0, null]});
+        let mut draft = PrivateReferenceDraft::new(scope(), &original).unwrap();
+        draft.use_inline_sections();
+        let field = Field::Stat(StatField::Wisdom);
+        assert!(!draft.visible(field));
+        let mut candidate = original.clone();
+        draft.apply_to(&scope(), &mut candidate).unwrap();
+        assert_eq!(candidate, original);
+        let event = draft.event(Gesture::ToggleEmpty(Section::Statistics));
+        draft.handle(event, &scope(), false, true).unwrap();
+        assert!(draft.visible(field));
+        edit(&mut draft, field, "Invented reference");
+        draft.apply_to(&scope(), &mut candidate).unwrap();
+        assert_eq!(
+            candidate["presentation"]["statblock"]["data"],
+            json!({"other":[0,null],"abilityScores":{"wisdom":"Invented reference"}})
+        );
+        for opaque in [
+            json!(null),
+            json!([]),
+            json!(false),
+            json!({"wisdom": [1,2]}),
+        ] {
+            original["presentation"]["statblock"]["data"]["abilityScores"] = opaque;
+            let mut draft = PrivateReferenceDraft::new(scope(), &original).unwrap();
+            section(&mut draft, Section::Statistics);
+            assert!(
+                draft
+                    .fields
+                    .iter()
+                    .find(|f| f.field == field)
+                    .unwrap()
+                    .edit
+                    .is_none()
+            );
+            edit(
+                &mut draft,
+                Field::Stat(StatField::Challenge),
+                "Private description",
+            );
+            let mut candidate = original.clone();
+            draft.apply_to(&scope(), &mut candidate).unwrap();
+            assert_eq!(
+                candidate["presentation"]["statblock"]["data"]["abilityScores"],
+                original["presentation"]["statblock"]["data"]["abilityScores"]
+            );
+        }
+    }
+
     #[test]
     fn absent_descriptive_field_initialized_only_on_explicit_edit() {
         let mut original = fixture();

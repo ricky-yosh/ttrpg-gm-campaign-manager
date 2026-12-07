@@ -26,8 +26,9 @@ HOST = Path(os.environ.get("CAMPAIGN_HOST", APP.parent.parent / "target/debug/ca
 NATIVE = Path(os.environ.get("CAMPAIGN_NATIVE_BIN", APP / "target/debug/campaign-native")).resolve()
 OUT = Path(sys.argv[1]).resolve() if len(sys.argv) >= 2 else Path(tempfile.mkdtemp(prefix="native-a11y-proof-"))
 ART_PAGE = "--npc-art-page" in sys.argv[2:]
+METADATA = "--npc-metadata" in sys.argv[2:]
 PAGE = "--npc-page" in sys.argv[2:] or ART_PAGE
-assert len(sys.argv) <= 2 or sys.argv[2:] in (["--npc-page"], ["--npc-art-page"])
+assert len(sys.argv) <= 2 or sys.argv[2:] in (["--npc-page"], ["--npc-art-page"], ["--npc-metadata"])
 OUT.mkdir(parents=True, exist_ok=True)
 PACKAGE = Path(tempfile.mkdtemp(prefix="synthetic-", dir=OUT)) / "synthetic.campaign"
 WIRE = OUT / "wire.jsonl"
@@ -69,6 +70,12 @@ def seed():
         npc["presentation"]["statblock"]["tokenImage"]=art("token")
         npc["presentation"]["playerDescription"]="An ordinary guide."
         if PAGE:npc["presentation"]["gmReference"]["background"]="PRIVATE ORIGINAL REFERENCE"
+        if METADATA:
+            npc["presentation"]["statblock"]["data"] = {
+                "name":"Private fictional reference", "armorClass":10,
+                "abilityScores":{"intelligence":12,"strength":"PRIVATE_ORIGINAL_TEXT","futureAbility":[None,False,1]},
+                "damageImmunities":["PRIVATE_OPAQUE_GROUP"], "features":{"future":[{"description":"PRIVATE_RETAINED_FEATURE"}]},
+                "future":{"keep":[False,0,None]}}
         npc=edit("npc.update",npcId=npc["id"],presentation=npc["presentation"],notes=[{"type":"p","children":[{"text":"PRIVATE_DOSSIER_ART"}]}])["npc"]
         other=edit("npc.create",name="Synthetic other guide")["npc"]
         other["presentation"]["banner"]=art("other",banner=True)
@@ -347,6 +354,88 @@ def proof():
             xdo("windowactivate","--sync",gm_wid)
             click("pause");wait(lambda:wire_count("presentation.pause")==1)
             measure(player_wid,"held-before",["portrait"],set(DECODED)-{"portrait"})
+            if METADATA:
+                assert enabled("npc-edit") and not exists("npc-reference-stat-armorClass")
+                def replace(key,value):
+                    row=keyed(key);assert EDITABLE in row["states"],row
+                    assert call(access,tuple(row["ref"]),COMPONENT,"GrabFocus")[0]
+                    wait(lambda:FOCUSED in keyed(key)["states"])
+                    xdo("key","ctrl+a");xdo("type","--clearmodifiers",value)
+                    wait(lambda:keyed(key).get("text")==value)
+                def go_top():
+                    xdo("mousemove","--window",gm_wid,600,700)
+                    xdo("click","--repeat",18,4)
+                    time.sleep(.8)
+                def owner_button(key):
+                    # Let the actual viewport settle before a single action.
+                    # Elapsed presenter checkpoint frames can temporarily
+                    # disable controls: never retry an admitted owner write.
+                    go_top()
+                    r=wait(lambda:r if (r:=keyed(key)) and ENABLED in r["states"] else None)
+                    x,y,w,h=call(access,tuple(r["ref"]),COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0]
+                    assert w>0 and h>0
+                    xdo("mousemove",int(x+w/2),int(y+h/2))
+                    # Synchronize after one observed elapsed checkpoint, not
+                    # a host mutation or retry; the next worker heartbeat
+                    # cannot race the same frame. The real pointer action
+                    # remains singular.
+                    counter=wire_count("presentation.heartbeat")
+                    wait(lambda:wire_count("presentation.heartbeat")>counter,10)
+                    time.sleep(.3)
+                    r=wait(lambda:r if (r:=keyed(key)) and ENABLED in r["states"] else None)
+                    x,y,w,h=call(access,tuple(r["ref"]),COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0]
+                    assert w>0 and h>0
+                    xdo("mousemove",int(x+w/2),int(y+h/2))
+                    time.sleep(.1)
+                    assert enabled(key)
+                    xdo("click",1)
+                def begin():
+                    go_top()
+                    click("npc-edit");wait(lambda:enabled("npc-reference-stat-armorClass"))
+                prefix="npc-reference-stat-"
+                begin()
+                replace(prefix+"armorClass","99")
+                replace(prefix+"abilityScores-strength","PRIVATE_CANCELLED")
+                capture(gm_wid,"metadata-cancel")
+                assert wire_count("npc.update",sent=True)==0
+                owner_button("discard");wait(lambda:enabled("npc-edit") and not exists(prefix+"armorClass"))
+                begin()
+                assert keyed(prefix+"armorClass")["text"]=="10"
+                assert keyed(prefix+"abilityScores-strength")["text"]=="PRIVATE_ORIGINAL_TEXT"
+                assert not exists(prefix+"challenge")
+                click("npc-reference-statistics-optional")
+                wait(lambda:enabled(prefix+"challenge"))
+                replace(prefix+"armorClass","11")
+                replace(prefix+"abilityScores-intelligence","13.5")
+                replace(prefix+"abilityScores-strength","PRIVATE_LITERAL_STRING")
+                replace(prefix+"challenge","PRIVATE_FICTIONAL_DESCRIPTION")
+                assert not exists(prefix+"damageImmunities") and not exists(prefix+"features")
+                assert wire_count("npc.update",sent=True)==0 and wire_count("campaign.save",sent=True)==0
+                capture(gm_wid,"metadata-edit")
+                owner_button("apply");wait(lambda:wire_count("npc.update")==1 and enabled("npc-edit"))
+                assert wire_count("campaign.save",sent=True)==0
+                owner_button("npc-history-undo");wait(lambda:wire_count("history.undo")==1 and enabled("npc-edit"))
+                begin()
+                assert keyed(prefix+"armorClass")["text"]=="10"
+                assert keyed(prefix+"abilityScores-intelligence")["text"]=="12"
+                assert keyed(prefix+"abilityScores-strength")["text"]=="PRIVATE_ORIGINAL_TEXT"
+                assert not exists(prefix+"challenge")
+                owner_button("discard");wait(lambda:enabled("npc-edit"))
+                owner_button("npc-history-redo");wait(lambda:wire_count("history.redo")==1 and enabled("npc-edit"))
+                assert wire_count("campaign.save",sent=True)==0
+                click("save-campaign");wait(lambda:wire_count("campaign.save")==1)
+                wait(lambda:enabled("npc-edit"))
+                measure(player_wid,"held-after-save",["portrait"],set(DECODED)-{"portrait"})
+                assert ImageChops.difference(Image.open(OUT/"held-before.png").convert("RGB"),Image.open(OUT/"held-after-save.png").convert("RGB")).getbbox() is None
+                begin()
+                assert keyed(prefix+"armorClass")["text"]=="11"
+                assert keyed(prefix+"abilityScores-intelligence")["text"]=="13.5"
+                assert keyed(prefix+"abilityScores-strength")["text"]=="PRIVATE_LITERAL_STRING"
+                assert keyed(prefix+"challenge")["text"]=="PRIVATE_FICTIONAL_DESCRIPTION"
+                owner_button("discard");wait(lambda:enabled("npc-edit"))
+                click("stop");wait(lambda:wire_count("presentation.stop")==1 and not window("Player preview"))
+                (OUT/"measurements.json").write_text(json.dumps(dict(measurements=MEASUREMENTS,**HASHES),indent=2))
+                return
             if PAGE:
                 assert not exists("description-field") and enabled("npc-edit")
                 assert not exists("npc-notes-structure-toggle") and not exists("npc-reference-gm-background")
@@ -492,6 +581,14 @@ def proof():
             assert subprocess.run(["compare","-metric","AE",str(OUT/"held-before.png"),str(OUT/"held-after.png"),"null:"],capture_output=True,text=True).returncode==0
             click("stop");wait(lambda:wire_count("presentation.stop")==1 and not window("Player preview"))
             (OUT/"measurements.json").write_text(json.dumps(dict(measurements=MEASUREMENTS,**HASHES),indent=2))
+        except Exception:
+            if METADATA and 'gm_wid' in locals():
+                try:
+                    capture(gm_wid,"metadata-failed")
+                    (OUT/"metadata-failed-tree.json").write_text(json.dumps(rows(),indent=2))
+                except Exception:
+                    pass
+            raise
         finally:
             for p in reversed(PROCESSES):
                 if p.poll() is None:p.terminate()
@@ -511,6 +608,18 @@ if PAGE:
     from datetime import datetime
     assert datetime.fromisoformat(actual["updatedAt"])>datetime.fromisoformat(BASELINE["updatedAt"])
     assert actual==dict(BASELINE,updatedAt=actual["updatedAt"])
+elif METADATA:
+    from datetime import datetime
+    assert datetime.fromisoformat(actual["updatedAt"])>datetime.fromisoformat(BASELINE["updatedAt"])
+    expected=json.loads(json.dumps(BASELINE))
+    data=expected["npcs"][0]["presentation"]["statblock"]["data"]
+    data["armorClass"]=11
+    data["abilityScores"]["intelligence"]=13.5
+    data["abilityScores"]["strength"]="PRIVATE_LITERAL_STRING"
+    data["challenge"]="PRIVATE_FICTIONAL_DESCRIPTION"
+    assert actual==dict(expected,updatedAt=actual["updatedAt"])
+    assert type(actual["npcs"][0]["presentation"]["statblock"]["data"]["armorClass"]) is int
+    assert type(actual["npcs"][0]["presentation"]["statblock"]["data"]["abilityScores"]["intelligence"]) is float
 else:assert actual==BASELINE
 assert rows[2]["result"]["status"]=="stopped" and rows[3]["result"] is None
 for file,raw in ASSETS.items():assert (PACKAGE/"assets"/file).read_bytes()==raw
@@ -570,6 +679,58 @@ if PAGE:
         position=action["position"]
         assert position==dict(scrollX=0.0,scrollY=position["scrollY"],camera=None,selectedPinId=None,selectedRecordId=None,inspector=None,catalog=None,filter=""),position
         assert 0<=position["scrollY"]<10_000,position
+if METADATA:
+    allowed|={"npc.update","campaign.save","history.undo","history.redo"}
+    assert all(mutations.count(m)==1 for m in ("npc.update","campaign.save","history.undo","history.redo")),mutations
+    assert [m for m in mutations if m in {"npc.update","campaign.save","history.undo","history.redo"}]==["npc.update","history.undo","history.redo","campaign.save"],mutations
+    original=BASELINE["npcs"][0]
+    edited=expected["npcs"][0]
+    update=next(r["params"] for r in wire if r["phase"]=="sent" and r["method"]=="npc.update")
+    assert update["npcId"]==original["id"] and update["presentation"]==edited["presentation"] and update["notes"]==edited["notes"]
+    for method, target in (("history.undo",original),("history.redo",edited)):
+        i=next(i for i,r in enumerate(wire) if r["phase"]=="ack" and r["method"]==method)
+        observed=next(r["result"]["npc"] for r in wire[i+1:] if r["phase"]=="ack" and r["method"]=="npc.get")
+        assert observed==target,(method,observed,target)
+    saved=next(r["result"]["campaign"] for r in wire if r["phase"]=="ack" and r["method"]=="campaign.save")
+    assert saved["npcs"]==expected["npcs"]
+    held={"kind":"npc","name":original["name"],"description":original["presentation"]["playerDescription"],"portraitUrl":original["presentation"]["portrait"]["url"]}
+    states=[r["result"] for r in wire if r["phase"]=="ack" and r["method"]=="presentation.status" and r["result"]["status"]=="paused"]
+    assert states and all(r["live"]==held and r["next"]==held for r in states),states
+    public=json.loads(subprocess.check_output([HOST,"run"],text=True,input="".join(json.dumps(dict(method=m,params=p))+"\n" for m,p in [("campaign.open",dict(path=str(PACKAGE),expectedRevision=0)),("presentation.npc",dict(npcId=original["id"]))])).splitlines()[-1])["result"]
+    assert public==held,public
+    workspace=[(i,r["params"]) for i,r in enumerate(wire) if r["phase"]=="sent" and r["method"]=="workspace.apply"]
+    statuses=[r["result"] for r in wire if r["phase"]=="ack" and r["method"]=="workspace.status"]
+    assert statuses
+    # Focus-induced viewport scroll can be coalesced back to zero before
+    # the persistence debounce; if no writes occur, require unchanged
+    # independent statuses. Otherwise audit every emitted exact position.
+    previous_revision=statuses[0]["workspaceRevision"]
+    positions=[]
+    for i,params in workspace:
+        action=params["action"]
+        assert params==dict(campaignId=CID,expectedWorkspaceRevision=previous_revision,
+                            action=dict(kind="setPosition",tabId=TABS["npc"],position=action["position"])),params
+        position=action["position"]
+        assert position==dict(scrollX=0.0,scrollY=position["scrollY"],camera=None,selectedPinId=None,selectedRecordId=None,inspector=None,catalog=None,filter=""),position
+        assert 0<=position["scrollY"]<10_000,position
+        positions.append(position["scrollY"])
+        assert [(r["phase"],r["method"]) for r in wire[i-2:i+4]]==[
+            ("sent","workspace.status"),("ack","workspace.status"),("sent","workspace.apply"),
+            ("ack","workspace.apply"),("sent","workspace.status"),("ack","workspace.status")]
+        before=wire[i-1]["result"];after=wire[i+1]["result"];observed=wire[i+3]["result"]
+        assert after==observed and before["workspaceRevision"]==previous_revision
+        assert after["workspaceRevision"]==previous_revision+1
+        expected_working=json.loads(json.dumps(before["state"]["working"]))
+        tree=expected_working["tree"]
+        assert tree["kind"]=="pane" and tree["activeTab"]==TABS["npc"]
+        assert expected_working["focusedPane"]==tree["id"]
+        tab=next(t for t in tree["tabs"] if t["id"]==TABS["npc"])
+        assert tab["destination"]==dict(kind="record",recordKind="npc",recordId=original["id"])
+        tab["position"]=position
+        assert after["state"]["working"]==expected_working
+        previous_revision+=1
+    if positions:assert max(positions)>0 and positions[-1]==0,positions
+    else:assert all(status==statuses[0] for status in statuses)
 assert set(mutations)<=allowed,mutations
 assert all(mutations.count(m)==1 for m in ("campaign.open","presentation.stage","presentation.play","presentation.pause","presentation.stop")),mutations
-print("PASS explicit NPC page edit/cancel/apply/Undo, actual pane reflow and held player isolation" if PAGE else "PASS exact private seven-slot dossier rasters and held player pixel isolation; fresh campaign and assets unchanged",OUT)
+print("PASS private literal metadata draft/save/reopen and held player isolation" if METADATA else "PASS explicit NPC page edit/cancel/apply/Undo, actual pane reflow and held player isolation" if PAGE else "PASS exact private seven-slot dossier rasters and held player pixel isolation; fresh campaign and assets unchanged",OUT)
