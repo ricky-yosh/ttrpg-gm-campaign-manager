@@ -65,15 +65,25 @@ def seed(name):
     edit("record.archive",target={"kind":"npc","id":old["id"]})
     edit("campaign.save",path=str(package));p.stdin.close();assert p.wait()==0
     return work,package,dict(guide=guide["id"],friend=friend["id"],old=old["id"],guild=guild["id"],annex=annex["id"],historic=historic["id"],retained=retained["id"])
-def tap(e,t,key):e.append(dict(t=t,type="tap",key=key,hold=.04,window="gm"))
+def tap(e,t,key):
+    # The native status-check button is mounted only when the verified
+    # host is ready and authoritative controls are not blocked. A scripted
+    # wait_s waits for an actual live key with the virtual clock stopped;
+    # merely move the pointer there (never click or send a check RPC).
+    # This avoids a fixed-time tap racing a short elapsed-only heartbeat.
+    e.append(dict(t=t,type="move",key="check-host-state",wait_s=4.,window="gm"))
+    e.append(dict(t=t,type="tap",key=key,hold=.04,wait_s=4.,window="gm"))
 def typ(e,t,text):e.append(dict(t=t,type="type",text=text,every=.02,window="gm"))
 def replace(e,t,key,text):
     tap(e,t,key);e.append(dict(t=t+.15,type="key",name="a",cmd=True,window="gm"));typ(e,t+.3,text)
 def opening(package):
     e=[];tap(e,.4,"browse-open");e.append(dict(t=.85,type="file-dialog",path=str(package),window="gm"));tap(e,1.4,"open-campaign");tap(e,3.1,"npc-0");return e
 def npc_phase(e,start=4.5):
-    tap(e,start,"faction-open");tap(e,start+.7,"faction-affiliation-0")
-    tap(e,start+1.4,"faction-class-member");tap(e,start+2.1,"faction-member-role");typ(e,start+2.3," PRIVATE_ROLE_NPC ")
+    tap(e,start,"faction-open")
+    # One admitted local selection/classification, before role input.
+    tap(e,start+1.15,"faction-affiliation-0")
+    tap(e,start+2.2,"faction-class-member")
+    tap(e,start+2.9,"faction-member-role");typ(e,start+3.1," PRIVATE_ROLE_NPC ")
 def run(name,work,e,at,checkpoints="",mode="normal",window="gm"):
     script=work/(name+"-journey.json");script.write_text(json.dumps(dict(events=e)))
     wire=out/(name+"-wire.jsonl")
@@ -96,25 +106,33 @@ def ack(w,m):return [x for x in w if x["phase"]=="ack"and x["method"]==m]
 def journey(package):
     e=opening(package);tap(e,4.3,"stage-npc");tap(e,5.6,"play");tap(e,7.0,"pause")
     npc_phase(e,8.3)
-    tap(e,11.3,"save-campaign");tap(e,12.0,"workspace-factions") # dirty guarded, no implicit apply
-    tap(e,12.8,"faction-affiliation-apply")
-    tap(e,14.4,"faction-affiliation-1");tap(e,15.2,"faction-affiliation-remove")
-    tap(e,17.0,"faction-back");tap(e,17.8,"workspace-factions");tap(e,19.2,"directory-2-dossier-0")
-    tap(e,20.5,"faction-open");tap(e,21.3,"faction-members-all")
-    tap(e,22.8,"faction-members-active")
-    tap(e,24.2,"faction-npc-1") # active Friendly legacy target, not yet member
-    tap(e,25.6,"faction-class-member");replace(e,26.3,"faction-affiliation-label","Member")
-    tap(e,27.4,"faction-member-role");typ(e,27.6," PRIVATE_ROLE_FACTION ")
-    tap(e,28.7,"faction-affiliation-apply")
-    tap(e,30.2,"faction-members-active")
-    tap(e,31.6,"faction-structure-target-0");tap(e,32.4,"faction-parent-set")
-    tap(e,34.0,"faction-structure-target-0");tap(e,34.8,"faction-relation-label");typ(e,35.0,"PRIVATE_TREATY_CANARY")
-    tap(e,36.0,"faction-ally-set")
-    tap(e,38.0,"save-campaign");tap(e,40.2,"stage-faction");tap(e,41.6,"resume")
+    tap(e,12.5,"save-campaign");tap(e,13.2,"workspace-factions") # dirty guarded, no implicit apply
+    tap(e,14.0,"faction-affiliation-apply")
+    tap(e,15.6,"faction-affiliation-1");tap(e,16.4,"faction-affiliation-remove")
+    tap(e,18.2,"faction-back");tap(e,19.0,"workspace-factions");tap(e,20.4,"directory-2-dossier-0")
+    tap(e,21.7,"faction-open");tap(e,22.5,"faction-members-all")
+    tap(e,24.0,"faction-members-active")
+    tap(e,25.4,"faction-npc-1") # active Friendly legacy target, not yet member
+    tap(e,26.8,"faction-class-member");replace(e,27.5,"faction-affiliation-label","Member")
+    tap(e,28.6,"faction-member-role");typ(e,28.8," PRIVATE_ROLE_FACTION ")
+    tap(e,29.9,"faction-affiliation-apply")
+    tap(e,31.4,"faction-members-active")
+    tap(e,32.8,"faction-structure-target-0");tap(e,33.6,"faction-parent-set")
+    tap(e,35.2,"faction-structure-target-0");tap(e,36.0,"faction-relation-label");typ(e,36.2,"PRIVATE_TREATY_CANARY")
+    tap(e,37.2,"faction-ally-set")
+    tap(e,39.2,"save-campaign");tap(e,41.4,"stage-faction");tap(e,42.8,"resume")
     return e
+if len(sys.argv)>2 and sys.argv[2]=="probe":
+    work,pkg,ids=seed("probe")
+    tree,wire=run("probe",work,journey(pkg),10.0,"8.5,8.9,9.3,9.8")
+    assert any(x.get("key")=="faction-class-member" and x.get("focusable") for x in tree["elements"]),tree
+    assert not sent(wire,"faction.affiliation.set") and not sent(wire,"faction.structure.set") and not sent(wire,"state.events")
+    print(f"Local-only faction selection probe: {out}")
+    sys.exit()
 work,pkg,ids=seed("full")
-tree,wire=run("full",work,journey(pkg),44.2,"11.8,12.5,14.1,16.6,22.5,23.8,30,31.3,33.7,37.6,40.0")
+tree,wire=run("full",work,journey(pkg),45.4,"13.0,13.7,15.3,17.8,23.7,25.0,31.2,32.5,34.9,38.8,41.2")
 assert len(sent(wire,"faction.affiliation.set"))==3 and len(sent(wire,"faction.structure.set"))==2 and len(sent(wire,"campaign.save"))==1,wire
+assert not sent(wire,"state.events"),wire
 assert "canonical faction draft" in visible(at("full",0),"status").lower()
 pages=[x["result"] for x in ack(wire,"faction.members") if x["ok"]]
 assert [[m["npcId"] for m in p["members"]] for p in pages]==[[ids["guide"],ids["old"]],[ids["guide"]],[ids["guide"],ids["friend"]]],pages
@@ -135,14 +153,14 @@ e=opening(pkg);tap(e,4.5,"play")
 player,pwire=run("player",work,e,6.7,window="player")
 assert visible(player,"public-name")=="Guild" and visible(player,"public-description")=="Ordinary traders.",player
 assert not any(canary in json.dumps(player)for canary in ("PRIVATE_ROLE","PRIVATE_TREATY","PRIVATE_RETAINED","PRIVATE_FACTION_NOTES"))
-assert not sent(pwire,"faction.affiliation.set") and not sent(pwire,"faction.structure.set") and not sent(pwire,"campaign.save")
+assert not sent(pwire,"faction.affiliation.set") and not sent(pwire,"faction.structure.set") and not sent(pwire,"campaign.save") and not sent(pwire,"state.events")
 # Unsupported accepted acknowledgement, lost result, and same-revision
 # altered changed NPC readback are never retried or implicitly saved.
 for mode in ("bad-ack","drop-ack","bad-readback"):
     failwork,failpkg,failids=seed(mode)
-    e=opening(failpkg);npc_phase(e,4.5);tap(e,7.7,"faction-affiliation-apply")
-    t,w=run(mode,failwork,e,10.0,mode=mode)
-    assert len(sent(w,"faction.affiliation.set"))==1 and not sent(w,"campaign.save")
+    e=opening(failpkg);npc_phase(e,4.5);tap(e,8.9,"faction-affiliation-apply")
+    t,w=run(mode,failwork,e,11.2,mode=mode)
+    assert len(sent(w,"faction.affiliation.set"))==1 and not sent(w,"campaign.save") and not sent(w,"state.events")
     assert "no automatic retry" in visible(t,"status") or "reconcile" in visible(t,"status").lower(),visible(t,"status")
     assert "SYNTHETIC WRONG" not in visible(t,"status")
     saved=readback(failpkg,failids)
