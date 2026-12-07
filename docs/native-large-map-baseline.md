@@ -64,12 +64,78 @@ OS, excluding Python's image/assertion memory. The patterned synthetic source
 is intentionally compressible and does not establish worst-case diverse-photo
 behavior.
 
+## Lossless player-raster encoding effort follow-up
+
+Player-map projection now first encodes its already-redacted, fully opaque
+RGBA pixels with lossless WebP compression effort 20 instead of 100. An
+otherwise successful output over the unchanged 10 MiB limit is dropped before
+one lossless effort-100 retry on the identical redacted pixels. Empty output or
+encoder/decoder error fails closed, never retries with or exposes original
+image data. The output still has no forwarded source metadata, and the
+checkpoint decoder's actual lossless, opaque raster validation is unchanged.
+Fresh projections can have different encoded bytes; decoded pixels are exact,
+and an existing saved or held frame is not re-encoded as part of checkpoint
+loading.
+
+To isolate the code change, we ran the same benchmark twice with optimized,
+locked, offline general-purpose CLI builds (`--release --no-default-features`)
+on the same Linux executor: the
+historical distribution source above and an immutable archive of exactly that
+source with **only** the `crates/campaign-media/src/redact.rs` change. Source
+revision: `4606265caf565b13e3830faee5804d873547ebc6`. The changed source file
+had SHA-256 `64cca0edf37f8c0a7a3dcc2d508f1a1c61d2e071e5706911bc4559392031d611`.
+The baseline CLI SHA-256 was
+`f6dd6c3faeb2d909d31f7f801d3bffbd12312f9ef0863f622478d0a9773890e6`;
+the patched CLI SHA-256 was
+`decdd0d4a619a252765bb57c69b9caa23f240529c64bebfe6d21348aa707e0bf`.
+Both completed all fixture assertions, including exact held Pause, concealed
+half raster, private field checks and fresh reopen.
+
+| Operation | Effort 100 | Effort 20 + bounded fallback |
+| --- | ---: | ---: |
+| Stage | 3,149.74 ms | 1,881.60 ms |
+| Resume | 3,206.61 ms | 1,974.96 ms |
+| Save, maximum | 4,170.42 ms | 2,433.18 ms |
+| Play | 16.57 ms | 24.28 ms |
+| Public Live, median | 3.13 ms | 6.17 ms |
+| Public Live, maximum reply | 933,383 B | 1,289,339 B |
+| Stage, maximum reply | 1,826,525 B | 2,551,533 B |
+| Max child RSS (Linux `ru_maxrss`) | 343,228 KiB | 279,660 KiB |
+
+In this single pair, the three frame-generation-heavy operations improved by
+roughly 38–42%, at the cost of a roughly 38% larger peak public Live reply.
+This is a historical same-source comparison, not an optimized build of the
+current migration branch or a controlled latency/memory experiment. Concurrent
+load was not controlled; the increase in other observed reply timings and the
+larger reply sizes matter as well. Do not infer a guaranteed speedup, memory
+reduction or bounded render frame time.
+
+A separate encoder-only release scratch probe with the same WebP/image
+library versions verified complete RGBA equality on synthetic opaque
+4,096 × 3,072 atlas patterns and a more diverse synthetic color pattern.
+For the half-revealed atlas, effort 100 took 1,493.8 ms (7,776 B) and effort 20
+478.6 ms (35,178 B). For the diverse half-revealed raster near the cap, these
+were 3,528.8 ms (10,414,114 B) and 2,570.5 ms (10,410,698 B). The diverse
+fully revealed raster exceeded 10 MiB at both effort levels. These raw
+encoder probes exclude source conversion, JSON-RPC and storage, and do not
+establish the performance of arbitrary source images.
+
+Media tests verify actual decoded pixel equality and clean opaque lossless
+WebP for both primary and real fallback encodes (using a smaller injected
+test budget), explicit release of the oversized allocation before one retry,
+and failure on either empty or unsuccessful retry. A varied RGBA fixture
+checks transparent compositing and every concealed pixel, including identical
+encoded bytes for otherwise different hidden terrain. A separate historical
+CLI-to-patched-CLI synthetic checkpoint proof saved a paused Live/Next pair
+with effort 100, reopened it with the new encoder, and verified byte-identical
+saved Live and Next while the stopped public endpoint remained blank.
+
 ## Remaining acceptance
 
 Image conversion and especially full public-frame regeneration are measurable
 multi-second operations even on the historical optimized host. Keep them off
 the UI thread and verify responsive native input/Stop at representative loads;
 do not treat the low read-query timings as renderer performance proof. The
-closed budget and a same-revision optimized run, more diverse bounded images,
-large native canvas movement/viewport/frame timing, memory on representative
+closed budget, a current-branch optimized run, more representative diverse
+bounded images, large native canvas movement/viewport/frame timing, memory on representative
 Linux hardware, and physical projector tests remain release gates.

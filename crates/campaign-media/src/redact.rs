@@ -231,12 +231,13 @@ pub fn redact_map_image_base64(
             pixel[3] = 255;
         }
     }
-    let output = webp::Encoder::from_rgba(rgba.as_raw(), expected_width, expected_height)
-        .encode_simple(true, 100.0)
-        .map_err(|_| "Player map image could not be encoded.".to_string())?;
-    if output.is_empty() || output.len() > MAX_IMAGE_BYTES {
-        return Err("Redacted player map image exceeds 10 MiB. Choose a smaller map.".into());
-    }
+    let output = encode_with_budget(MAX_IMAGE_BYTES, |effort| {
+        // Every attempt receives only the same already-redacted opaque pixels.
+        // Lossless quality controls compression effort, never pixel fidelity.
+        webp::Encoder::from_rgba(rgba.as_raw(), expected_width, expected_height)
+            .encode_simple(true, effort)
+            .map_err(|_| "Player map image could not be encoded.".to_string())
+    })?;
     Ok(PreparedImage {
         data_url: format!(
             "data:image/webp;base64,{}",
@@ -245,6 +246,32 @@ pub fn redact_map_image_base64(
         width: expected_width,
         height: expected_height,
     })
+}
+
+/// Prefer a quicker lossless encode. Only an otherwise successful oversized
+/// result warrants trying the previous maximum effort once, on the same pixels.
+/// Keep at most one encoded allocation alive. Empty outputs and encoder errors
+/// are failures, not a reason to retry or use the original image.
+fn encode_with_budget<T: std::ops::Deref<Target = [u8]>>(
+    limit: usize,
+    mut encode: impl FnMut(f32) -> Result<T, String>,
+) -> Result<T, String> {
+    let output = encode(20.0)?;
+    if output.is_empty() {
+        return Err("Player map image could not be encoded.".into());
+    }
+    if output.len() <= limit {
+        return Ok(output);
+    }
+    drop(output);
+    let output = encode(100.0)?;
+    if output.is_empty() {
+        return Err("Player map image could not be encoded.".into());
+    }
+    if output.len() > limit {
+        return Err("Redacted player map image exceeds 10 MiB. Choose a smaller map.".into());
+    }
+    Ok(output)
 }
 
 #[cfg(test)]
@@ -275,6 +302,158 @@ mod tests {
             )
             .unwrap();
         image::load_from_memory(&bytes).unwrap().into_rgba8()
+    }
+
+    #[test]
+    fn fallback_only_for_successful_oversize_and_drops_before_retry() {
+        use std::{cell::Cell, ops::Deref};
+        struct Tracked<'a> {
+            bytes: Vec<u8>,
+            live: &'a Cell<usize>,
+        }
+        impl Deref for Tracked<'_> {
+            type Target = [u8];
+            fn deref(&self) -> &[u8] {
+                &self.bytes
+            }
+        }
+        impl Drop for Tracked<'_> {
+            fn drop(&mut self) {
+                self.live.set(self.live.get() - 1);
+            }
+        }
+        let trial = |first: Result<usize, String>, second: Result<usize, String>| {
+            let calls = Cell::new(0);
+            let live = Cell::new(0);
+            let output = encode_with_budget(8, |effort| {
+                assert_eq!(live.get(), 0, "oversized first allocation must be gone");
+                let call = calls.get();
+                calls.set(call + 1);
+                let size = match call {
+                    0 => {
+                        assert_eq!(effort, 20.0);
+                        first.clone()
+                    }
+                    1 => {
+                        assert_eq!(effort, 100.0);
+                        second.clone()
+                    }
+                    _ => panic!("more than one retry"),
+                }?;
+                live.set(1);
+                Ok(Tracked {
+                    bytes: vec![1; size],
+                    live: &live,
+                })
+            });
+            let result = output.map(|bytes| bytes.len());
+            assert_eq!(live.get(), 0);
+            (calls.get(), result)
+        };
+        assert_eq!(trial(Ok(8), Ok(2)), (1, Ok(8)));
+        assert_eq!(trial(Ok(9), Ok(8)), (2, Ok(8)));
+        for first in [Ok(0), Err("encoder error".into())] {
+            let (calls, result) = trial(first, Ok(8));
+            assert_eq!(calls, 1);
+            assert!(result.is_err());
+        }
+        for second in [Ok(9), Ok(0), Err("encoder error".into())] {
+            let (calls, result) = trial(Ok(9), second);
+            assert_eq!(calls, 2);
+            assert!(result.is_err());
+        }
+    }
+
+    #[test]
+    fn real_lower_effort_and_size_fallback_decode_identical_pixels() {
+        // Highly repetitive synthetic atlas. Use a smaller injected budget to
+        // exercise real fallback without allocating a 10 MiB test image.
+        let (width, height) = (1024, 768);
+        let pixels = RgbaImage::from_fn(width, height, |x, y| {
+            if x >= width / 2 {
+                Rgba(FOG_COLOR)
+            } else if (x % 64).abs_diff(y % 64) <= 1 {
+                Rgba([120, 160, 155, 255])
+            } else {
+                Rgba([
+                    26 + (x / 64 % 3) as u8 * 20,
+                    90 + (y / 64 % 4) as u8 * 15,
+                    100,
+                    255,
+                ])
+            }
+        });
+        let encode = |effort| {
+            webp::Encoder::from_rgba(pixels.as_raw(), width, height)
+                .encode_simple(true, effort)
+                .map_err(|e| format!("{e:?}"))
+        };
+        let low = encode(20.0).unwrap();
+        let high = encode(100.0).unwrap();
+        assert!(low.len() > high.len());
+        let high_size = high.len();
+        drop(high);
+        let mut calls = Vec::new();
+        let fallback = encode_with_budget(high_size, |effort| {
+            calls.push(effort);
+            encode(effort)
+        })
+        .unwrap();
+        assert_eq!(calls, [20.0, 100.0]);
+        assert_eq!(fallback.len(), high_size);
+        for webp in [low, fallback] {
+            let encoded = STANDARD.encode(webp.as_ref());
+            validate_player_map_raster_base64(&encoded, width, height).unwrap();
+            let decoded = image::load_from_memory(webp.as_ref()).unwrap().into_rgba8();
+            assert_eq!(decoded, pixels);
+        }
+    }
+
+    #[test]
+    fn diverse_fog_projection_is_exact_opaque_and_hidden_pixels_do_not_affect_bytes() {
+        let (width, height) = (256, 192);
+        let source = RgbaImage::from_fn(width, height, |x, y| {
+            Rgba([
+                ((x * 13 + y * 17) % 256) as u8,
+                ((x * 19 + y * 23) % 256) as u8,
+                ((x * 29 + y * 31) % 256) as u8,
+                ((x * 7 + y * 11) % 256) as u8,
+            ])
+        });
+        let changed = RgbaImage::from_fn(width, height, |x, y| {
+            if x < width / 2 {
+                *source.get_pixel(x, y)
+            } else {
+                Rgba([255, 1, 2, 255])
+            }
+        });
+        let first = redact_map_image_base64(&png(&source), width, height, 2, &[0b0101]).unwrap();
+        let second = redact_map_image_base64(&png(&changed), width, height, 2, &[0b0101]).unwrap();
+        assert_eq!(first, second);
+        validate_player_map_raster_base64(
+            first
+                .data_url
+                .strip_prefix("data:image/webp;base64,")
+                .unwrap(),
+            width,
+            height,
+        )
+        .unwrap();
+        let decoded = output_pixels(&first);
+        for (x, y, pixel) in decoded.enumerate_pixels() {
+            let expected = if x >= width / 2 {
+                Rgba(FOG_COLOR)
+            } else {
+                let raw = source.get_pixel(x, y).0;
+                let alpha = u32::from(raw[3]);
+                let channel = |i: usize| {
+                    ((u32::from(raw[i]) * alpha + u32::from(FOG_COLOR[i]) * (255 - alpha) + 127)
+                        / 255) as u8
+                };
+                Rgba([channel(0), channel(1), channel(2), 255])
+            };
+            assert_eq!(*pixel, expected);
+        }
     }
 
     #[test]
