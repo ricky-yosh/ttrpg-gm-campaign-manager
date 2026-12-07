@@ -153,7 +153,7 @@ tap(t+1.2,"directory-2-item-0")
 detail=launch("item-detail",path,events,t+2.5)
 assert element(detail,"item-description")["text"]=="Useful revised"
 assert element(detail,"item-gm-notes")["text"]=="PRIVATE_ITEM_UPDATED"
-assert not element(detail,"stage-item-disabled")["focusable"]
+assert not element(detail,"stage-card-unavailable")["focusable"]
 # Independently exercise actual user scroll and pinned Name in a narrow catalog.
 scroll_path,scroll_item,_=seed("scroll")
 events,t,tap,type_at,replace=composer(scroll_path)

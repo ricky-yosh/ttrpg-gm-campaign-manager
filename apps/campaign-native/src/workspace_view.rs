@@ -505,7 +505,39 @@ fn title(state: &State, destination: &Destination) -> String {
 }
 
 pub fn recovery_editor(state: &State, kit: &Kit) -> El {
-    let content = if state.session_places_dirty() {
+    let content = if state.public_card_dirty() {
+        let mut panel=col().w_full().gap(6.).child(muted("Retained separate public-card draft (GM only). A submitted edit may already be acknowledged; never retry automatically."));
+        if let Some(editor) = state.public_card_editor.as_ref() {
+            for (name, field) in [
+                ("Public title", crate::public_card_editor::Field::Title),
+                (
+                    "Public description",
+                    crate::public_card_editor::Field::Description,
+                ),
+            ] {
+                panel = panel
+                    .child(muted(name))
+                    .child(text(editor.text(field)).selectable(true).wrap());
+                if let Some(composition) = editor.preedit(field) {
+                    panel = panel
+                        .child(muted("Uncommitted composition"))
+                        .child(text(composition).selectable(true).wrap());
+                }
+            }
+        }
+        let (late, composition) = state.retained_card_input();
+        if !late.is_empty() {
+            panel = panel
+                .child(muted("Detached late input"))
+                .child(text(late).selectable(true).wrap());
+        }
+        if let Some(composition) = composition {
+            panel = panel
+                .child(muted("Detached composition"))
+                .child(text(composition).selectable(true).wrap());
+        }
+        panel
+    } else if state.session_places_dirty() {
         let mut panel=col().w_full().gap(6.).child(muted("Retained private session place draft. A submitted change may already be accepted; never resend automatically."));
         if let Some(composer) = state.session_places.as_ref() {
             if let Some(note) = composer.retained_note() {
@@ -755,6 +787,57 @@ fn pane_content(state: &State, kit: &Kit, pane_id: Id, active: Option<&Tab>, foc
     pane_record_content(state, kit, pane_id, active, focused)
 }
 
+fn public_card_record_panel(state: &State, kit: &Kit, regular: impl FnOnce() -> El) -> El {
+    if state.show_public_card {
+        let body = state.public_card_editor.as_ref().map_or_else(
+            || muted("Accepted card unavailable; refresh explicitly."),
+            |editor| {
+                crate::public_card_editor::editor_view(
+                    editor,
+                    kit,
+                    "public-card",
+                    state.blocked(),
+                    state.workspace_input_blocked(),
+                    State::public_card_input,
+                    State::public_card_event,
+                )
+            },
+        );
+        col()
+            .key("public-card-mode")
+            .w_full()
+            .gap(5.)
+            .child(
+                action_button(
+                    kit,
+                    "public-card-back",
+                    "Back to private dossier",
+                    false,
+                    State::toggle_public_card,
+                )
+                .disabled(state.blocked() || state.draft_dirty()),
+            )
+            .child(body)
+    } else {
+        col()
+            .key("private-card-owner-mode")
+            .w_full()
+            .gap(5.)
+            .child(
+                action_button(
+                    kit,
+                    "public-card-open",
+                    "Separate public card…",
+                    false,
+                    State::toggle_public_card,
+                )
+                .disabled(
+                    state.blocked() || state.draft_dirty() || state.public_card_editor.is_none(),
+                ),
+            )
+            .child(regular())
+    }
+}
 fn pane_record_content(
     state: &State,
     kit: &Kit,
@@ -839,7 +922,7 @@ fn pane_record_content(
         }
         Destination::Record {record_kind:RecordKind::Item,..} => {
             if focused && state.editor_ready(&tab.destination) {
-                item_view(&state.item_editor,kit,"item",State::item_lens,State::apply_external_draft,State::discard_external_draft)
+                public_card_record_panel(state,kit,||item_view(&state.item_editor,kit,"item",State::item_lens,State::apply_external_draft,State::discard_external_draft))
             }else{
                 col().w_full().padding(16.).gap(12.).child(heading(&title(state,&tab.destination)))
                     .child(if state.editor_archived(&tab.destination){muted("Archived item (read only). Restore it explicitly before editing.")}else if focused{muted("Accepted item unavailable; reopen or refresh explicitly.")}else{button(kit,&format!("focus-pane-{pane_id}"),"Focus to edit",true,true,Action::Focus{tab_id:tab.id})})
@@ -898,7 +981,7 @@ fn pane_record_content(
                             .child(session_read_view(&state.session_editor,kit,"session",State::session_lens,State::capture_session_note,State::edit_session_mode,State::discard_capture))
                     }
                 }else{
-                    thread_view(&state.thread_editor,&state.thread_index(),kit,"thread",State::thread_lens,State::apply_external_draft,State::discard_external_draft)
+                    public_card_record_panel(state,kit,||thread_view(&state.thread_editor,&state.thread_index(),kit,"thread",State::thread_lens,State::apply_external_draft,State::discard_external_draft))
                 };
                 col().w_full().gap(4.).child(history).child(content)
             }else{

@@ -33,7 +33,7 @@ pub(crate) struct DirectoryEntry {
     pub image_url: Option<String>,
 }
 
-/// Only these three explicitly public cards can occupy a spotlight. A base
+/// Only explicitly public cards can occupy a spotlight. A base
 /// map, inventory, nested composition or directory is not accepted here.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(
@@ -57,6 +57,18 @@ pub(crate) enum Spotlight {
         name: String,
         description: String,
         image_url: Option<String>,
+    },
+    Item {
+        #[serde(deserialize_with = "crate::public_card_editor::title")]
+        title: String,
+        #[serde(deserialize_with = "crate::public_card_editor::description")]
+        description: String,
+    },
+    Thread {
+        #[serde(deserialize_with = "crate::public_card_editor::title")]
+        title: String,
+        #[serde(deserialize_with = "crate::public_card_editor::description")]
+        description: String,
     },
 }
 
@@ -313,6 +325,8 @@ fn spotlight_view(spotlight: &Spotlight, images: &PublicCardImages, key: &str, f
             description,
             image_url,
         } => ("FACTION", name, description, image_url.is_some()),
+        Spotlight::Item { title, description } => ("ITEM", title, description, false),
+        Spotlight::Thread { title, description } => ("STORY", title, description, false),
     };
     let mut card = col()
         .key(format!("{key}-spotlight"))

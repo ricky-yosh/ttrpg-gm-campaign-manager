@@ -20,6 +20,7 @@ mod presenter_controls;
 mod presenter_heartbeat;
 mod presenter_tabs;
 mod projector_policy;
+mod public_card_editor;
 mod public_card_images;
 mod record_lifecycle_view;
 mod record_search_view;
@@ -169,6 +170,12 @@ fn base_frame_view(
         Some(PublicBaseFrame::Faction {
             name, description, ..
         }) => ("FACTION", name.as_str(), description.as_str()),
+        Some(PublicBaseFrame::Item { title, description }) => {
+            ("ITEM", title.as_str(), description.as_str())
+        }
+        Some(PublicBaseFrame::Thread { title, description }) => {
+            ("STORY", title.as_str(), description.as_str())
+        }
         Some(PublicBaseFrame::Inventory { .. }) => ("INVENTORY", "Party inventory", ""),
         Some(
             PublicBaseFrame::Map { .. }
@@ -798,6 +805,22 @@ fn presenter_tab_panel(state: &State, kit: &Kit) -> El {
             StageSelection::Npc { npc_id } => named("NPC", npc_id),
             StageSelection::Location { location_id } => named("Location", location_id),
             StageSelection::Faction { faction_id } => named("Faction", faction_id),
+            StageSelection::Item { item_id } => state
+                .saved_card_title(&public_card_editor::Target {
+                    kind: public_card_editor::Kind::Item,
+                    id: item_id.clone(),
+                })
+                .map_or("Unavailable item card".into(), |title| {
+                    format!("Item: {title}")
+                }),
+            StageSelection::Thread { thread_id } => state
+                .saved_card_title(&public_card_editor::Target {
+                    kind: public_card_editor::Kind::Thread,
+                    id: thread_id.clone(),
+                })
+                .map_or("Unavailable story card".into(), |title| {
+                    format!("Story: {title}")
+                }),
             StageSelection::Map { map_id } => named("Map", map_id),
             StageSelection::Scene { scene_id } => state
                 .saved_scene_sources()
@@ -899,6 +922,8 @@ fn presenter_tab_panel(state: &State, kit: &Kit) -> El {
         StageSelection::Npc { .. }
             | StageSelection::Location { .. }
             | StageSelection::Faction { .. }
+            | StageSelection::Item { .. }
+            | StageSelection::Thread { .. }
             | StageSelection::Inventory {}
             | StageSelection::Directory { .. }
     ) {
@@ -987,9 +1012,7 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
             matches!(
                 tab.destination,
                 workspace::Destination::Record {
-                    record_kind: workspace::RecordKind::Session
-                        | workspace::RecordKind::Thread
-                        | workspace::RecordKind::Item,
+                    record_kind: workspace::RecordKind::Session,
                     ..
                 } | workspace::Destination::Directory {
                     directory: workspace::DirectoryKind::Items
@@ -1035,18 +1058,44 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
                 ..
             }) => ("stage-faction", "Stage saved faction"),
             Some(workspace::Destination::Record {
-                record_kind: workspace::RecordKind::Session | workspace::RecordKind::Thread,
+                record_kind: workspace::RecordKind::Session,
                 ..
-            }) => ("stage-story-disabled", "GM-only story record"),
-            Some(
-                workspace::Destination::Record {
-                    record_kind: workspace::RecordKind::Item,
-                    ..
+            }) => ("stage-story-disabled", "GM-only session"),
+            Some(workspace::Destination::Record {
+                record_kind: workspace::RecordKind::Item,
+                record_id,
+            }) => {
+                if state
+                    .saved_card_title(&public_card_editor::Target {
+                        kind: public_card_editor::Kind::Item,
+                        id: record_id.clone(),
+                    })
+                    .is_some()
+                {
+                    ("stage-item-card", "Stage saved item card")
+                } else {
+                    ("stage-card-unavailable", "Configure, reveal and Save card")
                 }
-                | workspace::Destination::Directory {
-                    directory: workspace::DirectoryKind::Items,
-                },
-            ) => ("stage-item-disabled", "GM-only item catalog"),
+            }
+            Some(workspace::Destination::Record {
+                record_kind: workspace::RecordKind::Thread,
+                record_id,
+            }) => {
+                if state
+                    .saved_card_title(&public_card_editor::Target {
+                        kind: public_card_editor::Kind::Thread,
+                        id: record_id.clone(),
+                    })
+                    .is_some()
+                {
+                    ("stage-thread-card", "Stage saved story card")
+                } else {
+                    ("stage-card-unavailable", "Configure, reveal and Save card")
+                }
+            }
+            Some(workspace::Destination::Directory {
+                directory: workspace::DirectoryKind::Items,
+            }) => ("stage-item-disabled", "GM-only item catalog"),
             _ if state.active_map.is_some() => ("stage-map", "Stage saved map"),
             _ => ("stage-npc", "Stage saved NPC"),
         }
@@ -1088,7 +1137,10 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
                         state.blocked()
                             || story_focused
                             || lifecycle_gm_only
-                            || stage_key == "stage-scene-unsaved",
+                            || stage_key == "stage-scene-unsaved"
+                            || stage_key == "stage-card-unavailable"
+                            || (matches!(stage_key, "stage-item-card" | "stage-thread-card")
+                                && state.public_card_dirty()),
                     ),
                 )
                 .child(

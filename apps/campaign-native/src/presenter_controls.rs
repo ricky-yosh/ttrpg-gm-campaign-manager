@@ -48,6 +48,14 @@ pub(crate) enum SpotlightSelection {
         #[serde(deserialize_with = "bounded_id")]
         faction_id: String,
     },
+    Item {
+        #[serde(deserialize_with = "bounded_id")]
+        item_id: String,
+    },
+    Thread {
+        #[serde(deserialize_with = "bounded_id")]
+        thread_id: String,
+    },
 }
 
 impl SpotlightSelection {
@@ -56,6 +64,8 @@ impl SpotlightSelection {
             Self::Npc { npc_id } => npc_id,
             Self::Location { location_id } => location_id,
             Self::Faction { faction_id } => faction_id,
+            Self::Item { item_id } => item_id,
+            Self::Thread { thread_id } => thread_id,
         }
     }
 
@@ -64,6 +74,8 @@ impl SpotlightSelection {
             Self::Npc { .. } => "NPC",
             Self::Location { .. } => "Location",
             Self::Faction { .. } => "Faction",
+            Self::Item { .. } => "Item card",
+            Self::Thread { .. } => "Story card",
         }
     }
 

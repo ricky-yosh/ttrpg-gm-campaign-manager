@@ -91,6 +91,7 @@ impl PublicCardImages {
                     Spotlight::Npc { portrait_url, .. } => portrait_url,
                     Spotlight::Location { image_url, .. }
                     | Spotlight::Faction { image_url, .. } => image_url,
+                    Spotlight::Item { .. } | Spotlight::Thread { .. } => &None,
                 };
                 if let Some(url) = url {
                     add(ImageSlot::Spotlight, url);

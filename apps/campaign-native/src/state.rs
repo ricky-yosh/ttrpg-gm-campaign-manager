@@ -33,6 +33,11 @@ use crate::{
         Decision as OutputDecision, Monitor, MonitorId, Observation, Output, Placement, Policy,
         Startup, StartupAction, Ticket as OutputTicket,
     },
+    public_card_editor::{
+        self as cards, Action as CardAction, Editor as PublicCardEditor, Field as CardField,
+        Guard as CardGuard, Inspection as CardInspection, Scope as CardScope,
+        Submission as CardSubmission,
+    },
     public_card_images::PublicCardImages,
     record_lifecycle_view::{
         ConnectionPage, DirectoryEvent, DirectoryIntent, LifecycleCommand, LifecycleDirectory,
@@ -361,6 +366,20 @@ impl EditorTarget {
     }
 }
 
+fn card_target(target: &EditorTarget) -> Option<cards::Target> {
+    match target {
+        EditorTarget::Item { id } => Some(cards::Target {
+            kind: cards::Kind::Item,
+            id: id.clone(),
+        }),
+        EditorTarget::Thread { id } => Some(cards::Target {
+            kind: cards::Kind::Thread,
+            id: id.clone(),
+        }),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct AcceptedEditor {
     campaign_id: String,
@@ -370,6 +389,7 @@ struct AcceptedEditor {
     item_fields: Option<serde_json::Value>,
     origin_inspection: Option<OriginInspection>,
     places_inspection: Option<PlacesInspection>,
+    public_card_inspection: Option<CardInspection>,
 }
 #[derive(Clone, Debug)]
 struct NpcSubmission {
@@ -624,6 +644,7 @@ pub struct Model {
     saved_scene_sources: Option<(String, Vec<crate::client::SceneRegistryEntry>)>,
     search_ack: Option<(SearchCommand, SearchPage)>,
     recovery_ack: Option<(RecoveryRequest, PathBuf, RecoverySummary)>,
+    card_ack: Option<(CardSubmission, CardInspection, bool)>,
     editor_ack: Option<EditorAck>,
     map_measure_ack: Option<(RulerRequest, RulerResult)>,
     map_prepared: Option<(PrepareTicket, PreparedImage)>,
@@ -680,6 +701,7 @@ impl Model {
             saved_scene_sources: None,
             search_ack: None,
             recovery_ack: None,
+            card_ack: None,
             editor_ack: None,
             map_measure_ack: None,
             map_prepared: None,
@@ -736,6 +758,7 @@ impl Model {
             saved_scene_sources: self.saved_scene_sources.clone(),
             search_ack: None,
             recovery_ack: None,
+            card_ack: None,
             editor_ack: None,
             map_measure_ack: None,
             map_prepared: None,
@@ -871,6 +894,32 @@ impl Model {
                         &faction.name,
                     )
                 {
+                    entries.push(source);
+                }
+            }
+            for item in &campaign.items {
+                if let Some(title) = cards::saved_title(
+                    item.public_card.as_ref(),
+                    campaign.is_archived("item", &item.id),
+                ) && let Ok(source) = SavedSource::new(
+                    SpotlightSelection::Item {
+                        item_id: item.id.clone(),
+                    },
+                    title,
+                ) {
+                    entries.push(source);
+                }
+            }
+            for thread in &campaign.threads {
+                if let Some(title) = cards::saved_title(
+                    thread.public_card.as_ref(),
+                    campaign.is_archived("thread", &thread.id),
+                ) && let Ok(source) = SavedSource::new(
+                    SpotlightSelection::Thread {
+                        thread_id: thread.id.clone(),
+                    },
+                    title,
+                ) {
                     entries.push(source);
                 }
             }
@@ -1870,6 +1919,183 @@ impl Model {
         accepted.origin_inspection = inspection;
         Ok(())
     }
+    fn refresh_public_card(&mut self) -> Result<(), String> {
+        let Some(record) = self.editor_record.as_ref() else {
+            return Ok(());
+        };
+        let Some(target) = card_target(&record.target) else {
+            return Ok(());
+        };
+        let scope = CardScope {
+            host_generation: 0,
+            package_path: self.active_path.clone(),
+            campaign_id: record.campaign_id.clone(),
+            revision: record.revision,
+            target: target.clone(),
+            epoch: 0,
+        };
+        let raw = record.record.clone();
+        let inspection = self.host()?.public_card(&target)?;
+        if let Some(value) = &inspection {
+            value.validate(&scope, &raw)?;
+        }
+        let record = self
+            .editor_record
+            .as_mut()
+            .ok_or("Accepted public card owner disappeared.")?;
+        if record.campaign_id != scope.campaign_id
+            || record.revision != scope.revision
+            || card_target(&record.target).as_ref() != Some(&target)
+            || record.record != raw
+        {
+            return Err("Accepted public card owner changed.".into());
+        }
+        record.public_card_inspection = inspection;
+        Ok(())
+    }
+    fn apply_public_card(&mut self, submission: CardSubmission) -> Result<(), String> {
+        let scope = &submission.guard.scope;
+        let target = match scope.target.kind {
+            cards::Kind::Item => EditorTarget::Item {
+                id: scope.target.id.clone(),
+            },
+            cards::Kind::Thread => EditorTarget::Thread {
+                id: scope.target.id.clone(),
+            },
+        };
+        if self
+            .campaign
+            .as_ref()
+            .is_none_or(|c| c.id != scope.campaign_id || target.is_archived(c))
+            || self.active_path != scope.package_path
+            || self.revision != scope.revision
+            || self.focused_editor_target().as_ref() != Some(&target)
+            || self.editor_record.as_ref().is_none_or(|record| {
+                record.target != target
+                    || record.revision != scope.revision
+                    || record.campaign_id != scope.campaign_id
+                    || &record.record != submission.before()
+                    || record
+                        .public_card_inspection
+                        .as_ref()
+                        .is_none_or(|i| i.validate(scope, &record.record).is_err())
+            })
+        {
+            return Err(
+                "Public card requires the exact accepted active record and revision.".into(),
+            );
+        }
+        let previous_fields = self
+            .editor_record
+            .as_ref()
+            .and_then(|r| r.item_fields.clone());
+        let ack = self.host()?.edit_public_card(&submission)?;
+        if ack.revision != submission.expected_revision()
+            || !submission.matches_ack(&scope.campaign_id, &ack)
+        {
+            self.host()?.require_reconcile(submission.method());
+            return Err("Unexpected public card acknowledgement; reconcile without retry.".into());
+        }
+        // Accept the exact mutation result before any later query. The card
+        // ack contains only its changed field; verify the predicted whole
+        // accepted record with an independent readback before clearing draft.
+        self.campaign_dirty |= self.revision != ack.revision;
+        self.revision = ack.revision;
+        self.external_draft_dirty = false;
+        self.editor_record = Some(AcceptedEditor {
+            campaign_id: scope.campaign_id.clone(),
+            target: target.clone(),
+            revision: ack.revision,
+            record: submission.expected_raw().clone(),
+            item_fields: previous_fields.clone(),
+            origin_inspection: None,
+            places_inspection: None,
+            public_card_inspection: Some(ack.clone()),
+        });
+        self.card_ack = Some((submission.clone(), ack.clone(), false));
+        let check: Result<(), String> = (|| {
+            let snapshot = self.host()?.inspect()?;
+            if snapshot.revision != ack.revision
+                || snapshot.path != scope.package_path
+                || snapshot.dirty != self.campaign_dirty
+                || snapshot
+                    .campaign
+                    .as_ref()
+                    .is_none_or(|c| c.id != scope.campaign_id || target.is_archived(c))
+            {
+                return Err(
+                    "Public card campaign identity, dirty status or revision differs.".into(),
+                );
+            }
+            // Independent whole owner record readback, not just public text.
+            let reread = match scope.target.kind {
+                cards::Kind::Item => self.host()?.item(&scope.target.id)?,
+                cards::Kind::Thread => self.host()?.thread(&scope.target.id)?,
+            };
+            if !submission.matches_readback(&scope.campaign_id, reread.revision, &reread.record) {
+                return Err("Public card whole-record readback differs.".into());
+            }
+            let inspected = self
+                .host()?
+                .public_card(&scope.target)?
+                .ok_or("Public card inspection unavailable.")?;
+            if inspected != ack {
+                return Err("Public card inspection differs from ack.".into());
+            }
+            // Verify the registry card field is consistent with the get
+            // result; saved eligibility is built only after explicit Save.
+            let campaign = snapshot.campaign.as_ref().ok_or("Campaign disappeared.")?;
+            let registry_card = match scope.target.kind {
+                cards::Kind::Item => campaign
+                    .items
+                    .iter()
+                    .find(|r| {
+                        r.id == scope.target.id
+                            && reread.record["name"].as_str() == Some(r.name.as_str())
+                    })
+                    .map(|r| &r.public_card),
+                cards::Kind::Thread => campaign
+                    .threads
+                    .iter()
+                    .find(|r| {
+                        r.id == scope.target.id
+                            && reread.record["title"].as_str() == Some(r.title.as_str())
+                    })
+                    .map(|r| &r.public_card),
+            };
+            if registry_card != Some(&ack.public_card) {
+                return Err("Public card registry differs from acknowledgement.".into());
+            }
+            self.accept_snapshot(snapshot, false);
+            self.refresh_item_catalog()?;
+            if scope.target.kind == cards::Kind::Item {
+                let fields = serde_json::to_value(
+                    &self
+                        .item_catalog
+                        .as_ref()
+                        .ok_or("Missing item catalog.")?
+                        .item_fields,
+                )
+                .map_err(|e| e.to_string())?;
+                if previous_fields.as_ref() != Some(&fields) {
+                    return Err("Public card mutation changed item field definitions.".into());
+                }
+            } else {
+                self.refresh_thread_origin()?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = check {
+            self.host()?.require_reconcile(submission.method());
+            return Err(format!(
+                "Public card acknowledged; readback incomplete: {error}. Reconcile without retry."
+            ));
+        }
+        self.card_ack = Some((submission, ack, true));
+        self.status =
+            "Public card working record updated. Save separately; no stage or publication.".into();
+        Ok(())
+    }
     fn sync_editor_focus(&mut self) -> Result<(), String> {
         let Some(target) = self.focused_editor_target() else {
             self.editor_record = None;
@@ -1899,7 +2125,15 @@ impl Model {
                     .as_ref()
                     .is_some_and(|r| r.origin_inspection.is_none())
             {
-                return self.refresh_thread_origin();
+                self.refresh_thread_origin()?;
+            }
+            if card_target(&target).is_some()
+                && self
+                    .editor_record
+                    .as_ref()
+                    .is_some_and(|r| r.public_card_inspection.is_none())
+            {
+                self.refresh_public_card()?;
             }
             if matches!(target, EditorTarget::Session { .. })
                 && self
@@ -2003,8 +2237,10 @@ impl Model {
             item_fields: result.item_fields,
             origin_inspection: None,
             places_inspection: None,
+            public_card_inspection: None,
         });
         self.refresh_thread_origin()?;
+        self.refresh_public_card()?;
         self.refresh_session_places()
     }
 
@@ -2115,6 +2351,7 @@ impl Model {
             item_fields: response.item_fields,
             origin_inspection: None,
             places_inspection: None,
+            public_card_inspection: None,
         };
         let capture = matches!(submission, EditorSubmission::Capture(_));
         let capture_id = match &submission {
@@ -2123,6 +2360,7 @@ impl Model {
             _ => None,
         };
         let thread_update = matches!(submission, EditorSubmission::Thread(_));
+        let card_owner_update = card_target(&accepted.target).is_some();
         let place_edit = matches!(submission, EditorSubmission::Places(_));
         let session_edit = matches!(accepted.target, EditorTarget::Session { .. });
         let valid = submission.matches_ack(&accepted);
@@ -2236,6 +2474,9 @@ impl Model {
         if thread_update {
             self.refresh_thread_origin()
                 .map_err(|e| format!("Thread applied; origin inspection unavailable: {e}"))?;
+        }
+        if card_owner_update {
+            self.refresh_public_card()?;
         }
         self.status = if place_edit {
             "Session place edit applied privately; Save separately. Party and Presenter unchanged."
@@ -2684,6 +2925,7 @@ impl Model {
                 item_fields: None,
                 origin_inspection: None,
                 places_inspection: None,
+                public_card_inspection: None,
             });
             self.scene_verified = Some(accepted.clone());
         }
@@ -2962,6 +3204,7 @@ impl Model {
                 item_fields: None,
                 origin_inspection: None,
                 places_inspection: None,
+                public_card_inspection: None,
             });
         }
     }
@@ -3337,6 +3580,33 @@ impl Model {
         })
     }
 
+    pub(crate) fn saved_card_title(&self, target: &cards::Target) -> Option<&str> {
+        let kind = match target.kind {
+            cards::Kind::Item => "item",
+            cards::Kind::Thread => "thread",
+        };
+        if self.campaign.as_ref().is_none_or(|c| {
+            c.is_archived(kind, &target.id)
+                || match target.kind {
+                    cards::Kind::Item => !c.items.iter().any(|record| record.id == target.id),
+                    cards::Kind::Thread => !c.threads.iter().any(|record| record.id == target.id),
+                }
+        }) {
+            return None;
+        }
+        let selection = match target.kind {
+            cards::Kind::Item => SpotlightSelection::Item {
+                item_id: target.id.clone(),
+            },
+            cards::Kind::Thread => SpotlightSelection::Thread {
+                thread_id: target.id.clone(),
+            },
+        };
+        self.saved_presenter_sources()?
+            .iter()
+            .find(|s| s.selection == selection)
+            .map(|s| s.name.as_str())
+    }
     pub fn saved_presenter_sources(&self) -> Option<&[SavedSource]> {
         self.saved_sources
             .as_ref()?
@@ -3349,7 +3619,21 @@ impl Model {
                 .is_some_and(|sources| sources.iter().any(|entry| &entry.selection == source))
         };
         let valid = match action {
-            LayerAction::SetSpotlight { selection } => contains(selection),
+            LayerAction::SetSpotlight { selection } => match selection {
+                SpotlightSelection::Item { item_id } => self
+                    .saved_card_title(&cards::Target {
+                        kind: cards::Kind::Item,
+                        id: item_id.clone(),
+                    })
+                    .is_some(),
+                SpotlightSelection::Thread { thread_id } => self
+                    .saved_card_title(&cards::Target {
+                        kind: cards::Kind::Thread,
+                        id: thread_id.clone(),
+                    })
+                    .is_some(),
+                _ => contains(selection),
+            },
             LayerAction::SetPresence { settings } => settings.entries.iter().all(|entry| {
                 contains(&SpotlightSelection::Npc {
                     npc_id: entry.npc_id.clone(),
@@ -3438,6 +3722,22 @@ impl Model {
             self.hint_deadline = None;
             self.blank_player();
             return Err("Presenter status belongs to a different campaign.".into());
+        }
+        if self.presenter.as_ref().is_some_and(|prior| {
+            prior.status == Playback::Paused
+                && status.status == Playback::Paused
+                && (prior.live != status.live
+                    || prior.live_selection != status.live_selection
+                    || prior.live_layers != status.live_layers
+                    || prior.checkpoint_paused != status.checkpoint_paused)
+        }) {
+            self.host()?
+                .require_reconcile("Paused Presenter Live changed");
+            self.blank_player();
+            return Err(
+                "Paused Presenter Live changed unexpectedly; output cleared, reconcile explicitly."
+                    .into(),
+            );
         }
         if !status
             .tabs
@@ -3560,11 +3860,13 @@ impl Model {
                 EditorTarget::Map { id } => StageSelection::Map { map_id: id },
                 EditorTarget::Scene { id } => StageSelection::Scene { scene_id: id },
                 EditorTarget::Npc { id } => StageSelection::Npc { npc_id: id },
-                EditorTarget::Session { .. }
-                | EditorTarget::Thread { .. }
-                | EditorTarget::Item { .. } => {
-                    return Err("Story records are GM-only; they are not player selections.".into());
+                EditorTarget::Session { .. } => {
+                    return Err(
+                        "Session records are GM-only; they are not player selections.".into(),
+                    );
                 }
+                EditorTarget::Thread { id } => StageSelection::Thread { thread_id: id },
+                EditorTarget::Item { id } => StageSelection::Item { item_id: id },
                 EditorTarget::Dossier {
                     kind: DossierKind::Location,
                     id,
@@ -3595,6 +3897,8 @@ impl Model {
             StageSelection::Npc { npc_id } => Some(("npc", npc_id)),
             StageSelection::Location { location_id } => Some(("location", location_id)),
             StageSelection::Faction { faction_id } => Some(("faction", faction_id)),
+            StageSelection::Item { item_id } => Some(("item", item_id)),
+            StageSelection::Thread { thread_id } => Some(("thread", thread_id)),
             StageSelection::Map { map_id } => Some(("map", map_id)),
             StageSelection::Scene { scene_id } => Some(("scene", scene_id)),
             _ => None,
@@ -3614,6 +3918,23 @@ impl Model {
         {
             return Err("Select an active saved Scene; save changes or refresh first.".into());
         }
+        let explicit_card = match &selection {
+            StageSelection::Item { item_id } => Some(cards::Target {
+                kind: cards::Kind::Item,
+                id: item_id.clone(),
+            }),
+            StageSelection::Thread { thread_id } => Some(cards::Target {
+                kind: cards::Kind::Thread,
+                id: thread_id.clone(),
+            }),
+            _ => None,
+        };
+        if explicit_card
+            .as_ref()
+            .is_some_and(|target| self.saved_card_title(target).is_none())
+        {
+            return Err("Select an active saved record with an explicitly revealed public card; configure, reveal and Save first.".into());
+        }
         let saved_card = match &selection {
             StageSelection::Npc { npc_id } => Some(SpotlightSelection::Npc {
                 npc_id: npc_id.clone(),
@@ -3623,6 +3944,12 @@ impl Model {
             }),
             StageSelection::Faction { faction_id } => Some(SpotlightSelection::Faction {
                 faction_id: faction_id.clone(),
+            }),
+            StageSelection::Item { item_id } => Some(SpotlightSelection::Item {
+                item_id: item_id.clone(),
+            }),
+            StageSelection::Thread { thread_id } => Some(SpotlightSelection::Thread {
+                thread_id: thread_id.clone(),
             }),
             _ => None,
         };
@@ -3646,6 +3973,25 @@ impl Model {
             || guard.presentation_revision != request.expected_presentation_revision
         {
             return Err("Presenter tab action is stale.".into());
+        }
+        if let crate::presenter_tabs::Action::Open { selection } = &request.action {
+            let card = match selection {
+                StageSelection::Item { item_id } => Some(cards::Target {
+                    kind: cards::Kind::Item,
+                    id: item_id.clone(),
+                }),
+                StageSelection::Thread { thread_id } => Some(cards::Target {
+                    kind: cards::Kind::Thread,
+                    id: thread_id.clone(),
+                }),
+                _ => None,
+            };
+            if card
+                .as_ref()
+                .is_some_and(|target| self.saved_card_title(target).is_none())
+            {
+                return Err("Configure, reveal and Save this public card before staging.".into());
+            }
         }
         let status = self.host()?.apply_tabs(&request)?;
         let prior = self.presenter.as_ref().ok_or("Presenter unavailable.")?;
@@ -3968,6 +4314,13 @@ pub struct State {
     pub(crate) session_places: Option<PlaceComposer>,
     pub(crate) session_places_catalog: Option<Arc<PlaceCatalog>>,
     pub(crate) show_session_places: bool,
+    pub(crate) public_card_editor: Option<PublicCardEditor>,
+    pub(crate) show_public_card: bool,
+    card_epoch: u64,
+    card_pending: Option<CardSubmission>,
+    stale_card_input: TextEdit,
+    stale_item_editor: ItemEditor,
+    stale_thread_editor: ThreadEditor,
     places_epoch: u64,
     places_pending: Option<PlaceSubmission>,
     stale_place_input: TextEdit,
@@ -4063,6 +4416,13 @@ impl State {
             session_places: None,
             session_places_catalog: None,
             show_session_places: false,
+            public_card_editor: None,
+            show_public_card: false,
+            card_epoch: 0,
+            card_pending: None,
+            stale_card_input: TextEdit::new(""),
+            stale_item_editor: ItemEditor::default(),
+            stale_thread_editor: ThreadEditor::default(),
             places_epoch: 0,
             places_pending: None,
             stale_place_input: TextEdit::new(""),
@@ -4309,7 +4669,14 @@ impl State {
             .is_some_and(PlaceComposer::is_dirty)
     }
     fn record_editor_dirty(&self) -> bool {
-        self.session_places_dirty() || self.other_record_editor_dirty()
+        self.public_card_dirty() || self.session_places_dirty() || self.other_record_editor_dirty()
+    }
+    pub(crate) fn public_card_dirty(&self) -> bool {
+        self.public_card_editor
+            .as_ref()
+            .is_some_and(PublicCardEditor::is_dirty)
+            || !self.stale_card_input.text.is_empty()
+            || self.stale_card_input.is_composing()
     }
     fn other_record_editor_dirty(&self) -> bool {
         self.dossier.is_dirty()
@@ -4481,6 +4848,185 @@ impl State {
         }
     }
 
+    fn next_card_epoch(&mut self) -> Result<u64, String> {
+        self.card_epoch = self
+            .card_epoch
+            .checked_add(1)
+            .ok_or("Public card editor epoch exhausted.")?;
+        Ok(self.card_epoch)
+    }
+    fn mount_public_card(&mut self, record: &AcceptedEditor) -> Result<(), String> {
+        let Some(target) = card_target(&record.target) else {
+            self.public_card_editor = None;
+            self.show_public_card = false;
+            return Ok(());
+        };
+        let Some(inspection) = record.public_card_inspection.clone() else {
+            self.public_card_editor = None;
+            self.show_public_card = false;
+            return Ok(());
+        };
+        let scope = CardScope {
+            host_generation: self.generation,
+            package_path: self.model.active_path.clone(),
+            campaign_id: record.campaign_id.clone(),
+            revision: record.revision,
+            target,
+            epoch: self.next_card_epoch()?,
+        };
+        self.public_card_editor = Some(PublicCardEditor::open(
+            scope,
+            record.record.clone(),
+            inspection,
+        )?);
+        Ok(())
+    }
+    pub(crate) fn toggle_public_card(&mut self) {
+        if self.blocked() || self.draft_dirty() {
+            return;
+        }
+        let Some(record) = self.loaded_editor.clone() else {
+            return;
+        };
+        if card_target(&record.target).is_none()
+            || record.public_card_inspection.is_none()
+            || self.model.focused_editor_target().as_ref() != Some(&record.target)
+            || record.revision != self.model.revision
+            || self
+                .model
+                .campaign
+                .as_ref()
+                .is_none_or(|c| c.id != record.campaign_id || record.target.is_archived(c))
+        {
+            return;
+        }
+        let entering = !self.show_public_card;
+        let rebased = match &record.target {
+            EditorTarget::Item { .. } => record
+                .item_fields
+                .clone()
+                .ok_or("Missing accepted item field catalog.".into())
+                .and_then(|fields| {
+                    self.item_editor.rebase_clean(
+                        &record.campaign_id,
+                        record.revision,
+                        record.record.clone(),
+                        fields,
+                    )
+                }),
+            EditorTarget::Thread { .. } => self
+                .thread_editor
+                .rebase_clean(&record.campaign_id, record.revision, record.record.clone())
+                .and_then(|()| {
+                    if let Some(i) = record.origin_inspection.clone() {
+                        self.thread_editor.install_origin_inspection(i)?;
+                    }
+                    Ok(())
+                }),
+            _ => return,
+        };
+        if let Err(error) = rebased.and_then(|()| self.mount_public_card(&record)) {
+            self.model.status = error;
+            return;
+        }
+        self.show_public_card = entering && self.public_card_editor.is_some();
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+    }
+    fn card_context_current(&self, g: &CardGuard) -> bool {
+        let s = &g.scope;
+        self.show_public_card
+            && self
+                .public_card_editor
+                .as_ref()
+                .is_some_and(|e| e.guard() == *g)
+            && self.generation == s.host_generation
+            && self.model.active_path == s.package_path
+            && self.model.revision == s.revision
+            && self
+                .model
+                .campaign
+                .as_ref()
+                .is_some_and(|c| c.id == s.campaign_id)
+            && self.loaded_editor.as_ref().is_some_and(|r| {
+                r.revision == s.revision
+                    && r.campaign_id == s.campaign_id
+                    && card_target(&r.target).as_ref() == Some(&s.target)
+                    && self.model.focused_editor_target().as_ref() == Some(&r.target)
+                    && self
+                        .model
+                        .campaign
+                        .as_ref()
+                        .is_some_and(|c| !r.target.is_archived(c))
+                    && self
+                        .public_card_editor
+                        .as_ref()
+                        .is_some_and(|e| e.raw() == &r.record)
+            })
+    }
+    fn other_card_draft_dirty(&self) -> bool {
+        self.other_record_editor_dirty()
+            || self.session_places_dirty()
+            || self.session_editor.capture_dirty()
+            || self.model.npc_draft_dirty()
+            || self.model.map_label_dirty()
+    }
+    pub(crate) fn public_card_input(&mut self, g: &CardGuard, field: CardField) -> &mut TextEdit {
+        // Keep an exact same-scope late IME event in its own still-mounted
+        // draft, even if the serial worker has made controls inert. Never
+        // bind an old record or stale epoch to a new draft.
+        if self.card_context_current(g) && !self.other_card_draft_dirty() {
+            self.editor_generation = self.editor_generation.wrapping_add(1);
+            if let Some(edit) = self
+                .public_card_editor
+                .as_mut()
+                .unwrap()
+                .input(g, &g.scope, false, field)
+            {
+                return edit;
+            }
+        }
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        &mut self.stale_card_input
+    }
+    pub(crate) fn public_card_event(&mut self, g: CardGuard, action: CardAction) {
+        if self.blocked()
+            || self.other_card_draft_dirty()
+            || !self.card_context_current(&g)
+            || !self.stale_card_input.text.is_empty()
+            || self.stale_card_input.is_composing()
+        {
+            return;
+        }
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        let editor = self.public_card_editor.as_mut().unwrap();
+        match action {
+            CardAction::Cancel | CardAction::ArmRemove => {
+                if let Err(error) = editor.local_action(&g, &g.scope, action) {
+                    self.model.status = error;
+                }
+            }
+            _ => match editor.candidate(&g, &g.scope, action, true) {
+                Ok(submission) => {
+                    let pending = submission.clone();
+                    match self.submit_inner(
+                        Box::new(move |m| m.apply_public_card(submission)),
+                        false,
+                        false,
+                    ) {
+                        Ok(()) => self.card_pending = Some(pending),
+                        Err(e) => self.model.status = e,
+                    }
+                }
+                Err(e) => self.model.status = e,
+            },
+        }
+    }
+    pub(crate) fn retained_card_input(&self) -> (&str, Option<&str>) {
+        (
+            &self.stale_card_input.text,
+            self.stale_card_input.preedit().map(|(s, _)| s),
+        )
+    }
     fn next_places_epoch(&mut self) -> Result<u64, String> {
         self.places_epoch = self
             .places_epoch
@@ -4735,10 +5281,16 @@ impl State {
         }
     }
     pub fn item_lens(&mut self) -> &mut ItemEditor {
+        if self.show_public_card {
+            return &mut self.stale_item_editor;
+        }
         self.editor_generation = self.editor_generation.wrapping_add(1);
         &mut self.item_editor
     }
     pub fn thread_lens(&mut self) -> &mut ThreadEditor {
+        if self.show_public_card {
+            return &mut self.stale_thread_editor;
+        }
         self.editor_generation = self.editor_generation.wrapping_add(1);
         &mut self.thread_editor
     }
@@ -5388,6 +5940,9 @@ impl State {
     }
 
     fn candidate_editor(&self) -> Result<Option<EditorSubmission>, String> {
+        if self.public_card_dirty() {
+            return Err("Apply or discard the separate public card draft explicitly before Save, Apply or switching.".into());
+        }
         if self.session_places_dirty() {
             return Err("Confirm or cancel the session place draft explicitly before Save, Apply or switching.".into());
         }
@@ -5548,6 +6103,10 @@ impl State {
         self.session_places_catalog = None;
         self.places_pending = None;
         self.show_session_places = false;
+        self.public_card_editor = None;
+        self.show_public_card = false;
+        self.card_pending = None;
+        self.stale_card_input = TextEdit::new("");
         self.scene_editor.discard();
         self.pending_scene_prepare = None;
         self.thread_editor.discard();
@@ -5791,6 +6350,14 @@ impl State {
             self.session_places_catalog = None;
             self.show_session_places = false;
         }
+        if accepted
+            .as_ref()
+            .and_then(|r| card_target(&r.target))
+            .is_none()
+        {
+            self.public_card_editor = None;
+            self.show_public_card = false;
+        }
         if !matches!(
             accepted.as_ref().map(|r| &r.target),
             Some(EditorTarget::Thread { .. })
@@ -5883,6 +6450,14 @@ impl State {
                     }
                 }
             }
+        }
+        if let Some(record) = &accepted
+            && card_target(&record.target).is_some()
+        {
+            if !same {
+                self.show_public_card = false;
+            }
+            self.mount_public_card(record)?;
         }
         self.loaded_editor = accepted;
         Ok(())
@@ -6398,6 +6973,11 @@ impl State {
                 let switched =
                     m.campaign.as_ref().map(|c| &c.id) != snapshot.campaign.as_ref().map(|c| &c.id);
                 m.accept_snapshot(snapshot, switched);
+                // An acknowledged mutation with incomplete readback may
+                // leave a predicted cached record at the same revision.
+                // Explicit reconciliation must query the actual owner anew.
+                m.editor_record = None;
+                m.scene_verified = None;
                 if !switched && let Some(id) = selected {
                     let record = m.host()?.npc(&id)?;
                     m.selected = Some(record.npc);
@@ -7461,6 +8041,7 @@ impl State {
             outcome.model.preview_mode = prior_preview;
         }
         let recovery_ack = outcome.model.recovery_ack.take();
+        let card_ack = outcome.model.card_ack.take();
         let ack = outcome.model.editor_ack.take();
         let measure_ack = outcome.model.map_measure_ack.take();
         let prepared = outcome.model.map_prepared.take();
@@ -7505,6 +8086,20 @@ impl State {
         {
             let _ = self.scene_editor.close_clean();
             self.loaded_editor = None;
+        }
+        if prior_path != self.model.active_path
+            && self
+                .loaded_editor
+                .as_ref()
+                .is_some_and(|r| card_target(&r.target).is_some())
+        {
+            if self.public_card_dirty() && !discarded {
+                self.editor_conflict=Some("Public card draft belongs to earlier package. Copy or explicitly discard before continuing.".into());
+            } else if !self.public_card_dirty() {
+                self.public_card_editor = None;
+                self.show_public_card = false;
+                self.loaded_editor = None;
+            }
         }
         if prior_path != self.model.active_path
             && self
@@ -7619,6 +8214,58 @@ impl State {
         } else {
             Ok(())
         };
+        let mut card_result: Result<(), String> = Ok(());
+        if let Some(pending) = self.card_pending.take() {
+            if let Some((sent, card, verified)) = card_ack {
+                card_result = (|| {
+                    if sent != pending
+                        || !verified
+                        || self.other_card_draft_dirty()
+                        || !self.stale_card_input.text.is_empty()
+                        || self.stale_card_input.is_composing()
+                    {
+                        return Err("Public card acknowledged but current draft or readback differs. Retain text and reconcile without retry.".into());
+                    }
+                    let record = self
+                        .model
+                        .editor_record
+                        .as_ref()
+                        .ok_or("Public card acknowledged owner missing.")?;
+                    let raw = record.record.clone();
+                    let target = card_target(&record.target).ok_or("Public card owner changed.")?;
+                    let next = CardScope {
+                        host_generation: self.generation,
+                        package_path: self.model.active_path.clone(),
+                        campaign_id: record.campaign_id.clone(),
+                        revision: record.revision,
+                        target,
+                        epoch: self.next_card_epoch()?,
+                    };
+                    self.public_card_editor
+                        .as_mut()
+                        .ok_or("Retained public card draft missing.")?
+                        .accept(&pending.guard.scope, &pending, next, card, raw)?;
+                    Ok(())
+                })();
+                if card_result.is_err() {
+                    self.reconcile_required =
+                        Some("Public card acknowledgement or readback inconsistent".into());
+                }
+            } else if outcome.error.is_none()
+                && outcome.uncertain.is_none()
+                && outcome.unavailable.is_none()
+                && outcome.unrecognized_ack.is_none()
+            {
+                card_result = Err(
+                    "Missing public card mutation acknowledgement. Reconcile without retry.".into(),
+                );
+                self.reconcile_required = Some("Public card acknowledgement missing".into());
+            }
+            if card_result.is_err() {
+                self.model.blank_player();
+                self.close_player_ui();
+            }
+        }
         let place_ack = ack
             .as_ref()
             .is_some_and(|a| matches!(a.submission, EditorSubmission::Places(_)));
@@ -7680,7 +8327,8 @@ impl State {
         } else {
             Ok(())
         };
-        if let Err(error) = editor_result
+        if let Err(error) = card_result
+            .and(editor_result)
             .and(create_result)
             .and(scene_result)
             .and_then(|()| self.sync_editors(discarded))
@@ -7858,6 +8506,17 @@ impl State {
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         self.model.workspace_clock = now;
         let mut changed = self.check_projector(tx);
+        if (!self.stale_card_input.text.is_empty() || self.stale_card_input.is_composing())
+            && self.editor_conflict.is_none()
+        {
+            self.editor_conflict = Some(
+                "Late public-card input belongs to an older editor. Copy or discard explicitly."
+                    .into(),
+            );
+            self.model.status = "Retained detached public-card input; no automatic write.".into();
+            changed = true;
+        }
+
         if self
             .display_pointer
             .as_ref()
@@ -8191,6 +8850,139 @@ mod tests {
     }
 
     #[test]
+    fn explicit_card_saved_registry_never_uses_private_names_or_working_reveal() {
+        use serde_json::json;
+        let snapshot = |dirty: bool, revealed: bool, title: &str, archived: bool| {
+            serde_json::from_value::<CampaignState>(json!({
+                "revision":3,"dirty":dirty,"path":"/tmp/synthetic.campaign","campaign":{
+                    "id":"c","name":"Synthetic","npcs":[],
+                    "items":[{"id":"same","name":"PRIVATE_ITEM","publicCard":{"title":title,"description":"Public","revealed":revealed}},
+                      {"id":"hidden","name":"PRIVATE_HIDDEN"}],
+                    "threads":[{"id":"same","title":"PRIVATE_THREAD","publicCard":{"title":"Public thread","description":"","revealed":true}}],
+                    "recordLifecycle":{"archived":if archived{json!([{"kind":"item","id":"same"}])}else{json!([])}}
+                }
+            })).unwrap()
+        };
+        let item = cards::Target {
+            kind: cards::Kind::Item,
+            id: "same".into(),
+        };
+        let thread = cards::Target {
+            kind: cards::Kind::Thread,
+            id: "same".into(),
+        };
+        let mut m = Model::empty();
+        m.accept_snapshot(snapshot(true, true, "Working only", false), true);
+        assert!(m.saved_card_title(&item).is_none() && m.saved_card_title(&thread).is_none());
+        m.accept_snapshot(snapshot(false, true, "Saved item", false), false);
+        assert_eq!(m.saved_card_title(&item), Some("Saved item"));
+        assert_eq!(m.saved_card_title(&thread), Some("Public thread"));
+        assert!(
+            !m.saved_presenter_sources()
+                .unwrap()
+                .iter()
+                .any(|s| s.name.contains("PRIVATE"))
+        );
+        m.accept_snapshot(snapshot(true, false, "Working text", false), false);
+        assert_eq!(m.saved_card_title(&item), Some("Saved item"));
+        m.accept_snapshot(snapshot(true, true, "Working text", true), false);
+        assert!(m.saved_card_title(&item).is_none());
+        m.accept_snapshot(snapshot(false, false, "Hidden saved", false), false);
+        assert!(m.saved_card_title(&item).is_none());
+        assert!(
+            m.stage(StageSelection::Item {
+                item_id: "same".into()
+            })
+            .unwrap_err()
+            .contains("saved record")
+        );
+        assert!(
+            m.validate_layer_sources(&LayerAction::SetSpotlight {
+                selection: SpotlightSelection::Item {
+                    item_id: "same".into()
+                }
+            })
+            .is_err()
+        );
+    }
+    fn public_card_fixture() -> State {
+        use serde_json::json;
+        let mut ui = State::new();
+        ui.starting = false;
+        ui.model.campaign = Some(
+            serde_json::from_value(json!({"id":"c","name":"Synthetic","npcs":[],
+            "items":[{"id":"item","name":"PRIVATE_ITEM"}]}))
+            .unwrap(),
+        );
+        ui.model.revision = 7;
+        ui.model.active_path = Some("/tmp/synthetic.campaign".into());
+        ui.model.workspace=Some(serde_json::from_value(json!({
+            "campaignId":"c","workspaceRevision":1,"persisted":true,"layoutDirty":false,"canGoBack":false,"canGoForward":false,
+            "state":{"activeLayout":1,"layouts":[{"id":1,"name":"Default"}],"working":{"focusedPane":2,"sidebar":{"open":true,"width":240},
+                "tree":{"kind":"pane","id":2,"activeTab":3,"tabs":[{"id":3,"destination":{"kind":"record","recordKind":"item","recordId":"item"},"position":{}}]}}}
+        })).unwrap());
+        let raw = json!({"id":"item","name":"PRIVATE_ITEM","description":"PRIVATE_DESCRIPTION","gmNotes":"PRIVATE_NOTE","values":{},"image":null});
+        ui.model.editor_record = Some(AcceptedEditor {
+            campaign_id: "c".into(),
+            target: EditorTarget::Item { id: "item".into() },
+            revision: 7,
+            record: raw,
+            item_fields: Some(json!([])),
+            origin_inspection: None,
+            places_inspection: None,
+            public_card_inspection: Some(
+                serde_json::from_value(
+                    json!({"revision":7,"target":{"kind":"item","id":"item"},"publicCard":null}),
+                )
+                .unwrap(),
+            ),
+        });
+        ui.sync_editors(false).unwrap();
+        ui.toggle_public_card();
+        assert!(ui.show_public_card);
+        ui
+    }
+    #[test]
+    fn public_card_state_dynamic_guard_dirty_save_and_stale_input() {
+        let mut ui = public_card_fixture();
+        let g = ui.public_card_editor.as_ref().unwrap().guard();
+        ui.public_card_input(&g, CardField::Title)
+            .replace_text("Explicit title");
+        assert!(
+            ui.public_card_dirty()
+                && ui
+                    .candidate_editor()
+                    .unwrap_err()
+                    .contains("separate public card")
+        );
+        ui.toggle_public_card();
+        assert!(ui.show_public_card);
+        ui.stop_requested = true;
+        ui.public_card_event(g.clone(), CardAction::Cancel);
+        assert!(ui.public_card_dirty());
+        ui.stop_requested = false;
+        ui.public_card_event(g.clone(), CardAction::Cancel);
+        assert!(!ui.public_card_dirty());
+        ui.toggle_public_card();
+        assert!(!ui.show_public_card);
+        ui.toggle_public_card();
+        assert!(ui.show_public_card);
+        ui.public_card_input(&g, CardField::Title)
+            .replace_text("Late detached text");
+        assert_eq!(
+            ui.public_card_editor
+                .as_ref()
+                .unwrap()
+                .text(CardField::Title),
+            ""
+        );
+        assert_eq!(ui.retained_card_input().0, "Late detached text");
+        assert!(ui.public_card_dirty());
+        ui.discard_external_draft();
+        assert!(!ui.public_card_dirty());
+    }
+
+    #[test]
     fn saved_presenter_catalog_retains_saved_identity_until_acknowledged_save_and_revokes_archive()
     {
         use serde_json::json;
@@ -8273,6 +9065,7 @@ mod tests {
             item_fields: None,
             origin_inspection: None,
             places_inspection: None,
+            public_card_inspection: None,
         });
         ui.sync_editors(false).unwrap();
         ui
@@ -8310,6 +9103,7 @@ mod tests {
                 )
                 .unwrap(),
             ),
+            public_card_inspection: None,
         });
         ui.sync_editors(false).unwrap();
         ui.toggle_session_places();
@@ -8640,6 +9434,7 @@ mod tests {
                 item_fields: None,
                 origin_inspection: None,
                 places_inspection: None,
+                public_card_inspection: None,
             },
         });
         model.editor_record = Some(model.editor_ack.as_ref().unwrap().accepted.clone());
@@ -8669,6 +9464,7 @@ mod tests {
                 item_fields: None,
                 origin_inspection: None,
                 places_inspection: None,
+                public_card_inspection: None,
             },
         });
         ui.adopt(
@@ -8751,6 +9547,7 @@ mod tests {
             item_fields: None,
             origin_inspection: None,
             places_inspection: None,
+            public_card_inspection: None,
         });
         ui.sync_editors(false).unwrap();
         ui
@@ -8809,6 +9606,7 @@ mod tests {
             item_fields: None,
             origin_inspection: None,
             places_inspection: None,
+            public_card_inspection: None,
         };
         assert!(submission.matches_ack(&response));
         model.revision = 8;
@@ -8867,6 +9665,7 @@ mod tests {
             item_fields: None,
             origin_inspection: None,
             places_inspection: None,
+            public_card_inspection: None,
         });
         assert!(ui.sync_editors(false).is_err());
         ui.npc_description_lens(epoch).text = "late old callback".into();

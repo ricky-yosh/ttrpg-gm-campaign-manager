@@ -13,6 +13,7 @@ child=subprocess.Popen([host,"serve"],stdin=subprocess.PIPE,stdout=subprocess.PI
 saved=False
 logged=set()
 heartbeat_count=0
+card_readback_pending=False
 try:
     with open(log_path,"w",buffering=1) as log:
         for line in sys.stdin:
@@ -41,6 +42,18 @@ try:
                 # A real accepted switch, but an unsupported result shape.
                 # The envelope remains valid and must not be retried.
                 result["result"]={"unsupportedSyntheticAck":True}
+                response=json.dumps(result)+"\n"
+            if method=="record.publicCard.set" and "result" in result:
+                if mode=="bad-card-ack":
+                    result["result"]["publicCard"]["title"]="Synthetic wrong acknowledgement"
+                    response=json.dumps(result)+"\n"
+                if mode=="bad-card-readback":
+                    card_readback_pending=True
+                if mode=="drop-card-ack":
+                    log.write(json.dumps(dict(method=method,phase="dropped"))+"\n");break
+            if card_readback_pending and method=="item.get" and "result"in result:
+                card_readback_pending=False
+                result["result"]["item"]["gmNotes"]="Synthetic wrong independent readback"
                 response=json.dumps(result)+"\n"
             if method=="presentation.heartbeat":
                 heartbeat_count+=1

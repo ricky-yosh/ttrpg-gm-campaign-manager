@@ -150,7 +150,8 @@ def restore_view(path,name,session_view):
                         "--snap",str(out/f"{name}.png"),"--tree",str(out/f"{name}.json")],env=environment,stdout=log,stderr=subprocess.STDOUT,check=True)
     tree=json.loads((out/f"{name}.json").read_text())
     assert "Stopped" in visible(tree,"presenter-status")
-    assert any(e.get("key")=="stage-story-disabled" and e.get("label")=="GM-only story record" and not e.get("focusable") for e in tree["elements"])
+    expected_stage=("stage-story-disabled","GM-only session") if session_view else ("stage-card-unavailable","Configure, reveal and Save card")
+    assert any(e.get("key")==expected_stage[0] and e.get("label")==expected_stage[1] and not e.get("focusable") for e in tree["elements"])
     if session_view:
         assert visible(tree,"session-title")=="Market day revised"
         assert visible(tree,"session-whereLeftOff-leaf-0-c0")=="Reached harbor noted"

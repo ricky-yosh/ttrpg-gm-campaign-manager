@@ -44,6 +44,8 @@ impl Viewport {
                     PublicBaseFrame::Npc { .. }
                         | PublicBaseFrame::Location { .. }
                         | PublicBaseFrame::Faction { .. }
+                        | PublicBaseFrame::Item { .. }
+                        | PublicBaseFrame::Thread { .. }
                         | PublicBaseFrame::Inventory { .. }
                         | PublicBaseFrame::Directory { .. }
                 ) && Self::normalized(position)
@@ -71,6 +73,8 @@ impl Viewport {
                     StageSelection::Npc { .. }
                         | StageSelection::Location { .. }
                         | StageSelection::Faction { .. }
+                        | StageSelection::Item { .. }
+                        | StageSelection::Thread { .. }
                         | StageSelection::Inventory {}
                         | StageSelection::Directory { .. }
                 ) && Self::normalized(position)

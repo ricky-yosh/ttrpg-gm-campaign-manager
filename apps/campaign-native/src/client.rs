@@ -147,7 +147,7 @@ pub struct CampaignOverview {
     #[serde(default)]
     pub threads: Vec<StorySummary>,
     #[serde(default)]
-    pub items: Vec<NamedSummary>,
+    pub items: Vec<ItemRegistryEntry>,
     #[serde(default)]
     pub maps: Vec<MapRegistryEntry>,
     #[serde(default)]
@@ -156,6 +156,15 @@ pub struct CampaignOverview {
     pub creature_instances: Vec<NamedSummary>,
     #[serde(default)]
     pub scenes: Vec<SceneRegistryEntry>,
+}
+/// Accepted GM metadata; public card remains an explicitly authored typed field.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemRegistryEntry {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub public_card: Option<crate::public_card_editor::Card>,
 }
 /// Accepted GM map metadata only; no artwork or player projection retained.
 #[derive(Clone, Debug, Deserialize)]
@@ -191,6 +200,8 @@ pub struct StorySummary {
     pub title: String,
     #[serde(default)]
     pub beats: Vec<crate::thread_origin_view::BeatChoice>,
+    #[serde(default, rename = "publicCard")]
+    pub public_card: Option<crate::public_card_editor::Card>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -341,6 +352,18 @@ pub enum PublicBaseFrame {
         description: String,
         #[serde(rename = "imageUrl")]
         image_url: Option<String>,
+    },
+    Item {
+        #[serde(deserialize_with = "crate::public_card_editor::title")]
+        title: String,
+        #[serde(deserialize_with = "crate::public_card_editor::description")]
+        description: String,
+    },
+    Thread {
+        #[serde(deserialize_with = "crate::public_card_editor::title")]
+        title: String,
+        #[serde(deserialize_with = "crate::public_card_editor::description")]
+        description: String,
     },
     Inventory {
         inventory: PublicInventory,
@@ -501,6 +524,14 @@ pub enum StageSelection {
     Faction {
         #[serde(rename = "factionId")]
         faction_id: String,
+    },
+    Item {
+        #[serde(rename = "itemId")]
+        item_id: String,
+    },
+    Thread {
+        #[serde(rename = "threadId")]
+        thread_id: String,
     },
     Inventory {},
     Directory {
@@ -730,6 +761,8 @@ impl Client {
                 | "record.deletePermanent"
                 | "thread.create"
                 | "thread.update"
+                | "record.publicCard.set"
+                | "record.publicCard.reveal"
                 | "workspace.apply"
                 | "token.move"
                 | "history.undo"
@@ -1088,6 +1121,28 @@ impl Client {
     ) -> Result<EditorRecord, String> {
         self.session_call(submission.method(), submission.params())
     }
+    pub(crate) fn public_card(
+        &mut self,
+        target: &crate::public_card_editor::Target,
+    ) -> Result<Option<crate::public_card_editor::Inspection>, String> {
+        let had_rejection = self.rejection.is_some();
+        match self.call("record.publicCard.get", json!({"target":target})) {
+            Ok(inspection) => Ok(Some(inspection)),
+            Err(_)
+                if !had_rejection && self.rejection.as_ref().is_some_and(|e| e.code == -32601) =>
+            {
+                self.rejection.take();
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+    pub(crate) fn edit_public_card(
+        &mut self,
+        submission: &crate::public_card_editor::Submission,
+    ) -> Result<crate::public_card_editor::Inspection, String> {
+        self.call(submission.method(), submission.params())
+    }
     pub(crate) fn thread(&mut self, id: &str) -> Result<EditorRecord, String> {
         self.thread_call("thread.get", json!({"threadId":id}))
     }
@@ -1387,6 +1442,38 @@ impl Drop for Client {
 mod tests {
     use super::*;
 
+    #[test]
+    fn explicit_item_thread_public_wire_is_text_only_and_bounded() {
+        use serde_json::json;
+        for kind in ["item", "thread"] {
+            let valid =
+                json!({"kind":kind,"title":"Public cue","description":"Literal <img>\ntext"});
+            assert!(serde_json::from_value::<PublicFrame>(valid.clone()).is_ok());
+            assert!(
+                serde_json::from_value::<crate::player_layers_view::Spotlight>(valid.clone())
+                    .is_ok()
+            );
+            for (key, value) in [
+                ("imageUrl", json!("data:image/png;base64,private")),
+                ("id", json!("private")),
+                ("revealed", json!(true)),
+                ("privateNotes", json!("secret")),
+            ] {
+                let mut bad = valid.clone();
+                bad[key] = value;
+                assert!(serde_json::from_value::<PublicFrame>(bad.clone()).is_err());
+                assert!(
+                    serde_json::from_value::<crate::player_layers_view::Spotlight>(bad).is_err()
+                );
+            }
+            let mut bad = valid.clone();
+            bad["title"] = json!("bad\nline");
+            assert!(serde_json::from_value::<PublicFrame>(bad.clone()).is_err());
+            assert!(serde_json::from_value::<crate::player_layers_view::Spotlight>(bad).is_err());
+            let composed = json!({"kind":"composition","base":valid,"spotlight":null,"presence":null,"hint":null,"viewport":{"kind":"scroll","position":0.5}});
+            assert!(serde_json::from_value::<PublicFrame>(composed).is_ok());
+        }
+    }
     #[cfg(unix)]
     #[test]
     fn published_not_adopted_rejection_preserves_structured_path_and_is_not_uncertain() {

@@ -291,3 +291,48 @@ and unchanged Presenter frames through independent CLI readback. See the
 [deleted record tab](evidence/record-lifecycle-deleted.png),
 [archived map](evidence/record-lifecycle-archived-map.png), and
 [archived creature definition](evidence/record-lifecycle-creature-definition.png).
+
+### Explicit item and story-thread public cards (v24)
+
+Open an active item or story-thread dossier and choose **Separate public
+card…**. The public title and description are initially empty, regardless of
+private dossier content or an old thread player reminder. **Apply public text**
+changes only the separate working card. New cards start hidden; use the
+independent **Reveal card** / **Hide card** control, or explicitly confirm
+**Remove card…**. The generic Save and navigation paths refuse an unresolved
+card draft; no card edit implicitly applies other record fields, stages a view,
+or saves the package. Archived records remain read only.
+
+After an explicit **Save**, only active saved cards with granted reveal
+permission appear as eligible Presenter base cards or spotlight sources.
+The player renderer accepts strictly typed literal title/description text
+(no record IDs, private metadata, image URLs, links or dossier fallback).
+Item catalog and session notes remain GM-only. Saved revocation cannot be
+used for a new exposure; a currently Paused Live frame is held exactly while
+the safe Next is separately staged, then Resume exposes that Next. Both the
+independent player window and persisted checkpoint are exercised.
+
+Reproduce the actual Rune and owned-host synthetic journey (requires compatible
+graphics adapter; no development fixture is used):
+
+```sh
+cargo build --locked -p campaign-cli
+cargo build --locked --manifest-path apps/campaign-native/Cargo.toml --features development-fixture
+python3 apps/campaign-native/scripts/verify-public-cards.py
+```
+
+The verifier checks separate Configure/Reveal/Hide, Save/Stage admission,
+archived exclusion, all unrelated private records and thread legacy reminders
+through independent CLI reopens, two-window held pixel equality before/after
+saved revocation, resumed story base/spotlight, and malformed/dropped
+acknowledgements without replay or publication. This does not make the private
+item catalog or story thread dossier itself public.
+
+Evidence: [GM public-card editor](evidence/native-public-card-gm.png),
+[held item card after revocation](evidence/native-public-card-held.png),
+[resumed story card and spotlight](evidence/native-public-card-resumed.png).
+
+Verification: native locked default and all-feature test suites passed 180
+tests each with strict Clippy; the complete real Rune verifier passed against
+a stable v24 host including all three uncertainty cases. The earlier native
+story editor journey also passed with unrevealed card staging disabled.
