@@ -58,9 +58,10 @@ def capture(name, at):
     tap(10.0, "scene-apply")
     tap(12.0, "save-campaign")
     tap(13.8, "stage-scene")
-    tap(15.0, "presenter-tab-open")
-    tap(16.0, "play")
-    tap(18.8, "stop")
+    tap(15.0, "shell-mode-presenter")
+    tap(16.0, "presenter-tab-open")
+    tap(17.5, "play")
+    tap(20.5, "stop")
     script = work / "journey.json"
     script.write_text(json.dumps({"events": events}))
     wire = out / (name + "-wire.jsonl")
@@ -86,13 +87,13 @@ def count(trace, method):
 
 tree, trace, _, scenes, presenter, live, _ = capture("prepared-only", 9.3)
 assert count(trace, "asset.prepareImage") == 1
-assert count(trace, "scene.create") == count(trace, "campaign.save") == count(trace, "presentation.stage") == 0
+assert count(trace, "scene.create") == count(trace, "campaign.save") == count(trace, "presentation.stage") == count(trace, "presentation.tabs.apply") == 0
 assert scenes["scenes"] == [] and presenter["live"] == {"kind":"blank"} and live is None
 assert any("Prepared explicit clean public Scene artwork" in (e.get("text") or "") for e in tree["elements"]), tree
 
-tree, trace, opened, scenes, presenter, live, workspace = capture("saved-scene", 20.5)
+tree, trace, opened, scenes, presenter, live, workspace = capture("saved-scene", 22.2)
 assert count(trace, "asset.prepareImage") == count(trace, "scene.create") == count(trace, "campaign.save") == 1
-assert count(trace, "presentation.stage") == count(trace, "presentation.play") == count(trace, "presentation.stop") == 1
+assert count(trace, "presentation.stage") == count(trace, "presentation.tabs.apply") == count(trace, "presentation.play") == count(trace, "presentation.stop") == 1
 scene = opened["campaign"]["scenes"][0]
 assert scenes["scenes"] == [{"id":scene["id"],"gmName":"PRIVATE_SCENE_CANARY","publicTitle":"Moonrise","width":400,"height":240}]
 assert presenter["live"] == presenter["next"] == {"kind":"scene","title":"Moonrise","width":400,"height":240,"imageUrl":scene["image"]["url"]}

@@ -72,31 +72,32 @@ def capture(name, window, checkpoint, delayed_stop=False):
     events.append(dict(t=.5,type="type",text=str(path),every=.01,window="gm"))
     t=len(str(path))*.01+1.2
     tap(t,"open-campaign")
-    tap(t+1.0,"stage-directory-characters")
-    tap(t+2.0,"play")
-    tap(t+3.0,"presenter-compose-mode")
-    scroll(t+3.5,-1150)
-    tap(t+4.3,"presenter-layer-source-2-spotlight")
+    tap(t+1.0,"shell-mode-presenter")
+    tap(t+2.2,"stage-directory-characters")
+    tap(t+3.2,"play")
+    tap(t+4.2,"presenter-compose-mode")
+    scroll(t+4.7,-1150)
+    tap(t+5.5,"presenter-layer-source-2-spotlight")
     if delayed_stop:
         # The real host accepts the spotlight, but its acknowledgement is
         # held by the test proxy. Stop remains available and suppresses any
         # late publication before the serialized authoritative Stop.
-        scroll(t+4.65,1250)
-        tap(t+5.35,"stop")
+        scroll(t+5.85,1250)
+        tap(t+6.55,"stop")
     else:
-        tap(t+5.3,"presenter-layer-hint-inventory")
-        tap(t+6.3,"presenter-layer-hint-characters")
-        tap(t+7.3,"presenter-layer-show-hint")
-        scroll(t+7.8,1250)
-        tap(t+8.5,"pause")
-        tap(t+9.5,"stage-saved-inventory")
-        scroll(t+10.0,-270)
-        tap(t+10.7,"presenter-layer-dismiss-spotlight")
-        tap(t+11.5,"presenter-layer-presence-0-speaking")
-        scroll(t+12.1,1250)
-        tap(t+12.8,"presenter-preview-mode")
-        tap(t+13.8,"resume")
-        tap(t+20.0,"stop")
+        tap(t+6.5,"presenter-layer-hint-inventory")
+        tap(t+7.5,"presenter-layer-hint-characters")
+        tap(t+8.5,"presenter-layer-show-hint")
+        scroll(t+9.0,1250)
+        tap(t+9.7,"pause")
+        tap(t+10.7,"stage-saved-inventory")
+        scroll(t+11.2,-270)
+        tap(t+11.9,"presenter-layer-dismiss-spotlight")
+        tap(t+12.7,"presenter-layer-presence-0-speaking")
+        scroll(t+13.3,1250)
+        tap(t+14.0,"presenter-preview-mode")
+        tap(t+15.0,"resume")
+        tap(t+21.2,"stop")
     script = work / f"{name}.json"
     script.write_text(json.dumps(dict(events=events)))
     environment = dict(os.environ, CAMPAIGN_HOST=str(proxy), CAMPAIGN_REAL_HOST=host,
@@ -144,7 +145,7 @@ if __name__ == "__main__":
     # Optional single run while diagnosing a graphical environment.
     mode = sys.argv[2] if len(sys.argv)>2 else "all"
     if mode == "held" or mode == "all":
-        path,guide,unknown,location,tree,wire=capture("held","player",13.3)
+        path,guide,unknown,location,tree,wire=capture("held","player",14.5)
         assert_private(tree,guide,unknown,location)
         opened,status,live,knowledge,history=readback(path)
         print("Held status",status["status"],status["checkpointPaused"],status["live"]["kind"],status["next"]["kind"])
@@ -159,7 +160,7 @@ if __name__ == "__main__":
         assert has(tree,"public-directory-image-0") and has(tree,"public-hint-Characters")
         assert ack_count(wire,"presentation.pause")==1
     if mode == "all":
-        path,guide,unknown,location,tree,wire=capture("resumed","player",15.3)
+        path,guide,unknown,location,tree,wire=capture("resumed","player",16.5)
         assert_private(tree,guide,unknown,location)
         opened,status,live,knowledge,history=readback(path)
         public_frame(status["live"],"inventory",False,True,False)
@@ -167,19 +168,19 @@ if __name__ == "__main__":
         assert not has(tree,"public-spotlight") and not has(tree,"public-directory")
         assert has(tree,"public-hint-Inventory") and has(tree,"public-presence-image-1")
         assert ack_count(wire,"presentation.resume")==1
-        path,guide,unknown,location,tree,wire=capture("expired","player",19.3)
+        path,guide,unknown,location,tree,wire=capture("expired","player",20.5)
         assert_private(tree,guide,unknown,location)
         opened,status,live,knowledge,history=readback(path)
         public_frame(status["live"],"inventory",False,False,False)
         assert not has(tree,"public-hint") and has(tree,"public-presence-image-1")
         assert ack_count(wire,"presentation.layers.apply")==7,wire
-        path,guide,unknown,location,tree,wire=capture("stopped","gm",21.0)
+        path,guide,unknown,location,tree,wire=capture("stopped","gm",22.2)
         opened,status,live,knowledge,history=readback(path)
         public_frame(status["live"],"inventory",False,False,False)
         assert live is None and has(tree,"presenter-status","Stopped")
         assert ack_count(wire,"presentation.stop")==1
     if mode in ("all","delayed-stop"):
-        path,guide,unknown,location,tree,wire=capture("delayed-stop","gm",8.5,True)
+        path,guide,unknown,location,tree,wire=capture("delayed-stop","gm",9.7,True)
         opened,status,live,knowledge,history=readback(path)
         assert live is None and has(tree,"presenter-status","Stopped")
         public_frame(status["live"],"directory",True,False)

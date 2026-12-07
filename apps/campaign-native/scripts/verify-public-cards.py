@@ -94,25 +94,33 @@ def journey(name,window,at,tree_times=None,proxy_mode="pass-through"):
     tap(11,"save-campaign")
     tap(13,"stage-item-card")
     tap(15,"play")
-    tap(17,"presenter-compose-mode")
-    scroll(17.5,-1000)
-    tap(18.4,"presenter-layer-source-0-spotlight")
-    scroll(19.3,1100)
-    tap(20.2,"pause")
-    tap(22,f"t-tab-{thread_tab}");tap(24,"public-card-open")
-    tap(25,"public-card-title");typ(25.15,THREAD_TITLE)
-    tap(26,"public-card-description");typ(26.15,THREAD_DESC)
-    tap(27,"public-card-configure");tap(29,"public-card-permission");tap(31,"save-campaign")
-    tap(33,"stage-thread-card")
-    tap(35,f"t-tab-{item_tab}");tap(37,"public-card-open")
-    tap(38,"public-card-permission") # Hide item while paused
-    tap(40,"save-campaign")
+    # Composition is now in the explicit Presenter workspace, while
+    # card authoring stays in the GM workspace. Mode changes are local.
+    tap(17,"shell-mode-presenter")
+    tap(18,"presenter-compose-mode")
+    scroll(18.6,-1000)
+    tap(19.6,"presenter-layer-source-0-spotlight")
+    scroll(20.3,1100)
+    tap(21.4,"pause")
+    tap(23,"shell-mode-gm")
+    tap(24,f"t-tab-{thread_tab}");tap(25,"public-card-open")
+    tap(26,"public-card-title");typ(26.15,THREAD_TITLE)
+    tap(27,"public-card-description");typ(27.15,THREAD_DESC)
+    tap(28,"public-card-configure");tap(30,"public-card-permission");tap(32,"save-campaign")
+    tap(34,"stage-thread-card")
+    # Inspect both eligible saved sources in Presenter, then return to GM.
+    tap(36.2,"shell-mode-presenter")
+    tap(38.5,"shell-mode-gm")
+    tap(40,f"t-tab-{item_tab}");tap(41,"public-card-open")
+    tap(42,"public-card-permission") # Hide item while paused
+    tap(44,"save-campaign")
     # Item removed from saved source list; spotlight only thread.
-    scroll(42,-1000)
-    tap(43,"presenter-layer-source-0-spotlight")
-    scroll(44,1100)
-    tap(45,"resume")
-    tap(48,"stop")
+    tap(46.5,"shell-mode-presenter")
+    scroll(47.0,-1000)
+    tap(48.2,"presenter-layer-source-0-spotlight")
+    scroll(49.2,1100)
+    tap(50.4,"resume")
+    tap(53.4,"stop")
     script=package.parent/"journey.json";script.write_text(json.dumps({"events":e}))
     wire=out/(name+"-wire.jsonl")
     env=dict(os.environ,CAMPAIGN_HOST=str(proxy),CAMPAIGN_REAL_HOST=str(host),
@@ -149,8 +157,8 @@ if mode=="probe":
     print("Probe:",out)
 elif mode in ("all","gm"):
     # A GM run verifies explicit controls and full authoritative readback.
-    package,item,thread,archived,original,tree,wire=journey("gm","gm",49.4,"6.8,8.8,10.8,12.8,19.1,34.7,41.8,44.7")
-    g=[json.loads((out/f"gm.{i}.json").read_text())for i in range(8)]
+    package,item,thread,archived,original,tree,wire=journey("gm","gm",55.0,"6.8,8.8,10.8,12.8,20.1,35.5,37.5,45.5,49.0")
+    g=[json.loads((out/f"gm.{i}.json").read_text())for i in range(9)]
     assert sent(wire,"record.publicCard.set")==2 and sent(wire,"record.publicCard.reveal")==3,wire
     assert sent(wire,"campaign.save")==3 and sent(wire,"presentation.stage")==2,wire
     assert sent(wire,"presentation.layers.apply")==2 and sent(wire,"presentation.pause")==1 and sent(wire,"presentation.resume")==1 and sent(wire,"presentation.stop")==1,wire
@@ -159,11 +167,12 @@ elif mode in ("all","gm"):
     assert has(g[1],"stage-card-unavailable") and has(g[2],"stage-card-unavailable")
     assert has(g[3],"stage-item-card")
     assert has(g[5],"presenter-status","Paused") and has(g[5],"status","only update Next")
-    for i in (1,2,6):
+    for i in (1,2,7):
         unavailable=next(x for x in g[i]["elements"] if x.get("key")=="stage-card-unavailable")
         assert unavailable.get("focusable") is False
-    assert has(g[5],"presenter-layer-source-1-spotlight") and not has(g[6],"presenter-layer-source-1-spotlight")
-    assert has(g[6],"stage-card-unavailable")
+    assert has(g[6],"presenter-layer-source-0-spotlight") and has(g[6],"presenter-layer-source-1-spotlight")
+    assert has(g[7],"stage-card-unavailable")
+    assert has(g[8],"presenter-layer-source-0-spotlight") and not has(g[8],"presenter-layer-source-1-spotlight")
     assert has(tree,"presenter-status","Stopped")
     opened,irec,trec,status,live=readback(package,item,thread)
     ie=dict(item,publicCard={"title":ITEM_TITLE,"description":ITEM_DESC,"revealed":False})
@@ -181,13 +190,13 @@ if mode in ("all","players"):
     # Two independent synthetic packages with identical public content yield
     # pixel-identical held frames before and after revoking the saved item.
     held=[]
-    for name,at in [("held-before",21.2),("held-after",44.0)]:
+    for name,at in [("held-before",22.7),("held-after",49.8)]:
         pkg,it,th,ar,_,player,tr=journey(name,"player",at)
         private_absent(player,it,th,ar);assert_frame(player,ITEM_TITLE,ITEM_DESC,True)
         text_absent(player,THREAD_TITLE)
         held.append(Image.open(out/(name+".png")).convert("RGBA"))
     assert held[0].size==held[1].size and held[0].tobytes()==held[1].tobytes(),"Paused held pixels changed"
-    pkg,it,th,ar,_,player,tr=journey("resumed","player",47.0,"21.2,41.8,44.0")
+    pkg,it,th,ar,_,player,tr=journey("resumed","player",52.5,"22.7,45.5,49.8")
     private_absent(player,it,th,ar);assert_frame(player,THREAD_TITLE,THREAD_DESC,True);text_absent(player,ITEM_TITLE)
     for i in range(3):
         held_tree=json.loads((out/f"resumed.{i}.json").read_text());private_absent(held_tree,it,th,ar);assert_frame(held_tree,ITEM_TITLE,ITEM_DESC,True)
