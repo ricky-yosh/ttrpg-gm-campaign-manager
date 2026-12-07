@@ -17,6 +17,10 @@ out.mkdir(parents=True, exist_ok=True)
 work = Path(tempfile.mkdtemp(prefix="editor-packages-", dir=out))
 environment = dict(os.environ, CAMPAIGN_HOST=host)
 environment.pop("CAMPAIGN_DEVELOPMENT_FIXTURE_PATH", None)
+# The expanded native GM shell and dossier sections precede the editable
+# description. Give the actual editor a tall viewport; do not replace input
+# with direct RPCs or change the intended player checkpoint.
+GM_SIZE = "1800x1900"
 
 
 def seed(name):
@@ -71,6 +75,10 @@ def capture(name, window, checkpoint, full, failed_switch=False):
     def type_at(t, text):
         events.append(dict(t=t, type="type", text=text, every=.025, window="gm"))
 
+    if window == "player":
+        # --size selects the captured window, not its GM peer. Resize the
+        # actual GM viewport explicitly before replaying the same inputs.
+        events.append(dict(t=.1, type="resize", dw=600, dh=1140, dur=.2, window="gm"))
     tap(.35, "open-path")
     type_at(.5, str(package))
     t = len(str(package)) * .025 + 1.1
@@ -102,7 +110,7 @@ def capture(name, window, checkpoint, full, failed_switch=False):
     script = work / f"{name}.json"
     script.write_text(json.dumps(dict(events=events)))
     with (out/f"{name}.log").open("w") as log:
-        subprocess.run([binary, "--realtime", "--window", window, "--scale", "1",
+        subprocess.run([binary, "--realtime", "--window", window, "--size", GM_SIZE if window == "gm" else "1200x760", "--scale", "1", "--fps", "30",
                         "--script", str(script), "--at", str(t+checkpoint),
                         "--snap", str(out/f"{name}.png"), "--tree", str(out/f"{name}.json")],
                        env=environment, stdout=log, stderr=subprocess.STDOUT, check=True)
@@ -166,7 +174,7 @@ events.append(dict(t=t,type="tap",key="open-campaign",hold=.03,window="gm"))
 script = work / "restore.json"
 script.write_text(json.dumps(dict(events=events)))
 with (out/"restored-inventory.log").open("w") as log:
-    subprocess.run([binary,"--realtime","--window","gm","--scale","1","--script",str(script),
+    subprocess.run([binary,"--realtime","--window","gm","--size",GM_SIZE,"--scale","1","--fps","30","--script",str(script),
                     "--at",str(t+1.3),"--snap",str(out/"restored-inventory.png"),"--tree",str(out/"restored-inventory.json")],
                    env=environment,stdout=log,stderr=subprocess.STDOUT,check=True)
 restored = json.loads((out/"restored-inventory.json").read_text())
