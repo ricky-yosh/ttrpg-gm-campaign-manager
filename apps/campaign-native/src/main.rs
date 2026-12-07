@@ -967,7 +967,9 @@ fn editor(state: &State, kit: &Kit, pane_id: workspace::Id, controls: El) -> El 
                     action_button(kit, "npc-edit", "Edit NPC", true, move |s| {
                         s.begin_npc_edit(&action_scope)
                     })
-                    .disabled(!state.npc_reference_panel_allowed() || state.draft_dirty()),
+                    .disabled(
+                        !state.npc_reference_panel_allowed() || !state.local_edit_entry_allowed(),
+                    ),
                 )
                 .child(
                     action_button(kit, "npc-history-undo", "Undo campaign edit", false, |s| {
@@ -2157,6 +2159,12 @@ fn palette_view(state: &State, kit: &Kit, p: &command_palette::Palette) -> El {
         .child(muted("GM only · Player output is unchanged"));
     if let Some(c) = &p.confirm {
         dialog = dialog.child(text(&c.label).wrap().key("palette-confirm-label"));
+        if state.blocked() {
+            dialog = dialog.child(
+                muted("Wait for the outstanding Host checkpoint before confirming.")
+                    .key("palette-confirm-busy"),
+            );
+        }
         let decision = |key: &str, label: &str, d| {
             Button::new(label)
                 .variant(ButtonVariant::Contrast)
@@ -2330,7 +2338,7 @@ fn palette_view(state: &State, kit: &Kit, p: &command_palette::Palette) -> El {
                             ButtonVariant::Ghost
                         })
                         .pressed(i == p.selected)
-                        .disabled(state.blocked())
+                        .disabled(!state.palette_choice_allowed(epoch, &c))
                         .on_press_tx(move |s: &mut State, tx| {
                             s.palette_choose(epoch, &expected, c.clone(), tx)
                         })

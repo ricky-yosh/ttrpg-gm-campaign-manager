@@ -830,6 +830,7 @@ fn display_text(value: &str) -> String {
 
 pub(crate) struct PageView<S> {
     pub editing: bool,
+    pub edit_entry: bool,
     pub enabled: bool,
     pub lens: fn(&mut S) -> &mut InventoryEditor,
     pub begin: Box<dyn Fn(&mut S)>,
@@ -868,7 +869,7 @@ pub(crate) fn inventory_view<S: 'static>(
                             true,
                             page.begin,
                         )
-                        .disabled(!page.enabled),
+                        .disabled(!page.edit_entry),
                     )
                     .child(
                         button(
@@ -1300,6 +1301,7 @@ mod tests {
             "inventory",
             PageView {
                 editing: state.editing,
+                edit_entry: true,
                 enabled: true,
                 lens: |state: &mut Fixture| &mut state.editor,
                 begin: Box::new(Fixture::begin),

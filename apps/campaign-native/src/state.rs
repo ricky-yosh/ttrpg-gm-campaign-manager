@@ -12065,7 +12065,7 @@ impl State {
     }
     pub(crate) fn begin_npc_edit(&mut self, expected: &ReferenceScope) {
         if self.npc_editing()
-            || self.draft_dirty()
+            || !self.local_edit_entry_allowed()
             || !self.npc_reference_panel_allowed()
             || self.npc_reference_scope().as_ref() != Some(expected)
         {
@@ -14719,8 +14719,7 @@ impl State {
         if !self.scroll_mode_change_ready() {
             return;
         }
-        if !self.blocked()
-            && !self.draft_dirty()
+        if self.local_edit_entry_allowed()
             && !self.item_editing()
             && self.item_page_scope().as_ref() == Some(expected)
         {
@@ -14856,8 +14855,7 @@ impl State {
         if !self.scroll_mode_change_ready() {
             return;
         }
-        if !self.blocked()
-            && !self.draft_dirty()
+        if self.local_edit_entry_allowed()
             && !self.thread_editing()
             && self.thread_page_scope().as_ref() == Some(expected)
         {
@@ -15361,8 +15359,8 @@ impl State {
             .is_some_and(|scope| self.dossier_page_scope().as_ref() == Some(scope))
     }
     pub(crate) fn begin_dossier_edit(&mut self, expected: &DossierPageScope) {
-        if !self.blocked()
-            && !self.draft_dirty()
+        if self.local_edit_entry_allowed()
+            && !self.dossier_editing()
             && self.artwork_editor.guard().is_none()
             && self.dossier_page_scope().as_ref() == Some(expected)
         {
@@ -15476,8 +15474,7 @@ impl State {
             .is_some_and(|scope| self.inventory_page_scope().as_ref() == Some(scope))
     }
     pub(crate) fn begin_inventory_edit(&mut self, expected: &InventoryPageScope) {
-        if !self.blocked()
-            && !self.draft_dirty()
+        if self.local_edit_entry_allowed()
             && !self.inventory_editing()
             && self.inventory_page_scope().as_ref() == Some(expected)
         {
@@ -19003,6 +19000,28 @@ impl State {
             })
     }
 
+    /// Ordinary Edit is a local mode transition only. A verified elapsed
+    /// checkpoint cannot change a working owner, but no other busy worker
+    /// is admitted here. Callers still check their exact mounted page scope.
+    pub(crate) fn local_edit_entry_allowed(&self) -> bool {
+        self.shell_mode == shell::Mode::Gm
+            && !self.workspace_input_blocked()
+            && (!self.blocked() || self.elapsed_heartbeat_only())
+            && self.shell_interaction_gate(true)
+            && self.palette.is_none()
+            && self.settings.is_none()
+            && !self.show_keyboard_help
+            && !self.reconciling
+            && self.sidebar_drag.is_none()
+            && !self.scroll_pending()
+            && self.model.pending_resize.is_none()
+            && self.model.pending_camera.is_none()
+            && self
+                .camera_queue
+                .as_ref()
+                .is_none_or(|q| q.remaining(Instant::now()).is_none())
+    }
+
     pub(crate) fn palette_allowed(&self) -> bool {
         self.palette.is_none()
             && !self.show_keyboard_help
@@ -19038,6 +19057,24 @@ impl State {
     fn palette_admitted(&self, epoch: u64) -> bool {
         self.palette_current(epoch) && self.palette_environment_allowed()
     }
+    /// A dirty-layout choice can only build the local disposition prompt.
+    /// Never dispatch a workspace action or a query from this allowance.
+    pub(crate) fn palette_choice_allowed(&self, epoch: u64, choice: &palette::Choice) -> bool {
+        self.palette_admitted(epoch)
+            || self.palette_current(epoch)
+                && self.elapsed_heartbeat_only()
+                && !self.workspace_input_blocked()
+                && self.palette_environment(self.shell_interaction_gate(true))
+                && self
+                    .palette
+                    .as_ref()
+                    .is_some_and(|p| p.confirm.is_none() && !p.field.is_composing())
+                && matches!(choice, palette::Choice::Layout(id) if self.workspace.as_ref().is_some_and(|w| {
+                    w.layout_dirty && *id != w.state.active_layout
+                        && w.state.layouts.iter().any(|l| l.id == *id)
+                }))
+    }
+
     pub(crate) fn open_palette(&mut self, kind: palette::Kind, tx: &mut Tx) {
         if !self.palette_allowed() {
             return;
@@ -19107,7 +19144,7 @@ impl State {
         choice: palette::Choice,
         tx: &mut Tx,
     ) {
-        if !self.palette_admitted(epoch) {
+        if !self.palette_choice_allowed(epoch, &choice) {
             return;
         }
         let p = self.palette.as_ref().unwrap();
@@ -19354,7 +19391,13 @@ impl State {
             available: Default::default(),
             campaign_ready: true,
             dirty: self.draft_dirty(),
-            blocked: self.blocked(),
+            blocked: self.blocked()
+                && (p.confirm.is_some()
+                    || !self.workspace.as_ref().is_some_and(|w| {
+                        let rows = p.choices(w);
+                        rows.get(p.selected.min(rows.len().saturating_sub(1)))
+                            .is_some_and(|choice| self.palette_choice_allowed(epoch, choice))
+                    })),
             dragging: false,
             text_focused: tx.text_focused(),
             composing: false,
@@ -24023,6 +24066,7 @@ mod tests {
             "test-inventory",
             crate::inventory_editor::PageView {
                 editing: state.inventory_editing(),
+                edit_entry: true,
                 enabled: true,
                 lens: State::inventory_lens,
                 begin: Box::new(move |s: &mut State| {
@@ -24416,6 +24460,7 @@ mod tests {
             "dossier",
             crate::location_faction::PageView {
                 editing: state.dossier_editing(),
+                edit_entry: true,
                 enabled: true,
                 wide: true,
                 banner: None,
@@ -26249,6 +26294,179 @@ mod tests {
             .replace_text("stale revision");
         assert!(rt.state.palette.as_ref().unwrap().field.text.is_empty());
     }
+    fn held_edit_test_setup(ui: &mut State) {
+        ui.model.active_path = Some("/synthetic/heartbeat.campaign".into());
+        ui.model.presenter=Some(serde_json::from_value(serde_json::json!({
+            "campaignId":"campaign","presentationRevision":4,"status":"paused","checkpointPaused":true,"elapsedMs":100,
+            "liveSelection":{"kind":"blank"},"nextSelection":{"kind":"blank"},
+            "live":{"kind":"blank"},"next":{"kind":"blank"}
+        })).unwrap());
+        ui.sync_editors(false).unwrap();
+    }
+
+    fn mark_test_elapsed(ui: &mut State) -> crate::host_worker::Ticket {
+        let ticket = ui.worker.as_ref().unwrap().outstanding().unwrap().clone();
+        let now = Instant::now();
+        ui.heartbeat.sync(
+            Some((
+                crate::presenter_heartbeat::Guard {
+                    host_generation: ui.generation,
+                    campaign_id: "campaign".into(),
+                    presentation_revision: 4,
+                },
+                100,
+            )),
+            now,
+        );
+        let attempt = ui.heartbeat.take_due(now + Duration::from_secs(5)).unwrap();
+        ui.heartbeat_pending = Some(HeartbeatPending {
+            ticket: ticket.clone(),
+            attempt,
+            path: ui.active_path.clone(),
+            mode_generation: ui.mode_generation,
+        });
+        assert!(ui.elapsed_heartbeat_only());
+        ticket
+    }
+
+    #[test]
+    fn exact_elapsed_local_edit_entry_admits_no_authoritative_action() {
+        let mut ui = inventory_editor_fixture();
+        held_edit_test_setup(&mut ui);
+        let scope = ui.inventory_page_scope().unwrap();
+        let release = hold_test_worker(&mut ui);
+        assert!(!ui.local_edit_entry_allowed());
+        ui.begin_inventory_edit(&scope);
+        assert!(!ui.inventory_editing());
+        let ticket = mark_test_elapsed(&mut ui);
+        assert!(ui.local_edit_entry_allowed() && ui.blocked());
+        ui.stop_requested = true;
+        ui.begin_inventory_edit(&scope);
+        assert!(!ui.inventory_editing());
+        ui.stop_requested = false;
+        ui.show_keyboard_help = true;
+        ui.begin_inventory_edit(&scope);
+        assert!(!ui.inventory_editing());
+        ui.show_keyboard_help = false;
+        let mut stale = scope.clone();
+        stale.editor_epoch += 1;
+        ui.begin_inventory_edit(&stale);
+        assert!(!ui.inventory_editing());
+        ui.begin_inventory_edit(&scope);
+        assert!(ui.inventory_editing());
+        let accepted = ui.inventory_page_scope().unwrap();
+        // Even the exact accepted local editor cannot Apply/Cancel/history
+        // while the same authoritative worker is outstanding.
+        ui.apply_inventory_edit(&accepted);
+        ui.cancel_inventory_edit(&accepted);
+        ui.inventory_history(&accepted, false);
+        assert!(ui.inventory_editing());
+        assert_eq!(ui.worker.as_ref().unwrap().outstanding(), Some(&ticket));
+        ui.heartbeat_pending = None;
+        release_test_worker(&mut ui, release);
+
+        let mut ui = npc_editor_fixture();
+        held_edit_test_setup(&mut ui);
+        ui.npc_edit_scope = None;
+        let scope = ui.npc_reference_scope().unwrap();
+        let release = hold_test_worker(&mut ui);
+        let ticket = mark_test_elapsed(&mut ui);
+        ui.begin_npc_edit(&scope);
+        assert!(ui.npc_editing());
+        ui.npc_description_scoped_lens(&scope)
+            .replace_text("PRIVATE local during checkpoint");
+        assert!(ui.draft_dirty());
+        assert!(!ui.local_edit_entry_allowed());
+        ui.apply_npc_edit(&scope);
+        assert_eq!(ui.worker.as_ref().unwrap().outstanding(), Some(&ticket));
+        assert_eq!(ui.model.description.text, "PRIVATE local during checkpoint");
+        ui.heartbeat_pending = None;
+        release_test_worker(&mut ui, release);
+    }
+
+    #[test]
+    fn exact_elapsed_dirty_layout_choice_is_local_prompt_only() {
+        let mut ui = npc_editor_fixture();
+        held_edit_test_setup(&mut ui);
+        let w = ui.model.workspace.as_mut().unwrap();
+        w.layout_dirty = true;
+        w.state.layouts.push(
+            serde_json::from_value(serde_json::json!({"id": 4, "name": "Alternate"})).unwrap(),
+        );
+        let mut rt = rune::Runtime::new(ui, crate::view, (1200., 900.), rune::Env::new(true, 1.));
+        settle_inventory(&mut rt);
+        rt.update(|s, tx| s.open_palette(palette::Kind::Layout, tx));
+        settle_inventory(&mut rt);
+        let epoch = rt.state.palette.as_ref().unwrap().epoch;
+        rt.state.palette_input(epoch).replace_text("Alternate");
+        rt.update(|_, _| {});
+        settle_inventory(&mut rt);
+        let release = hold_test_worker(&mut rt.state);
+        assert!(
+            !rt.state
+                .palette_choice_allowed(epoch, &palette::Choice::Layout(4))
+        );
+        let ticket = mark_test_elapsed(&mut rt.state);
+        assert!(
+            rt.state
+                .palette_choice_allowed(epoch, &palette::Choice::Layout(4))
+        );
+        assert!(
+            !rt.state
+                .palette_choice_allowed(epoch, &palette::Choice::Layout(1))
+        );
+        assert!(
+            !rt.state
+                .palette_choice_allowed(epoch, &palette::Choice::Manage)
+        );
+        rt.state.model.workspace.as_mut().unwrap().layout_dirty = false;
+        assert!(
+            !rt.state
+                .palette_choice_allowed(epoch, &palette::Choice::Layout(4))
+        );
+        rt.state.model.workspace.as_mut().unwrap().layout_dirty = true;
+        rt.state.stop_requested = true;
+        assert!(
+            !rt.state
+                .palette_choice_allowed(epoch, &palette::Choice::Layout(4))
+        );
+        rt.state.stop_requested = false;
+        rt.update(|s, tx| s.palette_choose(epoch, "wrong filter", palette::Choice::Layout(4), tx));
+        assert!(rt.state.palette.as_ref().unwrap().confirm.is_none());
+        rt.state.heartbeat_pending.as_mut().unwrap().ticket.id += 1;
+        assert!(
+            !rt.state
+                .palette_choice_allowed(epoch, &palette::Choice::Layout(4))
+        );
+        rt.state.heartbeat_pending.as_mut().unwrap().ticket.id -= 1;
+        rt.update(|_, _| {});
+        settle_inventory(&mut rt);
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::default(),
+        });
+        settle_inventory(&mut rt);
+        let p = rt.state.palette.as_ref().unwrap();
+        assert!(p.confirm.as_ref().is_some_and(|c| matches!(
+            c.action,
+            WorkspaceAction::SwitchLayout {
+                layout_id: 4,
+                disposition: None
+            }
+        )));
+        let confirm_epoch = p.epoch;
+        rt.update(|s, tx| s.palette_confirm(confirm_epoch, Disposition::Save, tx));
+        assert!(rt.state.palette.as_ref().unwrap().confirm.is_some());
+        assert_eq!(
+            rt.state.worker.as_ref().unwrap().outstanding(),
+            Some(&ticket)
+        );
+        rt.update(|s, tx| s.palette_confirm(confirm_epoch, Disposition::KeepEditing, tx));
+        assert!(rt.state.palette.as_ref().unwrap().confirm.is_none());
+        rt.state.heartbeat_pending = None;
+        release_test_worker(&mut rt.state, release);
+    }
+
     #[test]
     fn palette_trigger_retains_focus_during_exact_elapsed_worker_without_admitting_commands() {
         use serde_json::json;

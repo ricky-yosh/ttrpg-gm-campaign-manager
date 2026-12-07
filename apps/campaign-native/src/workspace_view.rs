@@ -2084,7 +2084,7 @@ fn pane_record_content(
                     let redo=scope.clone();
                     let editing=state.dossier_editing();
                     dossier_view(&state.dossier,&state.dossier_index(),kit,"dossier",crate::location_faction::PageView {
-                        editing, enabled: scope.is_some() && !state.blocked() && (editing || !state.draft_dirty()),
+                        editing, edit_entry: scope.is_some() && state.local_edit_entry_allowed(), enabled: scope.is_some() && !state.blocked() && (editing || !state.draft_dirty()),
                         wide: state.npc_wide_dossier(pane_id),
                         banner: if faction {None} else {state.private_artwork_slot_view(crate::artwork_editor::Slot::LocationBanner)},
                         image: state.private_artwork_slot_view(if faction {crate::artwork_editor::Slot::FactionImage} else {crate::artwork_editor::Slot::LocationImage}),
@@ -2111,7 +2111,7 @@ fn pane_record_content(
                         item_view(&state.item_editor,kit,"item",State::item_lens,move|s: &mut State|if let Some(scope)=apply.as_ref(){s.apply_item_edit(scope)},move|s: &mut State|if let Some(scope)=cancel.as_ref(){s.cancel_item_edit(scope)},!state.blocked())
                     }else{
                         let edit=scope.clone();let undo=scope.clone();let redo=scope.clone();
-                        crate::item_editor::item_read_view(&state.item_editor,kit,"item",scope.is_some()&&!state.blocked()&&!state.draft_dirty(),
+                        crate::item_editor::item_read_view(&state.item_editor,kit,"item",crate::item_editor::ReadAdmission{edit_entry:scope.is_some()&&state.local_edit_entry_allowed(),history:scope.is_some()&&!state.blocked()&&!state.draft_dirty()},
                             move|s: &mut State|if let Some(scope)=edit.as_ref(){s.begin_item_edit(scope)},move|s: &mut State|if let Some(scope)=undo.as_ref(){s.item_history(scope,false)},move|s: &mut State|if let Some(scope)=redo.as_ref(){s.item_history(scope,true)})
                     }
                 }))
@@ -2129,7 +2129,7 @@ fn pane_record_content(
                 let begin=scope.clone();let apply=scope.clone();let cancel=scope.clone();let undo=scope.clone();let redo=scope.clone();
                 let editing=state.inventory_editing();
                 inventory_view(&state.inventory_editor,kit,"inventory",crate::inventory_editor::PageView {
-                    editing, enabled: scope.is_some() && !state.blocked() && (editing || !state.draft_dirty()),
+                    editing, edit_entry: scope.is_some() && state.local_edit_entry_allowed(), enabled: scope.is_some() && !state.blocked() && (editing || !state.draft_dirty()),
                     lens:State::inventory_lens,
                     begin:Box::new(move |s:&mut State|if let Some(scope)=begin.as_ref(){s.begin_inventory_edit(scope)}),
                     apply:Box::new(move |s:&mut State|if let Some(scope)=apply.as_ref(){s.apply_inventory_edit(scope)}),
@@ -2162,8 +2162,8 @@ fn pane_record_content(
                 let history=if is_thread {
                     let undo=state.thread_page_scope();let redo=undo.clone();
                     row().gap(4.)
-                       .child(action_button(kit,"story-history-undo","Undo campaign edit",false,move |s|if let Some(scope)=undo.as_ref(){s.thread_history(scope,false)}).disabled(state.draft_dirty()||state.thread_editing()))
-                       .child(action_button(kit,"story-history-redo","Redo campaign edit",false,move |s|if let Some(scope)=redo.as_ref(){s.thread_history(scope,true)}).disabled(state.draft_dirty()||state.thread_editing()))
+                       .child(action_button(kit,"story-history-undo","Undo campaign edit",false,move |s|if let Some(scope)=undo.as_ref(){s.thread_history(scope,false)}).disabled(state.blocked()||state.draft_dirty()||state.thread_editing()))
+                       .child(action_button(kit,"story-history-redo","Redo campaign edit",false,move |s|if let Some(scope)=redo.as_ref(){s.thread_history(scope,true)}).disabled(state.blocked()||state.draft_dirty()||state.thread_editing()))
                 }else{row().gap(4.).child(action_button(kit,"story-history-undo","Undo campaign edit",false,|s|s.step_map_history(false)).disabled(state.draft_dirty()))
                     .child(action_button(kit,"story-history-redo","Redo campaign edit",false,|s|s.step_map_history(true)).disabled(state.draft_dirty()))};
                 let content=relationship_record_panel(state,kit,||if matches!(tab.destination,Destination::Record{record_kind:RecordKind::Session,..}){
@@ -2193,7 +2193,7 @@ fn pane_record_content(
                                 crate::thread_editor::ThreadAdmission{commit_allowed:!state.blocked(),input_allowed:!state.workspace_input_blocked(),wide:state.npc_wide_dossier(pane_id)})
                         }else{
                             let scope=state.thread_page_scope();let edit=scope.clone();
-                            crate::thread_editor::thread_read_view(&state.thread_editor,&state.thread_index(),kit,"thread",scope.is_some()&&!state.blocked()&&!state.draft_dirty(),state.npc_wide_dossier(pane_id),move |s: &mut State|if let Some(scope)=edit.as_ref(){s.begin_thread_edit(scope)})
+                            crate::thread_editor::thread_read_view(&state.thread_editor,&state.thread_index(),kit,"thread",scope.is_some()&&state.local_edit_entry_allowed(),state.npc_wide_dossier(pane_id),move |s: &mut State|if let Some(scope)=edit.as_ref(){s.begin_thread_edit(scope)})
                         }
                     })
                 });

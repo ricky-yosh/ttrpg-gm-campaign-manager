@@ -1025,6 +1025,7 @@ fn hierarchy<S: 'static>(
 /// The state adapter owns exact page scope and the authoritative Apply.
 pub(crate) struct PageView<S> {
     pub editing: bool,
+    pub edit_entry: bool,
     pub enabled: bool,
     pub wide: bool,
     pub banner: Option<El>,
@@ -1050,6 +1051,7 @@ pub(crate) fn dossier_view<S: 'static>(
     };
     let PageView {
         editing,
+        edit_entry,
         enabled,
         wide,
         banner,
@@ -1108,7 +1110,7 @@ pub(crate) fn dossier_view<S: 'static>(
             .child(
                 Button::new("Edit")
                     .variant(ButtonVariant::Contrast)
-                    .disabled(!enabled)
+                    .disabled(!edit_entry)
                     .on_press(begin)
                     .build(kit)
                     .key(format!("{prefix}-edit")),

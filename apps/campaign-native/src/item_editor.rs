@@ -956,11 +956,16 @@ fn read_text(s: &str) -> String {
 /// Accepted read mode deliberately uses only the original fields, never the
 /// candidate or staged field definitions. Explicitly set zero, false and
 /// empty text survive; absent/null are separately labeled as unset.
+pub(crate) struct ReadAdmission {
+    pub edit_entry: bool,
+    pub history: bool,
+}
+
 pub(crate) fn item_read_view<S: 'static>(
     editor: &ItemEditor,
     kit: &Kit,
     prefix: &str,
-    editable: bool,
+    admission: ReadAdmission,
     edit: impl Fn(&mut S) + 'static,
     undo: impl Fn(&mut S) + 'static,
     redo: impl Fn(&mut S) + 'static,
@@ -987,7 +992,7 @@ pub(crate) fn item_read_view<S: 'static>(
                     format!("{prefix}-edit"),
                     "Edit item",
                     true,
-                    editable,
+                    admission.edit_entry,
                     edit,
                 ))
                 .child(button(
@@ -995,7 +1000,7 @@ pub(crate) fn item_read_view<S: 'static>(
                     format!("{prefix}-undo"),
                     "Undo campaign edit",
                     false,
-                    editable,
+                    admission.history,
                     undo,
                 ))
                 .child(button(
@@ -1003,7 +1008,7 @@ pub(crate) fn item_read_view<S: 'static>(
                     format!("{prefix}-redo"),
                     "Redo campaign edit",
                     false,
-                    editable,
+                    admission.history,
                     redo,
                 )),
         );
