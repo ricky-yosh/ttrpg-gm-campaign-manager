@@ -68,6 +68,8 @@ CASES = {
     "relationships": Case("verify-relationships.py"),
     "faction-membership": Case("verify-faction-membership.py"),
     "artwork-knowledge": Case("verify-artwork-knowledge.py"),
+    "dossier-art": Case("verify-dossier-art-x11.py", "system-python", timeout=900),
+    "note-clipboard-art-bearing": Case("verify-note-clipboard-x11.py", "system-python", args=("--with-dossier-art",), timeout=900),
     "creature-markers": Case("verify-creature-markers.py", group="atlas"),
     "creature-recovery": Case("verify-creature-recovery.py", group="atlas"),
     "compound-pin": Case("verify-compound-pin.py", group="atlas"),

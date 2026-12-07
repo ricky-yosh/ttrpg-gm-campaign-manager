@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod artwork_editor;
+mod artwork_rendering;
 mod camera_checkpoint;
 mod client;
 mod command_palette;

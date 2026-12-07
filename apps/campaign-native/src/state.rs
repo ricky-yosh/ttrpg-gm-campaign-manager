@@ -6739,10 +6739,12 @@ impl Model {
 
 type Operation = Box<dyn FnOnce(&mut Model) -> Result<(), String> + Send>;
 enum NoteMediaPending {
+    Artwork(crate::artwork_rendering::Scope),
     Render(Vec<note_media::Scope>),
     Prepare(Box<note_media::PrepareTicket>),
 }
 enum NoteMediaResult {
+    Artwork(crate::artwork_rendering::Cache),
     Render(Result<note_raster::PrivateNoteImages, String>),
     Prepare(Result<note_media::PreparedImage, String>),
 }
@@ -6901,6 +6903,8 @@ pub struct State {
     visible_records: crate::visible_records::Cache,
     comparison_pending: Option<ComparisonAttempt>,
     note_render_attempt: Vec<note_media::Scope>,
+    artwork_render_attempt: Option<crate::artwork_rendering::Scope>,
+    artwork_render_cache: Option<crate::artwork_rendering::Cache>,
     note_image_picker: Option<NoteImagePicker>,
     npc_epoch: u64,
     stale_description: TextEdit,
@@ -7229,6 +7233,8 @@ impl State {
             visible_records: Default::default(),
             comparison_pending: None,
             note_render_attempt: vec![],
+            artwork_render_attempt: None,
+            artwork_render_cache: None,
             note_image_picker: None,
             npc_epoch: 0,
             stale_description: TextEdit::new(""),
@@ -10145,6 +10151,8 @@ impl State {
             editor.cancel_image_prepare(&ticket);
         }
         self.note_render_attempt.clear();
+        self.artwork_render_attempt = None;
+        self.artwork_render_cache = None;
         self.refresh_note_bindings(&[]);
     }
     fn adopt_note_media(
@@ -10166,6 +10174,16 @@ impl State {
         self.refresh_note_bindings(&scopes);
         let current = ticket.guard.host_generation == self.generation && !self.stop_requested;
         match pending {
+            NoteMediaPending::Artwork(sent) => {
+                if current
+                    && self.private_artwork_scope().as_ref() == Some(&sent)
+                    && let Some(NoteMediaResult::Artwork(cache)) =
+                        outcome.model.note_media_result.take()
+                    && cache.scope == sent
+                {
+                    self.artwork_render_cache = Some(cache);
+                }
+            }
             NoteMediaPending::Render(sent) => {
                 if current
                     && sent == scopes
@@ -10280,6 +10298,95 @@ impl State {
         self.editor_generation = self.editor_generation.wrapping_add(1);
         &mut self.scene_editor
     }
+    fn private_artwork_scope(&self) -> Option<crate::artwork_rendering::Scope> {
+        if self.shell_mode != shell::Mode::Gm
+            || self.failed
+            || self.stop_requested
+            || self.reconcile_required.is_some()
+            || self.editor_conflict.is_some()
+            || self.recovery_draft.is_some()
+            || self.palette.is_some()
+            || self.show_keyboard_help
+            || self.settings.is_some()
+            || self.show_recovery
+            || !self.private_note_mount_allowed()
+        {
+            return None;
+        }
+        let record = self.loaded_editor.as_ref()?;
+        if self.model.editor_record.as_ref() != Some(record) {
+            return None;
+        }
+        let package = self.artwork_scope()?;
+        let workspace = self.model.workspace.as_ref()?;
+        Some(crate::artwork_rendering::Scope {
+            package,
+            kind: artwork_kind(&record.target)?,
+            record_id: record.target.id()?.to_owned(),
+            mode_epoch: self.mode_generation,
+            mount_epoch: self.directory_mount_epoch.get(),
+            mount: (
+                workspace.state.active_layout,
+                workspace.state.working.focused_pane,
+                workspace.focused_tab()?.id,
+            ),
+        })
+    }
+
+    pub(crate) fn private_artwork_view(&self) -> Option<rune::El> {
+        let scope = self.private_artwork_scope()?;
+        crate::artwork_rendering::view(
+            self.artwork_render_cache.as_ref(),
+            &scope,
+            &self.loaded_editor.as_ref()?.record,
+        )
+    }
+
+    fn process_artwork_render(&mut self) -> bool {
+        let scope = self.private_artwork_scope();
+        let changed = if self.artwork_render_attempt != scope {
+            self.artwork_render_cache.take().is_some()
+        } else {
+            false
+        };
+        let Some(scope) = scope else {
+            self.artwork_render_attempt = None;
+            return changed;
+        };
+        if self.artwork_render_attempt.as_ref() == Some(&scope)
+            || self.blocked()
+            || self.note_media_pending.is_some()
+            // The explicit asynchronous clipboard selection has priority.
+            // Do not take its serial worker before its PNG callback arrives.
+            || self.note_clipboard_pending.is_some()
+        {
+            return changed;
+        }
+        let Some(record) = self.loaded_editor.as_ref() else {
+            return changed;
+        };
+        let request = crate::artwork_rendering::Request::capture(scope.clone(), &record.record);
+        if !request.has_inputs() {
+            self.artwork_render_attempt = Some(scope);
+            return changed;
+        }
+        if self
+            .note_media_task(
+                NoteMediaPending::Artwork(scope.clone()),
+                Box::new(move |m| {
+                    m.note_media_result = Some(NoteMediaResult::Artwork(request.render()));
+                    Ok(())
+                }),
+            )
+            .is_ok()
+        {
+            self.artwork_render_attempt = Some(scope);
+            true
+        } else {
+            changed
+        }
+    }
+
     fn artwork_scope(&self) -> Option<artwork::Scope> {
         let r = self.model.editor_record.as_ref()?;
         let c = self.model.campaign.as_ref()?;
@@ -13234,7 +13341,10 @@ impl State {
         self.blocked()
             && (self.heartbeat_pending.is_none()
                 && self.directory_checkpoint_pending.is_none()
-                && !matches!(self.note_media_pending, Some(NoteMediaPending::Render(_)))
+                && !matches!(
+                    self.note_media_pending,
+                    Some(NoteMediaPending::Render(_) | NoteMediaPending::Artwork(_))
+                )
                 && self.image_job_request.is_none()
                 && !self.comparison_read_only()
                 || self.starting
@@ -18090,6 +18200,7 @@ impl State {
         }
         self.sync_heartbeat(Instant::now());
         changed |= self.process_note_media(tx);
+        changed |= self.process_artwork_render();
         // The worker wake callback schedules adoption when ready; do not
         // poll continuously or keep idle native windows drawing.
         // Like docking and display pointer claims, a sidebar resize is
@@ -20549,6 +20660,86 @@ mod tests {
                 .is_none()
         );
         assert!(ui.candidate_editor().is_err());
+    }
+
+    #[test]
+    fn private_artwork_render_yields_to_explicit_clipboard_selection() {
+        use serde_json::json;
+        let mut ui = npc_editor_fixture();
+        ui.model.active_path = Some("/tmp/synthetic.campaign".into());
+        let lifecycle_scope = ui.focused_record_scope().unwrap();
+        ui.model.lifecycle_panel = Some(
+            LifecyclePanel::new(
+                lifecycle_scope.clone(),
+                LifecycleRecordResponse {
+                    revision: lifecycle_scope.revision,
+                    record: crate::record_lifecycle_view::LifecycleSummary {
+                        target: lifecycle_scope.target,
+                        name: "Synthetic scout".into(),
+                        name_truncated: false,
+                        status: RecordStatus::Active,
+                    },
+                },
+            )
+            .unwrap(),
+        );
+        let record = ui.model.editor_record.as_mut().unwrap();
+        record.record["presentation"]["banner"] = json!({
+            "type":"img", "url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAFklEQVR4nGOQS9nyH4T/MzCAMQPpAgBxxCGZy1uojAAAAABJRU5ErkJggg=="
+        });
+        let notes = record.record["notes"].clone();
+        ui.loaded_editor = Some(record.clone());
+        assert!(ui.private_artwork_scope().is_some());
+        let scope = ui.current_note_scopes().pop().unwrap();
+        let doc = crate::rich_notes::RichNoteDocument::from_value(notes).unwrap();
+        let selection = note_media::Selection::new(
+            scope.clone(),
+            &doc,
+            crate::rich_notes::NotePath::root(0),
+            note_media::Edit::InsertAfter,
+        )
+        .unwrap();
+        let mut clipboard = note_media::Draft::new(selection);
+        let pending = clipboard.start_clipboard(&scope, &doc).unwrap();
+        ui.note_clipboard_pending = Some(Box::new(pending));
+        let (wake, events) = std::sync::mpsc::channel();
+        let mut worker = Worker::start(
+            || Ok(()),
+            |_, mut task: Task| {
+                (task.operation)(&mut task.model).unwrap();
+                Ok(success_outcome(task.model))
+            },
+            move || {
+                let _ = wake.send(());
+            },
+        )
+        .unwrap();
+        events.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(worker.poll().unwrap(), Some(Event::Ready)));
+        ui.worker = Some(worker);
+        assert!(!ui.process_artwork_render());
+        assert!(ui.worker.as_ref().unwrap().outstanding().is_none());
+        assert!(ui.artwork_render_attempt.is_none());
+        ui.note_clipboard_pending = None;
+        assert!(ui.process_artwork_render());
+        assert!(matches!(
+            ui.note_media_pending,
+            Some(NoteMediaPending::Artwork(_))
+        ));
+        events.recv_timeout(Duration::from_secs(5)).unwrap();
+        let worker = ui.worker.as_mut().unwrap();
+        let Some(Event::Completed(receipt)) = worker.poll().unwrap() else {
+            panic!("expected private artwork result")
+        };
+        ui.adopt(receipt.ticket, receipt.result.unwrap());
+        assert!(ui.artwork_render_cache.is_some());
+        let worker = ui.worker.as_mut().unwrap();
+        worker.shutdown();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while worker.try_join().is_none() {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
     }
 
     #[test]

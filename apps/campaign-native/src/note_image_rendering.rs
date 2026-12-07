@@ -324,6 +324,16 @@ fn preflight_webp(bytes: &[u8], remaining: u64) -> bool {
     frame.is_some() && canvas.is_none_or(|canvas| Some(canvas) == frame)
 }
 fn decode(url: &str, remaining: u64) -> Result<Pixels, String> {
+    let rgba = decode_private_rgba(url, remaining)?;
+    Ok(Pixels::from_rgba(
+        rgba.width(),
+        rgba.height(),
+        rgba.into_raw(),
+    ))
+}
+
+/// Shared bounded private still-raster decoder; callers supply exact accepted sources.
+pub(crate) fn decode_private_rgba(url: &str, remaining: u64) -> Result<image::RgbaImage, String> {
     let (header, encoded) = url.split_once(',').ok_or("Invalid private raster.")?;
     let format = match header {
         "data:image/png;base64" => ImageFormat::Png,
@@ -386,7 +396,7 @@ fn decode(url: &str, remaining: u64) -> Result<Pixels, String> {
     if !dimensions_allowed(w, h, remaining) {
         return Err("Private note raster orientation exceeds budget.".into());
     }
-    Ok(Pixels::from_rgba(w, h, rgba.into_raw()))
+    Ok(rgba)
 }
 
 /// GM-only image element for the matching descriptor. Captions/unknown

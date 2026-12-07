@@ -90,7 +90,7 @@ impl Slot {
             Self::NpcPortrait | Self::LocationImage | Self::FactionImage
         )
     }
-    fn pointer(self) -> &'static str {
+    pub(crate) fn pointer(self) -> &'static str {
         match self {
             Self::NpcBanner => "/presentation/banner",
             Self::NpcPortrait => "/presentation/portrait",

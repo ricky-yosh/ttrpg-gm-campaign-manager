@@ -39,7 +39,9 @@ from PIL import Image
 APP = Path(__file__).resolve().parent.parent
 HOST = Path(os.environ.get("CAMPAIGN_HOST", APP.parent.parent / "target/debug/campaign")).resolve()
 NATIVE = Path(os.environ.get("CAMPAIGN_NATIVE_BIN", APP / "target/debug/campaign-native")).resolve()
-OUT = Path(sys.argv[1]).resolve() if len(sys.argv) == 2 else Path(tempfile.mkdtemp(prefix="native-note-clipboard-"))
+OUT = Path(sys.argv[1]).resolve() if len(sys.argv) >= 2 else Path(tempfile.mkdtemp(prefix="native-note-clipboard-"))
+WITH_DOSSIER_ART = sys.argv[2:] == ["--with-dossier-art"]
+assert len(sys.argv) <= 2 or WITH_DOSSIER_ART
 OUT.mkdir(parents=True, exist_ok=True)
 PACKAGE = Path(tempfile.mkdtemp(prefix="synthetic-", dir=OUT)) / "synthetic.campaign"
 WIRE = OUT / "wire.jsonl"
@@ -66,6 +68,10 @@ def prepared(path):
     return p["dataUrl"],data,name,color
 OLD_URL,OLD_BYTES,OLD_NAME,OLD_COLOR=prepared(OLD_PNG)
 NEW_URL,NEW_BYTES,NEW_NAME,NEW_COLOR=prepared(NEW_PNG)
+if WITH_DOSSIER_ART:
+    ART_PNG=OUT/"synthetic-dossier-banner.png"
+    Image.new("RGBA",(96,96),(171,117,33,255)).save(ART_PNG)
+    ART_URL,ART_BYTES,ART_NAME,ART_COLOR=prepared(ART_PNG)
 def seed():
     with subprocess.Popen([HOST,"serve"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as p:
         rev=serial=0
@@ -82,6 +88,8 @@ def seed():
                "children":[{"text":"","future":True}],"width":180,"alt":"PRIVATE_OLD_ALT","future":{"raw":[None,1]}}
         notes=[image,{"type":"p","children":[{"text":"PRIVATE_TEXT_KEEP","bold":True,"future":[None,2]}]},
                {"type":"futureWidget","children":[{"text":"PRIVATE_OPAQUE_KEEP"}],"metadata":{"keep":True}}]
+        if WITH_DOSSIER_ART:
+            npc["presentation"]["banner"]={"type":"img","url":ART_URL}
         edit("npc.update",npcId=npc["id"],presentation=npc["presentation"],notes=notes)
         edit("npc.update",npcId=other["id"],presentation=other["presentation"],notes=[image])
         edit("campaign.save",path=str(PACKAGE))
@@ -97,6 +105,7 @@ def seed():
         return baseline,other_base
 BASE,OTHER=seed()
 assert (PACKAGE/"assets"/OLD_NAME).read_bytes()==OLD_BYTES
+if WITH_DOSSIER_ART:assert (PACKAGE/"assets"/ART_NAME).read_bytes()==ART_BYTES
 A = "org.a11y.atspi.Accessible"
 ACTION = "org.a11y.atspi.Action"
 COMPONENT = "org.a11y.atspi.Component"
@@ -246,7 +255,7 @@ def proof():
             run(env, "import", "-window", wid, str(OUT / (name + ".png")))
 
         try:
-            x = launch(env, [xvfb, "-displayfd", "1", "-screen", "0", "2000x2150x24", "-nolisten", "tcp", "-ac"],
+            x = launch(env, [xvfb, "-displayfd", "1", "-screen", "0", "2000x2450x24" if WITH_DOSSIER_ART else "2000x2150x24", "-nolisten", "tcp", "-ac"],
                        stdout=subprocess.PIPE, stderr=open_log("xvfb.log"), text=True)
             display = startup_line(x)
             assert display.isdigit(), "Xvfb did not allocate a private display"
@@ -266,7 +275,7 @@ def proof():
             env.update(CAMPAIGN_HOST=str(Path(__file__).resolve()), CAMPAIGN_REAL_HOST=str(HOST), CAMPAIGN_NOTE_CLIPBOARD_PROXY="1", CAMPAIGN_NOTE_CLIPBOARD_WIRE=str(WIRE))
             native = launch(env, [NATIVE, str(PACKAGE)], stdout=open_log("native.log"), stderr=subprocess.STDOUT)
             gm_wid = wait(lambda: window("Campaign Manager"))
-            xdo("windowsize", gm_wid, 1800, 1950)
+            xdo("windowsize", gm_wid, 1800, 2250 if WITH_DOSSIER_ART else 1950)
             xdo("windowmove", gm_wid, 10, 10)
             xdo("windowactivate", "--sync", gm_wid)
 
@@ -308,6 +317,7 @@ def proof():
                 return sum(pixel==color for pixel in img.getdata())
             def pixels(name, old, new):
                 wait(lambda: (image_count(OLD_COLOR)>300)==old and (image_count(NEW_COLOR)>300)==new,20)
+                if WITH_DOSSIER_ART:wait(lambda:image_count(ART_COLOR)>500,20)
                 capture(gm_wid,name)
             def own(mode,value):
                 env_clip=dict(env,CAMPAIGN_SYNTHETIC_CLIPBOARD="1")
@@ -392,10 +402,11 @@ def proof():
             # Separate process; delete source PNGs and clipboard owner first.
             native.terminate();native.wait(timeout=8)
             OLD_PNG.unlink();NEW_PNG.unlink()
+            if WITH_DOSSIER_ART:ART_PNG.unlink()
             env.pop("CAMPAIGN_NOTE_CLIPBOARD_PROXY",None);env["CAMPAIGN_HOST"]=str(HOST)
             native=launch(env,[NATIVE,str(PACKAGE)],stdout=open_log("reopen.log"),stderr=subprocess.STDOUT)
             gm_wid=wait(lambda:window("Campaign Manager"))
-            xdo("windowsize",gm_wid,1800,1950)
+            xdo("windowsize",gm_wid,1800,2250 if WITH_DOSSIER_ART else 1950)
             xdo("windowmove",gm_wid,10,10)
             xdo("windowactivate","--sync",gm_wid)
             app_ref=wait(registered)
@@ -421,6 +432,7 @@ assert other["npc"]==OTHER
 assert "PRIVATE_" not in json.dumps(public) and NEW_NAME not in json.dumps(public) and NEW_URL not in json.dumps(public) and live is None
 assert (PACKAGE/"assets"/NEW_NAME).read_bytes()==NEW_BYTES
 assert (PACKAGE/"assets"/OLD_NAME).read_bytes()==OLD_BYTES
+if WITH_DOSSIER_ART:assert (PACKAGE/"assets"/ART_NAME).read_bytes()==ART_BYTES
 wire=[json.loads(x) for x in WIRE.read_text().splitlines()]
 assert all(r["ok"] for r in wire if r["phase"]=="ack")
 sent=[r["method"] for r in wire if r["phase"]=="sent"]
@@ -428,5 +440,5 @@ assert sent.count("npc.update")==1 and sent.count("campaign.save")==1
 description,=rpc(("system.describe",{}))
 assert set(sent)<=set(description["queries"])|{"campaign.open","npc.update","campaign.save"},sent
 assert not any(m.startswith("asset.") or m.startswith("presentation.stage") for m in sent)
-(OUT/"report.json").write_text(json.dumps(dict(hashes=HASHES,wire_methods=sent,old_asset=OLD_NAME,new_asset=NEW_NAME,exact_readback=True,private_x11=True),indent=2))
+(OUT/"report.json").write_text(json.dumps(dict(hashes=HASHES,wire_methods=sent,old_asset=OLD_NAME,new_asset=NEW_NAME,exact_readback=True,private_x11=True,**({"dossier_art": ART_NAME} if WITH_DOSSIER_ART else {})),indent=2))
 print("PASS actual explicit PNG clipboard and confirmed local image removal",OUT)

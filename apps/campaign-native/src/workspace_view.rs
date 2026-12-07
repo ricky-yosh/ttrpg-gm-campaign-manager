@@ -1110,6 +1110,9 @@ fn artwork_knowledge_panel(state: &State, kit: &Kit, regular: impl FnOnce() -> E
         .w_full()
         .gap(6.)
         .child(controls);
+    if let Some(art) = state.private_artwork_view() {
+        body = body.child(art);
+    }
     if state.knowledge_available() {
         body = body
             .child(
