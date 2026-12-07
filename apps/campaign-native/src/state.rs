@@ -7673,6 +7673,7 @@ pub struct State {
     pub catalog_mount_epoch: u64,
     directory_scroll: Rc<RefCell<BTreeMap<Id, DirectoryScroll>>>,
     directory_mount_epoch: Cell<u64>,
+    note_copy_epoch: crate::note_plain_copy::AuthorityEpoch,
     directory_pane_epochs: RefCell<BTreeMap<Id, u64>>,
     comparison_scroll_visual: Rc<RefCell<BTreeMap<Id, ComparisonScrollVisual>>>,
     directory_next_pane_epoch: Cell<u64>,
@@ -8029,6 +8030,7 @@ impl State {
             catalog_mount_epoch: 0,
             directory_scroll: Rc::new(RefCell::new(BTreeMap::new())),
             directory_mount_epoch: Cell::new(0),
+            note_copy_epoch: Default::default(),
             directory_pane_epochs: RefCell::new(BTreeMap::new()),
             comparison_scroll_visual: Rc::new(RefCell::new(BTreeMap::new())),
             directory_next_pane_epoch: Cell::new(0),
@@ -9669,6 +9671,7 @@ impl State {
         }
     }
     pub(crate) fn invalidate_directory_scroll_mount(&self) {
+        self.note_copy_epoch.revoke();
         self.hierarchy_mounts.borrow_mut().clear();
         if !self.directory_observer_scope.borrow().is_empty() {
             self.directory_observer_scope.borrow_mut().clear();
@@ -9694,6 +9697,7 @@ impl State {
         let new_focused = mounts.iter().any(|(_, _, _, f)| *f);
         let old_focused = self.directory_focused_mounted.replace(new_focused);
         if old_focused != new_focused {
+            self.note_copy_epoch.revoke();
             // Keep existing focused artwork/editor incarnation semantics.
             self.directory_mount_epoch
                 .set(self.directory_mount_epoch.get().wrapping_add(1));
@@ -10376,6 +10380,7 @@ impl State {
             self.status = e;
             return;
         }
+        self.note_copy_epoch.revoke();
         self.show_relationships = entering;
         if !entering {
             self.mount_session_beats();
@@ -10691,6 +10696,7 @@ impl State {
         {
             return;
         }
+        self.note_copy_epoch.revoke();
         self.npc_edit_scope = Some(expected.clone());
         if let Some(draft) = self.npc_reference.as_mut() {
             draft.invalidate_controls();
@@ -11159,6 +11165,37 @@ impl State {
                 .cloned();
             if let Some(editor) = self.thread_editor.image_notes_mut(i) {
                 changed |= editor.bind_images(scope);
+            }
+        }
+        // This read-only selection mode belongs to the exact editable note
+        // mount, not merely the same record ID or the image render cache.
+        let copy_mount = self
+            .note_structure_allowed()
+            .then(|| {
+                let w = self.workspace.as_ref()?;
+                Some((
+                    self.mode_generation,
+                    self.directory_mount_epoch.get(),
+                    (
+                        w.state.active_layout,
+                        w.state.working.focused_pane,
+                        w.focused_tab()?.id,
+                    ),
+                ))
+            })
+            .flatten();
+        for scope in scopes {
+            let binding = copy_mount.map(|(mode_generation, mount_epoch, mount)| {
+                crate::rich_notes_view::CopyScope {
+                    owner: scope.clone(),
+                    mode_generation,
+                    mount_epoch,
+                    authority: self.note_copy_epoch.issue(),
+                    mount,
+                }
+            });
+            if let Some(editor) = self.note_editors_mut(&scope.owner) {
+                changed |= editor.bind_copy(binding);
             }
         }
         changed
@@ -11810,6 +11847,7 @@ impl State {
         {
             self.model.status = e;
         } else {
+            self.note_copy_epoch.revoke();
             self.npc_artwork_subeditor = npc_owner;
             self.dossier_artwork_subeditor = dossier_owner;
             self.model.player_link_snapshot = None;
@@ -12675,6 +12713,7 @@ impl State {
             self.status = e;
             return;
         }
+        self.note_copy_epoch.revoke();
         self.show_faction_panel = entering && self.faction_panel.is_some();
         self.model.player_link_snapshot = None;
         self.editor_generation = self.editor_generation.wrapping_add(1);
@@ -12812,6 +12851,7 @@ impl State {
             self.model.status = error;
             return;
         }
+        self.note_copy_epoch.revoke();
         self.show_public_card = entering && self.public_card_editor.is_some();
         self.editor_generation = self.editor_generation.wrapping_add(1);
     }
@@ -12996,6 +13036,7 @@ impl State {
             self.model.status = error;
             return;
         }
+        self.note_copy_epoch.revoke();
         self.show_session_places = entering && self.session_places_catalog.is_some();
         self.editor_generation = self.editor_generation.wrapping_add(1);
     }
@@ -13128,8 +13169,11 @@ impl State {
         }
         self.editor_generation = self.editor_generation.wrapping_add(1);
         self.mount_session_beats();
+        let prior = self.session_editor.editing();
         if let Err(e) = self.session_editor.set_editing(editing) {
             self.model.status = e;
+        } else if prior != editing {
+            self.note_copy_epoch.revoke();
         }
     }
     pub fn discard_capture(&mut self) {
@@ -15881,6 +15925,7 @@ impl State {
         self.reconcile_required.is_some() && !self.busy() && !self.dialog_pending() && !self.failed
     }
     pub fn reconcile(&mut self) {
+        self.note_copy_epoch.revoke();
         self.deferred_gm_navigation = None;
         if !self.can_reconcile() {
             return;
@@ -16709,6 +16754,7 @@ impl State {
         if !self.shell_mode_allowed() {
             return;
         }
+        self.note_copy_epoch.revoke();
         self.shell_mode = match self.shell_mode {
             shell::Mode::Gm => shell::Mode::Presenter,
             shell::Mode::Presenter => shell::Mode::Gm,
@@ -17442,8 +17488,17 @@ impl State {
             tx.focus_when_shown("settings-open", true);
         }
     }
+    pub(crate) fn toggle_recovery_surface(&mut self) {
+        if !self.show_recovery {
+            self.note_copy_epoch.revoke();
+        }
+        self.show_recovery = !self.show_recovery;
+    }
     pub(crate) fn toggle_keyboard_help(&mut self) {
         if self.show_keyboard_help || self.shell_mode_allowed() {
+            if !self.show_keyboard_help {
+                self.note_copy_epoch.revoke();
+            }
             self.show_keyboard_help = !self.show_keyboard_help;
         }
     }
@@ -18335,6 +18390,7 @@ impl State {
         }
     }
     fn request_stop(&mut self) {
+        self.note_copy_epoch.revoke();
         self.deferred_gm_navigation = None;
         self.settings = None;
         self.sidebar_drag = None;
@@ -18474,6 +18530,7 @@ impl State {
         });
     }
     pub fn request_exit(&mut self, quit: bool) -> bool {
+        self.note_copy_epoch.revoke();
         self.deferred_gm_navigation = None;
         // Settings is local display only, not an exit confirmation. Native
         // window close must retain ordinary dirty/Stop/deferred exit policy.
@@ -18514,6 +18571,7 @@ impl State {
         false
     }
     pub fn on_close(&mut self) {
+        self.note_copy_epoch.revoke();
         self.deferred_gm_navigation = None;
         self.close_player_ui();
         if let Some(worker) = &mut self.worker {
@@ -18967,6 +19025,7 @@ impl State {
     }
 
     fn fail_closed(&mut self, error: String) {
+        self.note_copy_epoch.revoke();
         self.deferred_gm_navigation = None;
         self.visible_records.clear();
         self.comparison_pending = None;
@@ -24199,6 +24258,46 @@ mod tests {
         ui.model.active_path = Some("/tmp/new-synthetic.campaign".into());
         ui.generation += 1;
         assert_ne!(ui.current_note_scopes(), scopes);
+    }
+    #[test]
+    fn note_copy_authority_revokes_before_transient_modal_can_close_or_stop() {
+        let ui = npc_editor_fixture();
+        let mut rt = rune::Runtime::new(ui, crate::view, (1200., 900.), rune::Env::new(true, 1.));
+        settle_inventory(&mut rt);
+        let original = rt.state.note_copy_epoch.issue();
+        assert!(original.current());
+        // Deliberately open and close within one update, before any poll can
+        // observe the modal. An old rendered selection provider must fail.
+        rt.update(|s, tx| {
+            s.open_palette(palette::Kind::Search, tx);
+            let epoch = s.palette.as_ref().unwrap().epoch;
+            assert!(!original.current());
+            s.close_palette(epoch, tx);
+            assert!(!original.current());
+        });
+        settle_inventory(&mut rt);
+        let current = rt.state.note_copy_epoch.issue();
+        assert!(current.current() && !original.current());
+        rt.state.toggle_recovery_surface();
+        assert!(!current.current());
+        rt.state.toggle_recovery_surface();
+        let stop = rt.state.note_copy_epoch.issue();
+        rt.state.request_stop();
+        assert!(!stop.current());
+
+        // The session main-field editors survive an explicit read/edit
+        // toggle, so the shared authority must retire synchronously.
+        let mut session = session_place_fixture();
+        session.toggle_session_places();
+        assert!(!session.show_session_places && !session.session_editor.editing());
+        let read = session.note_copy_epoch.issue();
+        session.set_session_mode(true);
+        assert!(session.session_editor.editing() && !read.current());
+        let editing = session.note_copy_epoch.issue();
+        session.set_session_mode(true);
+        assert!(editing.current(), "no-op mode choice must not revoke");
+        session.set_session_mode(false);
+        assert!(!session.session_editor.editing() && !editing.current());
     }
     #[test]
     fn docking_adapter_rejects_stale_geometry_and_hidden_mode_without_host_action() {

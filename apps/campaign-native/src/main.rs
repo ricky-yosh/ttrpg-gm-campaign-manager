@@ -30,6 +30,7 @@ mod map_view;
 mod maps;
 mod note_image_authoring;
 mod note_image_rendering;
+mod note_plain_copy;
 mod npc_identity_links;
 mod npc_private_reference;
 mod party_knowledge_view;
@@ -587,7 +588,7 @@ fn lifecycle(state: &State, kit: &Kit) -> El {
                         "Recovery…"
                     },
                     false,
-                    |s| s.show_recovery = !s.show_recovery,
+                    State::toggle_recovery_surface,
                 )),
         )
         .child(row().w_full().gap(18.0).child(name).child(open).child(save));

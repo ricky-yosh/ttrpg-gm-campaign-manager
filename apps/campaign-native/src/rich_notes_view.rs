@@ -9,7 +9,9 @@ use crate::rich_notes::{
     BlockKind, DisplayWidth, ImageSource, NoteError, NoteNode, NotePath, PathStep,
     RichNoteDocument, TextPatch,
 };
-use crate::{note_image_authoring as media, note_image_rendering as raster};
+use crate::{
+    note_image_authoring as media, note_image_rendering as raster, note_plain_copy as plain,
+};
 use rune::{El, TextEdit, TextStyle, col, color::hex, row, text, text_input};
 use rune_kit::{Button, ButtonVariant, Kit};
 use std::{
@@ -55,6 +57,8 @@ struct UiGuard {
 #[derive(Clone, Debug)]
 enum Event {
     Toggle,
+    OpenCopy,
+    CloseCopy,
     SelectBlock(NotePath),
     SelectLeaf(NotePath),
     Apply(Action),
@@ -104,6 +108,23 @@ impl ImageWork {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CopyScope {
+    pub owner: media::Scope,
+    pub mode_generation: u64,
+    pub mount_epoch: u64,
+    pub authority: plain::Authority,
+    pub mount: (
+        crate::workspace::Id,
+        crate::workspace::Id,
+        crate::workspace::Id,
+    ),
+}
+struct CopyMode {
+    nonce: u64,
+    authority: plain::Authority,
+    projection: plain::Projection,
+}
 pub(crate) struct RichNotesEditor {
     document: Arc<RichNoteDocument>, // accepted raw baseline, never a draft
     working: Arc<RichNoteDocument>,
@@ -111,6 +132,7 @@ pub(crate) struct RichNotesEditor {
     drafts: Vec<Draft>,
     indices: HashMap<NotePath, usize>,
     epoch: u64,
+    input_epoch: u64,
     nonce: u64,
     last_input_path: Option<NotePath>,
     editing_structure: bool,
@@ -122,6 +144,8 @@ pub(crate) struct RichNotesEditor {
     image_cache: Option<Arc<raster::PrivateNoteImages>>,
     image_work: Option<ImageWork>,
     image_history_retained: bool,
+    copy_scope: Option<CopyScope>,
+    copy_mode: Option<CopyMode>,
 }
 
 impl RichNotesEditor {
@@ -153,6 +177,7 @@ impl RichNotesEditor {
             drafts: vec![],
             indices: HashMap::new(),
             epoch: 0,
+            input_epoch: 0,
             nonce: 0,
             last_input_path: None,
             editing_structure: false,
@@ -164,18 +189,22 @@ impl RichNotesEditor {
             image_cache: None,
             image_work: None,
             image_history_retained: false,
+            copy_scope: None,
+            copy_mode: None,
         }
     }
     pub(crate) fn new(document: RichNoteDocument) -> Self {
         let (drafts, indices) = Self::mount(&document);
         let document = Arc::new(document);
+        let epoch = NEXT_EPOCH.fetch_add(1, Ordering::Relaxed);
         Self {
             working: Arc::clone(&document),
             document,
             working_changed: false,
             drafts,
             indices,
-            epoch: NEXT_EPOCH.fetch_add(1, Ordering::Relaxed),
+            epoch,
+            input_epoch: epoch,
             nonce: 0,
             last_input_path: None,
             editing_structure: false,
@@ -186,6 +215,8 @@ impl RichNotesEditor {
             image_cache: None,
             image_work: None,
             image_history_retained: false,
+            copy_scope: None,
+            copy_mode: None,
             stale_input: TextEdit::new("")
                 .with_input_budget(rune::InputBudget::chars(MAX_LEAF_CHARS)),
         }
@@ -276,6 +307,9 @@ impl RichNotesEditor {
         }
         self.image_scope = scope;
         self.image_cache = None;
+        // Old rendered copy providers must lose their lease before any
+        // replacement owner or revision can mount selection.
+        self.bind_copy(None);
         // A confirmation belongs to the exact mounted owner scope. A new
         // revision, package or editor binding cannot inherit its armed tap.
         if let Some(Selection::Block { info, armed, .. }) = &mut self.selection
@@ -470,13 +504,49 @@ impl RichNotesEditor {
     pub(crate) fn discard(&mut self) {
         self.replace_document(self.document.as_ref().clone());
     }
+    pub(crate) fn bind_copy(&mut self, scope: Option<CopyScope>) -> bool {
+        let detached = self.revoke_copy_if_detached();
+        let scope = scope.filter(|scope| {
+            scope.authority.current()
+                && self.image_scope.as_ref() == Some(&scope.owner)
+                && scope.owner.editor_epoch == self.epoch
+                && scope.owner.structure_epoch == self.history.epoch()
+        });
+        if self.copy_scope == scope {
+            return detached;
+        }
+        self.copy_scope = scope;
+        // Invalidate exact event guards even when copy was not opened.
+        self.nonce = self.nonce.wrapping_add(1);
+        self.close_copy_mode();
+        true
+    }
+    fn close_copy_mode(&mut self) {
+        if self.copy_mode.take().is_some() {
+            self.input_epoch = NEXT_EPOCH.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    fn revoke_copy_if_detached(&mut self) -> bool {
+        if self.copy_mode.is_some() && (self.detached_dirty() || self.has_composition()) {
+            self.close_copy_mode();
+            self.nonce = self.nonce.wrapping_add(1);
+            true
+        } else {
+            false
+        }
+    }
     fn input_for(&mut self, epoch: u64, path: &NotePath) -> &mut TextEdit {
-        if epoch == self.epoch
+        if self.copy_mode.is_none()
+            && epoch == self.input_epoch
             && let Some(&index) = self.indices.get(path)
         {
             self.last_input_path = Some(path.clone());
             return &mut self.drafts[index].edit;
         }
+        // Rune can request an old field merely to retire its selection on
+        // focus loss. Route it to detached input, but do not close copy mode
+        // for this harmless borrow. Actual late text/composition is retained
+        // and revokes the mode via change notification or the mounted poll.
         &mut self.stale_input
     }
     fn ui_guard(&self) -> UiGuard {
@@ -503,6 +573,8 @@ impl RichNotesEditor {
             self.drafts = drafts;
             self.indices = indices;
             self.epoch = NEXT_EPOCH.fetch_add(1, Ordering::Relaxed);
+            self.input_epoch = self.epoch;
+            self.bind_copy(None);
             self.image_scope = None;
             self.image_cache = None;
             // Path indices changed, so no old selection/caret callback can
@@ -564,6 +636,41 @@ impl RichNotesEditor {
     }
     fn apply_event(&mut self, event: Event) -> Result<(), String> {
         match event {
+            Event::OpenCopy => {
+                let scope = self
+                    .copy_scope
+                    .as_ref()
+                    .filter(|scope| {
+                        scope.authority.current()
+                            && self.image_scope.as_ref() == Some(&scope.owner)
+                            && scope.owner.editor_epoch == self.epoch
+                            && scope.owner.structure_epoch == self.history.epoch()
+                    })
+                    .ok_or("Exact private note copy scope unavailable.")?;
+                if self.copy_mode.is_some() {
+                    return Err("Close the current private copy view first.".into());
+                }
+                let authority = scope.authority.clone();
+                let document = self.candidate().map_err(|e| e.to_string())?;
+                let projection = plain::Projection::new(&document)?;
+                self.editing_structure = false;
+                self.selection = None;
+                self.last_input_path = None;
+                self.input_epoch = NEXT_EPOCH.fetch_add(1, Ordering::Relaxed);
+                self.copy_mode = Some(CopyMode {
+                    nonce: self.input_epoch,
+                    authority,
+                    projection,
+                });
+                return Ok(());
+            }
+            Event::CloseCopy => {
+                self.close_copy_mode();
+                return Ok(());
+            }
+            _ if self.copy_mode.is_some() => {
+                return Err("Close the private copy view before editing this note.".into());
+            }
             Event::DiscardImage => {
                 self.image_work = None;
                 return Ok(());
@@ -755,6 +862,8 @@ impl RichNotesEditor {
                 self.install(change);
             }
             Event::Toggle
+            | Event::OpenCopy
+            | Event::CloseCopy
             | Event::DiscardDetached
             | Event::BrowseImage
             | Event::PrepareImage
@@ -872,9 +981,82 @@ fn rich_notes_view_inner<S: 'static>(
         read_bytes: 0,
         render_private_images: true,
     };
+    if let Some(mode) = &editor.copy_mode {
+        let mut body = col().w_full().min_w(0.).gap(8.)
+            .key(format!("{prefix}-copy-mode-{}", mode.nonce))
+            .child(muted("Private plain-text copy · select across adjacent recognized paragraphs by drag or Shift+arrow, then Ctrl/Cmd+C. Formatting is not copied; unsupported blocks separate ranges. This view cannot edit or paste."))
+            .child(renderer.button("copy-close", "Close copy view", true, Event::CloseCopy));
+        if let Some(error) = &editor.error {
+            body = body.child(muted(error.clone()).key(format!("{prefix}-structure-error")));
+        }
+        for section in &mode.projection.sections {
+            match section {
+                plain::Section::Barrier { start, count } => {
+                    body = body.child(
+                        placeholder(format!(
+                            "Blocks {}–{} unavailable in copy view · retained unchanged",
+                            start + 1,
+                            start + count
+                        ))
+                        .key(format!("{prefix}-copy-barrier-{start}-{}", mode.nonce)),
+                    );
+                }
+                plain::Section::Run(run) => {
+                    let keys: Vec<_> = (0..run.paragraphs.len())
+                        .map(|i| format!("{prefix}-copy-para-{}-{}", run.start + i, mode.nonce))
+                        .collect();
+                    let mut group = col()
+                        .w_full()
+                        .min_w(0.)
+                        .gap(5.)
+                        .padding(8.)
+                        .fill(tint("#27343b"))
+                        .radius(4.)
+                        .key(format!("{prefix}-copy-run-{}-{}", run.start, mode.nonce))
+                        .label(format!(
+                            "Private copy range, paragraphs {} to {}",
+                            run.start + 1,
+                            run.start + run.paragraphs.len()
+                        ))
+                        .selection_group(true)
+                        .caret_browsing(true);
+                    for (paragraph, key) in run.paragraphs.iter().zip(&keys) {
+                        group = group.child(
+                            text(paragraph)
+                                .key(key.clone())
+                                .w_full()
+                                .min_w(0.)
+                                .wrap()
+                                .font(TextStyle::new(14., 400.))
+                                .color(tint("#eee7da"))
+                                .selectable(true),
+                        );
+                    }
+                    let run = run.clone();
+                    let live = mode.projection.lease();
+                    let authority = mode.authority.clone();
+                    // Always answer, even to an invalid/stale selection, so
+                    // Rune cannot fall back to synthetic HTML or other data.
+                    group = group
+                        .selection_copy(move |selection| {
+                            Some(if authority.current() {
+                                run.copy(&live, &keys, selection)
+                            } else {
+                                String::new()
+                            })
+                        })
+                        .selection_copy_html(|_| None);
+                    body = body.child(group);
+                }
+            }
+        }
+        return body;
+    }
     let mut body=col().w_full().min_w(0.).gap(8.)
         .child(muted("Private notes · edit text fields or open explicit structure and formatting controls. Apply the owner draft to commit.").key(format!("{prefix}-intro")))
-        .child(renderer.button("structure-toggle",if editor.editing_structure {"Close structure controls"} else {"Structure & format"},true,Event::Toggle));
+        .child(row().gap(4.)
+            .child(renderer.button("structure-toggle",if editor.editing_structure {"Close structure controls"} else {"Structure & format"},true,Event::Toggle))
+            .child(renderer.button("copy-open", "Copy text range", editor.copy_scope.is_some() && editor.image_work.is_none() && !editor.detached_dirty(), Event::OpenCopy)));
     if let Some(error) = &editor.error {
         body = body.child(muted(error.clone()).key(format!("{prefix}-structure-error")));
     }
@@ -1490,8 +1672,9 @@ impl<S: 'static> Renderer<'_, S> {
                 };
                 let draft = &self.editor.drafts[index];
                 let path = leaf.path.clone();
-                let epoch = self.editor.epoch;
+                let epoch = self.editor.input_epoch;
                 let lens = Rc::clone(lens);
+                let change = Rc::clone(&lens);
                 let mut field = text_input(&draft.edit, font)
                     .key(leaf_key(self.prefix, &path))
                     .label(if leaf.caption {
@@ -1513,7 +1696,10 @@ impl<S: 'static> Renderer<'_, S> {
                     .color(color)
                     .max_len(MAX_LEAF_CHARS)
                     .return_inserts_newline(true)
-                    .on_edit(move |state: &mut S| lens(state).input_for(epoch, &path));
+                    .on_edit(move |state: &mut S| lens(state).input_for(epoch, &path))
+                    .on_input_change(move |state: &mut S, _| {
+                        change(state).revoke_copy_if_detached();
+                    });
                 let len = draft.edit.text.len();
                 if len > 0 && (leaf.marks.underline || style.link) {
                     field = field.spans(vec![rune::Span::new(0, len).underline(color)]);
@@ -1968,6 +2154,135 @@ mod tests {
             editor_epoch: 0,
             structure_epoch: 0,
         })
+    }
+    fn copy_scope_for(e: &RichNotesEditor) -> CopyScope {
+        CopyScope {
+            owner: image_scope_for(e),
+            mode_generation: 3,
+            mount_epoch: 5,
+            authority: plain::AuthorityEpoch::default().issue(),
+            mount: (1, 2, 3),
+        }
+    }
+    #[test]
+    fn real_rune_plain_copy_group_keyboard_and_exact_raw_late_input() {
+        use rune::{Key, KeyEvent, Mods};
+        let raw = json!([
+            {"type":"p","children":[{"text":"Alpha ","bold":true},{"text":"omega","italic":true}]},
+            {"type":"p","children":[{"text":"Beta gamma","underline":true}]},
+            {"type":"p","children":[{"text":"PRIVATE_BARRIER","futureMark":{"keep":true}}]},
+            {"type":"p","children":[{"text":"Other run"}]}
+        ]);
+        let mut editor = RichNotesEditor::new(RichNoteDocument::from_value(raw.clone()).unwrap());
+        let old_input = editor.input_epoch;
+        let old_guard = editor.ui_guard();
+        let scope = copy_scope_for(&editor);
+        editor.bind_images(Some(scope.owner.clone()));
+        editor.bind_copy(Some(scope.clone()));
+        editor.event(old_guard, Event::OpenCopy);
+        assert!(
+            editor.copy_mode.is_none(),
+            "pre-binding event cannot open copy"
+        );
+        let mut rt = Runtime::new(Fixture { editor }, view, (900., 650.), Env::new(true, 1.));
+        let board = rune::clipboard::memory();
+        rt.use_clipboard(&board);
+        settle(&mut rt);
+        click(&mut rt, "notes-copy-open");
+        let mode = rt.state.editor.copy_mode.as_ref().unwrap();
+        let lease = mode.projection.lease();
+        let nonce = mode.nonce;
+        let key = format!("notes-copy-run-0-{nonce}");
+        assert!(rt.find("notes-leaf-0-c0").is_none());
+        assert!(rt.find(&format!("notes-copy-para-2-{nonce}")).is_none());
+        assert!(rt.find(&format!("notes-copy-para-3-{nonce}")).is_some());
+        // Select real text using the group caret, not a fabricated callback.
+        rt.update(|_, tx| tx.focus_when_shown(key, true));
+        settle(&mut rt);
+        for _ in 0..6 {
+            rt.key(KeyEvent {
+                key: Key::Right,
+                mods: Mods::default(),
+            });
+            settle(&mut rt);
+        }
+        rt.key(KeyEvent {
+            key: Key::Down,
+            mods: Mods {
+                shift: true,
+                ..Mods::default()
+            },
+        });
+        settle(&mut rt);
+        let expected = rt.selected_text().unwrap();
+        assert!(expected.starts_with("omega\nBeta"), "{expected:?}");
+        rt.key(KeyEvent {
+            key: Key::Command('c'),
+            mods: Mods {
+                cmd: true,
+                ..Mods::default()
+            },
+        });
+        settle(&mut rt);
+        assert_eq!(board.content().unwrap().text(), expected);
+        // An ordinary paste cannot edit the read-only copy surface.
+        rt.paste("PRIVATE_NEVER_INSERTED");
+        settle(&mut rt);
+        assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &raw);
+        assert!(!rt.state.editor.is_dirty());
+        assert!(!rt.state.editor.history.can_undo());
+        click(&mut rt, "notes-copy-close");
+        assert!(!lease.get());
+        assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &raw);
+        assert!(rt.find("notes-leaf-0-c0").is_some());
+        // A stale input still belongs to detached retention, not this note.
+        rt.state
+            .editor
+            .input_for(old_input, &NotePath::root(0).child(0))
+            .replace_text("LATE_PRIVATE");
+        assert!(rt.state.editor.detached_dirty());
+        rt.state.editor.discard_detached();
+        assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &raw);
+
+        rt.state.editor.apply_event(Event::OpenCopy).unwrap();
+        let lease = rt
+            .state
+            .editor
+            .copy_mode
+            .as_ref()
+            .unwrap()
+            .projection
+            .lease();
+        // A former focused field can be borrowed solely to clear focus. It
+        // is not a document mutation and must not destroy the copy view.
+        let _ = rt
+            .state
+            .editor
+            .input_for(old_input, &NotePath::root(0).child(0));
+        assert!(lease.get() && !rt.state.editor.revoke_copy_if_detached());
+        rt.state
+            .editor
+            .input_for(old_input, &NotePath::root(0).child(0))
+            .replace_text("LATE_PRIVATE");
+        assert!(rt.state.editor.revoke_copy_if_detached());
+        assert!(!lease.get() && rt.state.editor.detached_dirty());
+        rt.state.editor.discard_detached();
+        assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &raw);
+
+        rt.state.editor.apply_event(Event::OpenCopy).unwrap();
+        let lease = rt
+            .state
+            .editor
+            .copy_mode
+            .as_ref()
+            .unwrap()
+            .projection
+            .lease();
+        let mut replacement = scope;
+        replacement.mount.1 += 1;
+        rt.state.editor.bind_copy(Some(replacement));
+        assert!(!lease.get() && rt.state.editor.copy_mode.is_none());
+        assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &raw);
     }
     fn prepared_image() -> media::PreparedImage {
         use base64::Engine as _;

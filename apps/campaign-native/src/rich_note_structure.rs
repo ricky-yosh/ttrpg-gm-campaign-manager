@@ -359,6 +359,12 @@ fn exact_element<'a>(value: &'a Value, kind: &str) -> Option<&'a Vec<Value>> {
         .as_array()
         .filter(|children| !children.is_empty())
 }
+/// Canonical root paragraph whose only leaf metadata consists of understood
+/// boolean text marks. Copy mode never crosses an opaque node or mark.
+pub(crate) fn canonical_paragraph_leaves(value: &Value) -> Option<&[Value]> {
+    let leaves = exact_element(value, "p")?;
+    leaves.iter().all(simple_leaf).then_some(leaves.as_slice())
+}
 fn simple_item(value: &Value) -> bool {
     let Some(children) = exact_element(value, "li") else {
         return false;
