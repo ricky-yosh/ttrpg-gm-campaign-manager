@@ -1,0 +1,9 @@
+{
+  "nativeSha256": "0c3b9091bc1a1885ae3ae478c518989ba4d61476093cf4edfd4697c627caf1ae",
+  "hostSha256": "4eb60e19ffd9b35b6e2314285ade497b9d121f872e31b39d7b3c3a26d3771cc5",
+  "resumeDelayMs": 35000.23537199013,
+  "localStopCloseMs": 178.99844599014614,
+  "closedBeforeAckMs": 34656.26142200199,
+  "stopped": "stopped",
+  "liveEndpointNull": true
+}
