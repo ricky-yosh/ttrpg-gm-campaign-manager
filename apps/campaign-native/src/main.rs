@@ -23,6 +23,7 @@ mod map_view;
 mod maps;
 mod note_image_authoring;
 mod note_image_rendering;
+mod npc_private_reference;
 mod party_knowledge_view;
 mod player_layers_view;
 mod player_link_editor;
@@ -721,6 +722,64 @@ fn roster(state: &State, kit: &Kit) -> El {
         )
 }
 
+fn npc_private_reference_panel(state: &State, kit: &Kit) -> El {
+    use npc_private_reference::{ReferenceViewContext, private_reference_view};
+    let Some(scope) = state.npc_reference_scope() else {
+        return muted("Private reference unavailable for this NPC.");
+    };
+    let open = state.show_npc_reference;
+    let captured = scope.clone();
+    let mut panel = col().key("npc-reference-panel").w_full().gap(6.).child(
+        Button::new(if open {
+            "Close private GM reference"
+        } else {
+            "Private GM reference…"
+        })
+        .variant(ButtonVariant::Ghost)
+        .disabled(!state.npc_reference_panel_allowed())
+        .on_press(move |s: &mut State| s.toggle_npc_reference(&captured))
+        .build(kit)
+        .key("npc-reference-toggle"),
+    );
+    if !open {
+        return panel;
+    }
+    let Some(draft) = state.npc_reference.as_ref() else {
+        return panel.child(muted(
+            state
+                .npc_reference_error
+                .as_deref()
+                .unwrap_or("Accepted private reference retained unchanged."),
+        ));
+    };
+    let editing = state.edit_npc_reference;
+    let captured = scope.clone();
+    panel = panel.child(
+        Button::new(if editing {
+            "Return to reference view"
+        } else {
+            "Edit private reference"
+        })
+        .variant(ButtonVariant::Ghost)
+        .disabled(!state.npc_reference_panel_allowed())
+        .on_press(move |s: &mut State| s.toggle_npc_reference_edit(&captured))
+        .build(kit)
+        .key("npc-reference-edit"),
+    );
+    panel.child(private_reference_view(
+        draft,
+        kit,
+        "npc-reference",
+        ReferenceViewContext {
+            current: &scope,
+            blocked: !state.npc_reference_panel_allowed(),
+            editing,
+        },
+        State::npc_reference_input,
+        State::npc_reference_event,
+    ))
+}
+
 fn editor(state: &State, kit: &Kit) -> El {
     let mut editor = col()
         .key("npc-editor")
@@ -805,7 +864,8 @@ fn editor(state: &State, kit: &Kit) -> El {
                         State::npc_notes_lens,
                         State::note_structure_allowed,
                     )),
-            );
+            )
+            .child(npc_private_reference_panel(state, kit));
     } else {
         editor = editor
             .child(heading("Campaign workspace").key("empty-editor-title"))

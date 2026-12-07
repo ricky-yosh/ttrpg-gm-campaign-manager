@@ -1273,10 +1273,25 @@ impl Client {
             .as_object_mut()
             .ok_or("Invalid NPC presentation returned by host.")?;
         fields.insert("playerDescription".into(), json!(description));
+        self.update_npc_presentation(&npc.id, revision, presentation, notes)
+    }
+
+    /// Full exact accepted NPC presentation candidate from the combined GM
+    /// owner draft. The core validates typed values and revision normally.
+    pub(crate) fn update_npc_presentation(
+        &mut self,
+        npc_id: &str,
+        revision: u64,
+        presentation: Value,
+        notes: Option<Value>,
+    ) -> Result<NpcResponse, String> {
+        if !presentation.is_object() {
+            return Err("Invalid NPC presentation candidate.".into());
+        }
         self.call(
             "npc.update",
             UpdateNpc {
-                npc_id: &npc.id,
+                npc_id,
                 expected_revision: revision,
                 presentation,
                 notes,

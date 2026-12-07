@@ -4,6 +4,9 @@
 use crate::creature_catalog_view as creatures;
 use crate::host_reconciliation as reconciliation;
 use crate::map_pin_location_view as compound;
+use crate::npc_private_reference::{
+    PrivateReferenceDraft, ReferenceEvent, ReferenceInput, ReferenceScope,
+};
 use crate::rich_notes_view::ImageRequest;
 use crate::{
     camera_checkpoint::{
@@ -425,7 +428,51 @@ struct NpcSubmission {
     original: NpcRecord,
     description: String,
     notes: serde_json::Value,
+    presentation: serde_json::Value,
+    owner_scope: ReferenceScope,
+    reference_scope: Option<ReferenceScope>,
     epoch: u64,
+}
+impl NpcSubmission {
+    fn original_record(&self) -> Result<serde_json::Value, String> {
+        serde_json::to_value(&self.original).map_err(|e| e.to_string())
+    }
+    fn expected_record(&self) -> Result<serde_json::Value, String> {
+        let mut record = self.original_record()?;
+        record["name"] = serde_json::Value::String(self.original.name.trim().to_owned());
+        record["notes"] = self.notes.clone();
+        record["presentation"] = self.presentation.clone();
+        Ok(record)
+    }
+    fn matches_receipt(&self, revision: u64, record: &serde_json::Value) -> bool {
+        let (Ok(original), Ok(expected)) = (self.original_record(), self.expected_record()) else {
+            return false;
+        };
+        let expected_revision = if expected == original {
+            Some(self.expected_revision)
+        } else {
+            self.expected_revision.checked_add(1)
+        };
+        expected_revision == Some(revision) && &expected == record
+    }
+    fn model_scope_matches(&self, model: &Model) -> bool {
+        self.owner_scope.campaign_id == self.campaign_id
+            && self.owner_scope.npc_id == self.original.id
+            && self.owner_scope.revision == self.expected_revision
+            && self.owner_scope.npc_epoch == self.epoch
+            && self.owner_scope.package_path == model.active_path
+            && model.workspace.as_ref().and_then(|w| {
+                Some((
+                    w.state.active_layout,
+                    w.state.working.focused_pane,
+                    w.focused_tab()?.id,
+                ))
+            }) == Some(self.owner_scope.mount)
+            && self
+                .reference_scope
+                .as_ref()
+                .is_none_or(|scope| scope == &self.owner_scope)
+    }
 }
 fn blank_note_document() -> RichNoteDocument {
     RichNoteDocument::from_value(serde_json::json!([{"type":"p","children":[{"text":""}]}]))
@@ -525,6 +572,15 @@ impl EditorSubmission {
         })
     }
     fn matches_ack(&self, response: &AcceptedEditor) -> bool {
+        if let Self::Npc(s) = self {
+            return self.campaign_id() == response.campaign_id
+                && self.target().is_ok_and(|t| t == response.target)
+                && response.item_fields.is_none()
+                && response.origin_inspection.is_none()
+                && response.places_inspection.is_none()
+                && response.public_card_inspection.is_none()
+                && s.matches_receipt(response.revision, &response.record);
+        }
         if let Self::MapDisplay(s) = self {
             return self.target().is_ok_and(|t| t == response.target)
                 && response.item_fields.is_none()
@@ -561,15 +617,7 @@ impl EditorSubmission {
         }
         let mut expected = match self {
             Self::Map(_) | Self::MapDisplay(_) => unreachable!(),
-            Self::Npc(s) => {
-                let Ok(mut value) = serde_json::to_value(&s.original) else {
-                    return false;
-                };
-                value["notes"] = s.notes.clone();
-                value["presentation"]["playerDescription"] =
-                    serde_json::Value::String(s.description.clone());
-                value
-            }
+            Self::Npc(_) => unreachable!(),
             Self::Session(s) => s.session().clone(),
             Self::Thread(_) | Self::Capture(_) | Self::Places(_) => unreachable!(),
             Self::Item(s) => s.item().clone(),
@@ -583,7 +631,8 @@ impl EditorSubmission {
         };
         match self {
             Self::Map(_) | Self::MapDisplay(_) => unreachable!(),
-            Self::Npc(_) | Self::Dossier(_) | Self::Item(_) => trim(&mut expected, "name"),
+            Self::Npc(_) => unreachable!(),
+            Self::Dossier(_) | Self::Item(_) => trim(&mut expected, "name"),
             Self::Thread(_) | Self::Capture(_) | Self::Places(_) => unreachable!(),
             Self::Session(_) => {
                 trim(&mut expected, "title");
@@ -3696,7 +3745,7 @@ impl Model {
                     .into(),
             );
         }
-        let mut verified_session_snapshot = None;
+        let mut verified_owner_snapshot = None;
         let response = match &submission {
             EditorSubmission::MapDisplay(s) => {
                 if self.map_label_dirty() {
@@ -3721,16 +3770,102 @@ impl Model {
                 }
             }
             EditorSubmission::Npc(s) => {
-                let result = self.host()?.update_description(
-                    &s.original,
+                let original = s.original_record()?;
+                if !s.model_scope_matches(self)
+                    || self
+                        .campaign
+                        .as_ref()
+                        .is_none_or(|c| c.is_archived("npc", &s.original.id))
+                    || self.editor_record.as_ref().is_none_or(|r| {
+                        r.campaign_id != campaign_id
+                            || r.revision != self.revision
+                            || r.target != target
+                            || r.record != original
+                    })
+                {
+                    return Err("NPC edit requires the exact active accepted owner and original record mount.".into());
+                }
+                let before: serde_json::Value = self
+                    .host()?
+                    .call("campaign.inspect", serde_json::json!({}))?;
+                let snap: CampaignState =
+                    serde_json::from_value(before.clone()).map_err(|e| e.to_string())?;
+                let npc_matches = before["campaign"]["npcs"].as_array().is_some_and(|v| {
+                    v.iter()
+                        .filter(|r| r["id"].as_str() == Some(s.original.id.as_str()))
+                        .eq(std::iter::once(&original))
+                });
+                if snap.revision != self.revision
+                    || snap.path != self.active_path
+                    || snap.dirty != self.campaign_dirty
+                    || !npc_matches
+                    || snap
+                        .campaign
+                        .as_ref()
+                        .is_none_or(|c| c.id != campaign_id || c.is_archived("npc", &s.original.id))
+                {
+                    return Err("NPC source readback differs.".into());
+                }
+                let result = self.host()?.update_npc_presentation(
+                    &s.original.id,
                     s.expected_revision,
-                    &s.description,
+                    s.presentation.clone(),
                     Some(s.notes.clone()),
                 )?;
-                EditorRecord {
-                    revision: result.revision,
-                    record: serde_json::to_value(result.npc).map_err(|e| e.to_string())?,
-                    item_fields: None,
+                let proof = (|| -> Result<(EditorRecord, CampaignState), String> {
+                    let record = serde_json::to_value(result.npc).map_err(|e| e.to_string())?;
+                    if !s.matches_receipt(result.revision, &record) {
+                        return Err("Unexpected whole NPC acknowledgement.".into());
+                    }
+                    let check = self.host()?.npc(&s.original.id)?;
+                    if check.revision != result.revision
+                        || serde_json::to_value(check.npc).map_err(|e| e.to_string())? != record
+                    {
+                        return Err("Independent full NPC readback differs.".into());
+                    }
+                    let after: serde_json::Value = self
+                        .host()?
+                        .call("campaign.inspect", serde_json::json!({}))?;
+                    let post: CampaignState =
+                        serde_json::from_value(after.clone()).map_err(|e| e.to_string())?;
+                    let mut expected = before["campaign"].clone();
+                    let changed = expected["npcs"]
+                        .as_array_mut()
+                        .ok_or("Missing NPCs.")?
+                        .iter_mut()
+                        .find(|r| r["id"].as_str() == Some(s.original.id.as_str()))
+                        .ok_or("Missing NPC owner.")?;
+                    *changed = record.clone();
+                    if result.revision != self.revision && expected.get("updatedAt").is_some() {
+                        expected["updatedAt"] = after["campaign"]["updatedAt"].clone();
+                    }
+                    if post.revision != result.revision
+                        || post.path != self.active_path
+                        || post.dirty != (self.campaign_dirty || result.revision != self.revision)
+                        || expected != after["campaign"]
+                    {
+                        return Err("Whole campaign readback differs after NPC update.".into());
+                    }
+                    Ok((
+                        EditorRecord {
+                            revision: result.revision,
+                            record,
+                            item_fields: None,
+                        },
+                        post,
+                    ))
+                })();
+                match proof {
+                    Ok((record, post)) => {
+                        verified_owner_snapshot = Some(post);
+                        record
+                    }
+                    Err(error) => {
+                        self.host()?.require_reconcile("npc.update");
+                        return Err(format!(
+                            "NPC update acknowledged; {error} Reconcile without retry."
+                        ));
+                    }
                 }
             }
             EditorSubmission::Session(s) => {
@@ -3837,7 +3972,7 @@ impl Model {
                     Ok(post)
                 })();
                 match proof {
-                    Ok(post) => verified_session_snapshot = Some(post),
+                    Ok(post) => verified_owner_snapshot = Some(post),
                     Err(error) => {
                         self.host()?.require_reconcile("session.update");
                         return Err(format!(
@@ -3936,7 +4071,7 @@ impl Model {
         let map_edit = matches!(accepted.target, EditorTarget::Map { .. });
         let expected_map = map_edit.then(|| accepted.record.clone());
         self.editor_record = Some(accepted);
-        let snapshot = match verified_session_snapshot.map_or_else(|| self.host()?.inspect(), Ok) {
+        let snapshot = match verified_owner_snapshot.map_or_else(|| self.host()?.inspect(), Ok) {
             Ok(s) => s,
             Err(error) => {
                 if map_edit || place_edit {
@@ -6197,6 +6332,11 @@ pub struct State {
     pub dossier: DossierEditor,
     pub npc_notes: RichNotesEditor,
     stale_npc_notes: RichNotesEditor,
+    pub(crate) npc_reference: Option<PrivateReferenceDraft>,
+    pub(crate) npc_reference_error: Option<String>,
+    pub(crate) show_npc_reference: bool,
+    pub(crate) edit_npc_reference: bool,
+    stale_npc_reference_input: TextEdit,
     note_media_pending: Option<NoteMediaPending>,
     note_render_attempt: Vec<note_media::Scope>,
     note_image_picker: Option<NoteImagePicker>,
@@ -6356,6 +6496,12 @@ impl State {
             dossier: DossierEditor::default(),
             npc_notes: RichNotesEditor::new(blank_note_document()),
             stale_npc_notes: RichNotesEditor::new(blank_note_document()),
+            npc_reference: None,
+            npc_reference_error: None,
+            show_npc_reference: false,
+            edit_npc_reference: false,
+            stale_npc_reference_input: TextEdit::new("")
+                .with_input_budget(rune::InputBudget::chars(16 * 1024)),
             note_media_pending: None,
             note_render_attempt: vec![],
             note_image_picker: None,
@@ -7838,6 +7984,7 @@ impl State {
                     RichNoteDocument::from_value(r.record["notes"].clone())
                         .map_err(|e| e.to_string())?,
                 );
+                self.mount_npc_reference(r, true);
             }
             EditorTarget::Dossier {
                 kind: DossierKind::Location,
@@ -8039,6 +8186,7 @@ impl State {
             || self.dossier.is_dirty()
             || self.inventory_editor.is_dirty()
             || self.npc_notes.is_dirty()
+            || self.npc_reference_dirty()
             || self.session_editor.is_dirty()
             || self.scene_editor.is_dirty()
             || self.thread_editor.is_dirty()
@@ -8052,6 +8200,198 @@ impl State {
     }
     pub fn dirty(&self) -> bool {
         self.model.campaign_dirty || self.draft_dirty() || self.recovery_draft.is_some()
+    }
+    pub(crate) fn npc_reference_dirty(&self) -> bool {
+        self.npc_reference
+            .as_ref()
+            .is_some_and(PrivateReferenceDraft::is_dirty)
+            || self.npc_reference_detached_dirty()
+    }
+    fn npc_reference_detached_dirty(&self) -> bool {
+        self.npc_reference
+            .as_ref()
+            .is_some_and(PrivateReferenceDraft::detached_dirty)
+            || !self.stale_npc_reference_input.text.is_empty()
+            || self.stale_npc_reference_input.is_composing()
+    }
+    pub(crate) fn retained_reference_input(&self) -> [(&str, Option<&str>); 2] {
+        [
+            self.npc_reference
+                .as_ref()
+                .map(PrivateReferenceDraft::retained_detached)
+                .unwrap_or(("", None)),
+            (
+                &self.stale_npc_reference_input.text,
+                self.stale_npc_reference_input.preedit().map(|(s, _)| s),
+            ),
+        ]
+    }
+    fn reference_scope_for_record(&self, r: &AcceptedEditor) -> Option<ReferenceScope> {
+        let EditorTarget::Npc { id } = &r.target else {
+            return None;
+        };
+        let workspace = self.model.workspace.as_ref()?;
+        let tab = workspace.focused_tab()?;
+        ReferenceScope::new(
+            self.generation,
+            self.model.active_path.clone(),
+            self.npc_epoch,
+            (
+                workspace.state.active_layout,
+                workspace.state.working.focused_pane,
+                tab.id,
+            ),
+            r.campaign_id.clone(),
+            r.revision,
+            id.clone(),
+        )
+        .ok()
+    }
+    pub(crate) fn npc_reference_scope(&self) -> Option<ReferenceScope> {
+        if self.shell_mode != shell::Mode::Gm
+            || self.show_faction_panel
+            || self.show_relationships
+            || self.show_public_card
+            || self.artwork_editor.guard().is_some()
+        {
+            return None;
+        }
+        let record = self.loaded_editor.as_ref()?;
+        if self.model.editor_record.as_ref() != Some(record)
+            || self.model.focused_editor_target().as_ref() != Some(&record.target)
+            || self.model.revision != record.revision
+            || self
+                .model
+                .campaign
+                .as_ref()
+                .is_none_or(|c| c.id != record.campaign_id || record.target.is_archived(c))
+            || !matches!(&record.target, EditorTarget::Npc { id } if self.selected.as_ref().is_some_and(|npc|npc.id == *id))
+        {
+            return None;
+        }
+        self.reference_scope_for_record(record)
+    }
+    fn clear_npc_reference(&mut self) {
+        self.npc_reference = None;
+        self.npc_reference_error = None;
+        self.show_npc_reference = false;
+        self.edit_npc_reference = false;
+    }
+    fn mount_npc_reference(&mut self, record: &AcceptedEditor, preserve_open: bool) {
+        let show = preserve_open && self.show_npc_reference;
+        self.clear_npc_reference();
+        self.show_npc_reference = show;
+        if let Some(scope) = self.reference_scope_for_record(record) {
+            match PrivateReferenceDraft::new(scope, &record.record) {
+                Ok(draft) => self.npc_reference = Some(draft),
+                Err(error) => self.npc_reference_error = Some(error),
+            }
+        }
+    }
+    pub(crate) fn npc_reference_panel_allowed(&self) -> bool {
+        !self.workspace_input_blocked()
+            && !self.show_recovery
+            && !self.show_keyboard_help
+            && !self.reconciling
+            && self.model.pending.is_none()
+            && self.model.pending_workspace.is_none()
+            && self.npc_reference_scope().is_some()
+    }
+    pub(crate) fn toggle_npc_reference(&mut self, expected: &ReferenceScope) {
+        if !self.npc_reference_panel_allowed()
+            || self.npc_reference_scope().as_ref() != Some(expected)
+        {
+            return;
+        }
+        if self.show_npc_reference && self.npc_reference_dirty() {
+            self.model.status =
+                "Apply or discard the combined NPC draft before closing private reference.".into();
+            return;
+        }
+        self.show_npc_reference = !self.show_npc_reference;
+        self.edit_npc_reference = false;
+        if let Some(draft) = self.npc_reference.as_mut() {
+            draft.invalidate_controls();
+        }
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+    }
+    pub(crate) fn toggle_npc_reference_edit(&mut self, expected: &ReferenceScope) {
+        if !self.show_npc_reference
+            || !self.npc_reference_panel_allowed()
+            || self.npc_reference_scope().as_ref() != Some(expected)
+        {
+            return;
+        }
+        if self.edit_npc_reference && self.npc_reference_dirty() {
+            self.model.status =
+                "Apply or discard the combined NPC draft before leaving reference edit mode."
+                    .into();
+            return;
+        }
+        if let Some(draft) = self
+            .npc_reference
+            .as_mut()
+            .filter(|draft| draft.scope() == expected)
+        {
+            self.edit_npc_reference = !self.edit_npc_reference;
+            draft.invalidate_controls();
+            self.editor_generation = self.editor_generation.wrapping_add(1);
+        }
+    }
+    pub(crate) fn npc_reference_input(&mut self, request: &ReferenceInput) -> &mut TextEdit {
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        let scope = self.npc_reference_scope();
+        let admitted = self.show_npc_reference
+            && self.edit_npc_reference
+            && self.npc_reference_panel_allowed()
+            && scope.as_ref() == Some(request.scope());
+        if admitted
+            && let Some(draft) = self
+                .npc_reference
+                .as_mut()
+                .filter(|draft| Some(draft.scope()) == scope.as_ref())
+        {
+            return draft.input_for(request, scope.as_ref().expect("exact scope"), true);
+        }
+        &mut self.stale_npc_reference_input
+    }
+    pub(crate) fn npc_reference_event(&mut self, event: ReferenceEvent) {
+        if !self.show_npc_reference || !self.npc_reference_panel_allowed() {
+            return;
+        }
+        let Some(scope) = self.npc_reference_scope() else {
+            return;
+        };
+        if let Some(draft) = self.npc_reference.as_mut() {
+            if let Err(error) = draft.handle(event, &scope, false, self.edit_npc_reference) {
+                self.model.status = error;
+            } else {
+                self.editor_generation = self.editor_generation.wrapping_add(1);
+            }
+        }
+    }
+    fn combined_npc_presentation(
+        &self,
+        original: &NpcRecord,
+        description: &str,
+        reference_scope: Option<&ReferenceScope>,
+    ) -> Result<serde_json::Value, String> {
+        if self.npc_reference_detached_dirty() {
+            return Err("Copy or discard detached private reference input before applying.".into());
+        }
+        let mut record = serde_json::to_value(original).map_err(|e| e.to_string())?;
+        record["presentation"]["playerDescription"] =
+            serde_json::Value::String(description.to_owned());
+        match (&self.npc_reference, reference_scope) {
+            (Some(draft), Some(scope)) => draft.apply_to(scope, &mut record)?,
+            (None, None) => {}
+            _ => {
+                return Err(
+                    "NPC private reference draft mounting changed; reconcile explicitly.".into(),
+                );
+            }
+        }
+        Ok(record["presentation"].clone())
     }
     pub fn npc_epoch(&self) -> u64 {
         self.npc_epoch
@@ -10394,7 +10734,11 @@ impl State {
                 "Create or discard the new map draft explicitly before saving/switching.".into(),
             );
         }
-        let npc_dirty = self.model.npc_draft_dirty() || self.npc_notes.is_dirty();
+        if self.npc_reference_detached_dirty() {
+            return Err("Copy or discard detached private reference input before Apply, Save, or navigation.".into());
+        }
+        let npc_dirty =
+            self.model.npc_draft_dirty() || self.npc_notes.is_dirty() || self.npc_reference_dirty();
         let kinds = [
             npc_dirty,
             self.dossier.is_dirty(),
@@ -10435,12 +10779,26 @@ impl State {
                 .candidate()
                 .map_err(|e| e.to_string())?
                 .into_value();
+            // Optional private reference can be unavailable on over-budget
+            // accepted values; ordinary notes/description preserve it exactly.
+            let owner_scope = self
+                .npc_reference_scope()
+                .ok_or("NPC owner mount changed; reconcile before applying.")?;
+            let reference_scope = self.npc_reference.as_ref().map(|_| owner_scope.clone());
+            let presentation = self.combined_npc_presentation(
+                &original,
+                &self.description.text,
+                reference_scope.as_ref(),
+            )?;
             return Ok(Some(EditorSubmission::Npc(NpcSubmission {
                 campaign_id: campaign_id.clone(),
                 expected_revision: self.revision,
                 original,
                 description: self.description.text.clone(),
                 notes,
+                presentation,
+                owner_scope,
+                reference_scope,
                 epoch: self.npc_epoch,
             })));
         }
@@ -10559,6 +10917,9 @@ impl State {
             self.model.description = TextEdit::new(record.public_description());
         }
         self.npc_notes.discard();
+        self.clear_npc_reference();
+        self.stale_npc_reference_input =
+            TextEdit::new("").with_input_budget(rune::InputBudget::chars(16 * 1024));
         self.stale_npc_notes.discard_detached();
         self.npc_notes.replace_document(blank_note_document());
         self.npc_epoch = self.npc_epoch.wrapping_add(1);
@@ -10627,7 +10988,12 @@ impl State {
             self.model.status = "Uncommitted record draft discarded.".into();
         }
     }
-    fn accept_editor_ack(&mut self, ack: EditorAck, prior_description: &str) -> Result<(), String> {
+    fn accept_editor_ack(
+        &mut self,
+        ack: EditorAck,
+        prior_description: &str,
+        prior_path: Option<&PathBuf>,
+    ) -> Result<(), String> {
         if matches!(ack.submission, EditorSubmission::Session(_))
             && self.detached_beat_titles().next().is_some()
         {
@@ -10672,7 +11038,21 @@ impl State {
                 });
                 if !same
                     || self.npc_epoch != s.epoch
+                    || s.owner_scope.host_generation != self.generation
+                    || s.owner_scope.package_path.as_ref() != prior_path
+                    || self.model.workspace.as_ref().and_then(|w| {
+                        Some((
+                            w.state.active_layout,
+                            w.state.working.focused_pane,
+                            w.focused_tab()?.id,
+                        ))
+                    }) != Some(s.owner_scope.mount)
                     || prior_description != s.description
+                    || self.combined_npc_presentation(
+                        &s.original,
+                        prior_description,
+                        s.reference_scope.as_ref(),
+                    )? != s.presentation
                     || self
                         .npc_notes
                         .candidate()
@@ -10687,6 +11067,7 @@ impl State {
                         .map_err(|e| e.to_string())?,
                 );
                 self.npc_epoch = self.npc_epoch.wrapping_add(1);
+                self.mount_npc_reference(&ack.accepted, true);
             }
             EditorSubmission::Session(s) => {
                 self.session_editor
@@ -10809,12 +11190,31 @@ impl State {
             self.discard_all_editors();
         }
         if self.draft_dirty() {
+            if self.npc_reference_dirty()
+                && let Some(draft) = self.npc_reference.as_ref()
+                && accepted
+                    .as_ref()
+                    .and_then(|record| self.reference_scope_for_record(record))
+                    .as_ref()
+                    != Some(draft.scope())
+            {
+                return Err("Private reference host/package/owner changed while a draft was retained; copy or discard explicitly.".into());
+            }
             if self.loaded_editor.as_ref() != accepted.as_ref() {
                 return Err("Accepted record changed while a local draft was retained. Review or discard the draft before continuing.".into());
             }
             return Ok(());
         }
         if self.loaded_editor.as_ref() == accepted.as_ref() {
+            if let Some(record) = accepted
+                .as_ref()
+                .filter(|r| matches!(r.target, EditorTarget::Npc { .. }))
+                && self.npc_reference.as_ref().is_some_and(|draft| {
+                    self.reference_scope_for_record(record).as_ref() != Some(draft.scope())
+                })
+            {
+                self.mount_npc_reference(record, true);
+            }
             self.mount_session_beats();
             return Ok(());
         }
@@ -10850,6 +11250,7 @@ impl State {
             Some(EditorTarget::Npc { .. })
         ) {
             self.npc_notes.replace_document(blank_note_document());
+            self.clear_npc_reference();
             self.npc_epoch = self.npc_epoch.wrapping_add(1);
         }
         if !matches!(
@@ -10926,6 +11327,7 @@ impl State {
                             .map_err(|e| e.to_string())?,
                     );
                     self.npc_epoch = self.npc_epoch.wrapping_add(1);
+                    self.mount_npc_reference(record, same);
                 }
                 EditorTarget::Dossier { kind, .. } => {
                     if same {
@@ -14415,7 +14817,7 @@ impl State {
             .as_ref()
             .is_some_and(|a| matches!(a.submission, EditorSubmission::Places(_)));
         let editor_result = if let Some(ack) = ack {
-            self.accept_editor_ack(ack, &prior_description.text)
+            self.accept_editor_ack(ack, &prior_description.text, prior_path.as_ref())
         } else {
             Ok(())
         };
@@ -14702,6 +15104,20 @@ impl State {
             }
         }
     }
+    fn detect_late_reference(&mut self) -> bool {
+        if !self.npc_reference_detached_dirty() || self.editor_conflict.is_some() {
+            return false;
+        }
+        self.editor_conflict = Some(
+            "Late private reference input belongs to an older editor. Copy or discard explicitly."
+                .into(),
+        );
+        if !self.failed && !self.stop_requested && self.reconcile_required.is_none() {
+            self.model.status =
+                "Retained detached private reference input; no automatic write.".into();
+        }
+        true
+    }
     fn detect_late_artwork(&mut self) -> bool {
         if !(self.artwork_editor.has_late_path() || self.stale_artwork_editor.has_late_path())
             || self.editor_conflict.is_some()
@@ -14758,6 +15174,9 @@ impl State {
             changed = true;
         }
         if self.detect_late_artwork() {
+            changed = true;
+        }
+        if self.detect_late_reference() {
             changed = true;
         }
         if self.detect_late_relationship() {
@@ -16177,7 +16596,7 @@ mod tests {
         assert!(!submission.matches_ack(&fake));
         ui.model.apply_editor(submission).unwrap();
         let ack = ui.model.editor_ack.take().unwrap();
-        ui.accept_editor_ack(ack, "").unwrap();
+        ui.accept_editor_ack(ack, "", None).unwrap();
         assert!(!ui.item_editor.is_dirty());
         let rev = ui.revision;
         let _: serde_json::Value = ui.model.host().unwrap().history_step_for_test(false, rev);
@@ -16536,6 +16955,169 @@ mod tests {
         ui.sync_editors(false).unwrap();
         ui
     }
+    fn npc_reference_fixture() -> State {
+        use serde_json::json;
+        let mut ui = npc_editor_fixture();
+        let reference = json!({
+            "background":"Original story","wants":"","ideals":"","bond":"","flaw":"","secrets":"PRIVATE_OLD",
+            "reaction":"","personality":"","mannerisms":"","notableActions":"","voice":"","allies":"","enemies":"","other":""
+        });
+        let record = &mut ui.model.editor_record.as_mut().unwrap().record;
+        record["presentation"] = json!({
+            "playerDescription":"Public", "banner":null, "portrait":null,
+            "gmReference":reference,"statblock":{"fieldSetId":"dnd-5.5e","fieldSetVersion":1,"tokenImage":null,
+              "data":{"alignment":"Neutral", "languages":"Old", "opaque":{"keep":[0,false,null]}}},
+            "relationships":[],"locations":[],"factions":[]
+        });
+        ui.model.selected = Some(serde_json::from_value(record.clone()).unwrap());
+        ui.loaded_editor = None;
+        ui.sync_editors(false).unwrap();
+        ui
+    }
+    #[test]
+    fn npc_private_reference_combines_with_notes_and_description_and_ack_exactly() {
+        use crate::npc_private_reference::ReferenceField;
+        use serde_json::json;
+        let mut ui = npc_reference_fixture();
+        let scope = ui.npc_reference_scope().unwrap();
+        ui.toggle_npc_reference(&scope);
+        assert!(ui.show_npc_reference && !ui.edit_npc_reference);
+        ui.toggle_npc_reference_edit(&scope);
+        let input = ui
+            .npc_reference
+            .as_ref()
+            .unwrap()
+            .test_narrative_input(ReferenceField::Voice);
+        ui.npc_reference_input(&input)
+            .replace_text("PRIVATE new voice");
+        ui.model.description.replace_text("New public text");
+        // Exact notes candidate may already contain local structural edits;
+        // inject a changed private leaf through the existing Rune owner view.
+        let mut rt =
+            rune::Runtime::new(ui, npc_test_view, (1400., 2000.), rune::Env::new(true, 1.));
+        settle_inventory(&mut rt);
+        type_npc(&mut rt, "npc-notes-leaf-0-c0", " appended");
+        let ui = &mut rt.state;
+        assert!(ui.npc_reference_dirty() && ui.draft_dirty());
+        let submission = ui.candidate_editor().unwrap().unwrap();
+        let EditorSubmission::Npc(s) = &submission else {
+            panic!("one combined NPC candidate");
+        };
+        assert_eq!(s.description, "New public text");
+        assert_eq!(s.notes[0]["children"][0]["text"], "Secret appended");
+        let mut expected = s.original.presentation.clone();
+        expected["playerDescription"] = json!("New public text");
+        expected["gmReference"]["voice"] = json!("PRIVATE new voice");
+        assert_eq!(s.presentation, expected);
+        let mut raw = serde_json::to_value(&s.original).unwrap();
+        raw["presentation"] = expected;
+        raw["notes"] = s.notes.clone();
+        let response = AcceptedEditor {
+            campaign_id: "campaign".into(),
+            target: EditorTarget::Npc { id: "npc-1".into() },
+            revision: 8,
+            record: raw,
+            item_fields: None,
+            origin_inspection: None,
+            places_inspection: None,
+            public_card_inspection: None,
+        };
+        assert!(submission.matches_ack(&response));
+        let mut malformed = response.clone();
+        malformed.record["presentation"]["statblock"]["data"]["opaque"] = json!("bad");
+        assert!(!submission.matches_ack(&malformed));
+        let mut wrong_revision = response.clone();
+        wrong_revision.revision = 7;
+        assert!(!submission.matches_ack(&wrong_revision));
+        // A late local field after submission must not be erased by even an
+        // exact host acknowledgement. Compare the actual local candidate.
+        ui.npc_reference_input(&input)
+            .replace_text("PRIVATE late voice");
+        let ack = EditorAck {
+            submission,
+            accepted: response,
+        };
+        assert!(ui.accept_editor_ack(ack, "New public text", None).is_err());
+        assert!(ui.npc_reference_dirty() && ui.npc_notes.is_dirty());
+        assert!(
+            ui.npc_reference
+                .as_ref()
+                .unwrap()
+                .retained_fields()
+                .any(|(label, text, _)| label == "Voice" && text == "PRIVATE late voice")
+        );
+    }
+    #[test]
+    fn npc_private_reference_stale_package_host_hidden_input_is_detached() {
+        use crate::npc_private_reference::ReferenceField;
+        let mut ui = npc_reference_fixture();
+        let old = ui.npc_reference_scope().unwrap();
+        ui.toggle_npc_reference(&old);
+        ui.toggle_npc_reference_edit(&old);
+        let input = ui
+            .npc_reference
+            .as_ref()
+            .unwrap()
+            .test_narrative_input(ReferenceField::Secrets);
+        // Clean first Save/path change with same owner/revision must rebind.
+        ui.model.active_path = Some("/tmp/new-synthetic.campaign".into());
+        ui.sync_editors(false).unwrap();
+        let new = ui.npc_reference_scope().unwrap();
+        assert_ne!(old, new);
+        assert_eq!(ui.npc_reference.as_ref().unwrap().scope(), &new);
+        assert!(!ui.edit_npc_reference);
+        ui.npc_reference_input(&input)
+            .replace_text("PRIVATE detached old package");
+        assert!(ui.npc_reference_detached_dirty());
+        assert!(ui.candidate_editor().is_err());
+        assert!(ui.detect_late_reference());
+        assert!(
+            ui.retained_reference_input()
+                .iter()
+                .any(|(text, _)| *text == "PRIVATE detached old package")
+        );
+        ui.discard_external_draft();
+        assert!(!ui.npc_reference_dirty());
+        let mount_before = ui.npc_reference_scope().unwrap();
+        if let crate::workspace::Node::Pane {
+            active_tab, tabs, ..
+        } = &mut ui.model.workspace.as_mut().unwrap().state.working.tree
+        {
+            tabs[0].id = 17;
+            *active_tab = Some(17);
+        } else {
+            panic!("expected fixture pane");
+        }
+        ui.sync_editors(false).unwrap();
+        let new = ui.npc_reference_scope().unwrap();
+        assert_ne!(mount_before.mount, new.mount);
+        assert_eq!(ui.npc_reference.as_ref().unwrap().scope(), &new);
+        ui.toggle_npc_reference(&new);
+        ui.toggle_npc_reference_edit(&new);
+        let input = ui
+            .npc_reference
+            .as_ref()
+            .unwrap()
+            .test_narrative_input(ReferenceField::Voice);
+        ui.model.pending = Some(PendingAction::Close);
+        assert!(!ui.npc_reference_panel_allowed());
+        ui.model.pending = None;
+        ui.shell_mode = shell::Mode::Presenter;
+        ui.generation += 1;
+        ui.npc_reference_input(&input)
+            .replace_text("PRIVATE detached old host");
+        assert!(ui.npc_reference_detached_dirty());
+        assert!(
+            ui.npc_reference
+                .as_ref()
+                .unwrap()
+                .retained_fields()
+                .next()
+                .is_none()
+        );
+        assert!(ui.candidate_editor().is_err());
+    }
+
     #[test]
     fn private_note_scope_requires_exact_active_owner_and_gm_mode() {
         let mut ui = npc_editor_fixture();

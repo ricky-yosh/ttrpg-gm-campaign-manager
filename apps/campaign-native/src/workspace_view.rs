@@ -804,6 +804,49 @@ pub fn recovery_editor(state: &State, kit: &Kit) -> El {
         muted("The retained draft could not be mounted. Explicit refresh or discard is required.")
     };
     let mut recovered = content;
+    if state.npc_reference_dirty() {
+        recovered = recovered.child(muted("Retained private NPC reference. Copy the literal text or explicitly discard; no automatic merge."));
+        if let Some(draft) = &state.npc_reference {
+            for (i, (label, value, composition)) in draft.retained_fields().enumerate() {
+                recovered = recovered.child(muted(label)).child(
+                    text(value)
+                        .key(format!("retained-npc-reference-{i}"))
+                        .selectable(true)
+                        .wrap(),
+                );
+                if let Some(composition) = composition {
+                    recovered = recovered
+                        .child(muted("Uncommitted input composition"))
+                        .child(
+                            text(composition)
+                                .key(format!("retained-npc-reference-preedit-{i}"))
+                                .selectable(true)
+                                .wrap(),
+                        );
+                }
+            }
+        }
+        for (i, (value, composition)) in state.retained_reference_input().into_iter().enumerate() {
+            if !value.is_empty() || composition.is_some() {
+                recovered = recovered
+                    .child(muted("Detached late private reference input"))
+                    .child(
+                        text(value)
+                            .key(format!("retained-npc-reference-detached-{i}"))
+                            .selectable(true)
+                            .wrap(),
+                    );
+                if let Some(composition) = composition {
+                    recovered = recovered.child(
+                        text(composition)
+                            .key(format!("retained-npc-reference-detached-preedit-{i}"))
+                            .selectable(true)
+                            .wrap(),
+                    );
+                }
+            }
+        }
+    }
     if let Some(stale) = state.retained_stale_beat_title() {
         recovered = recovered.child(stale);
     }
