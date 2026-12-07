@@ -62,6 +62,7 @@ CASES = {
     "compound-pin": Case("verify-compound-pin.py", group="atlas"),
     "compound-pin-recovery": Case("verify-compound-pin.py", args=("--recovery",), group="atlas"),
     "map-authoring": Case("verify-map-authoring.py", group="atlas"),
+    "image-jobs": Case("verify-image-jobs.py", timeout=900, group="atlas"),
     "map-display": Case("verify-map-display-tools.py", group="atlas"),
     "map-fog": Case("verify-map.py", timeout=900, group="atlas"),
     "public-cards": Case("verify-public-cards.py", timeout=900, group="presenter"),
