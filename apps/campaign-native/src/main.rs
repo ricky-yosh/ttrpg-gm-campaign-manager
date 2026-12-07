@@ -23,6 +23,7 @@ mod projector_policy;
 mod public_card_images;
 mod record_lifecycle_view;
 mod record_search_view;
+mod recovery_view;
 mod rich_notes;
 mod rich_notes_view;
 mod scene_editor;
@@ -486,7 +487,28 @@ fn lifecycle(state: &State, kit: &Kit) -> El {
                     })
                     .key("dirty-indicator"),
                 )
-                .child(muted(path).grow(1.0).min_w(0.0).key("active-path")),
+                .child(muted(path).grow(1.0).min_w(0.0).key("active-path"))
+                .child(
+                    action_button(
+                        kit,
+                        "close-campaign",
+                        "Close campaign",
+                        false,
+                        State::request_close_campaign,
+                    )
+                    .disabled(state.campaign.is_none()),
+                )
+                .child(action_button(
+                    kit,
+                    "toggle-recovery",
+                    if state.show_recovery {
+                        "Hide Recovery"
+                    } else {
+                        "Recovery…"
+                    },
+                    false,
+                    |s| s.show_recovery = !s.show_recovery,
+                )),
         )
         .child(row().w_full().gap(18.0).child(name).child(open).child(save));
     if state.active_path.is_some() {
@@ -547,6 +569,7 @@ fn pending_banner(state: &State, kit: &Kit) -> Option<El> {
     let target = match action {
         PendingAction::New(name) => format!("Create campaign “{name}”?"),
         PendingAction::Open(path) => format!("Open {}?", path.display()),
+        PendingAction::Close => "Close active campaign? The manager remains open.".into(),
         PendingAction::Exit { .. } => "Close campaign manager?".into(),
     };
     let decision_btn = |key: &str, label: &str, decision: Decision, primary: bool| {
@@ -1312,6 +1335,24 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         } else {
             lifecycle(state, &kit)
         });
+    if state.show_recovery {
+        let panel = recovery_view::recovery_view(
+            &state.recovery_view,
+            &state.recovery_guard(false),
+            &kit,
+            "recovery",
+            State::recovery_input,
+            State::recovery_action,
+        )
+        .key("recovery-panel");
+        // Elapsed-only heartbeat blocks authoritative actions but must not
+        // unmount or inert the local focused filename/IME field.
+        layout = layout.child(if state.workspace_input_blocked() {
+            panel.inert()
+        } else {
+            panel
+        });
+    }
     if let Some(banner) = pending_banner(state, &kit) {
         layout = layout.child(if state.busy() || state.dialog_pending() {
             banner.inert()

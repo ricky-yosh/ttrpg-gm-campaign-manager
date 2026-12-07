@@ -687,6 +687,9 @@ impl Client {
             method,
             "campaign.new"
                 | "campaign.open"
+                | "campaign.close"
+                | "recovery.checkpoint"
+                | "recovery.restore"
                 | "campaign.save"
                 | "campaign.saveCopy"
                 | "npc.create"
@@ -838,6 +841,32 @@ impl Client {
                 discard_changes,
             },
         )
+    }
+
+    pub(crate) fn close_campaign(
+        &mut self,
+        revision: u64,
+        discard_changes: bool,
+    ) -> Result<CampaignState, String> {
+        let raw: Value = self.call(
+            "campaign.close",
+            json!({"expectedRevision":revision,"discardChanges":discard_changes}),
+        )?;
+        if raw.as_object().is_none_or(|o| o.len() != 4)
+            || raw.get("revision").and_then(Value::as_u64) != revision.checked_add(1)
+            || raw.get("dirty") != Some(&Value::Bool(false))
+            || raw.get("path") != Some(&Value::Null)
+            || raw.get("campaign") != Some(&Value::Null)
+        {
+            self.require_reconcile("campaign.close");
+            return Err(
+                "Unexpected Close acknowledgement; refresh explicitly, never retry.".into(),
+            );
+        }
+        serde_json::from_value(raw).map_err(|error| {
+            self.require_reconcile("campaign.close");
+            error.to_string()
+        })
     }
 
     pub fn save_campaign(

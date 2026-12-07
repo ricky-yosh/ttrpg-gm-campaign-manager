@@ -43,6 +43,9 @@ use crate::{
     record_search_view::{
         SearchCommand, SearchContext, SearchEvent, SearchIntent, SearchPage, SearchPanel,
     },
+    recovery_view::{
+        self, RecoveryGuard, RecoverySummary, RecoveryView, Request as RecoveryRequest,
+    },
     rich_notes::RichNoteDocument,
     rich_notes_view::RichNotesEditor,
     scene_editor::{self, Editor as SceneEditor},
@@ -73,6 +76,7 @@ use std::{
 pub enum PendingAction {
     New(String),
     Open(PathBuf),
+    Close,
     Exit { quit: bool },
 }
 
@@ -600,6 +604,7 @@ pub struct Model {
     scene_ack: Option<scene_editor::VerifiedAck>,
     saved_scene_sources: Option<(String, Vec<crate::client::SceneRegistryEntry>)>,
     search_ack: Option<(SearchCommand, SearchPage)>,
+    recovery_ack: Option<(RecoveryRequest, PathBuf, RecoverySummary)>,
     editor_ack: Option<EditorAck>,
     map_measure_ack: Option<(RulerRequest, RulerResult)>,
     map_prepared: Option<(PrepareTicket, PreparedImage)>,
@@ -655,6 +660,7 @@ impl Model {
             scene_ack: None,
             saved_scene_sources: None,
             search_ack: None,
+            recovery_ack: None,
             editor_ack: None,
             map_measure_ack: None,
             map_prepared: None,
@@ -710,6 +716,7 @@ impl Model {
             scene_ack: None,
             saved_scene_sources: self.saved_scene_sources.clone(),
             search_ack: None,
+            recovery_ack: None,
             editor_ack: None,
             map_measure_ack: None,
             map_prepared: None,
@@ -895,6 +902,15 @@ impl Model {
         }
     }
 
+    pub fn request_close_campaign(&mut self) -> Result<(), String> {
+        if self.campaign.is_none() {
+            return Err("No campaign is active.".into());
+        }
+        if self.active() {
+            return Err("Stop the presentation before closing the campaign.".into());
+        }
+        self.request_switch(PendingAction::Close)
+    }
     pub fn request_new(&mut self) -> Result<(), String> {
         self.request_switch(PendingAction::New(self.campaign_name.text.clone()))
     }
@@ -932,6 +948,7 @@ impl Model {
                 file_picker::validate_literal(Purpose::OpenCampaign, path, None)?;
                 self.host()?.open_campaign(path, revision, discard)?
             }
+            PendingAction::Close => self.host()?.close_campaign(revision, discard)?,
             PendingAction::Exit { .. } => return Err("Invalid campaign switch.".into()),
         };
         self.close_player();
@@ -941,6 +958,9 @@ impl Model {
         self.status = match action {
             PendingAction::New(_) => "New campaign created. Save it to a new package folder.",
             PendingAction::Open(_) => "Campaign opened. The Presenter checkpoint is stopped.",
+            PendingAction::Close => {
+                "Campaign closed. Package lock released; create or open another campaign."
+            }
             PendingAction::Exit { .. } => unreachable!(),
         }
         .into();
@@ -952,6 +972,153 @@ impl Model {
         })
     }
 
+    fn execute_recovery(&mut self, request: RecoveryRequest) -> Result<(), String> {
+        let g = request.guard();
+        if self.campaign.as_ref().map(|c| &c.id) != g.campaign_id.as_ref()
+            || self.revision != g.campaign_revision
+            || self.active_path != g.active_path
+            || self.campaign_dirty != g.accepted_dirty
+            || self.draft_dirty() != g.local_draft_dirty
+            || self.workspace.as_ref().map_or(0, |w| w.workspace_revision) != g.workspace_revision
+            || self
+                .presenter
+                .as_ref()
+                .map_or(0, |p| p.presentation_revision)
+                != g.presentation_revision
+            || self.active() != g.presentation_active
+            || self.pending.is_some()
+        {
+            return Err("Recovery request no longer matches accepted host state.".into());
+        }
+        let method = request.method();
+        match &request {
+            RecoveryRequest::Checkpoint { .. } | RecoveryRequest::Inspect { .. } => {
+                let checkpoint = method == "recovery.checkpoint";
+                if checkpoint
+                    && (!self.campaign_dirty || self.draft_dirty() || self.campaign.is_none())
+                {
+                    return Err(
+                        "Checkpoint requires accepted dirty authoring without local drafts.".into(),
+                    );
+                }
+                let expected = request.expected_path()?;
+                let summary:RecoverySummary=self.host()?.call(method,request.params()).map_err(|e|{
+                    if checkpoint{format!("{e} Exact requested recovery path: {}. Inspect any file created; no automatic retry.",request.path().display())}else{e}
+                })?;
+                let check=request.validate_summary(&expected,&summary).and_then(|()|{
+                    if checkpoint{
+                        let name=&self.campaign.as_ref().ok_or("Campaign closed.")?.name;
+                        if !(if summary.campaign_name_truncated{name.starts_with(&summary.campaign_name)&&name.len()>summary.campaign_name.len()}else{name==&summary.campaign_name}){
+                            return Err("Checkpoint summary title does not match the accepted campaign.".into());
+                        }
+                    }Ok(())
+                });
+                if let Err(error) = check {
+                    if checkpoint {
+                        self.host()?.require_reconcile(method);
+                    }
+                    return Err(format!(
+                        "{error} Exact requested recovery path: {}. No automatic retry.",
+                        request.path().display()
+                    ));
+                }
+                self.status = if checkpoint {
+                    format!(
+                        "Immutable recovery checkpoint written: {}. Campaign remains dirty; no Save or cleanup performed.",
+                        summary.path.display()
+                    )
+                } else {
+                    format!(
+                        "Verified recovery inspected: {}. No changes made.",
+                        summary.path.display()
+                    )
+                };
+                self.recovery_ack = Some((request, expected, summary));
+                Ok(())
+            }
+            RecoveryRequest::Restore { .. } => {
+                if self.dirty() || self.active() {
+                    return Err(
+                        "Stop presentation and resolve dirty drafts before restoring.".into(),
+                    );
+                }
+                let raw: serde_json::Value = self.host()?.call(method, request.params())?;
+                let result = request.validate_restore_ack(&raw).and_then(|()| {
+                    serde::Deserialize::deserialize(&raw).map_err(|e| e.to_string())
+                });
+                let snapshot = result.inspect_err(|_| {
+                    if let Ok(host) = self.host() {
+                        host.require_reconcile(method);
+                    }
+                })?;
+                // Adopt the validated mutation before independent queries.
+                self.close_player();
+                self.accept_snapshot(snapshot, true);
+                self.pending = None;
+                self.status="Recovery restored as a fresh unsaved detached draft. Source and snapshot untouched.".into();
+                let check: Result<(), String> = (|| {
+                    // A restored acknowledgement has a fresh identity and
+                    // bounded summary, but the summary does not contain its
+                    // whole body. Independently compare same-revision raw
+                    // campaign.inspect, preserving the adopted result if a
+                    // later query disagrees.
+                    let inspected: serde_json::Value = self
+                        .host()?
+                        .call("campaign.inspect", serde_json::json!({}))?;
+                    if inspected != raw {
+                        return Err(
+                            "Restored campaign readback differs from acknowledged detached draft."
+                                .into(),
+                        );
+                    }
+                    let history = self.host()?.history_status()?;
+                    if history.revision != self.revision
+                        || history.history.length != 0
+                        || history.history.cursor != 0
+                        || history.history.can_undo
+                        || history.history.can_redo
+                        || history.history.undo_label.is_some()
+                        || history.history.redo_label.is_some()
+                    {
+                        return Err("Restored draft has unexpected history.".into());
+                    }
+                    self.refresh_presenter()?;
+                    let p = self
+                        .presenter
+                        .as_ref()
+                        .ok_or("Missing restored Presenter state.")?;
+                    use crate::client::PublicBaseFrame;
+                    if p.status != Playback::Stopped
+                        || p.checkpoint_paused
+                        || p.elapsed_ms != 0
+                        || p.live_selection != (StageSelection::Blank {})
+                        || p.next_selection != (StageSelection::Blank {})
+                        || p.live != PublicFrame::Base(PublicBaseFrame::Blank {})
+                        || p.next != PublicFrame::Base(PublicBaseFrame::Blank {})
+                        || p.tabs != crate::presenter_tabs::Tabs::default()
+                        || p.live_layers != Default::default()
+                        || p.next_layers != Default::default()
+                    {
+                        return Err("Restored draft has unexpected Presenter checkpoint.".into());
+                    }
+                    self.refresh_maps()?;
+                    self.refresh_workspace()?;
+                    if self.workspace.as_ref().is_none_or(|w| w.persisted) {
+                        return Err("Restored workspace must be detached and unsaved.".into());
+                    }
+                    Ok(())
+                })();
+                if let Err(error) = check {
+                    self.host()?.require_reconcile(method);
+                    self.close_player();
+                    return Err(format!(
+                        "Recovery restore accepted as detached draft; follow-up verification incomplete: {error}"
+                    ));
+                }
+                Ok(())
+            }
+        }
+    }
     fn validate_save_target(&self) -> Result<(), String> {
         if self.campaign.is_none() {
             return Err("Create or open a campaign first.".into());
@@ -3601,6 +3768,8 @@ struct DisplayPointer {
 pub struct State {
     model: Model,
     file_picker: FilePicker,
+    pub(crate) recovery_view: RecoveryView,
+    pub(crate) show_recovery: bool,
     picker_epoch: u64,
     pub copy_path: TextEdit,
     pub(crate) record_search: SearchPanel,
@@ -3684,6 +3853,8 @@ impl State {
         Self {
             model: Model::empty(),
             file_picker: FilePicker::default(),
+            recovery_view: RecoveryView::default(),
+            show_recovery: false,
             picker_epoch: 0,
             copy_path: TextEdit::new(""),
             record_search: SearchPanel::new(SearchContext::new("no-campaign", 0).unwrap()),
@@ -5368,9 +5539,141 @@ impl State {
                 || self.recovery_draft.is_some())
     }
     pub fn dialog_pending(&self) -> bool {
-        self.file_picker.busy()
+        self.file_picker.busy() || self.recovery_view.picker_busy()
     }
 
+    pub fn request_close_campaign(&mut self) {
+        if self.blocked() {
+            return;
+        }
+        if self.model.active() || self.player_window.is_some() {
+            self.model.status = "Stop the presentation before closing the campaign.".into();
+            return;
+        }
+        if self.model.pending.is_some() {
+            self.model.status = "Resolve the pending campaign switch first.".into();
+            return;
+        }
+        self.report(Model::request_close_campaign);
+    }
+    pub(crate) fn recovery_guard(&self, ignore_own_dialog: bool) -> RecoveryGuard {
+        let g = self.guard();
+        RecoveryGuard {
+            host_generation: g.host_generation,
+            campaign_id: g.campaign_id,
+            campaign_revision: g.campaign_revision,
+            workspace_revision: g.workspace_revision.unwrap_or(0),
+            active_path: self.model.active_path.clone(),
+            accepted_dirty: self.model.campaign_dirty,
+            local_draft_dirty: self.draft_dirty() || self.recovery_draft.is_some(),
+            draft_generation: g.draft_generation,
+            presentation_revision: g.presentation_revision.unwrap_or(0),
+            presentation_active: self.active() || self.player_window.is_some(),
+            blocked: (self.busy() && !(ignore_own_dialog && self.heartbeat_pending.is_some()))
+                || self.file_picker.busy()
+                || (!ignore_own_dialog && self.recovery_view.picker_busy())
+                || self.failed
+                || self.stop_requested
+                || self.reconcile_required.is_some()
+                || self.editor_conflict.is_some()
+                || self.recovery_draft.is_some()
+                || self.model.pending.is_some()
+                || (self.campaign.is_some()
+                    && (self.presenter.is_none() || self.workspace.is_none())),
+        }
+    }
+    pub(crate) fn recovery_input(
+        &mut self,
+        purpose: recovery_view::Purpose,
+        epoch: u64,
+        captured: &RecoveryGuard,
+    ) -> &mut TextEdit {
+        let current = self.recovery_guard(false);
+        self.recovery_view.input(purpose, epoch, captured, &current)
+    }
+    pub(crate) fn recovery_action(&mut self, scope: recovery_view::ScopedAction, tx: &mut Tx) {
+        let guard = self.recovery_guard(false);
+        if guard.blocked {
+            return;
+        }
+        if matches!(
+            scope.action,
+            recovery_view::Action::ChooseCheckpoint | recovery_view::Action::ChooseInspect
+        ) {
+            match self.recovery_view.begin_picker(&scope, &guard) {
+                Ok(ticket) => {
+                    let purpose = ticket.purpose();
+                    let options = recovery_view::dialog_options(
+                        purpose,
+                        self.model
+                            .active_path
+                            .as_ref()
+                            .and_then(|p| p.parent())
+                            .map(std::path::Path::to_path_buf),
+                    );
+                    let callback = move |s: &mut State, result, _tx: &mut Tx| {
+                        s.complete_recovery_picker(ticket, result);
+                    };
+                    match purpose {
+                        recovery_view::Purpose::Checkpoint => tx.save_file(options, callback),
+                        recovery_view::Purpose::Inspect => tx.open_file(options, callback),
+                    }
+                    self.model.status="Choose a recovery filename or cancel. No file operation until explicit confirmation.".into();
+                }
+                Err(error) => self.model.status = error,
+            }
+            return;
+        }
+        // Recovery captures accepted state only. Never implicitly checkpoint a
+        // pending workspace preference or apply a record draft as preflush.
+        if matches!(scope.action, recovery_view::Action::ConfirmRestore)
+            && (self.model.pending_camera.is_some()
+                || self.model.pending_resize.is_some()
+                || !self.catalog_scrolls.borrow().is_empty())
+        {
+            self.model.status =
+                "Wait for pending workspace preferences to settle, then inspect/confirm again."
+                    .into();
+            self.recovery_view.invalidate();
+            return;
+        }
+        match self.recovery_view.activate(&scope, &guard) {
+            Ok(Some(request)) => {
+                if let Err(error) =
+                    self.submit_inner(Box::new(move |m| m.execute_recovery(request)), false, false)
+                {
+                    self.model.status = error;
+                }
+            }
+            Ok(None) => {}
+            Err(error) => self.model.status = error,
+        }
+    }
+    fn complete_recovery_picker(
+        &mut self,
+        ticket: recovery_view::PickerTicket,
+        result: rune::FileDialogResult,
+    ) {
+        let guard = self.recovery_guard(true);
+        let (path, error) = match result {
+            Ok(path) => (path, None),
+            Err(e) => (None, Some(e)),
+        };
+        let selected = self.recovery_view.complete_picker(ticket, &guard, path);
+        if guard.blocked {
+            return;
+        }
+        self.model.status = match (selected, error) {
+            (Err(error), _) => error,
+            (_, Some(error)) => {
+                format!("File dialog unavailable: {error}. Enter the recovery filename manually.")
+            }
+            (Ok(true), _) => {
+                "Recovery filename selected; explicitly create or inspect to proceed.".into()
+            }
+            _ => "Recovery selection canceled or stale. No file changed.".into(),
+        };
+    }
     fn picker_guard(&self) -> file_picker::Guard {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         let host_guard = self.guard();
@@ -6032,6 +6335,7 @@ impl State {
         }
     }
     fn request_stop(&mut self) {
+        self.recovery_view.invalidate();
         self.cancel_display_pointer();
         self.heartbeat.sync(None, Instant::now());
         self.picker_epoch = self.picker_epoch.wrapping_add(1);
@@ -6074,6 +6378,13 @@ impl State {
         }
     }
     pub fn confirm_pending(&mut self, decision: Decision) {
+        if matches!(self.model.pending, Some(PendingAction::Close))
+            && !matches!(decision, Decision::Cancel)
+            && (self.model.active() || self.player_window.is_some())
+        {
+            self.model.status = "Stop the presentation before closing the campaign.".into();
+            return;
+        }
         if matches!(decision, Decision::Save) && self.map_tools.is_dirty() {
             self.model.status = "Confirm or cancel the display-tool draft before saving.".into();
             return;
@@ -6591,6 +6902,7 @@ impl State {
         });
     }
     fn fail_closed(&mut self, error: String) {
+        self.recovery_view.invalidate();
         if let Some(ticket) = self.pending_scene_prepare.take() {
             self.scene_editor.cancel_prepare(&ticket);
         }
@@ -6719,6 +7031,7 @@ impl State {
         {
             outcome.model.preview_mode = prior_preview;
         }
+        let recovery_ack = outcome.model.recovery_ack.take();
         let ack = outcome.model.editor_ack.take();
         let measure_ack = outcome.model.map_measure_ack.take();
         let prepared = outcome.model.map_prepared.take();
@@ -6930,6 +7243,30 @@ impl State {
             self.close_player_ui();
         }
         if !same_campaign || prior_path != self.model.active_path {
+            self.recovery_view.clear();
+            self.show_recovery = false;
+        }
+        if let Some((request, path, summary)) = recovery_ack {
+            let checkpoint = request.method() == "recovery.checkpoint";
+            let exact_path = summary.path.clone();
+            let guard = self.recovery_guard(false);
+            if !self
+                .recovery_view
+                .adopt_summary(&request, &guard, &path, summary)
+                && self.editor_conflict.is_none()
+                && !self.stop_requested
+            {
+                self.model.status = if checkpoint {
+                    format!(
+                        "Checkpoint written at {}, but the local request is stale. Inspect explicitly; no retry.",
+                        exact_path.display()
+                    )
+                } else {
+                    "Stale recovery inspection ignored; inspect again.".into()
+                };
+            }
+        }
+        if !same_campaign || prior_path != self.model.active_path {
             self.copy_path = TextEdit::new("");
             self.show_copy_controls = false;
             // Even same-ID package copies are independent package identity.
@@ -6982,8 +7319,11 @@ impl State {
             self.model.status = format!(
                 "Host acknowledged {method}, but its result is unsupported. Refresh explicitly; no automatic retry. Player cleared."
             );
-            if method == "campaign.saveCopy"
-                && let Some(detail) = &outcome.error
+            self.recovery_view.invalidate();
+            if matches!(
+                method.as_str(),
+                "campaign.saveCopy" | "recovery.checkpoint" | "recovery.restore" | "campaign.close"
+            ) && let Some(detail) = &outcome.error
             {
                 self.model.status.push_str(&format!(" {detail}"));
             }
