@@ -50,6 +50,12 @@ use crate::{
     rich_notes_view::RichNotesEditor,
     scene_editor::{self, Editor as SceneEditor},
     session_editor::{CaptureSubmission, SessionEditor, SessionSubmission},
+    session_places_view::{
+        self as places, Accepted as AcceptedPlaces, Catalog as PlaceCatalog,
+        Composer as PlaceComposer, ComposerEvent as PlaceEvent, ComposerGuard as PlaceGuard,
+        FormInput as PlaceInput, PlacesInspection, Scope as PlaceScope,
+        Submission as PlaceSubmission,
+    },
     thread_editor::{ThreadEditor, ThreadLinkIndex, ThreadLinkTarget, ThreadSubmission},
     thread_origin_view::{OriginCatalog, OriginInspection, SessionChoice},
     workspace::{
@@ -363,6 +369,7 @@ struct AcceptedEditor {
     record: serde_json::Value,
     item_fields: Option<serde_json::Value>,
     origin_inspection: Option<OriginInspection>,
+    places_inspection: Option<PlacesInspection>,
 }
 #[derive(Clone, Debug)]
 struct NpcSubmission {
@@ -384,6 +391,7 @@ enum EditorSubmission {
     Npc(NpcSubmission),
     Session(SessionSubmission),
     Capture(CaptureSubmission),
+    Places(Box<PlaceSubmission>),
     Thread(ThreadSubmission),
     Item(ItemSubmission),
     Dossier(DossierSubmission),
@@ -397,6 +405,7 @@ impl EditorSubmission {
             Self::Npc(s) => &s.campaign_id,
             Self::Session(s) => s.campaign_id(),
             Self::Capture(s) => s.campaign_id(),
+            Self::Places(s) => &s.scope().campaign_id,
             Self::Thread(s) => &s.campaign_id,
             Self::Item(s) => s.campaign_id(),
             Self::Dossier(s) => &s.campaign_id,
@@ -410,6 +419,7 @@ impl EditorSubmission {
             Self::Npc(s) => s.expected_revision,
             Self::Session(s) => s.expected_revision(),
             Self::Capture(s) => s.expected_revision(),
+            Self::Places(s) => s.scope().revision,
             Self::Thread(s) => s.expected_revision,
             Self::Item(s) => s.expected_revision(),
             Self::Dossier(s) => s.expected_revision,
@@ -437,6 +447,9 @@ impl EditorSubmission {
             },
             Self::Capture(s) => EditorTarget::Session {
                 id: s.session_id().into(),
+            },
+            Self::Places(s) => EditorTarget::Session {
+                id: s.scope().session_id.clone(),
             },
             Self::Thread(s) => EditorTarget::Thread {
                 id: s
@@ -475,6 +488,12 @@ impl EditorSubmission {
                 && response.item_fields.is_none()
                 && s.matches_ack(&response.campaign_id, response.revision, &response.record);
         }
+        if let Self::Places(s) = self {
+            return self.target().is_ok_and(|t| t == response.target)
+                && response.item_fields.is_none()
+                && response.origin_inspection.is_none()
+                && s.matches_ack(&response.campaign_id, response.revision, &response.record);
+        }
         if let Self::Capture(s) = self {
             return self.target().is_ok_and(|t| t == response.target)
                 && response.item_fields.is_none()
@@ -499,7 +518,7 @@ impl EditorSubmission {
                 value
             }
             Self::Session(s) => s.session().clone(),
-            Self::Thread(_) | Self::Capture(_) => unreachable!(),
+            Self::Thread(_) | Self::Capture(_) | Self::Places(_) => unreachable!(),
             Self::Item(s) => s.item().clone(),
             Self::Dossier(s) => s.record.clone(),
             Self::Inventory(s) => s.inventory.clone(),
@@ -512,7 +531,7 @@ impl EditorSubmission {
         match self {
             Self::Map(_) | Self::MapDisplay(_) => unreachable!(),
             Self::Npc(_) | Self::Dossier(_) | Self::Item(_) => trim(&mut expected, "name"),
-            Self::Thread(_) | Self::Capture(_) => unreachable!(),
+            Self::Thread(_) | Self::Capture(_) | Self::Places(_) => unreachable!(),
             Self::Session(_) => {
                 trim(&mut expected, "title");
                 trim(&mut expected, "date");
@@ -1750,6 +1769,71 @@ impl Model {
         Ok(())
     }
 
+    fn session_place_catalog(&self) -> Result<PlaceCatalog, String> {
+        let campaign = self.campaign.as_ref().ok_or("No campaign open.")?;
+        PlaceCatalog::new(
+            campaign.id.clone(),
+            self.revision,
+            campaign
+                .locations
+                .iter()
+                .filter(|l| !campaign.is_archived("location", &l.id))
+                .map(|l| places::LocationChoice {
+                    id: l.id.clone(),
+                    name: l.name.clone(),
+                })
+                .collect(),
+            campaign
+                .maps
+                .iter()
+                .filter(|m| !campaign.is_archived("map", &m.id))
+                .map(|m| places::MapChoice {
+                    id: m.id.clone(),
+                    name: m.name.clone(),
+                    pins: m
+                        .pins
+                        .iter()
+                        .map(|p| places::PinChoice {
+                            id: p.id.clone(),
+                            label: p.label.clone(),
+                            location_id: p.location_id.clone(),
+                        })
+                        .collect(),
+                })
+                .collect(),
+        )
+    }
+    fn refresh_session_places(&mut self) -> Result<(), String> {
+        let Some(record) = self.editor_record.as_ref() else {
+            return Ok(());
+        };
+        let EditorTarget::Session { id } = &record.target else {
+            return Ok(());
+        };
+        let scope = PlaceScope {
+            campaign_id: record.campaign_id.clone(),
+            session_id: id.clone(),
+            revision: record.revision,
+            epoch: 0,
+        };
+        let raw = record.record.clone();
+        let inspection = self.host()?.session_places(&scope.session_id)?;
+        if let Some(ins) = &inspection {
+            AcceptedPlaces::new(scope.clone(), raw.clone(), ins.clone())?;
+        }
+        let record = self
+            .editor_record
+            .as_mut()
+            .ok_or("Accepted session disappeared.")?;
+        if record.campaign_id != scope.campaign_id
+            || record.revision != scope.revision
+            || record.record != raw
+        {
+            return Err("Session places scope changed.".into());
+        }
+        record.places_inspection = inspection;
+        Ok(())
+    }
     fn focused_editor_target(&self) -> Option<EditorTarget> {
         self.workspace
             .as_ref()?
@@ -1816,6 +1900,14 @@ impl Model {
                     .is_some_and(|r| r.origin_inspection.is_none())
             {
                 return self.refresh_thread_origin();
+            }
+            if matches!(target, EditorTarget::Session { .. })
+                && self
+                    .editor_record
+                    .as_ref()
+                    .is_some_and(|r| r.places_inspection.is_none())
+            {
+                return self.refresh_session_places();
             }
             return Ok(());
         }
@@ -1910,8 +2002,10 @@ impl Model {
             record: result.record,
             item_fields: result.item_fields,
             origin_inspection: None,
+            places_inspection: None,
         });
-        self.refresh_thread_origin()
+        self.refresh_thread_origin()?;
+        self.refresh_session_places()
     }
 
     fn apply_editor(&mut self, submission: EditorSubmission) -> Result<(), String> {
@@ -1984,6 +2078,30 @@ impl Model {
                 }
                 self.host()?.capture_session(s)?
             }
+            EditorSubmission::Places(s) => {
+                if self
+                    .campaign
+                    .as_ref()
+                    .is_none_or(|c| c.is_archived("session", &s.scope().session_id))
+                    || self.editor_record.as_ref().is_none_or(|r| {
+                        r.campaign_id != campaign_id
+                            || r.revision != self.revision
+                            || r.target != target
+                            || &r.record != s.original()
+                            || r.places_inspection.is_none()
+                    })
+                {
+                    return Err("Session place edit requires exact active accepted session.".into());
+                }
+                let record = self.editor_record.as_ref().unwrap();
+                let accepted = AcceptedPlaces::new(
+                    s.scope().clone(),
+                    record.record.clone(),
+                    record.places_inspection.clone().unwrap(),
+                )?;
+                s.validate_source(&accepted, &self.session_place_catalog()?)?;
+                self.host()?.edit_session_place(s)?
+            }
             EditorSubmission::Thread(s) => self.host()?.update_thread(s)?,
             EditorSubmission::Item(s) => self.host()?.update_item(s)?,
             EditorSubmission::Dossier(s) => self.host()?.update_dossier(s)?,
@@ -1996,14 +2114,17 @@ impl Model {
             record: response.record,
             item_fields: response.item_fields,
             origin_inspection: None,
+            places_inspection: None,
         };
         let capture = matches!(submission, EditorSubmission::Capture(_));
-        let capture_id = if let EditorSubmission::Capture(s) = &submission {
-            Some(s.session_id().to_owned())
-        } else {
-            None
+        let capture_id = match &submission {
+            EditorSubmission::Capture(s) => Some(s.session_id().to_owned()),
+            EditorSubmission::Places(s) => Some(s.scope().session_id.clone()),
+            _ => None,
         };
         let thread_update = matches!(submission, EditorSubmission::Thread(_));
+        let place_edit = matches!(submission, EditorSubmission::Places(_));
+        let session_edit = matches!(accepted.target, EditorTarget::Session { .. });
         let valid = submission.matches_ack(&accepted);
         // Preserve the exact acknowledgement before any later host call,
         // even if that refresh or Save fails.
@@ -2031,8 +2152,8 @@ impl Model {
         let snapshot = match self.host()?.inspect() {
             Ok(s) => s,
             Err(error) => {
-                if map_edit {
-                    self.host()?.require_reconcile("map.update refresh");
+                if map_edit || place_edit {
+                    self.host()?.require_reconcile("record mutation refresh");
                 }
                 return Err(format!(
                     "Record applied to working campaign; refresh incomplete: {error}"
@@ -2040,7 +2161,7 @@ impl Model {
             }
         };
         if snapshot.revision != self.revision
-            || ((map_edit || capture || thread_update)
+            || ((map_edit || capture || thread_update || place_edit)
                 && (snapshot.path != self.active_path || snapshot.dirty != self.campaign_dirty))
             || capture_id.as_ref().is_some_and(|id| {
                 snapshot.campaign.as_ref().is_none_or(|c| {
@@ -2065,11 +2186,60 @@ impl Model {
             ));
         }
         self.refresh_item_catalog()?;
+        if session_edit {
+            if place_edit {
+                // Verify entire record independently at the acknowledged
+                // revision, not just the historical-place inspection summary.
+                let expected = self
+                    .editor_record
+                    .as_ref()
+                    .ok_or("Missing accepted session place result.")?;
+                let EditorTarget::Session { id } = &expected.target else {
+                    return Err("Missing accepted session identity.".into());
+                };
+                let id = id.clone();
+                let expected_raw = expected.record.clone();
+                let expected_rev = expected.revision;
+                let checked = self.host()?.session(&id);
+                match checked {
+                    Ok(record)
+                        if record.revision == expected_rev && record.record == expected_raw => {}
+                    _ => {
+                        self.host()?
+                            .require_reconcile("session place full record refresh");
+                        return Err("Session place applied; full session readback differs or is unavailable. Reconcile without retry.".into());
+                    }
+                }
+            }
+            if let Err(e) = self.refresh_session_places() {
+                if place_edit {
+                    self.host()?
+                        .require_reconcile("session place inspection refresh");
+                }
+                return Err(format!(
+                    "Session applied; place inspection unavailable: {e}"
+                ));
+            }
+            if place_edit
+                && self
+                    .editor_record
+                    .as_ref()
+                    .is_none_or(|r| r.places_inspection.is_none())
+            {
+                self.host()?
+                    .require_reconcile("session place inspection refresh");
+                return Err(
+                    "Session place applied; exact follow-up inspection unavailable.".into(),
+                );
+            }
+        }
         if thread_update {
             self.refresh_thread_origin()
                 .map_err(|e| format!("Thread applied; origin inspection unavailable: {e}"))?;
         }
-        self.status = if capture {
+        self.status = if place_edit {
+            "Session place edit applied privately; Save separately. Party and Presenter unchanged."
+        } else if capture {
             "Private note captured in the working session. Save separately; nothing published."
         } else {
             "Record applied to working campaign; save before publishing changes."
@@ -2513,6 +2683,7 @@ impl Model {
                 record: serde_json::to_value(accepted.record()).map_err(|e| e.to_string())?,
                 item_fields: None,
                 origin_inspection: None,
+                places_inspection: None,
             });
             self.scene_verified = Some(accepted.clone());
         }
@@ -2790,6 +2961,7 @@ impl Model {
                 record: map.raw_record.clone(),
                 item_fields: None,
                 origin_inspection: None,
+                places_inspection: None,
             });
         }
     }
@@ -3792,6 +3964,13 @@ pub struct State {
     npc_epoch: u64,
     stale_description: TextEdit,
     pub session_editor: SessionEditor,
+    stale_session_editor: SessionEditor,
+    pub(crate) session_places: Option<PlaceComposer>,
+    pub(crate) session_places_catalog: Option<Arc<PlaceCatalog>>,
+    pub(crate) show_session_places: bool,
+    places_epoch: u64,
+    places_pending: Option<PlaceSubmission>,
+    stale_place_input: TextEdit,
     pub(crate) scene_editor: SceneEditor,
     pending_scene_prepare: Option<scene_editor::PrepareTicket>,
     pub thread_editor: ThreadEditor,
@@ -3880,6 +4059,13 @@ impl State {
             npc_epoch: 0,
             stale_description: TextEdit::new(""),
             session_editor: SessionEditor::default(),
+            stale_session_editor: SessionEditor::default(),
+            session_places: None,
+            session_places_catalog: None,
+            show_session_places: false,
+            places_epoch: 0,
+            places_pending: None,
+            stale_place_input: TextEdit::new(""),
             scene_editor: SceneEditor::default(),
             pending_scene_prepare: None,
             thread_editor: ThreadEditor::default(),
@@ -4117,7 +4303,15 @@ impl State {
     fn external_dirty(&self) -> bool {
         self.session_editor.capture_dirty() || self.record_editor_dirty()
     }
+    pub(crate) fn session_places_dirty(&self) -> bool {
+        self.session_places
+            .as_ref()
+            .is_some_and(PlaceComposer::is_dirty)
+    }
     fn record_editor_dirty(&self) -> bool {
+        self.session_places_dirty() || self.other_record_editor_dirty()
+    }
+    fn other_record_editor_dirty(&self) -> bool {
         self.dossier.is_dirty()
             || self.inventory_editor.is_dirty()
             || self.npc_notes.is_dirty()
@@ -4287,7 +4481,182 @@ impl State {
         }
     }
 
+    fn next_places_epoch(&mut self) -> Result<u64, String> {
+        self.places_epoch = self
+            .places_epoch
+            .checked_add(1)
+            .ok_or("Session place editor epoch exhausted.")?;
+        Ok(self.places_epoch)
+    }
+    fn mount_session_places(
+        &mut self,
+        record: &AcceptedEditor,
+        session_id: &str,
+        raw: serde_json::Value,
+    ) -> Result<(), String> {
+        let Some(inspection) = record.places_inspection.clone() else {
+            self.session_places = None;
+            self.session_places_catalog = None;
+            self.show_session_places = false;
+            return Ok(());
+        };
+        let epoch = self.next_places_epoch()?;
+        let accepted = AcceptedPlaces::new(
+            PlaceScope {
+                campaign_id: record.campaign_id.clone(),
+                session_id: session_id.into(),
+                revision: record.revision,
+                epoch,
+            },
+            raw,
+            inspection,
+        )?;
+        // Catalog failure never blocks ordinary session note editing.
+        self.session_places_catalog = self.model.session_place_catalog().ok().map(Arc::new);
+        if self.session_places_catalog.is_none() {
+            self.show_session_places = false;
+        }
+        if let Some(composer) = self.session_places.as_mut() {
+            composer.rebase_clean(accepted)?;
+        } else {
+            self.session_places = Some(PlaceComposer::new(accepted));
+        }
+        Ok(())
+    }
+    pub(crate) fn toggle_session_places(&mut self) {
+        if self.blocked() || self.draft_dirty() || self.session_editor.editing() {
+            return;
+        }
+        let Some(record) = self.loaded_editor.clone() else {
+            return;
+        };
+        let EditorTarget::Session { id } = &record.target else {
+            return;
+        };
+        if self.model.focused_editor_target().as_ref() != Some(&record.target)
+            || self.revision != record.revision
+            || self
+                .campaign
+                .as_ref()
+                .is_none_or(|c| c.id != record.campaign_id || c.is_archived("session", id))
+            || record.places_inspection.is_none()
+        {
+            return;
+        }
+        let entering = !self.show_session_places;
+        // Remount both clean editor epochs so retained callbacks cannot
+        // address the previous mode, even if its revision and ID are equal.
+        if let Err(error) = self
+            .session_editor
+            .rebase_clean(&record.campaign_id, record.revision, record.record.clone())
+            .and_then(|_| self.mount_session_places(&record, id, record.record.clone()))
+        {
+            self.model.status = error;
+            return;
+        }
+        self.show_session_places = entering && self.session_places_catalog.is_some();
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+    }
+    fn session_places_context_current(&self, g: &PlaceGuard) -> bool {
+        let scope = g.scope();
+        self.show_session_places
+            && !self.session_editor.editing()
+            && self
+                .session_places
+                .as_ref()
+                .is_some_and(|c| c.guard() == *g)
+            && self.campaign.as_ref().is_some_and(|c| {
+                c.id == scope.campaign_id && !c.is_archived("session", &scope.session_id)
+            })
+            && self.revision == scope.revision
+            && self.model.focused_editor_target()
+                == Some(EditorTarget::Session {
+                    id: scope.session_id.clone(),
+                })
+            && self.loaded_editor.as_ref().is_some_and(|r| {
+                r.campaign_id == scope.campaign_id
+                    && r.revision == scope.revision
+                    && r.target
+                        == EditorTarget::Session {
+                            id: scope.session_id.clone(),
+                        }
+                    && self
+                        .session_places
+                        .as_ref()
+                        .is_some_and(|c| c.accepted().raw() == &r.record)
+            })
+    }
+    fn other_session_place_draft_dirty(&self) -> bool {
+        self.other_record_editor_dirty()
+            || self.session_editor.capture_dirty()
+            || self.model.npc_draft_dirty()
+            || self.model.map_label_dirty()
+    }
+    pub(crate) fn session_places_input(
+        &mut self,
+        g: &PlaceGuard,
+        field: PlaceInput,
+    ) -> &mut TextEdit {
+        if self.workspace_input_blocked()
+            || self.other_session_place_draft_dirty()
+            || !self.session_places_context_current(g)
+        {
+            return &mut self.stale_place_input;
+        }
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        self.session_places.as_mut().unwrap().input(g, field)
+    }
+    pub(crate) fn session_places_event(
+        &mut self,
+        g: &PlaceGuard,
+        catalog: &Arc<PlaceCatalog>,
+        event: PlaceEvent,
+    ) {
+        if self.blocked()
+            || self.other_session_place_draft_dirty()
+            || !self.session_places_context_current(g)
+            || self
+                .session_places_catalog
+                .as_ref()
+                .is_none_or(|current| !Arc::ptr_eq(current, catalog))
+        {
+            return;
+        }
+        let result = self
+            .session_places
+            .as_mut()
+            .unwrap()
+            .event(g, catalog, event);
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        match result {
+            Ok(Some(submission)) => {
+                let worker_submission = submission.clone();
+                match self.submit_inner(
+                    Box::new(move |m| {
+                        m.apply_editor(EditorSubmission::Places(Box::new(worker_submission)))
+                    }),
+                    false,
+                    false,
+                ) {
+                    Ok(()) => self.places_pending = Some(submission),
+                    Err(error) => {
+                        let _ = self
+                            .session_places
+                            .as_mut()
+                            .unwrap()
+                            .rejected(&submission, error.clone());
+                        self.model.status = error;
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(error) => self.model.status = error,
+        }
+    }
     pub fn session_lens(&mut self) -> &mut SessionEditor {
+        if self.show_session_places {
+            return &mut self.stale_session_editor;
+        }
         self.editor_generation = self.editor_generation.wrapping_add(1);
         &mut self.session_editor
     }
@@ -4298,7 +4667,7 @@ impl State {
         self.set_session_mode(false);
     }
     fn set_session_mode(&mut self, editing: bool) {
-        if self.blocked() {
+        if self.blocked() || self.show_session_places || self.session_places_dirty() {
             return;
         }
         self.editor_generation = self.editor_generation.wrapping_add(1);
@@ -4315,7 +4684,7 @@ impl State {
         self.model.status = "Unsubmitted private capture discarded.".into();
     }
     pub fn capture_session_note(&mut self) {
-        if self.blocked() {
+        if self.blocked() || self.show_session_places {
             return;
         }
         if self.record_editor_dirty()
@@ -5019,6 +5388,9 @@ impl State {
     }
 
     fn candidate_editor(&self) -> Result<Option<EditorSubmission>, String> {
+        if self.session_places_dirty() {
+            return Err("Confirm or cancel the session place draft explicitly before Save, Apply or switching.".into());
+        }
         if self.session_editor.capture_dirty() {
             return Err(
                 "Capture or discard the private note explicitly before Save, Apply, or switching."
@@ -5172,6 +5544,10 @@ impl State {
         self.dossier.discard();
         self.inventory_editor.discard();
         self.session_editor.discard();
+        self.session_places = None;
+        self.session_places_catalog = None;
+        self.places_pending = None;
+        self.show_session_places = false;
         self.scene_editor.discard();
         self.pending_scene_prepare = None;
         self.thread_editor.discard();
@@ -5274,6 +5650,53 @@ impl State {
                 self.session_editor
                     .accept_capture(s, &campaign_id, revision, record)?
             }
+            EditorSubmission::Places(s) => {
+                if self.places_pending.as_ref() != Some(s.as_ref())
+                    || self.other_session_place_draft_dirty()
+                {
+                    return Err("Session place acknowledgement arrived after local draft changed; reconcile without retry.".into());
+                }
+                let latest = self
+                    .model
+                    .editor_record
+                    .clone()
+                    .filter(|r| {
+                        r.campaign_id == campaign_id
+                            && r.revision == revision
+                            && r.target == ack.accepted.target
+                            && r.record == record
+                    })
+                    .ok_or("Session place applied but accepted inspection is unavailable.")?;
+                let inspection = latest
+                    .places_inspection
+                    .clone()
+                    .ok_or("Session place applied but exact inspection is unavailable.")?;
+                let epoch = self.next_places_epoch()?;
+                let accepted = AcceptedPlaces::new(
+                    PlaceScope {
+                        campaign_id: campaign_id.clone(),
+                        session_id: s.scope().session_id.clone(),
+                        revision,
+                        epoch,
+                    },
+                    record.clone(),
+                    inspection,
+                )?;
+                let next_catalog = Arc::new(self.model.session_place_catalog()?);
+                let old_catalog = self
+                    .session_places_catalog
+                    .as_ref()
+                    .ok_or("Missing submitted session place catalog.")?;
+                self.session_places
+                    .as_mut()
+                    .ok_or("Missing submitted place draft.")?
+                    .accept(old_catalog, s, accepted)?;
+                self.session_editor
+                    .rebase_clean(&campaign_id, revision, record)?;
+                self.session_places_catalog = Some(next_catalog);
+                self.loaded_editor = Some(latest);
+                return Ok(());
+            }
             EditorSubmission::Thread(s) => {
                 self.thread_editor
                     .accept(s, &campaign_id, revision, record)?
@@ -5364,6 +5787,9 @@ impl State {
             Some(EditorTarget::Session { .. })
         ) {
             self.session_editor.clear()?;
+            self.session_places = None;
+            self.session_places_catalog = None;
+            self.show_session_places = false;
         }
         if !matches!(
             accepted.as_ref().map(|r| &r.target),
@@ -5425,12 +5851,15 @@ impl State {
                         self.inventory_editor.open(id.clone(), rev, raw)?;
                     }
                 }
-                EditorTarget::Session { .. } => {
+                EditorTarget::Session { id: session_id } => {
                     if same {
-                        self.session_editor.rebase_clean(id, rev, raw)?;
+                        self.session_editor.rebase_clean(id, rev, raw.clone())?;
                     } else {
-                        self.session_editor.open(id.clone(), rev, raw)?;
+                        self.session_editor.open(id.clone(), rev, raw.clone())?;
+                        self.show_session_places = false;
+                        self.session_places = None;
                     }
+                    self.mount_session_places(record, session_id, raw)?;
                 }
                 EditorTarget::Item { .. } => {
                     let fields = record
@@ -7077,6 +7506,21 @@ impl State {
             let _ = self.scene_editor.close_clean();
             self.loaded_editor = None;
         }
+        if prior_path != self.model.active_path
+            && self
+                .loaded_editor
+                .as_ref()
+                .is_some_and(|r| matches!(r.target, EditorTarget::Session { .. }))
+        {
+            if self.session_places_dirty() && !discarded {
+                self.editor_conflict=Some("Session place draft belongs to earlier package; copy or discard before continuing.".into());
+            } else if !self.session_places_dirty() {
+                self.session_places = None;
+                self.session_places_catalog = None;
+                self.show_session_places = false;
+                self.loaded_editor = None;
+            }
+        }
         if let Some(panel) = self.model.lifecycle_panel.as_mut()
             && let Some(command) = panel.pending().cloned()
         {
@@ -7175,11 +7619,40 @@ impl State {
         } else {
             Ok(())
         };
+        let place_ack = ack
+            .as_ref()
+            .is_some_and(|a| matches!(a.submission, EditorSubmission::Places(_)));
         let editor_result = if let Some(ack) = ack {
             self.accept_editor_ack(ack, &prior_description.text)
         } else {
             Ok(())
         };
+        if let Some(submission) = self.places_pending.take() {
+            if !place_ack
+                && outcome.uncertain.is_none()
+                && outcome.unavailable.is_none()
+                && outcome.unrecognized_ack.is_none()
+            {
+                if let Some(error) = outcome.error.clone() {
+                    if let Some(c) = self.session_places.as_mut() {
+                        let _ = c.rejected(&submission, error);
+                    }
+                } else {
+                    self.editor_conflict = Some(
+                        "Missing session place mutation acknowledgement; reconcile without retry."
+                            .into(),
+                    );
+                    self.reconcile_required =
+                        Some("Session place acknowledgement unavailable".into());
+                }
+            }
+            if place_ack && editor_result.is_err() {
+                self.reconcile_required =
+                    Some("Session place acknowledgement or inspection inconsistent".into());
+                self.model.blank_player();
+                self.close_player_ui();
+            }
+        }
         let create_result = if let Some((submission, revision, record)) = map_created {
             let campaign_id = self
                 .campaign
@@ -7799,9 +8272,161 @@ mod tests {
             record: json!({"gold":7,"entries":[]}),
             item_fields: None,
             origin_inspection: None,
+            places_inspection: None,
         });
         ui.sync_editors(false).unwrap();
         ui
+    }
+
+    fn session_place_fixture() -> State {
+        use serde_json::json;
+        let mut ui = State::new();
+        ui.starting = false;
+        ui.model.campaign=Some(serde_json::from_value(json!({
+            "id":"campaign","name":"Synthetic","npcs":[],"locations":[{"id":"loc","name":"Quay","parentId":null}],
+            "sessions":[{"id":"session","title":"Market","beats":[]}],"maps":[]
+        })).unwrap());
+        ui.model.revision = 7;
+        ui.model.workspace=Some(serde_json::from_value(json!({
+            "campaignId":"campaign","workspaceRevision":1,"persisted":true,"layoutDirty":false,"canGoBack":false,"canGoForward":false,
+            "state":{"activeLayout":1,"layouts":[{"id":1,"name":"Default"}],"working":{"focusedPane":2,"sidebar":{"open":true,"width":240},
+                "tree":{"kind":"pane","id":2,"activeTab":3,"tabs":[{"id":3,"destination":{"kind":"record","recordKind":"session","recordId":"session"},"position":{}}]}}}
+        })).unwrap());
+        let note = json!([{"type":"p","children":[{"text":""}]}]);
+        let raw = json!({"id":"session","title":"Market","number":1,"date":"","previous":false,
+            "whereLeftOff":note,"prep":note,"happened":note,"summary":note,"beats":[],"visits":[],"links":[]});
+        ui.model.editor_record = Some(AcceptedEditor {
+            campaign_id: "campaign".into(),
+            target: EditorTarget::Session {
+                id: "session".into(),
+            },
+            revision: 7,
+            record: raw,
+            item_fields: None,
+            origin_inspection: None,
+            places_inspection: Some(
+                serde_json::from_value(
+                    json!({"revision":7,"sessionId":"session","planned":[],"visits":[]}),
+                )
+                .unwrap(),
+            ),
+        });
+        ui.sync_editors(false).unwrap();
+        ui.toggle_session_places();
+        assert!(ui.show_session_places);
+        ui
+    }
+    #[test]
+    fn session_place_mode_dynamic_callbacks_and_dirty_guards() {
+        let mut ui = session_place_fixture();
+        let catalog = ui.session_places_catalog.clone().unwrap();
+        let initial = ui.session_places.as_ref().unwrap().guard();
+        ui.starting = true;
+        ui.session_places_event(
+            &initial,
+            &catalog,
+            PlaceEvent::Begin(places::FormKind::NewVisit),
+        );
+        assert!(!ui.session_places_dirty());
+        ui.starting = false;
+        ui.session_places_event(
+            &initial,
+            &catalog,
+            PlaceEvent::Begin(places::FormKind::NewVisit),
+        );
+        assert!(ui.draft_dirty() && ui.candidate_editor().is_err());
+        let current = ui.session_places.as_ref().unwrap().guard();
+        ui.session_places_input(&initial, PlaceInput::Note).text = "stale".into();
+        assert_eq!(
+            ui.session_places.as_ref().unwrap().retained_note(),
+            Some("")
+        );
+        let version = ui.editor_generation;
+        ui.session_places_input(&current, PlaceInput::Note).text = "Private literal".into();
+        assert_ne!(ui.editor_generation, version);
+        assert_eq!(
+            ui.session_places.as_ref().unwrap().retained_note(),
+            Some("Private literal")
+        );
+        ui.toggle_session_places();
+        assert!(ui.show_session_places);
+        ui.stop_requested = true;
+        ui.session_places_input(&current, PlaceInput::Note).text = "blocked".into();
+        ui.session_places_event(&current, &catalog, PlaceEvent::Cancel);
+        assert_eq!(
+            ui.session_places.as_ref().unwrap().retained_note(),
+            Some("Private literal")
+        );
+        ui.stop_requested = false;
+        ui.session_places_event(&current, &catalog, PlaceEvent::Cancel);
+        assert!(!ui.session_places_dirty());
+        let old = ui.session_places.as_ref().unwrap().guard();
+        ui.toggle_session_places();
+        assert!(!ui.show_session_places);
+        ui.toggle_session_places();
+        assert!(ui.show_session_places);
+        ui.session_places_event(
+            &old,
+            &catalog,
+            PlaceEvent::Begin(places::FormKind::NewVisit),
+        );
+        assert!(!ui.session_places_dirty());
+        let new = ui.session_places.as_ref().unwrap().guard();
+        assert_ne!(old, new);
+        let new_catalog = ui.session_places_catalog.clone().unwrap();
+        ui.session_places_event(
+            &new,
+            &catalog,
+            PlaceEvent::Begin(places::FormKind::NewVisit),
+        );
+        assert!(!ui.session_places_dirty());
+        ui.session_places_event(
+            &new,
+            &new_catalog,
+            PlaceEvent::Begin(places::FormKind::NewVisit),
+        );
+        assert!(ui.session_places_dirty());
+        ui.discard_external_draft();
+        assert!(!ui.session_places_dirty() && !ui.show_session_places);
+    }
+
+    #[test]
+    fn session_place_authorized_close_discard_and_late_input_are_distinct() {
+        for late in [false, true] {
+            let mut ui = session_place_fixture();
+            ui.model.active_path = Some(PathBuf::from("/tmp/synthetic-old.campaign"));
+            let cat = ui.session_places_catalog.clone().unwrap();
+            let guard = ui.session_places.as_ref().unwrap().guard();
+            ui.session_places_event(&guard, &cat, PlaceEvent::Begin(places::FormKind::NewVisit));
+            let current = ui.session_places.as_ref().unwrap().guard();
+            ui.session_places_input(&current, PlaceInput::Note).text = "Private draft".into();
+            ui.submitted_editor_generation = ui.editor_generation;
+            let ticket = crate::host_worker::Ticket {
+                id: 1,
+                guard: ui.guard(),
+            };
+            if late {
+                ui.session_places_input(&current, PlaceInput::Note).text =
+                    "Late private draft".into();
+            }
+            let mut model = Model::empty();
+            model.revision = 8;
+            model.editor_discarded = true;
+            ui.adopt(ticket, success_outcome(model));
+            if late {
+                assert!(ui.editor_conflict.is_some() && ui.session_places_dirty());
+                assert_eq!(
+                    ui.session_places.as_ref().unwrap().retained_note(),
+                    Some("Late private draft")
+                );
+            } else {
+                assert!(
+                    ui.editor_conflict.is_none()
+                        && !ui.session_places_dirty()
+                        && !ui.show_session_places
+                );
+            }
+        }
     }
 
     fn inventory_test_view(state: &State, _: &mut rune::Cx<State>) -> rune::El {
@@ -8014,6 +8639,7 @@ mod tests {
                 record: json!({"gold":75,"entries":[]}),
                 item_fields: None,
                 origin_inspection: None,
+                places_inspection: None,
             },
         });
         model.editor_record = Some(model.editor_ack.as_ref().unwrap().accepted.clone());
@@ -8042,6 +8668,7 @@ mod tests {
                 record: json!({"gold":0,"entries":[]}),
                 item_fields: None,
                 origin_inspection: None,
+                places_inspection: None,
             },
         });
         ui.adopt(
@@ -8123,6 +8750,7 @@ mod tests {
             record: serde_json::to_value(npc).unwrap(),
             item_fields: None,
             origin_inspection: None,
+            places_inspection: None,
         });
         ui.sync_editors(false).unwrap();
         ui
@@ -8180,6 +8808,7 @@ mod tests {
             record: accepted.clone(),
             item_fields: None,
             origin_inspection: None,
+            places_inspection: None,
         };
         assert!(submission.matches_ack(&response));
         model.revision = 8;
@@ -8237,6 +8866,7 @@ mod tests {
             record: serde_json::to_value(replacement).unwrap(),
             item_fields: None,
             origin_inspection: None,
+            places_inspection: None,
         });
         assert!(ui.sync_editors(false).is_err());
         ui.npc_description_lens(epoch).text = "late old callback".into();
@@ -8359,9 +8989,10 @@ mod tests {
             sessions: vec![],
             threads: vec![],
             items: vec![],
-            maps: vec![crate::location_faction::NamedSummary {
+            maps: vec![crate::client::MapRegistryEntry {
                 id: "test-map".into(),
                 name: "Synthetic".into(),
+                pins: vec![],
             }],
             creature_definitions: vec![],
             creature_instances: vec![],

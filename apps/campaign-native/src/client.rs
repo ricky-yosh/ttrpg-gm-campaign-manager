@@ -149,13 +149,29 @@ pub struct CampaignOverview {
     #[serde(default)]
     pub items: Vec<NamedSummary>,
     #[serde(default)]
-    pub maps: Vec<NamedSummary>,
+    pub maps: Vec<MapRegistryEntry>,
     #[serde(default)]
     pub creature_definitions: Vec<NamedSummary>,
     #[serde(default)]
     pub creature_instances: Vec<NamedSummary>,
     #[serde(default)]
     pub scenes: Vec<SceneRegistryEntry>,
+}
+/// Accepted GM map metadata only; no artwork or player projection retained.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MapRegistryEntry {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub pins: Vec<SessionPlacePinRegistryEntry>,
+}
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionPlacePinRegistryEntry {
+    pub id: String,
+    pub label: String,
+    pub location_id: String,
 }
 /// Private registry metadata from full campaign.inspect. Never retains
 /// arbitrary scene artwork in the registry; scene.get has its own verifier.
@@ -702,6 +718,11 @@ impl Client {
                 | "session.create"
                 | "session.update"
                 | "session.capture"
+                | "session.visit.record"
+                | "session.visit.update"
+                | "session.visit.remove"
+                | "session.visit.reorder"
+                | "session.beat.setPlace"
                 | "item.create"
                 | "item.update"
                 | "record.archive"
@@ -1044,6 +1065,28 @@ impl Client {
     }
     pub(crate) fn session(&mut self, id: &str) -> Result<EditorRecord, String> {
         self.session_call("session.get", json!({"sessionId":id}))
+    }
+    pub(crate) fn session_places(
+        &mut self,
+        id: &str,
+    ) -> Result<Option<crate::session_places_view::PlacesInspection>, String> {
+        let had_rejection = self.rejection.is_some();
+        match self.call("session.places", json!({"sessionId":id})) {
+            Ok(inspection) => Ok(Some(inspection)),
+            Err(_)
+                if !had_rejection && self.rejection.as_ref().is_some_and(|e| e.code == -32601) =>
+            {
+                self.rejection.take();
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+    pub(crate) fn edit_session_place(
+        &mut self,
+        submission: &crate::session_places_view::Submission,
+    ) -> Result<EditorRecord, String> {
+        self.session_call(submission.method(), submission.params())
     }
     pub(crate) fn thread(&mut self, id: &str) -> Result<EditorRecord, String> {
         self.thread_call("thread.get", json!({"threadId":id}))

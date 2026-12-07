@@ -28,6 +28,7 @@ mod rich_notes;
 mod rich_notes_view;
 mod scene_editor;
 mod session_editor;
+mod session_places_view;
 mod state;
 mod thread_editor;
 mod thread_origin_view;

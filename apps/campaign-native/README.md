@@ -49,6 +49,16 @@ Tauri runtime is required by this nested workspace.
   Clear and applying together with other thread edits. Written source labels,
   opaque rich-note trees, links, beat places and visits remain unchanged.
   Neither story workflow is a Presenter staging source.
+  Open **Planned places / recorded visits** from the active session's Read
+  mode for explicit beat-place Set/Clear and ordered visit Record, Edit,
+  Reorder or Remove. Choices use exact map/pin pairs or locations from the
+  accepted active registry; note-only changes preserve historical location
+  and pin provenance even if the source has since been relinked. Review
+  and Confirm each edit individually before saving; local place drafts
+  block mode/focus/save changes and are never implicitly submitted. These
+  operations do not move the party, reveal knowledge, or publish. Archived
+  sessions retain their existing read-only record summary; restore them
+  before using the dedicated authoring panel.
 - **GM item catalog:** query active items and typed shared field definitions
   at the accepted campaign revision. Name search, property sort, visible
   columns, selected item and table scroll checkpoint independently in the
@@ -212,6 +222,15 @@ through a deliberately delayed time heartbeat, checks that Save remains inert
 while the focused private text still accepts input, then captures, undoes,
 redoes and saves. It separately reopens, sets and clears the exact composite
 origin and reads the complete records and public checkpoint from a fresh CLI.
+
+Session place captures (real Rune scripted input and CLI readback):
+[accepted historical visit and exact planned place](evidence/session-places-saved.png)
+and [fresh package reopen](evidence/session-places-reopen.png).
+Run `python apps/campaign-native/scripts/verify-session-places.py /tmp/places-evidence`.
+The verifier uses duplicate pin IDs on different synthetic maps, a relinked
+historical pin, archived target rejection, each explicit authoring action,
+undo/redo and a second CLI process to verify the complete saved session,
+remaining campaign records, party placement and paused public checkpoint.
 
 The map verifier uses a new synthetic package for each capture; Pillow verifies
 both decoded public WebP and actual player screenshot pixels. No fixture feature

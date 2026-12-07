@@ -505,7 +505,47 @@ fn title(state: &State, destination: &Destination) -> String {
 }
 
 pub fn recovery_editor(state: &State, kit: &Kit) -> El {
-    let content = if state.scene_editor.is_dirty() {
+    let content = if state.session_places_dirty() {
+        let mut panel=col().w_full().gap(6.).child(muted("Retained private session place draft. A submitted change may already be accepted; never resend automatically."));
+        if let Some(composer) = state.session_places.as_ref() {
+            if let Some(note) = composer.retained_note() {
+                panel = panel.child(
+                    text(note)
+                        .key("retained-place-note")
+                        .selectable(true)
+                        .wrap(),
+                );
+            }
+            if let Some(composition) = composer.retained_composition() {
+                panel = panel.child(muted("Uncommitted input composition")).child(
+                    text(composition)
+                        .key("retained-place-composition")
+                        .selectable(true)
+                        .wrap(),
+                );
+            }
+            if let Some(action) = composer.pending() {
+                panel = panel.child(
+                    text(crate::session_places_view::action_label(action))
+                        .selectable(true)
+                        .wrap(),
+                );
+                if let crate::session_places_view::Action::Record { note, .. }
+                | crate::session_places_view::Action::Update {
+                    note: Some(note), ..
+                } = action
+                {
+                    panel = panel.child(
+                        text(note)
+                            .key("retained-place-submitted-note")
+                            .selectable(true)
+                            .wrap(),
+                    );
+                }
+            }
+        }
+        panel
+    } else if state.scene_editor.is_dirty() {
         let mut panel = col().w_full().gap(7.);
         if let Some((_, name, title, path)) = state.scene_editor.draft_fingerprint() {
             for (key, label, value) in [
@@ -842,8 +882,20 @@ fn pane_record_content(
                     if state.session_editor.editing(){
                         col().w_full().gap(4.).child(action_button(kit,"session-read","Read / Quick Capture",false,State::read_session_mode).disabled(state.session_editor.is_dirty()))
                             .child(session_view(&state.session_editor,kit,"session",State::session_lens,State::apply_external_draft,State::discard_external_draft))
+                    }else if state.show_session_places {
+                        let panel=state.session_places.as_ref().zip(state.session_places_catalog.as_ref()).map_or_else(
+                            ||muted("Accepted session place choices unavailable; refresh or reopen."),
+                            |(composer,catalog)|crate::session_places_view::composer_view(
+                                composer,catalog,kit,"session-places",
+                                crate::session_places_view::ViewAdmission{actions_blocked:state.blocked(),input_blocked:state.workspace_input_blocked()},
+                                crate::session_places_view::ViewActions::<State>{event:State::session_places_event,input:State::session_places_input}
+                            ));
+                        col().w_full().gap(4.).child(action_button(kit,"session-places-back","Read / Quick Capture",false,State::toggle_session_places).disabled(state.draft_dirty()||state.blocked())).child(panel)
                     }else{
-                        session_read_view(&state.session_editor,kit,"session",State::session_lens,State::capture_session_note,State::edit_session_mode,State::discard_capture)
+                        col().w_full().gap(4.)
+                            .child(action_button(kit,"session-places-open","Planned places / recorded visits",false,State::toggle_session_places)
+                                .disabled(state.draft_dirty()||state.blocked()||state.session_places_catalog.is_none()))
+                            .child(session_read_view(&state.session_editor,kit,"session",State::session_lens,State::capture_session_note,State::edit_session_mode,State::discard_capture))
                     }
                 }else{
                     thread_view(&state.thread_editor,&state.thread_index(),kit,"thread",State::thread_lens,State::apply_external_draft,State::discard_external_draft)
