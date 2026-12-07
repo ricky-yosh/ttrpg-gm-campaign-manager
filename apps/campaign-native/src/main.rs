@@ -29,6 +29,7 @@ mod map_view;
 mod maps;
 mod note_image_authoring;
 mod note_image_rendering;
+mod npc_identity_links;
 mod npc_private_reference;
 mod party_knowledge_view;
 mod player_layers_view;
@@ -768,6 +769,123 @@ fn npc_private_reference_panel(
     )
 }
 
+fn npc_link_cards(state: &State, kit: &Kit, scope: &npc_private_reference::ReferenceScope) -> El {
+    use npc_identity_links::{LINK_PAGE_SIZE, LinkField, OpenLink};
+    let (mode, mount_epoch) = state.npc_page_epochs(scope);
+    let can_navigate =
+        state.npc_reference_panel_allowed() && !state.blocked() && !state.draft_dirty();
+    let mut cards = col().w_full().min_w(0.).gap(8.).child(muted(
+        "Accepted private links · navigating never saves a draft or publishes a record.",
+    ));
+    for field in LinkField::ALL {
+        let key = field.key();
+        let offset = state.npc_link_page(field);
+        let mut panel = col()
+            .key(format!("npc-card-{key}"))
+            .w_full()
+            .min_w(0.)
+            .padding(8.)
+            .gap(5.)
+            .fill(tint("#202c33"))
+            .child(heading(field.title()));
+        match state.npc_link_card(field) {
+            Ok(card) => {
+                if card.total == 0 {
+                    panel = panel.child(muted("None"));
+                }
+                for (index, link) in card.rows.into_iter().enumerate() {
+                    let request = OpenLink {
+                        owner: scope.clone(),
+                        mode_generation: mode,
+                        mount_epoch,
+                        field,
+                        offset,
+                        target: link.target.clone(),
+                    };
+                    panel = panel.child(
+                        col()
+                            .w_full()
+                            .min_w(0.)
+                            .gap(2.)
+                            .child(
+                                Button::new(link.caption())
+                                    .variant(ButtonVariant::Ghost)
+                                    .disabled(!can_navigate || !link.active)
+                                    .on_press(move |s: &mut State| s.open_npc_link(request.clone()))
+                                    .build(kit)
+                                    .key(format!("npc-link-{key}-{}", offset + index)),
+                            )
+                            .child(muted(link.status))
+                            .child(muted(if link.label.is_empty() {
+                                "No label".into()
+                            } else {
+                                link.label
+                            })),
+                    );
+                }
+                if card.total > LINK_PAGE_SIZE {
+                    let a = scope.clone();
+                    let b = scope.clone();
+                    panel = panel
+                        .child(muted(format!(
+                            "Links {}–{} of {}",
+                            offset + 1,
+                            (offset + LINK_PAGE_SIZE).min(card.total),
+                            card.total
+                        )))
+                        .child(
+                            row()
+                                .gap(5.)
+                                .flex_wrap()
+                                .child(
+                                    Button::new("Previous links")
+                                        .variant(ButtonVariant::Ghost)
+                                        .disabled(
+                                            offset == 0 || !state.npc_reference_panel_allowed(),
+                                        )
+                                        .on_press(move |s: &mut State| {
+                                            s.npc_link_page_change(
+                                                &a,
+                                                mode,
+                                                mount_epoch,
+                                                field,
+                                                offset,
+                                                offset.saturating_sub(LINK_PAGE_SIZE),
+                                            )
+                                        })
+                                        .build(kit)
+                                        .key(format!("npc-links-{key}-prev")),
+                                )
+                                .child(
+                                    Button::new("More links")
+                                        .variant(ButtonVariant::Ghost)
+                                        .disabled(
+                                            offset + LINK_PAGE_SIZE >= card.total
+                                                || !state.npc_reference_panel_allowed(),
+                                        )
+                                        .on_press(move |s: &mut State| {
+                                            s.npc_link_page_change(
+                                                &b,
+                                                mode,
+                                                mount_epoch,
+                                                field,
+                                                offset,
+                                                offset + LINK_PAGE_SIZE,
+                                            )
+                                        })
+                                        .build(kit)
+                                        .key(format!("npc-links-{key}-next")),
+                                ),
+                        );
+                }
+            }
+            Err(error) => panel = panel.child(muted(error)),
+        }
+        cards = cards.child(panel);
+    }
+    cards
+}
+
 fn editor(state: &State, kit: &Kit, pane_id: workspace::Id, controls: El) -> El {
     use artwork_editor::Slot;
     use npc_private_reference::Section;
@@ -791,6 +909,30 @@ fn editor(state: &State, kit: &Kit, pane_id: workspace::Id, controls: El) -> El 
     }
     let editing = state.npc_editing();
     body = body.child(heading(&selection.name).key("selected-npc"));
+    if editing {
+        let name_scope = scope.clone();
+        let (mode, mount_epoch) = state.npc_page_epochs(&scope);
+        body = body.child(muted("NPC name · used in the saved player-facing card"));
+        if let Some(name) = state.npc_name_input() {
+            body = body.child(
+                text_input(name, type_::BODY)
+                    .key("npc-identity-name")
+                    .label("NPC name")
+                    .single_line()
+                    .w_full()
+                    .min_h(34.)
+                    .padding(7.)
+                    .fill(tint("#263239"))
+                    .border(1., tint("#677b80"))
+                    .max_len(4096)
+                    .on_edit(move |s: &mut State| s.npc_name_lens(&name_scope, mode, mount_epoch)),
+            );
+        } else {
+            body = body.child(muted(
+                "Accepted name is retained read-only (editing limit).",
+            ));
+        }
+    }
     let action_scope = scope.clone();
     if editing {
         let cancel_scope = scope.clone();
@@ -930,6 +1072,7 @@ fn editor(state: &State, kit: &Kit, pane_id: workspace::Id, controls: El) -> El 
         .child(state.private_artwork_slot_view(Slot::NpcToken).unwrap_or_else(|| muted("No token image selected.")))
         .child(npc_private_reference_panel(state, kit, Section::Statistics))
         .child(heading("Linked records & artwork"))
+        .child(npc_link_cards(state,kit,&scope))
         .child(muted("Artwork belongs to the NPC page draft. Relationships, faction affiliations and knowledge have separate explicit commit controls."))
         .child(controls);
     if state.npc_wide_dossier(pane_id) {

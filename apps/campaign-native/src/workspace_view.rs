@@ -803,6 +803,30 @@ pub fn recovery_editor(state: &State, kit: &Kit) -> El {
                 .wrap(),
         );
     }
+    for (i, (value, composition)) in state.retained_npc_name().into_iter().enumerate() {
+        if !value.is_empty() || composition.is_some() {
+            recovered = recovered
+                .child(muted(
+                    "Retained NPC name input · copy or discard explicitly",
+                ))
+                .child(
+                    text(value)
+                        .key(format!("retained-npc-name-{i}"))
+                        .selectable(true)
+                        .wrap(),
+                );
+            if let Some(composition) = composition {
+                recovered = recovered
+                    .child(muted("Uncommitted NPC name composition"))
+                    .child(
+                        text(composition)
+                            .key(format!("retained-npc-name-preedit-{i}"))
+                            .selectable(true)
+                            .wrap(),
+                    );
+            }
+        }
+    }
     if state.npc_reference_dirty() {
         recovered = recovered.child(muted("Retained private NPC reference. Copy the literal text or explicitly discard; no automatic merge."));
         if let Some(draft) = &state.npc_reference {

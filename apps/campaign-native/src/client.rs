@@ -94,6 +94,8 @@ struct SelectNpc<'a> {
 struct UpdateNpc<'a> {
     npc_id: &'a str,
     expected_revision: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<&'a str>,
     presentation: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     notes: Option<Value>,
@@ -1343,7 +1345,7 @@ impl Client {
             .as_object_mut()
             .ok_or("Invalid NPC presentation returned by host.")?;
         fields.insert("playerDescription".into(), json!(description));
-        self.update_npc_presentation(&npc.id, revision, presentation, notes)
+        self.update_npc_presentation(&npc.id, revision, None, presentation, notes)
     }
 
     /// Full exact accepted NPC presentation candidate from the combined GM
@@ -1352,6 +1354,7 @@ impl Client {
         &mut self,
         npc_id: &str,
         revision: u64,
+        name: Option<&str>,
         presentation: Value,
         notes: Option<Value>,
     ) -> Result<NpcResponse, String> {
@@ -1363,6 +1366,7 @@ impl Client {
             UpdateNpc {
                 npc_id,
                 expected_revision: revision,
+                name,
                 presentation,
                 notes,
             },
