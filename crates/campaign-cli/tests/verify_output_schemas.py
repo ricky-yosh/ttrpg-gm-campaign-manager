@@ -7,6 +7,7 @@ explicitly disabled. Run after a locked default host build, optionally set
 CAMPAIGN_HOST to a stable host binary. No application data is used.
 """
 import copy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -26,6 +27,8 @@ PNG = "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAEUlEQVR4nGP4z1D/H4YZkDkAw
 
 EXPECTED = {
     "campaign.close", "campaign.saveCopy", "recovery.checkpoint", "recovery.inspect",
+    "recovery.autoCheckpoint", "recovery.autoList", "recovery.readDraft",
+    "presentation.noteImage.preview",
     "asset.import", "asset.prepareImage", "record.search", "record.references",
     "record.backlinks", "record.lifecycle.get", "record.lifecycle.list",
     "record.archive", "record.restore", "record.deletePreview",
@@ -80,10 +83,10 @@ def local_refs(node):
 
 
 class Client:
-    def __init__(self):
+    def __init__(self, env):
         self.child = subprocess.Popen(
             [HOST, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            text=True,
+            text=True, env=env,
         )
         self.request_id = 0
         self.validators = {}
@@ -158,7 +161,14 @@ def main():
         copy_path = str(directory / "copy.campaign")
         draft_path = str(directory / "draft.campaign-recovery.json")
         saved_draft_path = str(directory / "saved-draft.campaign-recovery.json")
-        c = Client()
+        # The new automatic recovery contract must not inspect, retain or
+        # prune any actual user's snapshots. Isolate all supported state roots.
+        state = directory / "state"
+        state.mkdir(mode=0o700)
+        home = directory / "home"
+        home.mkdir(mode=0o700)
+        c = Client(dict(os.environ, XDG_STATE_HOME=str(state), HOME=str(home),
+                        LOCALAPPDATA=str(state)))
         try:
             c.discover()
             baseline = c.call("state.subscribe")
@@ -172,6 +182,11 @@ def main():
             malformed = copy.deepcopy(baseline)
             malformed["state"]["campaignName"] = "private"
             c.reject("state.subscribe", malformed)
+            empty_auto = c.call("recovery.autoList")
+            assert empty_auto == {"snapshots": [], "warnings": []}
+            malformed = copy.deepcopy(empty_auto)
+            del malformed["warnings"]
+            c.reject("recovery.autoList", malformed)
             empty_inspect = c.call("campaign.inspect")
             assert empty_inspect == {"revision": 0, "dirty": False, "path": None, "campaign": None}
             malformed = copy.deepcopy(empty_inspect)
@@ -280,7 +295,10 @@ def main():
             assert restored_npc["npc"] == first["npc"] == restored_npc["history"]["npc"]
             rev = restored_npc["revision"]
             raw_notes = [{"type": "extension-node", "pluginState": {"arbitrary": [0, False, None]},
-                          "children": [{"text": "Fixture leaf", "customMark": {"x": 1}}]}]
+                          "children": [{"text": "Fixture leaf", "customMark": {"x": 1}}]},
+                         {"type": "img", "url": image["dataUrl"],
+                          "alt": "PRIVATE_SPOTLIGHT_ALT", "caption": [{"text": "PRIVATE_SPOTLIGHT_CAPTION"}],
+                          "children": [{"text": ""}]}]
             dossier = first["npc"]["presentation"]
             raw_statblock = {"custom": {"array": [1, None, "raw"], "flags": [True, False]}}
             dossier["statblock"]["data"] = raw_statblock
@@ -734,6 +752,61 @@ def main():
             malformed = copy.deepcopy(draft)
             del malformed["source"]
             c.reject("recovery.checkpoint", malformed)
+            # The old accepted-only shape omits both private review fields.
+            assert "draftFieldCount" not in draft and "draftFieldsSha256" not in draft
+            before_auto = c.call("campaign.inspect")
+            before_history = c.call("history.status")
+            before_workspace = c.call("workspace.status")
+            auto_v1 = c.call("recovery.autoCheckpoint", expectedRevision=rev)
+            assert auto_v1["source"] is None and auto_v1["capturedRevision"] == rev
+            assert "draftFieldCount" not in auto_v1 and "draftFieldsSha256" not in auto_v1
+            assert c.call("recovery.readDraft", path=auto_v1["path"],
+                          expectedIntegritySha256=auto_v1["integritySha256"]) == {"fields": []}
+            fields = [["Private review field", "PRIVATE_UNAPPLIED_C α\nsecond line"],
+                      ["Exact false-mark candidate", '{"bold":false}']]
+            auto_v2 = c.call("recovery.autoCheckpoint", expectedRevision=rev, draftFields=fields)
+            assert auto_v2["campaignId"] == new["campaign"]["id"]
+            assert auto_v2["capturedRevision"] == rev and auto_v2["draftFieldCount"] == len(fields)
+            digest = hashlib.sha256(json.dumps(fields, ensure_ascii=False,
+                                              separators=(",", ":")).encode("utf-8")).hexdigest()
+            assert auto_v2["draftFieldsSha256"] == digest and auto_v2["source"] is None
+            assert "PRIVATE_UNAPPLIED_C" not in json.dumps(auto_v2)
+            assert all(directory in Path(s["path"]).resolve().parents for s in (auto_v1, auto_v2))
+            auto_list = c.call("recovery.autoList")
+            assert len(auto_list["snapshots"]) == 2 and not auto_list["warnings"]
+            assert auto_v1 in auto_list["snapshots"] and auto_v2 in auto_list["snapshots"]
+            assert c.call("recovery.inspect", path=auto_v2["path"]) == auto_v2
+            read = c.call("recovery.readDraft", path=auto_v2["path"],
+                          expectedIntegritySha256=auto_v2["integritySha256"])
+            assert read == {"fields": fields}
+            # Schema validates structural wire shape; semantic digest equality,
+            # version/presence, pair count and privacy are independently checked.
+            for method, original, changes in (
+                ("recovery.autoCheckpoint", auto_v2, (
+                    lambda v: v.update(draftFieldCount=-1),
+                    lambda v: v.update(draftFieldsSha256=42),
+                    lambda v: v.update(draftFields=fields),
+                    lambda v: v.pop("integritySha256"))),
+                ("recovery.inspect", auto_v2, (
+                    lambda v: v.update(privateEditorText="not a summary field"),)),
+                ("recovery.autoList", auto_list, (
+                    lambda v: v["snapshots"][0].update(draftFields=fields),
+                    lambda v: v.update(warnings=[False]))),
+                ("recovery.readDraft", read, (
+                    lambda v: v.pop("fields"),
+                    lambda v: v["fields"][0].append("unexpected"),
+                    lambda v: v["fields"][0].pop(),
+                    lambda v: v["fields"][0].__setitem__(1, None),
+                    lambda v: v.update(campaign={"private": "unexpected"}))),
+            ):
+                for mutate in changes:
+                    malformed = copy.deepcopy(original)
+                    mutate(malformed)
+                    c.reject(method, malformed)
+            assert c.call("campaign.inspect") == before_auto
+            assert c.call("history.status") == before_history
+            assert c.call("workspace.status") == before_workspace
+            assert c.call("presentation.live") is None
             saved = c.call("campaign.save", path=source, expectedRevision=rev)
             rev = saved["revision"]
             assert saved["path"] == str(Path(source).resolve()) and not saved["dirty"]
@@ -758,6 +831,18 @@ def main():
                 malformed = copy.deepcopy(saved)
                 mutate(malformed)
                 c.reject("campaign.save", malformed)
+            # A genuinely clean saved campaign may still have private local
+            # C text. It must remain absent from the accepted authoring and
+            # carry the exact saved-source provenance, never auto-save.
+            clean_before = c.call("campaign.inspect")
+            assert not clean_before["dirty"]
+            clean_auto = c.call("recovery.autoCheckpoint", expectedRevision=rev, draftFields=fields)
+            assert clean_auto["source"]["packagePath"] == str(Path(source).resolve())
+            assert clean_auto["draftFieldsSha256"] == digest and clean_auto["draftFieldCount"] == len(fields)
+            assert c.call("recovery.readDraft", path=clean_auto["path"],
+                          expectedIntegritySha256=clean_auto["integritySha256"]) == {"fields": fields}
+            assert clean_auto in c.call("recovery.autoList")["snapshots"]
+            assert c.call("campaign.inspect") == clean_before
             c.call("asset.import", data=image["dataUrl"])
             c.call("campaign.saveCopy", path=copy_path, expectedRevision=rev)
             def action(method, **extra):
@@ -787,9 +872,64 @@ def main():
                 mutate(malformed)
                 c.reject("presentation.status", malformed)
             assert c.call("presentation.live") is None
+            before_preview = c.call("campaign.inspect")
+            before_preview_history = c.call("history.status")
+            before_preview_cursor = c.call("state.subscribe")
+            note_source = {"owner": {"kind": "npc", "recordId": npc}, "path": [1]}
+            preview = action("presentation.noteImage.preview", expectedRevision=rev, source=note_source)
+            assert set(preview) == {"imageUrl", "width", "height", "sha256"}
+            assert (preview["width"], preview["height"]) == (3, 2)
+            assert preview["imageUrl"] == image["dataUrl"]
+            # The receipt binds exact private owner/path and cleaned image,
+            # but contains neither the owner nor private captions/alt text.
+            expected_preview_hash = hashlib.sha256(
+                json.dumps(note_source, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                + b"\0" + preview["imageUrl"].encode("utf-8")
+            ).hexdigest()
+            assert preview["sha256"] == expected_preview_hash
+            assert "PRIVATE_SPOTLIGHT" not in json.dumps(preview) and npc not in json.dumps(preview)
+            for mutate in (
+                lambda v: v.pop("sha256"),
+                lambda v: v.update(width=-1),
+                lambda v: v.update(imageUrl=None),
+                lambda v: v.update(source=note_source),
+                lambda v: v.update(caption="PRIVATE_SPOTLIGHT_CAPTION"),
+            ):
+                malformed = copy.deepcopy(preview)
+                mutate(malformed)
+                c.reject("presentation.noteImage.preview", malformed)
+            assert c.call("campaign.inspect") == before_preview
+            assert c.call("history.status") == before_preview_history
+            assert c.call("state.subscribe") == before_preview_cursor
+            assert c.call("presentation.status") == default
+            assert c.call("presentation.live") is None
             assert not action("presentation.heartbeat")["checkpointed"]
             action("presentation.play")
             assert c.call("presentation.live") == {"kind": "blank"}
+            held_spot = action("presentation.pause")
+            spot = action("presentation.layers.apply", action={
+                "kind": "setNoteImageSpotlight", "source": note_source,
+                "expectedRevision": rev, "expectedSha256": preview["sha256"], "confirmed": True})
+            expected_spot = {"kind": "image", "imageUrl": preview["imageUrl"],
+                             "width": preview["width"], "height": preview["height"]}
+            assert spot["live"] == held_spot["live"] == c.call("presentation.live")
+            assert spot["next"]["spotlight"] == expected_spot
+            assert spot["nextLayers"]["temporaryImageSpotlight"] is True
+            malformed = copy.deepcopy(spot)
+            malformed["next"]["spotlight"]["source"] = note_source
+            c.reject("presentation.layers.apply", malformed)
+            malformed = copy.deepcopy(spot)
+            malformed["next"]["spotlight"]["imageUrl"] = None
+            c.reject("presentation.layers.apply", malformed)
+            resumed_spot = action("presentation.resume")
+            assert resumed_spot["live"] == spot["next"] == c.call("presentation.live")
+            malformed = copy.deepcopy(resumed_spot["live"])
+            malformed["spotlight"]["caption"] = "PRIVATE_SPOTLIGHT_CAPTION"
+            c.reject("presentation.live", malformed)
+            cleared_spot = action("presentation.layers.apply", action={"kind": "dismissSpotlight"})
+            assert cleared_spot["live"] == c.call("presentation.live") == {"kind": "blank"}
+            assert c.call("campaign.inspect") == before_preview
+            assert c.call("history.status") == before_preview_history
             action("presentation.heartbeat")
             npc_frame = stage({"kind": "npc", "npcId": npc})
             assert npc_frame == {"kind": "npc", "name": "Guide A", "description": "", "portraitUrl": None}

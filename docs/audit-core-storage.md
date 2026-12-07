@@ -104,3 +104,37 @@ used owner data.
    owned by the broader migration plan. Linux first; no Windows/macOS
    qualification or reference retirement claimed.
 
+
+## Superseding current v30 standards consumer verification
+
+The test-only consumer was extended without changing the protocol, product
+source or the exact method-set assertion. Against the same immutable v30
+host, the corrected verifier passes **351 actual successful results across
+all 141 advertised Draft 2020-12 schemas** (local-only, no external schema
+retrieval), checking every advertised input schema document as well.
+The four missing method fixtures now exercise:
+
+- empty private automatic list, accepted-only v1 checkpoint with both
+  private-field metadata fields omitted, v2 checkpoint with exact Unicode
+  and LF string-pair SHA-256, list/inspect/readback of both, and clean
+  saved A with only local C and exact saved-source provenance;
+- strict four-field saved note-image preview with independent source plus
+  image digest, no private note text, caption, ID or source in the result;
+  actual temporary spotlight held Pause, Resume, and Clear responses,
+  unchanged campaign/history and exact player-image allowlist;
+- standards rejection of added private/unknown fields, missing required
+  fields, invalid numeric/string/null types, malformed tuple arity and
+  nested public source/caption injection. Canonical count/digest coupling,
+  exact omitted v1 metadata, exact digest bytes and no authoring mutation
+  are checked as actual semantic assertions in addition to structural
+  schema validation. Some generated primitive schema constraints remain
+  wider than runtime semantic validation (e.g. digest string format and
+  optional null); no stronger standards constraint is claimed.
+
+Host hash unchanged; verifier SHA-256
+`1fef7cfd93dcd040426605b3ae45f928c854802bc645d2cc57a3d934fe84487c`.
+Final output `/tmp/audit-v30-schema-verifier-final.log`, exit 0.
+The preceding failure is preserved above as the observed audit baseline;
+it is superseded by this test-only consumer correction, not a product
+runtime fix. This closes the identified 137-versus-141 coverage gap, not
+the broader platform/release/owner-data gates.
