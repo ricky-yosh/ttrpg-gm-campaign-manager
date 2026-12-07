@@ -128,6 +128,27 @@ impl RichNotesEditor {
             .collect();
         (drafts, indices)
     }
+    fn accepted_only(document: Arc<RichNoteDocument>) -> Self {
+        Self {
+            working: Arc::clone(&document),
+            document,
+            working_changed: false,
+            drafts: vec![],
+            indices: HashMap::new(),
+            epoch: 0,
+            nonce: 0,
+            last_input_path: None,
+            editing_structure: false,
+            selection: None,
+            history: StructureHistory::default(),
+            error: None,
+            stale_input: TextEdit::new(""),
+            image_scope: None,
+            image_cache: None,
+            image_work: None,
+            image_history_retained: false,
+        }
+    }
     pub(crate) fn new(document: RichNoteDocument) -> Self {
         let (drafts, indices) = Self::mount(&document);
         let document = Arc::new(document);
@@ -861,6 +882,11 @@ fn detached_view(editor: &RichNotesEditor, prefix: &str) -> El {
 /// Read-only GM note projection, with opaque/image placeholders.
 pub(crate) fn rich_notes_read_view(editor: &RichNotesEditor, prefix: &str) -> El {
     read_document_view(editor, &editor.working, prefix, true)
+}
+/// Immutable accepted document projection: no editor mount, callbacks, or cache.
+pub(crate) fn accepted_document_view(doc: &Arc<RichNoteDocument>, prefix: &str) -> El {
+    let accepted = RichNotesEditor::accepted_only(Arc::clone(doc));
+    read_document_view(&accepted, doc, prefix, false)
 }
 fn read_document_view(
     editor: &RichNotesEditor,

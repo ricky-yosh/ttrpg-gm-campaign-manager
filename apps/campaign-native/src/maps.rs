@@ -526,7 +526,7 @@ fn decode_raster(bytes: &[u8], format: ImageFormat, expected: [u32; 2]) -> Resul
     Ok(Pixels::from_rgba(expected[0], expected[1], rgba.into_raw()))
 }
 
-fn decode_gm_image(map: &MapRecord, package: Option<&Path>) -> Result<Pixels, String> {
+pub(crate) fn decode_gm_image(map: &MapRecord, package: Option<&Path>) -> Result<Pixels, String> {
     if map.image.kind != "img" {
         return Err("Invalid map artwork node.".into());
     }

@@ -807,6 +807,7 @@ pub struct Model {
     pub(crate) lifecycle_panel: Option<LifecyclePanel>,
     pub(crate) archive_directory: Option<LifecycleDirectory>,
     pub(crate) read_only_record: Option<ReadOnlyRecord>,
+    comparison_result: Option<crate::visible_records::Cache>,
     pub(crate) scene_directory: Option<scene_editor::Directory>,
     scene_verified: Option<scene_editor::Accepted>,
     scene_ack: Option<scene_editor::VerifiedAck>,
@@ -882,6 +883,7 @@ impl Model {
             lifecycle_panel: None,
             archive_directory: None,
             read_only_record: None,
+            comparison_result: None,
             scene_directory: None,
             scene_verified: None,
             scene_ack: None,
@@ -957,6 +959,7 @@ impl Model {
             lifecycle_panel: self.lifecycle_panel.clone(),
             archive_directory: self.archive_directory.clone(),
             read_only_record: self.read_only_record.clone(),
+            comparison_result: None,
             scene_directory: self.scene_directory.clone(),
             scene_verified: self.scene_verified.clone(),
             scene_ack: None,
@@ -1803,6 +1806,16 @@ impl Model {
             self.archive_directory = None;
         }
         Ok(())
+    }
+
+    fn comparison_scopes(&self, generation: u64) -> Vec<crate::visible_records::Scope> {
+        crate::visible_records::scopes(
+            generation,
+            &self.active_path,
+            self.campaign.as_ref(),
+            self.revision,
+            self.workspace.as_ref(),
+        )
     }
 
     fn load_read_only_record(&mut self, scope: RecordScope) -> Result<ReadOnlyRecord, String> {
@@ -6295,6 +6308,12 @@ enum NoteMediaResult {
     Render(Result<note_raster::PrivateNoteImages, String>),
     Prepare(Result<note_media::PreparedImage, String>),
 }
+struct ComparisonAttempt {
+    ticket: crate::host_worker::Ticket,
+    mode_generation: u64,
+    scopes: Vec<crate::visible_records::Scope>,
+    workspace_revision: u64,
+}
 struct NoteImagePicker {
     outer: file_picker::Ticket,
     selection: note_media::Selection,
@@ -6427,6 +6446,8 @@ pub struct State {
     pub(crate) edit_npc_reference: bool,
     stale_npc_reference_input: TextEdit,
     note_media_pending: Option<NoteMediaPending>,
+    visible_records: crate::visible_records::Cache,
+    comparison_pending: Option<ComparisonAttempt>,
     note_render_attempt: Vec<note_media::Scope>,
     note_image_picker: Option<NoteImagePicker>,
     npc_epoch: u64,
@@ -6530,6 +6551,139 @@ impl DerefMut for State {
     }
 }
 impl State {
+    pub(crate) fn visible_record_view(&self, pane: Id, tab: &Tab) -> Option<rune::El> {
+        if self.shell_mode != shell::Mode::Gm || self.failed || self.reconcile_required.is_some() {
+            return None;
+        }
+        let scope = self
+            .model
+            .comparison_scopes(self.generation)
+            .into_iter()
+            .find(|s| s.pane == pane && s.tab == tab.id && s.destination == tab.destination)?;
+        self.visible_records.view(&scope)
+    }
+
+    fn comparison_read_only(&self) -> bool {
+        self.comparison_pending
+            .as_ref()
+            .is_some_and(|a| self.worker.as_ref().and_then(|w| w.outstanding()) == Some(&a.ticket))
+            && !self.starting
+            && self.projector_start.is_none()
+    }
+    fn poll_comparison(&mut self) -> bool {
+        if self.shell_mode != shell::Mode::Gm {
+            self.visible_records.clear();
+            return false;
+        }
+        let wanted = self.model.comparison_scopes(self.generation);
+        if !self.visible_records.needs_refresh(&wanted) {
+            return false;
+        }
+        if wanted.is_empty() {
+            self.visible_records.clear();
+            return true;
+        }
+        if self.blocked()
+            || self.palette.is_some()
+            || self.show_recovery
+            || self.show_keyboard_help
+            || self.pending.is_some()
+            || self.pending_workspace.is_some()
+            || self.model.pending_resize.is_some()
+            || self.model.pending_camera.is_some()
+            || self
+                .camera_queue
+                .as_ref()
+                .is_some_and(|q| q.remaining(Instant::now()).is_some())
+            || !self.catalog_scrolls.borrow().is_empty()
+            || self.tab_drag_active()
+            || self.dock_gesture.is_some()
+            || self.sidebar_drag.is_some()
+            || self.display_pointer.is_some()
+            || self
+                .active_map
+                .as_ref()
+                .is_some_and(|map| map.canvas.gesture_active())
+        {
+            return false;
+        }
+        let Some(workspace_revision) = self.workspace.as_ref().map(|w| w.workspace_revision) else {
+            return false;
+        };
+        let sent = wanted.clone();
+        let task = Task {
+            model: Model::empty(),
+            operation: Box::new(move |m| {
+                let mut cache = crate::visible_records::Cache::default();
+                let read = cache.refresh(m.host()?, sent, workspace_revision);
+                m.comparison_result = Some(cache);
+                read
+            }),
+            stopping: false,
+            submitted_preview: self.model.preview_mode,
+        };
+        let guard = self.guard();
+        let Some(worker) = &mut self.worker else {
+            return false;
+        };
+        match worker.submit(guard, task) {
+            Ok(ticket) => {
+                self.comparison_pending = Some(ComparisonAttempt {
+                    ticket,
+                    mode_generation: self.mode_generation,
+                    scopes: wanted,
+                    workspace_revision,
+                });
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    fn adopt_comparison(
+        &mut self,
+        attempt: ComparisonAttempt,
+        ticket: crate::host_worker::Ticket,
+        mut outcome: Outcome,
+    ) {
+        if attempt.ticket != ticket {
+            self.fail_closed("Unmatched GM comparison receipt.".into());
+            return;
+        }
+        if let Some(error) = outcome
+            .uncertain
+            .or(outcome.unavailable)
+            .or(outcome.unrecognized_ack)
+        {
+            self.fail_closed(error);
+            return;
+        }
+        let current = self.guard();
+        let mut submitted = ticket.guard;
+        // Local text/IME can legitimately change during this read; it is
+        // neither accepted nor replaced by a comparison result.
+        submitted.draft_generation = current.draft_generation;
+        if submitted == current
+            && self.shell_mode == shell::Mode::Gm
+            && attempt.mode_generation == self.mode_generation
+            && !self.stop_requested
+            && !self.failed
+            && self.reconcile_required.is_none()
+            && self
+                .workspace
+                .as_ref()
+                .is_some_and(|w| w.workspace_revision == attempt.workspace_revision)
+            && attempt.scopes == self.model.comparison_scopes(self.generation)
+            && let Some(cache) = outcome.model.comparison_result.take()
+        {
+            // Query errors retain only attempted scopes (no partial records).
+            // A changed scope or authoritative reconciliation can then try again.
+            self.visible_records = cache;
+        }
+        if self.stop_requested {
+            self.submit_stop();
+        }
+    }
     pub(crate) fn with_launch_candidate(
         candidate: Option<crate::launch_candidate::Candidate>,
     ) -> Self {
@@ -6607,6 +6761,8 @@ impl State {
             stale_npc_reference_input: TextEdit::new("")
                 .with_input_budget(rune::InputBudget::chars(16 * 1024)),
             note_media_pending: None,
+            visible_records: Default::default(),
+            comparison_pending: None,
             note_render_attempt: vec![],
             note_image_picker: None,
             npc_epoch: 0,
@@ -7601,6 +7757,7 @@ impl State {
                     && model.host_baseline_ack.is_none()
                     && model.note_media_result.is_none()
                     && model.image_job_reply.is_none()
+                    && model.comparison_result.is_none()
                 {
                     model.refresh_record_controls()
                 } else {
@@ -11959,6 +12116,7 @@ impl State {
             && (self.heartbeat_pending.is_none()
                 && !matches!(self.note_media_pending, Some(NoteMediaPending::Render(_)))
                 && self.image_job_request.is_none()
+                && !self.comparison_read_only()
                 || self.starting
                 || self.dialog_pending()
                 || self.failed
@@ -12508,6 +12666,7 @@ impl State {
         }
         let previous = self.reconcile_required.take();
         self.reconciling = true;
+        self.visible_records.clear();
         self.camera_queue = None;
         self.model.pending_camera = None;
         if let Some(map) = self.model.active_map.as_mut() {
@@ -13192,10 +13351,17 @@ impl State {
         }
     }
     pub(crate) fn shell_mode_allowed(&self) -> bool {
-        self.palette.is_none() && self.sidebar_drag.is_none() && self.shell_interaction_allowed()
+        self.palette.is_none()
+            && self.sidebar_drag.is_none()
+            && self.shell_interaction_gate(
+                !self.blocked() || self.comparison_read_only() && !self.workspace_input_blocked(),
+            )
     }
     fn shell_interaction_allowed(&self) -> bool {
-        !self.blocked()
+        self.shell_interaction_gate(!self.blocked())
+    }
+    fn shell_interaction_gate(&self, admitted: bool) -> bool {
+        admitted
             && !self.draft_dirty()
             && !self.tab_drag_active()
             && self.dock_gesture.is_none()
@@ -13222,6 +13388,9 @@ impl State {
         self.navigation_attempt = None;
         self.show_keyboard_help = false;
         self.model.status = "GM workspace mode changed locally; Presenter output unchanged.".into();
+        if self.shell_mode == shell::Mode::Presenter {
+            self.visible_records.clear();
+        }
     }
     pub(crate) fn set_shell_mode(&mut self, mode: shell::Mode, tx: &mut Tx) {
         if self.shell_mode != mode && self.shell_mode_allowed() {
@@ -13370,11 +13539,16 @@ impl State {
     pub(crate) fn palette_allowed(&self) -> bool {
         self.palette.is_none()
             && !self.show_keyboard_help
-            && self.palette_environment_allowed()
+            && self.palette_environment(self.shell_interaction_gate(
+                !self.blocked() || self.comparison_read_only() && !self.workspace_input_blocked(),
+            ))
             && self.palette_scope().is_some()
     }
     fn palette_environment_allowed(&self) -> bool {
-        self.shell_interaction_allowed()
+        self.palette_environment(self.shell_interaction_allowed())
+    }
+    fn palette_environment(&self, admitted: bool) -> bool {
+        admitted
             && self.sidebar_drag.is_none()
             && !self.show_keyboard_help
             && self.model.pending_resize.is_none()
@@ -13827,6 +14001,7 @@ impl State {
             return false;
         }
         let gm = self.shell_mode == shell::Mode::Gm;
+        let passive = self.comparison_read_only() && !self.workspace_input_blocked();
         let context = shell::Context {
             mode: self.shell_mode,
             surface: if self.show_keyboard_help {
@@ -13874,7 +14049,7 @@ impl State {
             },
             campaign_ready: self.campaign.is_some(),
             dirty: self.draft_dirty(),
-            blocked: self.blocked(),
+            blocked: self.blocked() && !passive,
             dragging: self.display_pointer.is_some()
                 || self.sidebar_drag.is_some()
                 || self.tab_drag_active()
@@ -13893,6 +14068,16 @@ impl State {
             return route == shell::Route::Suppressed;
         };
         use shell::Action as A;
+        if passive
+            && !matches!(
+                action,
+                A::Search | A::LayoutSwitcher | A::ToggleMode | A::Help | A::CloseSurface
+            )
+        {
+            // Local shell controls can retain focus and open; never queue
+            // an authoritative command behind the read.
+            return true;
+        }
         match action {
             A::ToggleMode => {
                 let mode = if gm {
@@ -15117,6 +15302,8 @@ impl State {
         });
     }
     fn fail_closed(&mut self, error: String) {
+        self.visible_records.clear();
+        self.comparison_pending = None;
         self.clear_image_local();
         self.image_job_request = None;
         self.image_job_ticket = None;
@@ -15168,6 +15355,10 @@ impl State {
         }
     }
     fn adopt(&mut self, ticket: crate::host_worker::Ticket, mut outcome: Outcome) {
+        if let Some(attempt) = self.comparison_pending.take() {
+            self.adopt_comparison(attempt, ticket, outcome);
+            return;
+        }
         if let Some((worker_ticket, request)) = self.image_job_request.take() {
             if worker_ticket != ticket {
                 self.fail_closed("Unmatched image worker receipt.".into());
@@ -16489,6 +16680,7 @@ impl State {
             }
         }
         changed |= self.process_image_jobs(tx);
+        changed |= self.poll_comparison();
         changed
     }
 }

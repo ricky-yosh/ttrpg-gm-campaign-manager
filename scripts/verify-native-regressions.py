@@ -42,6 +42,7 @@ CASES = {
     "shell-modes": Case("verify-shell-modes-x11.py", "system-python", group="shell"),
     "command-palette": Case("verify-command-palette-x11.py", "system-python", timeout=900, group="shell"),
     "sidebar": Case("verify-sidebar-x11.py", "system-python", timeout=900, group="shell"),
+    "visible-records": Case("verify-visible-records-x11.py", "system-python", timeout=900, group="shell"),
     "docking": Case("verify-docking-x11.py", "system-python", group="shell"),
     "accessibility": Case("verify-accessibility-x11.py", "system-python", group="shell"),
     "records": Case("verify-record-lifecycle.py"),

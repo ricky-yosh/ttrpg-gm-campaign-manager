@@ -835,6 +835,35 @@ fn pane_content(state: &State, kit: &Kit, pane_id: Id, active: Option<&Tab>, foc
     let Some(tab) = active else {
         return pane_record_content(state, kit, pane_id, active, focused);
     };
+    if !focused && crate::visible_records::supported(&tab.destination) {
+        return col()
+            .key(format!("pane-{pane_id}-comparison-tab-{}", tab.id))
+            .w_full()
+            .min_w(0.)
+            .padding(12.)
+            .gap(6.)
+            .child(button(
+                kit,
+                &format!("focus-pane-{pane_id}"),
+                if state.editor_archived(&tab.destination) {
+                    "Focus archived record"
+                } else {
+                    "Focus to edit"
+                },
+                true,
+                !state.blocked() && !state.draft_dirty(),
+                Action::Focus { tab_id: tab.id },
+            ))
+            .child(state.visible_record_view(pane_id, tab).unwrap_or_else(|| {
+                col()
+                    .w_full()
+                    .gap(8.)
+                    .child(heading(&title(state, &tab.destination)))
+                    .child(muted(
+                        "Accepted GM comparison unavailable; focus this tab to load its record.",
+                    ))
+            }));
+    }
     if focused && let Some(target) = tab.destination.record_target() {
         if let Some(scope) = state.focused_record_scope()
             && scope.target == target

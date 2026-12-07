@@ -52,6 +52,7 @@ mod shell_shortcuts;
 mod state;
 mod thread_editor;
 mod thread_origin_view;
+mod visible_records;
 mod workspace;
 mod workspace_docking;
 mod workspace_sidebar;
