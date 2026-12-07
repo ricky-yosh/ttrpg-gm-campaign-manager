@@ -199,6 +199,7 @@ impl RangeGuard {
 pub(crate) enum RangeKind {
     Paste,
     Delete,
+    Cut,
 }
 enum RangeReplacement<'a> {
     Paste(&'a str),
@@ -219,6 +220,7 @@ pub(crate) struct RangePlan {
     guard: RangeGuard,
     after: Arc<Vec<Value>>,
     result: String,
+    cut_fragment: Option<Arc<Vec<u8>>>,
 }
 impl RangePlan {
     pub(crate) fn kind(&self) -> RangeKind {
@@ -229,6 +231,12 @@ impl RangePlan {
     }
     pub(crate) fn result(&self) -> &str {
         &self.result
+    }
+    pub(crate) fn guard(&self) -> &RangeGuard {
+        &self.guard
+    }
+    pub(crate) fn cut_fragment(&self) -> Option<&[u8]> {
+        self.cut_fragment.as_deref().map(Vec::as_slice)
     }
 }
 const MAX_RANGE_PARAGRAPHS: usize = 128;
@@ -1669,6 +1677,19 @@ impl StructureHistory {
     ) -> Result<RangePlan, String> {
         self.review_range_edit(document, guard, RangeReplacement::Delete)
     }
+    /// Cut is a distinct review: the exact rich fragment must be writable
+    /// before the existing lossless deletion patch is even eligible.
+    pub(crate) fn review_range_cut(
+        &self,
+        document: &RichNoteDocument,
+        guard: RangeGuard,
+    ) -> Result<RangePlan, String> {
+        let fragment = self.copy_rich_range(document, &guard)?;
+        let mut plan = self.review_range_deletion(document, guard)?;
+        plan.kind = RangeKind::Cut;
+        plan.cut_fragment = Some(Arc::new(fragment));
+        Ok(plan)
+    }
     fn review_range_edit(
         &self,
         document: &RichNoteDocument,
@@ -1684,6 +1705,7 @@ impl StructureHistory {
             guard,
             after,
             result,
+            cut_fragment: None,
         };
         self.preview_range(document, &plan)?;
         Ok(plan)
@@ -1716,6 +1738,28 @@ impl StructureHistory {
         Ok(checked.into_value())
     }
     pub(crate) fn apply_range(
+        &mut self,
+        document: &RichNoteDocument,
+        plan: &RangePlan,
+    ) -> Result<Change, String> {
+        if plan.kind == RangeKind::Cut {
+            return Err("Cut requires its acknowledged clipboard path.".into());
+        }
+        self.apply_range_plan(document, plan)
+    }
+    /// Caller has verified the exact clipboard ticket and its successful
+    /// write receipt, plus the current compound owner budget.
+    pub(crate) fn apply_acknowledged_cut(
+        &mut self,
+        document: &RichNoteDocument,
+        plan: &RangePlan,
+    ) -> Result<Change, String> {
+        if plan.kind != RangeKind::Cut || plan.cut_fragment().is_none() {
+            return Err("Exact rich Cut review unavailable.".into());
+        }
+        self.apply_range_plan(document, plan)
+    }
+    fn apply_range_plan(
         &mut self,
         document: &RichNoteDocument,
         plan: &RangePlan,

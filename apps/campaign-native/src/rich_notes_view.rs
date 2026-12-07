@@ -181,8 +181,14 @@ impl RangePicker {
         Ok(())
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RangePendingKind {
+    Paste,
+    Cut,
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RangeTicket {
+    purpose: RangePendingKind,
     work_nonce: u64,
     ui: UiGuard,
     scope: CopyScope,
@@ -856,6 +862,7 @@ impl RichNotesEditor {
         let scope = work.scope.clone();
         self.nonce = self.nonce.wrapping_add(1);
         let ticket = RangeTicket {
+            purpose: RangePendingKind::Paste,
             work_nonce,
             ui: self.ui_guard(),
             scope,
@@ -870,7 +877,8 @@ impl RichNotesEditor {
     fn cancel_range_paste(&mut self, ticket: RangeTicket) {
         // A denied callback may reach a stale lens. Only the exact still
         // pending request can be canceled; never retain its bytes or retry.
-        if let Some(work) = &mut self.range_work
+        if ticket.purpose == RangePendingKind::Paste
+            && let Some(work) = &mut self.range_work
             && work.pending.as_ref() == Some(&ticket)
             && work.nonce == ticket.work_nonce
             && work.scope == ticket.scope
@@ -886,7 +894,8 @@ impl RichNotesEditor {
         }
     }
     fn finish_range_paste(&mut self, ticket: RangeTicket, bytes: Option<Vec<u8>>) {
-        if self.ui_guard() != ticket.ui
+        if ticket.purpose != RangePendingKind::Paste
+            || self.ui_guard() != ticket.ui
             || self.range_work.as_ref().is_none_or(|w| {
                 w.pending.as_ref() != Some(&ticket)
                     || w.nonce != ticket.work_nonce
@@ -941,7 +950,8 @@ impl RichNotesEditor {
             .text(guard.removed()))
     }
     fn finish_rich_range_paste(&mut self, ticket: RangeTicket, bytes: Option<Vec<u8>>) {
-        if self.ui_guard() != ticket.ui
+        if ticket.purpose != RangePendingKind::Paste
+            || self.ui_guard() != ticket.ui
             || self.range_work.as_ref().is_none_or(|w| {
                 w.pending.as_ref() != Some(&ticket)
                     || w.nonce != ticket.work_nonce
@@ -1002,6 +1012,7 @@ impl RichNotesEditor {
                 replacement.as_deref().ok_or("Paste plain text first.")?,
             )?,
             RangeKind::Delete => self.history.review_range_deletion(&doc, guard)?,
+            RangeKind::Cut => self.history.review_range_cut(&doc, guard)?,
         };
         self.range_work.as_mut().expect("range checked").review = Some(plan);
         Ok(())
@@ -1024,6 +1035,9 @@ impl RichNotesEditor {
         self.history.preview_range(&doc, plan)
     }
     fn confirm_range(&mut self, kind: RangeKind) -> Result<(), String> {
+        if kind == RangeKind::Cut {
+            return Err("Confirm Cut through the acknowledged clipboard operation.".into());
+        }
         let doc = self.range_document()?;
         let work = self.range_work.as_ref().expect("range checked");
         let plan = work
@@ -1036,6 +1050,111 @@ impl RichNotesEditor {
         self.editing_structure = true;
         self.install(change);
         Ok(())
+    }
+    fn start_range_cut(
+        &mut self,
+        g: UiGuard,
+    ) -> Result<(RangeTicket, rune::ClipboardOffer), String> {
+        self.preview_range_candidate(g, RangeKind::Cut)?;
+        let doc = self.range_document()?;
+        let work = self.range_work.as_ref().expect("range checked");
+        let plan = work.review.as_ref().expect("cut review checked");
+        let (start, end) = work.endpoints()?;
+        let guard = self.history.range_guard(&doc, start, end)?;
+        if &guard != plan.guard() {
+            return Err("Private cut selection changed; review again.".into());
+        }
+        let fragment = plan
+            .cut_fragment()
+            .ok_or("Exact cut fragment unavailable.")?;
+        let offer = rune::ClipboardOffer::new()
+            .mime(structure::RICH_RANGE_MIME, fragment.to_vec())
+            .text(plan.removed());
+        let work_nonce = work.nonce;
+        let scope = work.scope.clone();
+        self.nonce = self.nonce.wrapping_add(1);
+        let ticket = RangeTicket {
+            purpose: RangePendingKind::Cut,
+            work_nonce,
+            ui: self.ui_guard(),
+            scope,
+            guard,
+        };
+        self.range_work.as_mut().expect("range checked").pending = Some(ticket.clone());
+        self.error = None;
+        Ok((ticket, offer))
+    }
+    fn range_cut_ticket_current(&self, ticket: &RangeTicket) -> bool {
+        ticket.purpose == RangePendingKind::Cut
+            && self.ui_guard() == ticket.ui
+            && self.range_work.as_ref().is_some_and(|work| {
+                work.pending.as_ref() == Some(ticket)
+                    && work.nonce == ticket.work_nonce
+                    && work.scope == ticket.scope
+            })
+    }
+    fn preview_pending_range_cut(&self, ticket: &RangeTicket) -> Result<serde_json::Value, String> {
+        if !self.range_cut_ticket_current(ticket) {
+            return Err("Private cut acknowledgement no longer belongs to this range.".into());
+        }
+        let doc = self.range_document()?;
+        let work = self.range_work.as_ref().expect("cut ticket checked");
+        let (start, end) = work.endpoints()?;
+        let guard = self.history.range_guard(&doc, start, end)?;
+        let plan = work
+            .review
+            .as_ref()
+            .filter(|plan| {
+                plan.kind() == RangeKind::Cut
+                    && plan.guard() == &ticket.guard
+                    && guard == ticket.guard
+                    && plan.cut_fragment().is_some()
+            })
+            .ok_or("Private cut review changed; note was not deleted.")?;
+        self.history.preview_range(&doc, plan)
+    }
+    fn cancel_range_cut(&mut self, ticket: RangeTicket, error: String) {
+        if ticket.purpose == RangePendingKind::Cut
+            && let Some(work) = &mut self.range_work
+            && work.pending.as_ref() == Some(&ticket)
+            && work.nonce == ticket.work_nonce
+            && work.scope == ticket.scope
+        {
+            work.pending = None;
+            work.review = None;
+            self.nonce = self.nonce.wrapping_add(1);
+            self.error = Some(format!(
+                "{error} No text was deleted. Review the range again explicitly."
+            ));
+        }
+    }
+    fn finish_range_cut(&mut self, ticket: RangeTicket, acknowledged: Result<(), String>) {
+        // No deletion path exists before successful clipboard ACK. A late
+        // or mismatched ACK cannot consume a newer review or edit.
+        if !self.range_cut_ticket_current(&ticket) {
+            self.cancel_range_cut(ticket, "Private cut acknowledgement is stale.".into());
+            return;
+        }
+        let result = acknowledged.and_then(|()| {
+            self.preview_pending_range_cut(&ticket)?;
+            let doc = self.range_document()?;
+            let plan = self
+                .range_work
+                .as_ref()
+                .and_then(|work| work.review.as_ref())
+                .ok_or("Private cut review unavailable.")?;
+            self.history.apply_acknowledged_cut(&doc, plan)
+        });
+        match result {
+            Ok(change) => {
+                self.discard_range();
+                self.editing_structure = true;
+                self.install(change);
+                self.error = None;
+                self.nonce = self.nonce.wrapping_add(1);
+            }
+            Err(error) => self.cancel_range_cut(ticket, error),
+        }
     }
     fn ui_guard(&self) -> UiGuard {
         UiGuard {
@@ -1949,11 +2068,64 @@ impl<S: 'static> Renderer<'_, S> {
         );
         panel.child(muted(label).key(format!("{}-range-{key}-chosen", self.prefix)))
     }
+    fn confirm_cut_button(&self, work: &RangeWork) -> El {
+        let guard = self.editor.ui_guard();
+        let lens = self.lens.as_ref().map(Rc::clone);
+        let gate = self.admission.as_ref().map(Rc::clone);
+        let preflight = self.image_preflight.as_ref().map(Rc::clone);
+        Button::new("Confirm local Cut")
+            .variant(ButtonVariant::Ghost)
+            .disabled(work.pending.is_some() || self.composing || lens.is_none())
+            .on_press_tx(move |s: &mut S, tx| {
+                let (Some(lens), Some(gate)) = (&lens, &gate) else {
+                    return;
+                };
+                if !gate(s) {
+                    return;
+                }
+                if let Some(check) = &preflight {
+                    let candidate = lens(s).preview_range_candidate(guard, RangeKind::Cut);
+                    if let Err(error) = candidate.and_then(|candidate| check(s, &candidate)) {
+                        lens(s).reject_image_candidate(guard, error);
+                        return;
+                    }
+                }
+                match lens(s).start_range_cut(guard) {
+                    Ok((ticket, offer)) => {
+                        let lens = lens.clone();
+                        let gate = gate.clone();
+                        let preflight = preflight.clone();
+                        tx.copy_formats_then::<S>(offer, move |s, result, _| {
+                            if !gate(s) {
+                                lens(s).cancel_range_cut(
+                                    ticket,
+                                    "Private cut owner no longer admitted.".into(),
+                                );
+                                return;
+                            }
+                            let result = result
+                                .map_err(|error| format!("Clipboard Cut write failed: {error}."));
+                            let result = result.and_then(|()| {
+                                let candidate = lens(s).preview_pending_range_cut(&ticket)?;
+                                if let Some(check) = &preflight {
+                                    check(s, &candidate)?;
+                                }
+                                Ok(())
+                            });
+                            lens(s).finish_range_cut(ticket, result);
+                        });
+                    }
+                    Err(error) => lens(s).reject_image_candidate(guard, error),
+                }
+            })
+            .build(&Kit::neutral(true))
+            .key(format!("{}-range-confirm-cut", self.prefix))
+    }
     fn range_view(&self, work: &RangeWork) -> El {
         let current = self.editor.range_scope_current(work);
         let mut panel = col().w_full().min_w(0.).gap(8.)
             .key(format!("{}-range-panel-{}", self.prefix, work.nonce))
-            .child(muted("Private range draft · choose explicit collapsed caret endpoints. Copy exact rich text, replace with plain or native rich text, or review deletion without touching the clipboard. Retained leaf marks and other raw blocks stay unchanged. Nothing changes until local Confirm."))
+            .child(muted("Private range draft · choose explicit collapsed caret endpoints. Copy or Cut exact rich text, replace with plain or native rich text, or review deletion without touching the clipboard. Retained leaf marks and other raw blocks stay unchanged. Nothing changes until local Confirm."))
             .child(self.button("range-discard", "Discard range draft", true, Event::DiscardRange));
         if let Some(error) = &self.editor.error {
             panel =
@@ -2055,10 +2227,14 @@ impl<S: 'static> Renderer<'_, S> {
                 .key(format!("{}-range-paste-rich", self.prefix));
             panel = panel.child(copy).child(rich_paste);
             panel = panel.child(paste);
-            if work.pending.is_some() {
+            if let Some(ticket) = &work.pending {
                 panel = panel.child(
-                    muted("Waiting for explicit clipboard read…")
-                        .key(format!("{}-range-pending", self.prefix)),
+                    muted(if ticket.purpose == RangePendingKind::Cut {
+                        "Waiting for clipboard Cut acknowledgement… note unchanged."
+                    } else {
+                        "Waiting for explicit clipboard read…"
+                    })
+                    .key(format!("{}-range-pending", self.prefix)),
                 );
             }
         }
@@ -2105,10 +2281,30 @@ impl<S: 'static> Renderer<'_, S> {
                     "Review deletion",
                     work.pending.is_none() && work.endpoints().is_ok(),
                     Event::ReviewRange(RangeKind::Delete),
+                ))
+                .child(self.button(
+                    "range-review-cut",
+                    "Review rich Cut",
+                    work.pending.is_none() && work.endpoints().is_ok(),
+                    Event::ReviewRange(RangeKind::Cut),
                 ));
             if let Some(plan) = &work.review {
-                let deleting = plan.kind() == RangeKind::Delete;
-                if deleting {
+                let cutting = plan.kind() == RangeKind::Cut;
+                let deleting = matches!(plan.kind(), RangeKind::Delete | RangeKind::Cut);
+                if cutting {
+                    panel = panel.child(muted("Cut review · copy exact private rich fragment and plain text to the OS clipboard; remove only after acceptance, never save automatically.")
+                        .key(format!("{}-range-cut-review", self.prefix)));
+                    if let Some(fragment) = plan.cut_fragment() {
+                        panel = panel
+                            .child(muted("Exact native fragment and mark values"))
+                            .child(
+                                text(String::from_utf8_lossy(fragment).into_owned())
+                                    .selectable(true)
+                                    .wrap()
+                                    .key(format!("{}-range-cut-fragment", self.prefix)),
+                            );
+                    }
+                } else if deleting {
                     panel = panel.child(
                         muted("Deletion review · no clipboard access or insertion.")
                             .key(format!("{}-range-delete-review", self.prefix)),
@@ -2137,20 +2333,24 @@ impl<S: 'static> Renderer<'_, S> {
                         .wrap()
                         .key(format!("{}-range-result", self.prefix)),
                     )
-                    .child(self.button(
-                        if deleting {
-                            "range-confirm-delete"
-                        } else {
-                            "range-confirm"
-                        },
-                        if deleting {
-                            "Confirm local deletion"
-                        } else {
-                            "Confirm local replacement"
-                        },
-                        work.pending.is_none(),
-                        Event::ConfirmRange(plan.kind()),
-                    ));
+                    .child(if cutting {
+                        self.confirm_cut_button(work)
+                    } else {
+                        self.button(
+                            if deleting {
+                                "range-confirm-delete"
+                            } else {
+                                "range-confirm"
+                            },
+                            if deleting {
+                                "Confirm local deletion"
+                            } else {
+                                "Confirm local replacement"
+                            },
+                            work.pending.is_none(),
+                            Event::ConfirmRange(plan.kind()),
+                        )
+                    });
             }
         }
         panel
@@ -3306,6 +3506,160 @@ mod tests {
         assert_eq!(editor.candidate().unwrap().as_value(), &raw);
         editor.event(editor.ui_guard(), Event::Redo);
         assert_eq!(editor.candidate().unwrap().as_value(), &expected);
+    }
+
+    fn cut_fixture() -> (
+        RichNotesEditor,
+        serde_json::Value,
+        serde_json::Value,
+        serde_json::Value,
+    ) {
+        let raw = json!([
+            {"type":"p","children":[{"text":"left αX","bold":true},{"text":"START","italic":false}]},
+            {"type":"p","children":[{"text":"END β tail","underline":true},{"text":" kept","code":false}]},
+            {"type":"p","children":[{"text":"PRIVATE UNKNOWN MARK","futureMark":{"keep":true}}]},
+            {"type":"futureWidget","children":[{"text":"PRIVATE OPAQUE"}],"metadata":{"keep":[null,1]}}
+        ]);
+        let expected = json!([
+            {"type":"p","children":[{"text":"left α","bold":true},{"text":" tail","underline":true},{"text":" kept","code":false}]},
+            raw[2], raw[3]
+        ]);
+        let fragment = json!([
+            {"type":"p","children":[{"text":"X","bold":true},{"text":"START","italic":false}]},
+            {"type":"p","children":[{"text":"END β","underline":true}]}
+        ]);
+        let mut editor = RichNotesEditor::new(RichNoteDocument::from_value(raw.clone()).unwrap());
+        let scope = copy_scope_for(&editor);
+        editor.bind_images(Some(scope.owner.clone()));
+        editor.bind_copy(Some(scope));
+        editor.apply_event(Event::OpenCopy).unwrap();
+        editor.begin_range(0).unwrap();
+        let work = editor.range_work.as_mut().unwrap();
+        work.start.edit.set_caret("left α".len());
+        work.end.edit.set_caret("END β".len());
+        editor.range_choose(RangeSide::Start).unwrap();
+        editor.range_choose(RangeSide::End).unwrap();
+        (editor, raw, expected, fragment)
+    }
+
+    #[test]
+    fn acknowledged_cut_requires_distinct_review_and_exact_current_ticket() {
+        let (mut editor, raw, expected, fragment) = cut_fixture();
+        assert!(editor.start_range_cut(editor.ui_guard()).is_err());
+        editor.review_range(RangeKind::Cut).unwrap();
+        let review = editor.ui_guard();
+        let doc = editor.materialized().unwrap();
+        let plan = editor.range_work.as_ref().unwrap().review.as_ref().unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(plan.cut_fragment().unwrap()).unwrap(),
+            fragment
+        );
+        assert_eq!(plan.removed(), "XSTART\nEND β");
+        assert!(editor.history.apply_range(&doc, plan).is_err());
+        assert!(editor.confirm_range(RangeKind::Cut).is_err());
+        assert!(editor.confirm_range(RangeKind::Delete).is_err());
+        let (failed, _) = editor.start_range_cut(review).unwrap();
+        assert_eq!(editor.materialized().unwrap().as_value(), &raw);
+        assert!(!editor.history.can_undo());
+        assert!(editor.start_range_paste(editor.ui_guard()).is_err());
+        assert!(editor.review_range(RangeKind::Delete).is_err());
+        editor.finish_range_paste(failed.clone(), Some(b"WRONG_CALLBACK".to_vec()));
+        assert!(editor.range_work.as_ref().unwrap().pending.is_some());
+        editor.finish_range_cut(failed.clone(), Err("clipboard failed or superseded".into()));
+        assert_eq!(editor.materialized().unwrap().as_value(), &raw);
+        assert!(!editor.history.can_undo());
+        assert!(editor.range_work.as_ref().unwrap().review.is_none());
+        assert!(
+            editor
+                .error
+                .as_ref()
+                .unwrap()
+                .contains("No text was deleted")
+        );
+
+        editor.review_range(RangeKind::Cut).unwrap();
+        let (valid, _) = editor.start_range_cut(editor.ui_guard()).unwrap();
+        editor.finish_range_cut(failed, Ok(()));
+        assert!(editor.range_work.as_ref().unwrap().pending.as_ref() == Some(&valid));
+        assert_eq!(editor.materialized().unwrap().as_value(), &raw);
+        // A changed document after a successful OS copy must not delete
+        // the old range, even while the exact ticket is still pending.
+        editor.drafts[0].edit.text.push('!');
+        editor.finish_range_cut(valid, Ok(()));
+        assert!(
+            editor.materialized().unwrap().as_value()[0]["children"][0]["text"]
+                .as_str()
+                .unwrap()
+                .ends_with('!')
+        );
+        assert!(!editor.history.can_undo());
+
+        let (mut editor, _, _, _) = cut_fixture();
+        editor.review_range(RangeKind::Cut).unwrap();
+        let (stale, _) = editor.start_range_cut(editor.ui_guard()).unwrap();
+        editor.revoke_owner_mount();
+        editor.finish_range_cut(stale, Ok(()));
+        assert_eq!(editor.materialized().unwrap().as_value(), &raw);
+        assert!(!editor.history.can_undo());
+
+        let (mut editor, _, _, _) = cut_fixture();
+        editor.review_range(RangeKind::Cut).unwrap();
+        let (valid, _) = editor.start_range_cut(editor.ui_guard()).unwrap();
+        assert_eq!(editor.preview_pending_range_cut(&valid).unwrap(), expected);
+        editor.finish_range_cut(valid.clone(), Ok(()));
+        assert_eq!(editor.candidate().unwrap().as_value(), &expected);
+        assert_eq!(editor.document().as_value(), &raw);
+        editor.finish_range_cut(valid, Ok(()));
+        editor.event(editor.ui_guard(), Event::Undo);
+        assert_eq!(editor.candidate().unwrap().as_value(), &raw);
+        editor.event(editor.ui_guard(), Event::Redo);
+        assert_eq!(editor.candidate().unwrap().as_value(), &expected);
+    }
+
+    #[test]
+    fn real_rune_rich_cut_copies_both_formats_then_changes_only_local_document() {
+        let (editor, raw, expected, fragment) = cut_fixture();
+        let mut rt = Runtime::new(Fixture { editor }, view, (1000., 1250.), Env::new(true, 1.));
+        let board = rune::clipboard::memory();
+        rt.use_clipboard(&board);
+        board.set_text("before");
+        settle(&mut rt);
+        click(&mut rt, "notes-range-review-cut");
+        assert_eq!(board.content().unwrap().text(), "before");
+        assert_eq!(rt.state.editor.materialized().unwrap().as_value(), &raw);
+        board.fail_writes(Some("synthetic clipboard rejection"));
+        click(&mut rt, "notes-range-confirm-cut");
+        settle(&mut rt);
+        assert_eq!(board.content().unwrap().text(), "before");
+        assert!(board.read_format(structure::RICH_RANGE_MIME).is_none());
+        assert_eq!(rt.state.editor.materialized().unwrap().as_value(), &raw);
+        assert!(!rt.state.editor.history.can_undo());
+        assert!(
+            rt.state
+                .editor
+                .error
+                .as_ref()
+                .unwrap()
+                .contains("No text was deleted")
+        );
+        board.fail_writes(None);
+        click(&mut rt, "notes-range-review-cut");
+        click(&mut rt, "notes-range-confirm-cut");
+        settle(&mut rt);
+        assert_eq!(board.content().unwrap().text(), "XSTART\nEND β");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(
+                &board.read_format(structure::RICH_RANGE_MIME).unwrap()
+            )
+            .unwrap(),
+            fragment
+        );
+        assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &expected);
+        assert_eq!(rt.state.editor.document().as_value(), &raw);
+        click(&mut rt, "notes-structure-undo");
+        assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &raw);
+        click(&mut rt, "notes-structure-redo");
+        assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &expected);
     }
 
     #[test]
