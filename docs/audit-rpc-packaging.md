@@ -96,3 +96,7 @@ Linux hardware and representative campaign copies, final third-party
 distribution review/notice and installation policy, plus unfinished confirmed
 feature/nonfunctional requirements. Scope these explicitly rather than treating
 architecture, historical staging or a successful CLI smoke as product parity.
+
+### Independently checked optimized baseline
+
+A fresh isolated `git archive` stage from `b682c72` completed locked offline default-off optimized builds for both binaries. Manifest SHA-256 `531c647e89e753efff1c48eaacd73b988fae1b2f94165708a5aa7776494eec16`, CLI `f7d7cd42f1084ee6939629dc39ec497271b72329022f9382af6401d21f956b39`, native `94168cef147f0c64c4d5ed4975b9f66615ff1bfe4a8e92b1e7653d3597ec0fb6`. Independent recheck of all files, modes, SHA256SUMS, exact source lockfile digests and verbatim Apache-2.0 LICENSE passed. No debug CLI/fixture or original campaign material in stage. Actual isolated X11 startup opened the synthetic writer lock; second writer refused, clean fresh reopen stopped/Live null, strace observed exact sibling `campaign serve`; synthetic CLI Save/Close/Open passed. `/tmp/native-audit-release/{manager,verification,verify.log}`. Startup dconf attempted a read-only cache in inherited HOME; use explicit private HOME/XDG for final release smoke. This is a **baseline local developmental stage**, not current final optimized qualification: `7ccb133` and `f28514d` alter native source and must be rebuilt and requalified, plus physical hardware and distribution gates.
