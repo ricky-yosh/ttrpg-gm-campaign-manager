@@ -135,3 +135,30 @@ Storage regression checks:
 - `node --test tests/campaign-store.test.mjs` (Node 22.18+ with native TypeScript stripping, or newer) checks concurrent save requests, edits during a write, duplicate NPC names, canceled/failed opens, campaign isolation, discarded drafts, close cancellation, and autosave suspension through mocked Tauri IPC.
 
 Frontend builds and browser UI checks do not exercise native file dialogs. For desktop verification, create two `.campaign` packages, add/edit NPCs and a local image, split their tabs, close/restart the app, reopen each campaign, and repeat after moving one folder. Check normal window close and canceling the first-save dialog as well.
+
+### Selected native regression batches (Linux)
+
+The synthetic regression runner can execute a fixed, explicit selection of
+existing verifiers against the same already-built host/native pair:
+
+```sh
+python scripts/verify-native-regressions.py --list
+python scripts/verify-native-regressions.py --group authoring \
+  --host target/debug/campaign \
+  --native apps/campaign-native/target/debug/campaign-native \
+  --evidence /tmp/campaign-regression-authoring-new
+python scripts/test-verify-native-regressions.py
+```
+
+Use a new evidence directory and keep both binaries unchanged throughout the
+run. Cases labeled development-fixture require a synthetic development build,
+not the distribution executable. X11 cases require Xvfb, xdotool, xfwm4 and
+system Python with Gio/GLib; the runner allows explicit paths to the X11 tools.
+Each case gets private configuration and evidence directories. The report
+records executable/verifier hashes, checkout identity (not binary build
+provenance), elapsed time, exit status and timeout; failures remain failures.
+Some standalone X11 verifiers use separate child sessions and are deliberately
+excluded from the batch runner pending uniform cleanup supervision. Run those
+individually following their documented prerequisites. This batch is not
+release qualification or evidence of physical monitor, mixed DPI or Wayland
+acceptance.
