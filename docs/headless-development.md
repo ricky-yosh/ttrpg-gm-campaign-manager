@@ -1111,6 +1111,15 @@ or written origin. No reciprocal session-owned link is added. Deletion of
 a beat/session retains the authored historical reference and unavailable
 backlink until the GM explicitly corrects or clears it. Undo restores
 the whole accepted dossier or target deletion as ordinary campaign history.
+A generic `session.update` may not add a beat whose exact ID was absent
+before the edit but is still referenced by any retained thread's exact
+session/beat origin (including archived threads). This prevents accidental
+historical reattachment. Existing beats remain editable/reorderable; the
+same ID in another session and distinct whitespace-preserving IDs are
+separate identities. Undo/redo can restore the accepted historical beat.
+Explicitly clearing the last retained origin permits reuse; no tombstone
+schema or implicit reference changes.
+
 
 Older packages default to no link and upgrade on Save. Retained legacy
 thread snapshots preserve the authoritative saved originRef despite

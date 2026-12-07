@@ -11,7 +11,7 @@ use super::session_places::{PlaceError, SessionPlaceRef, SessionVisit, MAX_VISIT
 use super::*;
 use schemars::{generate::SchemaSettings, schema_for, JsonSchema};
 use serde_json::{json, Value};
-use std::{path::PathBuf, time::Instant};
+use std::{collections::HashSet, path::PathBuf, time::Instant};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -4297,6 +4297,32 @@ impl Session {
         session.visits = before.visits.clone();
         if supplied.get("beats").is_none() {
             session.beats = before.beats.clone();
+        }
+        // A retained thread origin is historical provenance, not a request
+        // to bind a newly authored beat to a removed exact composite ID.
+        // Archived threads retain this protection; explicit history replay
+        // restores the accepted snapshot directly, outside generic editing.
+        let previous_beat_ids: HashSet<&str> =
+            before.beats.iter().map(|beat| beat.id.as_str()).collect();
+        let added_beat_ids: HashSet<&str> = session
+            .beats
+            .iter()
+            .map(|beat| beat.id.as_str())
+            .filter(|id| !previous_beat_ids.contains(id))
+            .collect();
+        if !added_beat_ids.is_empty()
+            && current.threads.iter().any(|thread| {
+                matches!(
+                    &thread.origin_ref,
+                    Some(thread_origin::ThreadOriginRef::Beat { session_id, beat_id })
+                        if session_id == &session.id && added_beat_ids.contains(beat_id.as_str())
+                )
+            })
+        {
+            return Err(CoreError::new(
+                "validation",
+                "A new beat ID cannot reuse a removed historical thread origin.",
+            ));
         }
         for (index, beat) in session.beats.iter_mut().enumerate() {
             let previous = before

@@ -13092,3 +13092,187 @@ fn explicitly_revealed_player_links_are_saved_exact_and_never_resurrected() {
         reopened.close();
     }
 }
+
+#[test]
+fn historical_thread_beat_identity_cannot_be_reused_by_generic_session_update() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("v25-historical-beat.campaign");
+    let mut host = Client::new();
+    let mut rev = revision(&host.ok(
+        "campaign.new",
+        json!({"name":"Exact historical beat","expectedRevision":0}),
+    ));
+    let historical_beat = json!({"id":" same ","title":"Historical title","status":"planned","notes":[{"type":"p","children":[{"text":"PRIVATE_BEAT_NOTES"}]}]});
+    let retained_beat = json!({"id":"retained","title":"Current title","status":"planned","notes":[{"type":"p","children":[{"text":""}]}]});
+    let first = host.ok(
+        "session.create",
+        json!({"title":"First","beats":[historical_beat,retained_beat],"expectedRevision":rev}),
+    );
+    rev = revision(&first);
+    let sid = first["session"]["id"].clone();
+    let other = host.ok(
+        "session.create",
+        json!({"title":"Second","expectedRevision":rev}),
+    );
+    rev = revision(&other);
+    let other_sid = other["session"]["id"].clone();
+    let thread = host.ok(
+        "thread.create",
+        json!({"title":"Origin","expectedRevision":rev}),
+    );
+    let tid = thread["thread"]["id"].clone();
+    let target = json!({"kind":"thread","id":tid});
+    let origin = json!({"kind":"beat","sessionId":sid,"beatId":" same "});
+    let mut dossier = thread["thread"].clone();
+    dossier["originRef"] = origin.clone();
+    rev = revision(&host.ok(
+        "thread.update",
+        json!({"thread":dossier,"expectedRevision":revision(&thread)}),
+    ));
+    let query = json!({"threadId":tid});
+    assert_eq!(
+        host.ok("thread.origin.get", query.clone())["resolved"]["beatTitle"],
+        "Historical title"
+    );
+    let mut removed = first["session"].clone();
+    removed["beats"] = json!([retained_beat]);
+    rev = revision(&host.ok(
+        "session.update",
+        json!({"session":removed,"expectedRevision":rev}),
+    ));
+    let removed = host.ok("session.get", json!({"sessionId":sid}))["session"].clone();
+    let mut attempted = removed.clone();
+    let replacement = json!({"id":" same ","title":"Different authored beat","status":"planned","notes":[{"type":"p","children":[{"text":""}]}]});
+    attempted["beats"]
+        .as_array_mut()
+        .unwrap()
+        .push(replacement.clone());
+    let reject = |host: &mut Client, rev: u64, record: &Value| {
+        let history = host.ok("history.status", json!({}));
+        let workspace = host.ok("workspace.status", json!({}));
+        let presenter = host.ok("presentation.status", json!({}));
+        assert_rejected(
+            host,
+            "session.update",
+            json!({"session":record,"expectedRevision":rev}),
+            "validation",
+        );
+        assert_eq!(host.ok("history.status", json!({})), history);
+        assert_eq!(host.ok("workspace.status", json!({})), workspace);
+        assert_eq!(host.ok("presentation.status", json!({})), presenter);
+    };
+    reject(&mut host, rev, &attempted);
+    assert_eq!(
+        host.ok("thread.origin.get", query.clone())["resolved"]["beatAvailable"],
+        false
+    );
+    // Undo and redo restore the exact previously accepted history; the
+    // generic edit guard never acts as a tombstone against history replay.
+    rev = revision(&host.ok("history.undo", json!({"expectedRevision":rev})));
+    let restored = host.ok("thread.origin.get", query.clone());
+    assert_eq!(restored["originRef"], origin);
+    assert_eq!(restored["resolved"]["beatTitle"], "Historical title");
+    rev = revision(&host.ok("history.redo", json!({"expectedRevision":rev})));
+    rev = revision(&host.ok(
+        "record.archive",
+        json!({"target":target,"expectedRevision":rev}),
+    ));
+    reject(&mut host, rev, &attempted);
+    let committed = host.ok("campaign.save", json!({"path":path,"expectedRevision":rev}));
+    assert_eq!(committed["campaign"]["threads"][0]["originRef"], origin);
+    host.close();
+    // Authentic v25 package with retained legacy exact whitespace identity
+    // and no v26 table, not a constructed working-copy-only mock.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let db = turso::Builder::new_local(path.join("campaign.sqlite").to_str().unwrap())
+            .build()
+            .await
+            .unwrap();
+        let connection = db.connect().unwrap();
+        connection
+            .execute("DROP TABLE player_link_reveals", ())
+            .await
+            .unwrap();
+        connection
+            .execute("PRAGMA user_version=25", ())
+            .await
+            .unwrap();
+    });
+    let mut host = Client::new();
+    rev = revision(&host.ok("campaign.open", json!({"path":path,"expectedRevision":0})));
+    assert_eq!(
+        host.ok("thread.origin.get", query.clone())["originRef"],
+        origin
+    );
+    assert_eq!(
+        host.ok("thread.origin.get", query.clone())["resolved"]["beatAvailable"],
+        false
+    );
+    reject(&mut host, rev, &attempted);
+    // Same raw beat ID in another session is a distinct composite; adding it
+    // does not reactivate the historical reference in the first session.
+    let mut second = host.ok("session.get", json!({"sessionId":other_sid}))["session"].clone();
+    second["beats"] = json!([replacement]);
+    rev = revision(&host.ok(
+        "session.update",
+        json!({"session":second,"expectedRevision":rev}),
+    ));
+    // Unpadded ID in the original owner is also a distinct exact identity;
+    // reorder/edit an existing beat without disturbing historical provenance.
+    let mut first = host.ok("session.get", json!({"sessionId":sid}))["session"].clone();
+    first["beats"][0]["title"] = json!("Edited current title");
+    first["beats"].as_array_mut().unwrap().insert(
+        0,
+        json!({"id":"same","title":"Unpadded current beat","status":"planned","notes":[{"type":"p","children":[{"text":""}]}]}),
+    );
+    rev = revision(&host.ok(
+        "session.update",
+        json!({"session":first,"expectedRevision":rev}),
+    ));
+    let resolved = host.ok("thread.origin.get", query.clone());
+    assert_eq!(resolved["originRef"], origin);
+    assert_eq!(resolved["resolved"]["beatAvailable"], false);
+    let mut first = host.ok("session.get", json!({"sessionId":sid}))["session"].clone();
+    first["beats"]
+        .as_array_mut()
+        .unwrap()
+        .push(historical_beat.clone());
+    reject(&mut host, rev, &first);
+    // Explicitly clearing the last retained origin permits ordinary new
+    // authoring; the guard does not introduce permanent tombstones.
+    rev = revision(&host.ok(
+        "record.restore",
+        json!({"target":target,"expectedRevision":rev}),
+    ));
+    let mut thread = host.ok("thread.get", query.clone())["thread"].clone();
+    thread["originRef"] = Value::Null;
+    rev = revision(&host.ok(
+        "thread.update",
+        json!({"thread":thread,"expectedRevision":rev}),
+    ));
+    rev = revision(&host.ok(
+        "session.update",
+        json!({"session":first,"expectedRevision":rev}),
+    ));
+    assert_eq!(
+        host.ok("thread.origin.get", query.clone())["originRef"],
+        Value::Null
+    );
+    host.ok("campaign.save", json!({"expectedRevision":rev}));
+    host.close();
+    let mut fresh = Client::new();
+    fresh.ok("campaign.open", json!({"path":path,"expectedRevision":0}));
+    assert_eq!(
+        fresh.ok("thread.origin.get", query)["originRef"],
+        Value::Null
+    );
+    assert_eq!(
+        fresh.ok("session.get", json!({"sessionId":sid}))["session"]["beats"][2]["id"],
+        " same "
+    );
+    fresh.close();
+}
