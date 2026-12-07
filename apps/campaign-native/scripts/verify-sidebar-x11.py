@@ -326,6 +326,7 @@ def proof():
                 assert exists("presenter-sidebar-wider") and not enabled("presenter-sidebar-wider") and keyed("presenter-sidebar-toggle")["name"]=="Hide sidebar";snapshot(access,gm_ref,"legacy-default-sidebar");capture(gm_wid,"legacy-default-sidebar");click("shell-mode-gm");wait(lambda:enabled("workspace-sidebar"));ack_action("workspace-sidebar",dict(kind="setSidebar",open=False,width=256.0));wait(lambda:keyed("workspace-sidebar")["name"]=="Show sidebar")
                 return
             # A focused private text draft must block sidebar/mode changes without sending an action.
+            click("npc-edit");wait(lambda:enabled("description-field"))
             field=keyed("description-field");assert call(access,tuple(field["ref"]),COMPONENT,"GrabFocus")[0]
             wait(lambda:FOCUSED in keyed("description-field")["states"]);xdo("key","End");xdo("type"," PRIVATE_SIDEBAR_DRAFT")
             wait(lambda:not enabled("workspace-sidebar") and not enabled("shell-mode-presenter"));assert len(actions())==0

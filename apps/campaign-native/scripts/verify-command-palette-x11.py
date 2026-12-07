@@ -337,7 +337,7 @@ def proof():
             wait(lambda:exists("open-campaign") and ENABLED in keyed("open-campaign")["states"])
             click("open-campaign");wait(lambda:wire_count("campaign.open")==1);settled()
             # Focused rich text/ordinary editor cannot activate global chords.
-            focus("description-field");xdo("key","ctrl+k");time.sleep(.25);assert not exists("palette-input")
+            click("npc-edit");wait(lambda:exists("description-field") and ENABLED in keyed("description-field")["states"]);focus("description-field");xdo("key","ctrl+k");time.sleep(.25);assert not exists("palette-input")
             xdo("key","ctrl+shift+l");time.sleep(.25);assert not exists("palette-input")
             focus("shell-mode-gm");xdo("key","F1");wait(lambda:exists("keyboard-help-close"));help_rows=snapshot(access,gm_ref,"keyboard-help");assert "global search" in json.dumps(help_rows).lower() and "layout switcher" in json.dumps(help_rows).lower();xdo("key","Escape");settled()
             # Hold current public guide while all palette operations run.

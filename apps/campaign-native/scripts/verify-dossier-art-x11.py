@@ -24,7 +24,9 @@ from PIL import Image, ImageChops
 APP = Path(__file__).resolve().parent.parent
 HOST = Path(os.environ.get("CAMPAIGN_HOST", APP.parent.parent / "target/debug/campaign")).resolve()
 NATIVE = Path(os.environ.get("CAMPAIGN_NATIVE_BIN", APP / "target/debug/campaign-native")).resolve()
-OUT = Path(sys.argv[1]).resolve() if len(sys.argv) == 2 else Path(tempfile.mkdtemp(prefix="native-a11y-proof-"))
+OUT = Path(sys.argv[1]).resolve() if len(sys.argv) >= 2 else Path(tempfile.mkdtemp(prefix="native-a11y-proof-"))
+PAGE = "--npc-page" in sys.argv[2:]
+assert len(sys.argv) <= 2 or sys.argv[2:] == ["--npc-page"]
 OUT.mkdir(parents=True, exist_ok=True)
 PACKAGE = Path(tempfile.mkdtemp(prefix="synthetic-", dir=OUT)) / "synthetic.campaign"
 WIRE = OUT / "wire.jsonl"
@@ -65,6 +67,7 @@ def seed():
         npc["presentation"].update(banner=art("banner",banner=True),portrait=art("portrait",(70,100)))
         npc["presentation"]["statblock"]["tokenImage"]=art("token")
         npc["presentation"]["playerDescription"]="An ordinary guide."
+        if PAGE:npc["presentation"]["gmReference"]["background"]="PRIVATE ORIGINAL REFERENCE"
         npc=edit("npc.update",npcId=npc["id"],presentation=npc["presentation"],notes=[{"type":"p","children":[{"text":"PRIVATE_DOSSIER_ART"}]}])["npc"]
         other=edit("npc.create",name="Synthetic other guide")["npc"]
         other["presentation"]["banner"]=art("other",banner=True)
@@ -312,7 +315,8 @@ def proof():
                 assert raster["name"] and COMPONENT in raster["interfaces"],raster
                 extents=call(access,tuple(raster["ref"]),COMPONENT,"GetExtents",GLib.Variant("(u)",(1,)))[0]
                 x,y,w,h=extents
-                assert 3.98 < w/h < 4.02,extents
+                if name=="location_banner":assert 3.98 < w/h < 4.02,extents
+                else:assert w/h>=3.98 and h<=181,extents
                 x0,y0,x1,y1=box
                 # The actual center stripe excludes the WebP transition at its edges.
                 assert x1-x0>=w*.95 and y1-y0>=h*.75,(box,extents)
@@ -332,6 +336,71 @@ def proof():
             xdo("windowactivate","--sync",gm_wid)
             click("pause");wait(lambda:wire_count("presentation.pause")==1)
             measure(player_wid,"held-before",["portrait"],set(DECODED)-{"portrait"})
+            if PAGE:
+                assert not exists("description-field") and enabled("npc-edit")
+                assert not exists("npc-notes-structure-toggle") and not exists("npc-reference-gm-background")
+                wide=owner("npc-page-wide-read",["banner","portrait","token"])
+                assert wide["portrait"][1][0] + 200 < wide["token"][1][0],wide
+                assert wide["banner"][1][0] < wide["token"][1][0] < wide["banner"][1][2]-200
+                def replace(key,value):
+                    row=keyed(key);assert EDITABLE in row["states"],row
+                    assert call(access,tuple(row["ref"]),COMPONENT,"GrabFocus")[0]
+                    wait(lambda:FOCUSED in keyed(key)["states"])
+                    xdo("key","ctrl+a");xdo("type","--clearmodifiers",value)
+                    wait(lambda:keyed(key).get("text")==value)
+                def page_top():
+                    xdo("mousemove","--window",gm_wid,600,700)
+                    xdo("click","--repeat",10,4)
+                    time.sleep(1.0)
+                def page_button(key):
+                    # Real pointer click in the actual presented viewport.
+                    page_top()
+                    row=wait(lambda:row if (row:=keyed(key)) and ENABLED in row["states"] else None)
+                    x,y,w,h=call(access,tuple(row["ref"]),COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0]
+                    assert w>0 and h>0,(key,x,y,w,h)
+                    xdo("mousemove",int(x+w/2),int(y+h/2));xdo("click",1)
+                click("npc-edit");wait(lambda:enabled("description-field"))
+                replace("description-field","Never committed")
+                replace("npc-reference-gm-background","PRIVATE CANCELLED")
+                replace("npc-notes-leaf-0-c0","PRIVATE CANCELLED NOTE")
+                capture(gm_wid,"npc-page-dirty-cancel")
+                assert wire_count("npc.update",sent=True)==0
+                page_button("discard");wait(lambda:enabled("npc-edit") and not exists("description-field"))
+                assert wire_count("npc.update",sent=True)==0
+                click("npc-edit");wait(lambda:enabled("description-field"))
+                replace("description-field","An updated public guide.")
+                replace("npc-reference-gm-background","PRIVATE EDITED REFERENCE")
+                replace("npc-notes-leaf-0-c0","PRIVATE EDITED NOTE")
+                assert wire_count("npc.update",sent=True)==0
+                capture(gm_wid,"npc-page-wide-edit")
+                page_button("apply");wait(lambda:wire_count("npc.update")==1 and enabled("npc-edit"))
+                click("save-campaign");wait(lambda:wire_count("campaign.save")==1)
+                measure(player_wid,"held-after-save",["portrait"],set(DECODED)-{"portrait"})
+                assert subprocess.run(["compare","-metric","AE",str(OUT/"held-before.png"),str(OUT/"held-after-save.png"),"null:"],capture_output=True,text=True).returncode==0
+                page_button("npc-history-undo");wait(lambda:wire_count("history.undo")==1 and enabled("npc-edit"))
+                click("save-campaign");wait(lambda:wire_count("campaign.save")==2)
+                wait(lambda:enabled("npc-edit"))
+                assert not exists("description-field")
+                # Actual native window resize and reflow; use pane width, not whole window.
+                xdo("windowsize",gm_wid,1050,1500)
+                def narrow_ready(name):
+                    boxes=owner(name,["banner","portrait","token"])
+                    return boxes if abs(boxes["portrait"][1][0]-boxes["token"][1][0])<40 else None
+                narrow=wait(lambda:narrow_ready("npc-page-narrow-read"),30)
+                assert abs(narrow["portrait"][1][0]-narrow["token"][1][0])<40,narrow
+                assert narrow["portrait"][1][1]<narrow["token"][1][1],narrow
+                xdo("windowsize",gm_wid,1600,1500)
+                wait(lambda:owner("npc-page-restored-wide",["banner","portrait","token"])["token"][1][0] > wide["portrait"][1][0]+200)
+                # Splitting a wide native window creates a narrow active pane.
+                click("split-right-2");wait(lambda:wire_count("workspace.apply")>=1)
+                split=wait(lambda:narrow_ready("npc-page-split-narrow"),30)
+                assert abs(split["portrait"][1][0]-split["token"][1][0])<40,split
+                assert split["portrait"][1][1]<split["token"][1][1],split
+                measure(player_wid,"held-after",["portrait"],set(DECODED)-{"portrait"})
+                assert subprocess.run(["compare","-metric","AE",str(OUT/"held-before.png"),str(OUT/"held-after.png"),"null:"],capture_output=True,text=True).returncode==0
+                click("stop");wait(lambda:wire_count("presentation.stop")==1 and not window("Player preview"))
+                (OUT/"measurements.json").write_text(json.dumps(dict(measurements=MEASUREMENTS,**HASHES),indent=2))
+                return
             click(f"t-tab-{TABS['other']}");owner("other-npc",["other"])
             click(f"t-tab-{TABS['location']}");owner("location",["location_banner","location_image"])
             click(f"t-tab-{TABS['faction']}");owner("faction",["faction"])
@@ -360,13 +429,50 @@ proof()
 requests=[("campaign.open",dict(path=str(PACKAGE),expectedRevision=0)),("campaign.inspect",{}),("presentation.status",{}),("presentation.live",{})]
 rows=[json.loads(x) for x in subprocess.check_output([HOST,"run"],text=True,input="".join(json.dumps(dict(method=m,params=p))+"\n" for m,p in requests)).splitlines()]
 assert all("result" in row for row in rows),rows
-assert rows[1]["result"]["campaign"]==BASELINE
+actual=rows[1]["result"]["campaign"]
+if PAGE:
+    # Two explicit saves necessarily advance package updatedAt. Every other
+    # campaign value, including all exact raw owner records, must match.
+    from datetime import datetime
+    assert datetime.fromisoformat(actual["updatedAt"])>datetime.fromisoformat(BASELINE["updatedAt"])
+    assert actual==dict(BASELINE,updatedAt=actual["updatedAt"])
+else:assert actual==BASELINE
 assert rows[2]["result"]["status"]=="stopped" and rows[3]["result"] is None
 for file,raw in ASSETS.items():assert (PACKAGE/"assets"/file).read_bytes()==raw
 wire=[json.loads(x) for x in WIRE.read_text().splitlines()]
 assert all(row["ok"] for row in wire if row["phase"]=="ack")
 description=json.loads(subprocess.check_output([HOST,"run"],input=json.dumps(dict(method="system.describe",params={}))+"\n",text=True))["result"]
 mutations=[row["method"] for row in wire if row["phase"]=="sent" and row["method"] in description["mutations"]]
-assert set(mutations)<={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat"},mutations
+allowed={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat"}
+if PAGE:
+    allowed|={"npc.update","campaign.save","history.undo"}
+    assert mutations.count("npc.update")==1 and mutations.count("history.undo")==1 and mutations.count("campaign.save")==2,mutations
+    update=next(row["params"] for row in wire if row["phase"]=="sent" and row["method"]=="npc.update")
+    original=BASELINE["npcs"][0]
+    expected=json.loads(json.dumps(original))
+    expected["presentation"]["playerDescription"]="An updated public guide."
+    expected["presentation"]["gmReference"]["background"]="PRIVATE EDITED REFERENCE"
+    expected["notes"][0]["children"][0]["text"]="PRIVATE EDITED NOTE"
+    assert update["npcId"]==original["id"] and update["presentation"]==expected["presentation"] and update["notes"]==expected["notes"],update
+    saved=[r["result"]["campaign"] for r in wire if r["phase"]=="ack" and r["method"]=="campaign.save"]
+    assert len(saved)==2 and saved[0]["npcs"]==[expected,*BASELINE["npcs"][1:]]
+    assert saved[1]["npcs"]==BASELINE["npcs"]
+    held={"kind":"npc","name":original["name"],"description":original["presentation"]["playerDescription"],
+          "portraitUrl":original["presentation"]["portrait"]["url"]}
+    updated=dict(held,description="An updated public guide.")
+    states=[r["result"] for r in wire if r["phase"]=="ack" and r["method"]=="presentation.status" and r["result"]["status"]=="paused"]
+    assert states and all(r["live"]==held and r["next"] in (held,updated) for r in states),states
+    assert any(r["next"]==updated for r in states) and states[-1]["next"]==held,states
+    workspace=[r["params"] for r in wire if r["phase"]=="sent" and r["method"]=="workspace.apply"]
+    assert workspace and all(r["campaignId"]==CID for r in workspace),workspace
+    assert workspace[-1]["action"]==dict(kind="split",tabId=TABS["npc"],targetPaneId=2,axis="horizontal",side="after"),workspace
+    assert [r["expectedWorkspaceRevision"] for r in workspace]==list(range(workspace[0]["expectedWorkspaceRevision"],workspace[0]["expectedWorkspaceRevision"]+len(workspace))),workspace
+    for row in workspace[:-1]:
+        action=row["action"]
+        assert action["kind"]=="setPosition" and action["tabId"]==TABS["npc"],action
+        position=action["position"]
+        assert position==dict(scrollX=0.0,scrollY=position["scrollY"],camera=None,selectedPinId=None,selectedRecordId=None,inspector=None,catalog=None,filter=""),position
+        assert 0<=position["scrollY"]<10_000,position
+assert set(mutations)<=allowed,mutations
 assert all(mutations.count(m)==1 for m in ("campaign.open","presentation.stage","presentation.play","presentation.pause","presentation.stop")),mutations
-print("PASS exact private seven-slot dossier rasters and held player pixel isolation; fresh campaign and assets unchanged",OUT)
+print("PASS explicit NPC page edit/cancel/apply/Undo, actual pane reflow and held player isolation" if PAGE else "PASS exact private seven-slot dossier rasters and held player pixel isolation; fresh campaign and assets unchanged",OUT)

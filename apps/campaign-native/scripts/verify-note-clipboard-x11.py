@@ -332,8 +332,10 @@ def proof():
                 assert not wire_count("npc.update",sent=True)
                 assert not wire_count("campaign.save",sent=True)
             wait(lambda:enabled("open-campaign"));click("open-campaign")
-            wait(lambda:wire_count("campaign.open")==1 and enabled(key("structure-toggle")))
+            wait(lambda:wire_count("campaign.open")==1 and enabled("npc-edit"))
+            assert not exists(key("structure-toggle"))
             pixels("initial",True,False)
+            click("npc-edit");wait(lambda:enabled(key("structure-toggle")))
             # A real image on the OS clipboard alone does nothing. Ordinary
             # text-field Ctrl+V does not consume it as a structural image.
             helper=own("image",NEW_PNG)
@@ -412,7 +414,8 @@ def proof():
             app_ref=wait(registered)
             gm_ref=wait(lambda:native_windows(access,app_ref).get("Campaign Manager"))
             wait(lambda:enabled("open-campaign"));click("open-campaign")
-            wait(lambda:enabled(key("structure-toggle")))
+            wait(lambda:enabled("npc-edit"))
+            assert not exists(key("structure-toggle"))
             pixels("fresh-reopened",False,True)
         finally:
             for p in reversed(PROCESSES):

@@ -73,7 +73,7 @@ def capture(name,window,checkpoint,full):
     def select_all(t):events.append(dict(t=t,type="key",name="a",cmd=True,window="gm"))
     tap(.35,"open-path");type_at(.5,str(path));t=len(str(path))*.025+1.1
     tap(t,"open-campaign");tap(t+1,"npc-0")
-    tap(t+2,"description-field");type_at(t+2.2," updated")
+    tap(t+1.65,"npc-edit");tap(t+2,"description-field");type_at(t+2.2," updated")
     tap(t+3,"npc-notes-leaf-0-c0");select_all(t+3.1);type_at(t+3.2,"PRIVATE_NPC_CANARY revised")
     tap(t+4,"workspace-sessions")  # Dirty combined NPC draft must block focus.
     if full:

@@ -106,7 +106,7 @@ def ack(wire,m):return [x for x in wire if x["phase"]=="ack"and x["method"]==m]
 e=opening()
 tap(e,3.2,"npc-0");tap(e,4.5,"stage-npc");tap(e,5.8,"play")
 tap(e,7.2,"close-campaign");tap(e,8.0,"stop")
-tap(e,9.5,"description-field");type_at(e,9.7,description)
+tap(e,9.05,"npc-edit");tap(e,9.5,"description-field");type_at(e,9.7,description)
 tap(e,10.5,"toggle-recovery");tap(e,11.1,"recovery-choose-checkpoint");answer(e,11.6)
 tap(e,12.2,"recovery-choose-checkpoint");answer(e,12.7,snapshot)
 tap(e,13.2,"recovery-checkpoint") # disabled: local draft not accepted
@@ -176,7 +176,7 @@ assert sent(w,"recovery.restore")[0]["params"]["expectedIntegritySha256"]==diges
 # where the session is still available.
 for mode in ("bad-checkpoint","drop-checkpoint"):
     target=work/(mode+".campaign-recovery.json")
-    e=opening();tap(e,3.2,"npc-0");tap(e,4.4,"description-field");type_at(e,4.6,"Working synthetic")
+    e=opening();tap(e,3.2,"npc-0");tap(e,4.0,"npc-edit");tap(e,4.4,"description-field");type_at(e,4.6,"Working synthetic")
     tap(e,5.4,"apply");tap(e,6.7,"toggle-recovery");tap(e,7.4,"recovery-choose-checkpoint");answer(e,7.9,target)
     tap(e,8.5,"recovery-checkpoint")
     tree,w=run(mode,e,10.5,mode=mode)

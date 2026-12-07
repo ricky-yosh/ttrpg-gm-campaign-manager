@@ -110,6 +110,7 @@ def capture(name, owner, save=True):
     if owner=="npc":
         prefix="npc-notes"
         tap(t,"npc-0")
+        tap(t+.65,"npc-edit")
         tap(t+1,prefix+"-structure-toggle")
         tap(t+2,prefix+"-select-block-0")
         tap(t+3,prefix+"-insert-after-heading-0")

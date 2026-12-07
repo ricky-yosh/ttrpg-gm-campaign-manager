@@ -877,7 +877,10 @@ fn pane_content(state: &State, kit: &Kit, pane_id: Id, active: Option<&Tab>, foc
                 kit,
                 "record",
                 &scope,
-                state.blocked() || state.draft_dirty() || state.map_label_dirty(),
+                state.blocked()
+                    || state.draft_dirty()
+                    || state.map_label_dirty()
+                    || state.npc_editing(),
                 State::lifecycle_event,
             );
             let read_only = !panel.may_edit(&scope);
@@ -1059,7 +1062,10 @@ pub(crate) fn faction_record_panel(state: &State, kit: &Kit, regular: impl FnOnc
                     State::toggle_faction_panel,
                 )
                 .disabled(
-                    state.blocked() || state.draft_dirty() || state.faction_guard().is_none(),
+                    state.blocked()
+                        || state.draft_dirty()
+                        || state.npc_editing()
+                        || state.faction_guard().is_none(),
                 ),
             )
             .child(regular());
@@ -1070,7 +1076,12 @@ pub(crate) fn faction_record_panel(state: &State, kit: &Kit, regular: impl FnOnc
         }
     }
 }
-fn artwork_knowledge_panel(state: &State, kit: &Kit, regular: impl FnOnce() -> El) -> El {
+fn artwork_knowledge_panel(
+    state: &State,
+    kit: &Kit,
+    gallery: bool,
+    regular: impl FnOnce() -> El,
+) -> El {
     if state.artwork_editor.guard().is_some() {
         return col()
             .key("artwork-open-panel")
@@ -1099,7 +1110,7 @@ fn artwork_knowledge_panel(state: &State, kit: &Kit, regular: impl FnOnce() -> E
         controls = controls.child(
             Button::new(slot.label())
                 .variant(ButtonVariant::Ghost)
-                .disabled(state.blocked() || state.draft_dirty())
+                .disabled(state.blocked() || state.draft_dirty() || state.npc_editing())
                 .on_press(move |s: &mut State| s.open_artwork(slot))
                 .build(kit)
                 .key(format!("artwork-slot-{slot:?}")),
@@ -1110,7 +1121,7 @@ fn artwork_knowledge_panel(state: &State, kit: &Kit, regular: impl FnOnce() -> E
         .w_full()
         .gap(6.)
         .child(controls);
-    if let Some(art) = state.private_artwork_view() {
+    if gallery && let Some(art) = state.private_artwork_view() {
         body = body.child(art);
     }
     if state.knowledge_available() {
@@ -1127,7 +1138,7 @@ fn artwork_knowledge_panel(state: &State, kit: &Kit, regular: impl FnOnce() -> E
                 state.current_knowledge(),
                 kit,
                 "party-knowledge",
-                state.blocked() || state.draft_dirty(),
+                state.blocked() || state.draft_dirty() || state.npc_editing(),
                 State::apply_knowledge,
             ));
     }
@@ -1145,7 +1156,7 @@ fn artwork_knowledge_panel(state: &State, kit: &Kit, regular: impl FnOnce() -> E
                 state.current_player_links(),
                 kit,
                 state.player_link_page,
-                state.blocked() || state.draft_dirty(),
+                state.blocked() || state.draft_dirty() || state.npc_editing(),
                 State::apply_player_link,
                 State::set_player_link_page,
             ));
@@ -1258,7 +1269,12 @@ fn pane_record_content(
         Destination::Record { .. } if tab.destination.npc_id().is_some() => {
             let id = tab.destination.npc_id().unwrap();
             if focused && state.editor_ready(&tab.destination) && state.selected.as_ref().is_some_and(|npc| npc.id == id) {
-                relationship_record_panel(state,kit,||artwork_knowledge_panel(state,kit,||faction_record_panel(state,kit,||editor(state, kit))))
+                if state.show_relationships || state.show_faction_panel || state.artwork_editor.guard().is_some() {
+                    relationship_record_panel(state,kit,||artwork_knowledge_panel(state,kit,false,||faction_record_panel(state,kit,col)))
+                } else {
+                    let controls = relationship_record_panel(state,kit,||artwork_knowledge_panel(state,kit,false,||faction_record_panel(state,kit,col)));
+                    editor(state, kit, pane_id, controls)
+                }
             } else {
                 let npc = state.campaign.as_ref().and_then(|campaign| campaign.npcs.iter().find(|npc| npc.id == id));
                 let mut panel = col().w_full().padding(16.0).gap(12.0)
@@ -1279,7 +1295,7 @@ fn pane_record_content(
         }
         Destination::Record {record_kind:RecordKind::Location|RecordKind::Faction,..} => {
             if focused && state.editor_ready(&tab.destination) {
-                relationship_record_panel(state,kit,||artwork_knowledge_panel(state,kit,||if matches!(&tab.destination,Destination::Record{record_kind:RecordKind::Faction,..}){faction_record_panel(state,kit,||dossier_view(&state.dossier,&state.dossier_index(),kit,"dossier",State::dossier_lens,State::apply_external_draft,State::discard_external_draft))}
+                relationship_record_panel(state,kit,||artwork_knowledge_panel(state,kit,true,||if matches!(&tab.destination,Destination::Record{record_kind:RecordKind::Faction,..}){faction_record_panel(state,kit,||dossier_view(&state.dossier,&state.dossier_index(),kit,"dossier",State::dossier_lens,State::apply_external_draft,State::discard_external_draft))}
                  else{dossier_view(&state.dossier,&state.dossier_index(),kit,"dossier",State::dossier_lens,State::apply_external_draft,State::discard_external_draft)}))
             } else {
                 col().w_full().padding(16.).gap(12.).child(heading(&title(state,&tab.destination)))
@@ -1288,7 +1304,7 @@ fn pane_record_content(
         }
         Destination::Record {record_kind:RecordKind::Item,..} => {
             if focused && state.editor_ready(&tab.destination) {
-                artwork_knowledge_panel(state,kit,||public_card_record_panel(state,kit,||item_view(&state.item_editor,kit,"item",State::item_lens,State::apply_external_draft,State::discard_external_draft)))
+                artwork_knowledge_panel(state,kit,true,||public_card_record_panel(state,kit,||item_view(&state.item_editor,kit,"item",State::item_lens,State::apply_external_draft,State::discard_external_draft)))
             }else{
                 col().w_full().padding(16.).gap(12.).child(heading(&title(state,&tab.destination)))
                     .child(if state.editor_archived(&tab.destination){muted("Archived item (read only). Restore it explicitly before editing.")}else if focused{muted("Accepted item unavailable; reopen or refresh explicitly.")}else{button(kit,&format!("focus-pane-{pane_id}"),"Focus to edit",true,true,Action::Focus{tab_id:tab.id})})

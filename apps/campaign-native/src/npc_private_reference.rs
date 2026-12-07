@@ -371,13 +371,14 @@ impl LiteralDraft {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Section {
+pub(crate) enum Section {
     Narrative,
     Statistics,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Gesture {
     Section(Section),
+    ToggleEmpty(Section),
     ReplaceLong(Field),
 }
 #[derive(Clone, Debug)]
@@ -451,6 +452,9 @@ pub(crate) struct PrivateReferenceDraft {
     original_data: Value,
     fields: Vec<LiteralDraft>,
     section: Section,
+    inline: bool,
+    show_empty_narrative: bool,
+    show_empty_statistics: bool,
     generation: u64,
     stale_input: TextEdit,
 }
@@ -494,10 +498,17 @@ impl PrivateReferenceDraft {
             original_data: data.clone(),
             fields,
             section: Section::Narrative,
+            inline: false,
+            show_empty_narrative: false,
+            show_empty_statistics: false,
             generation: epoch(),
             stale_input: TextEdit::new("")
                 .with_input_budget(InputBudget::chars(MAX_REFERENCE_BYTES)),
         })
+    }
+    pub(crate) fn use_inline_sections(&mut self) {
+        self.inline = true;
+        self.invalidate_controls();
     }
     pub(crate) fn scope(&self) -> &ReferenceScope {
         &self.scope
@@ -559,8 +570,43 @@ impl PrivateReferenceDraft {
         }
     }
     fn visible(&self, field: Field) -> bool {
+        if !self.inline {
+            return Self::in_section(self.section, field);
+        }
+        let section = match field {
+            Field::Narrative(_) => Section::Narrative,
+            Field::Stat(_) => Section::Statistics,
+        };
+        self.fields
+            .iter()
+            .find(|item| item.field == field)
+            .is_some_and(|item| self.show_empty(section) || Self::populated(item))
+    }
+    fn show_empty(&self, section: Section) -> bool {
+        match section {
+            Section::Narrative => self.show_empty_narrative,
+            Section::Statistics => self.show_empty_statistics,
+        }
+    }
+    fn populated(item: &LiteralDraft) -> bool {
+        !item.literal_text
+            || item
+                .original_text
+                .as_ref()
+                .is_none_or(|value| !value.is_empty())
+            || item.dirty()
+    }
+    #[cfg(test)]
+    pub(crate) fn test_show_optional(&mut self, section: Section) {
+        match section {
+            Section::Narrative => self.show_empty_narrative = true,
+            Section::Statistics => self.show_empty_statistics = true,
+        }
+        self.invalidate_controls();
+    }
+    fn in_section(section: Section, field: Field) -> bool {
         matches!(
-            (self.section, field),
+            (section, field),
             (Section::Narrative, Field::Narrative(_)) | (Section::Statistics, Field::Stat(_))
         )
     }
@@ -583,7 +629,17 @@ impl PrivateReferenceDraft {
             );
         }
         match event.gesture {
-            Gesture::Section(section) => self.section = section,
+            Gesture::Section(section) if !self.inline => self.section = section,
+            Gesture::Section(_) => return Err("Inline reference has no section switch.".into()),
+            Gesture::ToggleEmpty(section) => {
+                if !self.inline || !editing {
+                    return Err("Optional field controls are unavailable.".into());
+                }
+                match section {
+                    Section::Narrative => self.show_empty_narrative = !self.show_empty_narrative,
+                    Section::Statistics => self.show_empty_statistics = !self.show_empty_statistics,
+                }
+            }
             Gesture::ReplaceLong(field) => {
                 if !editing || !self.visible(field) {
                     return Err("Private field is no longer visible.".into());
@@ -778,11 +834,25 @@ pub(crate) struct ReferenceViewContext<'a> {
 /// Embed in the existing GM NPC page; the parent owns Apply/Discard. The lens
 /// must re-evaluate identity/epoch/focus/archive/worker admission when an
 /// actual text event arrives. Blocked or stale controls never edit live data.
+#[cfg(test)]
 pub(crate) fn private_reference_view<S: 'static>(
     draft: &PrivateReferenceDraft,
     kit: &Kit,
     prefix: &str,
     context: ReferenceViewContext<'_>,
+    lens: impl for<'a> Fn(&'a mut S, &ReferenceInput) -> &'a mut TextEdit + 'static,
+    dispatch: impl Fn(&mut S, ReferenceEvent) + 'static,
+) -> El {
+    private_reference_section_view(draft, kit, prefix, context, draft.section, lens, dispatch)
+}
+
+/// The NPC dossier places the two sections into independent column stacks.
+pub(crate) fn private_reference_section_view<S: 'static>(
+    draft: &PrivateReferenceDraft,
+    kit: &Kit,
+    prefix: &str,
+    context: ReferenceViewContext<'_>,
+    section: Section,
     lens: impl for<'a> Fn(&'a mut S, &ReferenceInput) -> &'a mut TextEdit + 'static,
     dispatch: impl Fn(&mut S, ReferenceEvent) + 'static,
 ) -> El {
@@ -802,38 +872,40 @@ pub(crate) fn private_reference_view<S: 'static>(
             move |state| dispatch(state, event.clone()),
         )
     };
-    let mut view=col().w_full().min_w(0.).gap(8.).padding(10.).key(format!("{prefix}-private-reference"))
-        .child(text("PRIVATE GM REFERENCE").font(TextStyle::new(17.,600.)).color(tint("#f0b59f")))
+    let mut view=col().w_full().min_w(0.).gap(8.).padding(10.).key(if section == Section::Narrative {format!("{prefix}-private-reference")} else {format!("{prefix}-tagged-reference")})
+        .child(text(if section == Section::Narrative {"PRIVATE GM REFERENCE"} else {"PRIVATE TAGGED REFERENCE VALUES"}).font(TextStyle::new(17.,600.)).color(tint("#f0b59f")))
         .child(muted("Never sent to the player display. Apply or discard through the NPC draft. Literal reference values only; no gameplay calculations."));
     if context.current != draft.scope() {
         return view.child(muted(
             "NPC context changed; reconcile the retained private draft before editing.",
         ));
     }
-    view = view.child(
-        row()
-            .gap(6.)
-            .child(control(
-                "section-reference",
-                "Narrative",
-                draft.section == Section::Narrative,
-                draft.section != Section::Narrative,
-                Gesture::Section(Section::Narrative),
-            ))
-            .child(control(
-                "section-statblock",
-                "Tagged reference values",
-                draft.section == Section::Statistics,
-                draft.section != Section::Statistics,
-                Gesture::Section(Section::Statistics),
-            )),
-    );
+    if !draft.inline {
+        view = view.child(
+            row()
+                .gap(6.)
+                .child(control(
+                    "section-reference",
+                    "Narrative",
+                    draft.section == Section::Narrative,
+                    draft.section != Section::Narrative,
+                    Gesture::Section(Section::Narrative),
+                ))
+                .child(control(
+                    "section-statblock",
+                    "Tagged reference values",
+                    draft.section == Section::Statistics,
+                    draft.section != Section::Statistics,
+                    Gesture::Section(Section::Statistics),
+                )),
+        );
+    }
     if !enabled {
         view = view.child(muted(
             "Private reference is read-only while archived, stale or busy.",
         ));
     }
-    if draft.section == Section::Statistics {
+    if section == Section::Statistics {
         view = view.child(
             text(draft.field_set().display_name())
                 .font(TextStyle::new(15., 600.))
@@ -851,7 +923,40 @@ pub(crate) fn private_reference_view<S: 'static>(
             view=view.child(muted("Literal descriptive fields only. All other stored data is retained read only; no gameplay calculations."));
         }
     }
-    for item in draft.fields.iter().filter(|item| draft.visible(item.field)) {
+    if draft.inline
+        && editing
+        && draft.fields.iter().any(|item| {
+            PrivateReferenceDraft::in_section(section, item.field)
+                && !PrivateReferenceDraft::populated(item)
+        })
+    {
+        let key = match section {
+            Section::Narrative => "narrative-optional",
+            Section::Statistics => "statistics-optional",
+        };
+        view = view.child(control(
+            key,
+            if draft.show_empty(section) {
+                "Hide empty fields"
+            } else {
+                "Show optional empty fields"
+            },
+            false,
+            true,
+            Gesture::ToggleEmpty(section),
+        ));
+    }
+    for item in draft
+        .fields
+        .iter()
+        .filter(|item| PrivateReferenceDraft::in_section(section, item.field))
+    {
+        if draft.inline
+            && !PrivateReferenceDraft::populated(item)
+            && !(editing && draft.show_empty(section))
+        {
+            continue;
+        }
         let field = item.field;
         let key = field.key();
         let mut block = col()
@@ -918,7 +1023,7 @@ pub(crate) fn private_reference_view<S: 'static>(
         }
         view = view.child(block);
     }
-    if draft.section == Section::Statistics {
+    if section == Section::Statistics {
         let data = &draft.original_data;
         if let Some(object) = data.as_object() {
             // Unknown/out-of-scope fields stay visible as bounded summaries,

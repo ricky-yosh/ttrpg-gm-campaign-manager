@@ -387,6 +387,7 @@ def proof():
             # checkpoint. This must preserve the draft and focus, never
             # auto-apply it, and must leave navigation/mode guarded.
             field_key="npc-notes-leaf-0-c0"
+            click("npc-edit");wait(lambda:enabled(field_key))
             field=keyed(field_key)
             original=field["text"]
             assert call(access,tuple(field["ref"]),COMPONENT,"GrabFocus")[0]

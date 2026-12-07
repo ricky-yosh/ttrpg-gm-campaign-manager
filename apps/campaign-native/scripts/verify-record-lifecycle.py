@@ -118,6 +118,7 @@ def archive_npc(t,tap,replace):
     tap(t+3.6,"record-search-kind-0")
     tap(t+4.4,"record-search-submit")
     tap(t+5.5,"record-search-result-0")
+    tap(t+6.1,"npc-edit")
     replace(t+6.5,"description-field","UNSUBMITTED_DRAFT_CANARY")
     tap(t+7.5,"record-archive") # disabled with local draft
     tap(t+8.2,"workspace-search") # dirty navigation refused
@@ -130,7 +131,7 @@ def archive_npc(t,tap,replace):
     tap(t+16.2,"stage-archived-disabled")
 tree=launch("archived-npc",path,archive_npc,17.3)
 assert "record-restore" in keys(tree), keys(tree).keys()
-assert "description-field" not in keys(tree)
+assert "description-field" not in keys(tree) and "npc-edit" not in keys(tree)
 assert "PRIVATE_LIFECYCLE_CANARY" in json.dumps(tree)
 assert methods("archived-npc").count("record.archive")==1
 assert "record.deletePermanent" not in methods("archived-npc")
@@ -150,7 +151,7 @@ tree=launch("confirmed-delete",path,restore_delete,9.0)
 assert methods("confirmed-delete").count("record.restore")==1
 assert methods("confirmed-delete").count("record.deletePreview")==2
 assert methods("confirmed-delete").count("record.deletePermanent")==1
-assert "description-field" not in keys(tree)
+assert "description-field" not in keys(tree) and "npc-edit" not in keys(tree)
 readback(path,npc_target,None,presenter)
 
 def archive_location_and_item(t,tap,replace):

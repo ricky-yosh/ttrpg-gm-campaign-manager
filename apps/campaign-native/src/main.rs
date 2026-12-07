@@ -728,156 +728,243 @@ fn roster(state: &State, kit: &Kit) -> El {
         )
 }
 
-fn npc_private_reference_panel(state: &State, kit: &Kit) -> El {
-    use npc_private_reference::{ReferenceViewContext, private_reference_view};
+fn npc_private_reference_panel(
+    state: &State,
+    kit: &Kit,
+    section: npc_private_reference::Section,
+) -> El {
+    use npc_private_reference::{ReferenceViewContext, private_reference_section_view};
     let Some(scope) = state.npc_reference_scope() else {
         return muted("Private reference unavailable for this NPC.");
     };
-    let open = state.show_npc_reference;
-    let captured = scope.clone();
-    let mut panel = col().key("npc-reference-panel").w_full().gap(6.).child(
-        Button::new(if open {
-            "Close private GM reference"
-        } else {
-            "Private GM reference…"
-        })
-        .variant(ButtonVariant::Ghost)
-        .disabled(!state.npc_reference_panel_allowed())
-        .on_press(move |s: &mut State| s.toggle_npc_reference(&captured))
-        .build(kit)
-        .key("npc-reference-toggle"),
-    );
-    if !open {
-        return panel;
-    }
     let Some(draft) = state.npc_reference.as_ref() else {
-        return panel.child(muted(
+        return muted(
             state
                 .npc_reference_error
                 .as_deref()
                 .unwrap_or("Accepted private reference retained unchanged."),
-        ));
+        );
     };
-    let editing = state.edit_npc_reference;
-    let captured = scope.clone();
-    panel = panel.child(
-        Button::new(if editing {
-            "Return to reference view"
-        } else {
-            "Edit private reference"
-        })
-        .variant(ButtonVariant::Ghost)
-        .disabled(!state.npc_reference_panel_allowed())
-        .on_press(move |s: &mut State| s.toggle_npc_reference_edit(&captured))
-        .build(kit)
-        .key("npc-reference-edit"),
-    );
-    panel.child(private_reference_view(
+    private_reference_section_view(
         draft,
         kit,
         "npc-reference",
         ReferenceViewContext {
             current: &scope,
             blocked: !state.npc_reference_panel_allowed(),
-            editing,
+            editing: state.npc_editing(),
         },
+        section,
         State::npc_reference_input,
         State::npc_reference_event,
-    ))
+    )
 }
 
-fn editor(state: &State, kit: &Kit) -> El {
-    let mut editor = col()
+fn editor(state: &State, kit: &Kit, pane_id: workspace::Id, controls: El) -> El {
+    use artwork_editor::Slot;
+    use npc_private_reference::Section;
+    let mut body = col()
         .key("npc-editor")
         .w_full()
-        .min_w(0.0)
-        .min_h(0.0)
-        .padding(12.0)
-        .gap(14.0);
-    if let Some(selection) = &state.selected {
-        let epoch = state.npc_epoch();
-        editor = editor
-            .child(heading(&selection.name).key("selected-npc"))
-            .child(muted("Public description").key("description-label"))
-            .child(
-                text_input(&state.description, type_::BODY)
-                    .key("description-field")
-                    .label("Public description")
-                    .w_full()
-                    .min_h(110.0)
-                    .padding(12.0)
-                    .radius(8.0)
-                    .fill(tint("#263239"))
-                    .border(1.0, tint("#677b80"))
-                    .color(tint("#f2e5cd"))
-                    .on_edit(move |s: &mut State| s.npc_description_lens(epoch)),
-            )
-            .child(
-                col()
-                    .key("description-actions")
-                    .w_full()
-                    .gap(6.0)
-                    .child(action_button(
-                        kit,
-                        "apply",
-                        "Apply to campaign",
-                        true,
-                        move |s| {
-                            if s.npc_epoch() == epoch {
-                                s.apply_external_draft();
-                            }
-                        },
-                    ))
-                    .child(action_button(
-                        kit,
-                        "discard",
-                        "Discard draft",
-                        false,
-                        move |s| {
-                            if s.npc_epoch() == epoch {
-                                s.discard_draft();
-                            }
-                        },
-                    )),
-            )
-            .child(
-                muted(if state.draft_dirty() {
-                    "Uncommitted draft — does not change the player window"
-                } else if state.campaign_dirty {
-                    "Working campaign changed — save before publishing changes"
-                } else {
-                    "Accepted description and GM notes"
-                })
-                .key("draft-status"),
-            )
-            .child(
-                col()
-                    .key("gm-rich-notes")
-                    .w_full()
-                    .gap(8.0)
-                    .padding(12.0)
-                    .radius(8.0)
-                    .fill(tint("#332d2c"))
-                    .child(
-                        text("PRIVATE GM NOTES")
-                            .font(type_::LABEL)
-                            .color(tint("#f0b59f"))
-                            .wrap(),
-                    )
-                    .child(rich_notes_view::rich_notes_view(
-                        &state.npc_notes,
-                        "npc-notes",
-                        State::npc_notes_lens,
-                        State::note_structure_allowed,
-                    )),
-            )
-            .child(npc_private_reference_panel(state, kit));
-    } else {
-        editor = editor
-            .child(heading("Campaign workspace").key("empty-editor-title"))
-            .child(muted("Create or open a campaign, then add or select a character. Player output is controlled separately through Presenter.").key("empty-editor-description"));
+        .min_w(0.)
+        .min_h(0.)
+        .padding(12.)
+        .gap(14.);
+    let Some(selection) = &state.selected else {
+        return body.child(heading("Campaign workspace"));
+    };
+    let Some(scope) = state.npc_reference_scope() else {
+        return body
+            .child(heading(&selection.name))
+            .child(muted("Accepted NPC unavailable; refresh explicitly."));
+    };
+    if let Some(banner) = state.private_artwork_slot_view(Slot::NpcBanner) {
+        body = body.child(banner);
     }
-    editor
+    let editing = state.npc_editing();
+    body = body.child(heading(&selection.name).key("selected-npc"));
+    let action_scope = scope.clone();
+    if editing {
+        let cancel_scope = scope.clone();
+        body = body.child(
+            row()
+                .gap(6.)
+                .flex_wrap()
+                .child(
+                    action_button(kit, "apply", "Apply to campaign", true, move |s| {
+                        s.apply_npc_edit(&action_scope)
+                    })
+                    .disabled(state.blocked()),
+                )
+                .child(
+                    action_button(kit, "discard", "Cancel", false, move |s| {
+                        s.cancel_npc_edit(&cancel_scope)
+                    })
+                    .disabled(state.blocked()),
+                ),
+        );
+    } else {
+        body = body.child(
+            row()
+                .gap(6.)
+                .flex_wrap()
+                .child(
+                    action_button(kit, "npc-edit", "Edit NPC", true, move |s| {
+                        s.begin_npc_edit(&action_scope)
+                    })
+                    .disabled(!state.npc_reference_panel_allowed() || state.draft_dirty()),
+                )
+                .child(
+                    action_button(kit, "npc-history-undo", "Undo campaign edit", false, |s| {
+                        s.step_map_history(false)
+                    })
+                    .disabled(state.blocked() || state.draft_dirty()),
+                )
+                .child(
+                    action_button(kit, "npc-history-redo", "Redo campaign edit", false, |s| {
+                        s.step_map_history(true)
+                    })
+                    .disabled(state.blocked() || state.draft_dirty()),
+                ),
+        );
+    }
+    body = body.child(
+        muted(if state.draft_dirty() {
+            "Uncommitted draft — does not change the player window"
+        } else if state.campaign_dirty {
+            "Working campaign changed — save before publishing changes"
+        } else if editing {
+            "Editing a local NPC draft"
+        } else {
+            "Read-only NPC dossier"
+        })
+        .key("draft-status"),
+    );
+    let portrait = col()
+        .w_full()
+        .min_w(0.)
+        .gap(5.)
+        .key("npc-portrait-section")
+        .child(heading("Portrait"))
+        .child(
+            state
+                .private_artwork_slot_view(Slot::NpcPortrait)
+                .unwrap_or_else(|| muted("No portrait selected.")),
+        );
+    let mut description = col()
+        .w_full()
+        .min_w(0.)
+        .gap(6.)
+        .key("npc-player-description")
+        .child(heading("Description for Players").key("description-label"))
+        .child(muted(
+            "Player-safe only after applying and saving. Private notes never appear in Presenter.",
+        ));
+    if editing {
+        let description_scope = scope.clone();
+        description = description.child(
+            text_input(&state.description, type_::BODY)
+                .key("description-field")
+                .label("Description for Players")
+                .w_full()
+                .min_h(110.)
+                .padding(12.)
+                .radius(8.)
+                .fill(tint("#263239"))
+                .border(1., tint("#677b80"))
+                .color(tint("#f2e5cd"))
+                .on_edit(move |s: &mut State| s.npc_description_scoped_lens(&description_scope)),
+        );
+    } else {
+        let saved = selection.public_description();
+        description = description.child(
+            text(if saved.is_empty() {
+                "No description for players.".to_owned()
+            } else {
+                saved.to_owned()
+            })
+            .key("description-read")
+            .selectable(true)
+            .font(type_::BODY)
+            .color(tint("#f2e5cd"))
+            .wrap(),
+        );
+    }
+    let note_content = if editing {
+        let note_scope = scope.clone();
+        rich_notes_view::rich_notes_view(
+            &state.npc_notes,
+            "npc-notes",
+            move |s: &mut State| s.npc_notes_scoped_lens(&note_scope),
+            State::note_structure_allowed,
+        )
+    } else {
+        rich_notes_view::rich_notes_read_view(&state.npc_notes, "npc-notes")
+    };
+    let notes = col()
+        .key("gm-rich-notes")
+        .w_full()
+        .min_w(0.)
+        .gap(8.)
+        .padding(12.)
+        .radius(8.)
+        .fill(tint("#332d2c"))
+        .child(
+            text("PRIVATE GM NOTES")
+                .font(type_::LABEL)
+                .color(tint("#f0b59f"))
+                .wrap(),
+        )
+        .child(note_content);
+    let reference = npc_private_reference_panel(state, kit, Section::Narrative);
+    let right = col().key("npc-linked-records").w_full().min_w(0.).gap(10.)
+        .child(heading("Private tabletop token"))
+        .child(state.private_artwork_slot_view(Slot::NpcToken).unwrap_or_else(|| muted("No token image selected.")))
+        .child(npc_private_reference_panel(state, kit, Section::Statistics))
+        .child(heading("Linked records & artwork"))
+        .child(muted("Artwork, relationships, faction affiliations and knowledge have their own explicit commit controls."))
+        .child(controls);
+    if state.npc_wide_dossier(pane_id) {
+        body.child(
+            row()
+                .key("npc-wide-dossier")
+                .w_full()
+                .min_w(0.)
+                .gap(14.)
+                .child(
+                    col()
+                        .key("npc-narrative-column")
+                        .grow(1.)
+                        .min_w(0.)
+                        .gap(14.)
+                        .child(portrait)
+                        .child(description)
+                        .child(reference)
+                        .child(notes),
+                )
+                .child(
+                    col()
+                        .key("npc-links-column")
+                        .grow(1.)
+                        .min_w(0.)
+                        .gap(14.)
+                        .child(right),
+                ),
+        )
+    } else {
+        body.child(
+            col()
+                .key("npc-stacked-dossier")
+                .w_full()
+                .min_w(0.)
+                .gap(14.)
+                .child(portrait)
+                .child(right)
+                .child(description)
+                .child(reference)
+                .child(notes),
+        )
+    }
 }
 
 fn presenter_tab_panel(state: &State, kit: &Kit) -> El {

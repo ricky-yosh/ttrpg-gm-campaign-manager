@@ -145,7 +145,7 @@ def run(name, owner):
     tap("open-path",.2); type_text(str(path)); tap("open-campaign",1.6)
     if owner=="npc":
         prefix="npc-notes"
-        tap("npc-0",1.8)
+        tap("npc-0",1.8); tap("npc-edit")
     elif owner=="session":
         prefix="session-whereLeftOff"
         tap("workspace-sessions"); tap("directory-2-story-0",1.4); tap("session-edit",1.1)

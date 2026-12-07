@@ -51,6 +51,7 @@ def capture(name,mode,kind,checkpoint):
         # toggling and Stop must remain responsive during the pending request.
         tap(t+4.3,"preview-next");tap(t+4.8,"stop")
     elif kind=="save":
+        tap(t+1.0,"npc-edit")
         tap(t+1.3,"description-field")
         events.append(dict(t=t+1.45,type="key",name="a",cmd=True,window="gm"))
         events.append(dict(t=t+1.6,type="type",text="A saved worker description.",every=.01,window="gm"))

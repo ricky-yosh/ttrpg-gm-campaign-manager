@@ -29,6 +29,13 @@
       "hold": 0.03
     },
     {
+      "t": 0.9750000000000001,
+      "window": "gm",
+      "type": "tap",
+      "key": "npc-edit",
+      "hold": 0.03
+    },
+    {
       "t": 1.1,
       "window": "gm",
       "type": "tap",

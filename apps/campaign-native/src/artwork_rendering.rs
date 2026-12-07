@@ -70,7 +70,7 @@ impl Request {
         for (slot, url) in self.inputs {
             if let Ok(rgba) = decode_private_rgba(&url, remaining) {
                 remaining -= u64::from(rgba.width()) * u64::from(rgba.height());
-                let rgba = if is_banner(slot) {
+                let rgba = if slot == Slot::LocationBanner {
                     let w = rgba.width().min(rgba.height().saturating_mul(4)).max(1);
                     let h = (w / 4).max(1).min(rgba.height());
                     let (x, y) = ((rgba.width() - w) / 2, (rgba.height() - h) / 2);
@@ -122,41 +122,69 @@ pub(crate) fn view(cache: Option<&Cache>, scope: &Scope, record: &Value) -> Opti
     let mut has_art = false;
     let mut body = col().key("private-dossier-art").w_full().gap(5.);
     for &slot in scope.kind.slots() {
-        if record.pointer(slot.pointer()).is_none_or(Value::is_null) {
-            continue;
+        if let Some(item) = view_slot(cache, scope, record, slot) {
+            has_art = true;
+            body = body.child(item);
         }
-        has_art = true;
-        let label = format!("{} — GM dossier", slot.label());
-        let mut item = col()
-            .key(format!("private-art-{slot:?}"))
-            .w_full()
-            .gap(3.)
-            .child(text(label.clone()));
-        if let Some(pixels) = cache.and_then(|c| c.get(scope, record, slot)) {
-            let (w, h) = pixels.size();
-            let aspect = w as f32 / h as f32;
-            // Width/cap are layout-only; intrinsic raster ratio remains intact.
-            let cap = if is_banner(slot) {
-                180. * aspect
-            } else {
-                let cap_h = if slot == Slot::NpcToken { 96. } else { 190. };
-                (cap_h * aspect).min(280.)
-            };
-            item = item.child(
-                el().key(format!("private-art-raster-{slot:?}"))
-                    .pixels(pixels)
-                    .role("image")
-                    .label(label)
-                    .w_full()
-                    .max_w(cap)
-                    .aspect_ratio(aspect),
-            );
-        } else {
-            item = item.child(text("Private artwork preview unavailable."));
-        }
-        body = body.child(item);
     }
     has_art.then_some(body)
+}
+
+pub(crate) fn view_slot(
+    cache: Option<&Cache>,
+    scope: &Scope,
+    record: &Value,
+    slot: Slot,
+) -> Option<El> {
+    if slot.kind() != scope.kind
+        || record["id"].as_str() != Some(&scope.record_id)
+        || record.pointer(slot.pointer()).is_none_or(Value::is_null)
+    {
+        return None;
+    }
+    let label = format!("{} — GM dossier", slot.label());
+    let mut item = col()
+        .key(format!("private-art-{slot:?}"))
+        .w_full()
+        .gap(3.)
+        .child(text(label.clone()));
+    if let Some(pixels) = cache.and_then(|c| c.get(scope, record, slot)) {
+        if slot == Slot::NpcBanner {
+            // The actual dossier width, including a split pane or resized
+            // window, determines cover crop. Keep the accepted pixels intact.
+            return Some(
+                item.child(
+                    el().key(format!("private-art-raster-{slot:?}"))
+                        .pixels_fit(pixels, rune::SurfaceFit::Fill)
+                        .role("image")
+                        .label(label)
+                        .w_full()
+                        .aspect_ratio(4.)
+                        .max_h(180.),
+                ),
+            );
+        }
+        let (w, h) = pixels.size();
+        let aspect = w as f32 / h as f32;
+        let cap = if is_banner(slot) {
+            180. * aspect
+        } else {
+            let cap_h = if slot == Slot::NpcToken { 96. } else { 190. };
+            (cap_h * aspect).min(280.)
+        };
+        item = item.child(
+            el().key(format!("private-art-raster-{slot:?}"))
+                .pixels(pixels)
+                .role("image")
+                .label(label)
+                .w_full()
+                .max_w(cap)
+                .aspect_ratio(aspect),
+        );
+    } else {
+        item = item.child(text("Private artwork preview unavailable."));
+    }
+    Some(item)
 }
 
 #[cfg(test)]
@@ -204,7 +232,10 @@ mod tests {
         let record = serde_json::json!({"id":"npc-1","presentation":{"banner":{"type":"img","url":url},"portrait":{"type":"img","url":url},"statblock":{"tokenImage":null}}});
         let mut s = scope();
         let c = Request::capture(s.clone(), &record).render();
-        assert_eq!(c.get(&s, &record, Slot::NpcBanner).unwrap().size(), (32, 8));
+        assert_eq!(
+            c.get(&s, &record, Slot::NpcBanner).unwrap().size(),
+            (32, 32)
+        );
         assert!(
             c.get(&s, &record, Slot::NpcBanner)
                 .unwrap()
@@ -212,7 +243,9 @@ mod tests {
                 .as_chunks::<4>()
                 .0
                 .iter()
-                .all(|p| *p == [33, 55, 77, 255])
+                .filter(|p| **p == [33, 55, 77, 255])
+                .count()
+                == 32 * 8
         );
         assert_eq!(
             c.get(&s, &record, Slot::NpcPortrait).unwrap().size(),

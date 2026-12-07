@@ -177,7 +177,10 @@ def run(case):
         nonlocal t
         events.append(dict(t=t,type="scroll",key="pane-2-viewport",dy=amount,dur=.35,window="gm"));t+=.7
     enter("open-path",str(path));tap("open-campaign",1.5);tap("npc-1" if case=="unknown" else "npc-0",1.5)
-    sample("collapsed")
+    sample("read")
+    if case=="unknown":
+        t+=.4;sample("unknown")
+    tap("npc-edit")
     if case=="combined":
         replace("description-field","Updated public sentence")
         replace("npc-notes-leaf-0-c0","PRIVATE_NOTE_CHANGED")
@@ -192,19 +195,14 @@ def run(case):
     elif case=="recovery":
         replace("description-field","UNSUBMITTED_PUBLIC")
         replace("npc-notes-leaf-0-c0","PRIVATE_RETAINED_NOTE")
-    tap("npc-reference-toggle",.9);sample("read")
-    if case=="unknown":
-        tap("npc-reference-section-statblock")
-        sample("unknown")
-        tap("npc-reference-section-reference")
-    tap("npc-reference-edit")
+    scroll(2500)
     if case=="combined":
         replace("npc-reference-gm-background","PRIVATE_NEW_BACKGROUND")
         replace("npc-reference-gm-secrets","PRIVATE_NEW_SECRET")
-        tap("npc-reference-section-statblock")
         replace("npc-reference-stat-languages","Invented language")
         sample("tagged")
     else:
+        tap("npc-reference-narrative-optional")
         replace("npc-reference-gm-voice","PRIVATE_FUTURE_VOICE" if case=="unknown" else "PRIVATE_RETAINED_VOICE")
     tap("workspace-threads")
     sample("dirty")
@@ -218,7 +216,8 @@ def run(case):
         # On a normal accepted owner, read view after Apply; edit then discard
         # through the same ordinary NPC owner control, no host mutation.
         if case=="unknown":
-            tap("npc-reference-edit")
+            tap("npc-edit")
+            # Voice is now populated from the preceding saved edit.
             replace("npc-reference-gm-voice","PRIVATE_DISCARDED")
             tap("discard",1.0)
     script=WORK/f"{case}-events.json"
@@ -243,11 +242,12 @@ def run(case):
         frame=min(frames,key=lambda p:abs(int(p.stem.split("_")[1])-frame_target))
         assert abs(int(frame.stem.split("_")[1])-frame_target)<=15
         copy2(frame,OUT/f"{case}-tagged.png")
-    assert exists(trees["collapsed"],"npc-reference-toggle") and not exists(trees["collapsed"],"npc-reference-private-reference")
+    assert exists(trees["read"],"npc-edit") and not exists(trees["read"],"description-field")
+    assert not exists(trees["read"],"npc-notes-structure-toggle")
     assert exists(trees["read"],"npc-reference-private-reference") and not exists(trees["read"],"npc-reference-gm-background")
     assert ("Original private story" if case!="unknown" else "PRIVATE_FUTURE_ORIGINAL") in content(trees["read"])
     dirty=trees["dirty"]
-    assert exists(dirty,"npc-reference-private-reference") and exists(dirty,"npc-reference-edit")
+    assert exists(dirty,"npc-reference-private-reference") and exists(dirty,"apply")
     assert "Apply or discard" in content(dirty)
     if case=="unknown":
         tag=trees["unknown"]

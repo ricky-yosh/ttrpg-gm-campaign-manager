@@ -395,7 +395,7 @@ def proof():
             click("session-capture-discard");wait(lambda:enabled(f"focus-pane-{NP}"))
             # Explicitly promote exact same-name NPC tab, then select its
             # hidden sibling. Independent private identity must change.
-            action_click(f"focus-pane-{NP}",dict(kind="focus",tabId=NT));wait(lambda:exists("description-field"));wait(lambda:has(PRIVATE[4]))
+            action_click(f"focus-pane-{NP}",dict(kind="focus",tabId=NT));wait(lambda:exists("npc-edit") and not exists("description-field"));wait(lambda:has(PRIVATE[4]))
             wait(lambda:enabled(f"focus-pane-{SP}"))
             action_click(f"t-tab-{DT}",dict(kind="focus",tabId=DT));wait(lambda:has(PRIVATE[3]));assert not has(PRIVATE[1])
             wait(lambda:enabled(f"focus-pane-{SP}"))
@@ -403,7 +403,7 @@ def proof():
             assert not has(PRIVATE[1]);snapshot(access,gm_ref,"duplicate-promoted");capture(gm_wid,"duplicate-promoted")
             # Back then Forward are exact tab identity transitions, not
             # automatic promotion or public selection changes.
-            action_click("workspace-back",dict(kind="navigate",direction="back",disposition=None));wait(lambda:exists("description-field"));wait(lambda:enabled(f"focus-pane-{SP}"))
+            action_click("workspace-back",dict(kind="navigate",direction="back",disposition=None));wait(lambda:exists("npc-edit") and not exists("description-field"));wait(lambda:enabled(f"focus-pane-{SP}"))
             action_click("workspace-forward",dict(kind="navigate",direction="forward",disposition=None));wait(lambda:exists("session-capture-text"));wait(lambda:enabled(f"focus-pane-{NP}"))
             # Physical split-handle drag retains the same accepted comparison.
             split_id=BASELINE_WS["state"]["working"]["tree"]["id"]
@@ -418,7 +418,7 @@ def proof():
             # becomes the visible background record, and the duplicate remains
             # editable only as the explicit focused owner.
             action_click(f"move-tab-{DT}-to-{SP}",dict(kind="move",tabId=DT,paneId=SP,index=0))
-            wait(lambda:exists("description-field") and has(PRIVATE[1]));wait(lambda:enabled(f"focus-pane-{NP}"))
+            wait(lambda:exists("npc-edit") and not exists("description-field") and has(PRIVATE[1]));wait(lambda:enabled(f"focus-pane-{NP}"))
             # Focus the session explicitly again; the moved duplicate is now
             # hidden, not fetched or displayed by the immutable comparison.
             action_click(f"t-tab-{ST}",dict(kind="focus",tabId=ST));wait(lambda:exists("session-capture-text") and enabled(f"focus-pane-{NP}"))
