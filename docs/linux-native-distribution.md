@@ -136,9 +136,16 @@ only.
   Linux run found 446 packaged VCS commit pointers, eight packages with
   nested notice candidates and eleven truncated scans. `libwebp-sys` had a
   vendored `vendor/COPYING` candidate but no top-level wrapper notice: this
-  does not resolve the missing wrapper/license obligation. The 34 missing
-  top-level candidates and 15 MPL-identified packages still require upstream
-  source/notice review; publisher metadata is not independent authentication.
+  does not resolve the missing wrapper/license obligation. The follow-up
+  [bounded notice/source triage](linux-notice-triage.md) verifies exact
+  archive hashes against the locks and pinned upstream notice candidates
+  for 30 of the 34 local top-level gaps; four wrapper/root gaps remain.
+  All 15 MPL declarations have candidate evidence, not compliance;
+  notably the published spellbook archive declares dirty VCS metadata,
+  requiring exact source rather than a commit-only pointer. Actual shipped
+  dependency/asset/terms and source-availability review, complete notices
+  and final artifact qualification remain open. Publisher metadata is not
+  independent authentication.
 - Verify optimized builds, graphics/file-picker/projector behavior, clean
   installation and startup on representative Linux hosts; define supported
   CPU/OS targets, runtime libraries, packaging, signing, rollback and update
