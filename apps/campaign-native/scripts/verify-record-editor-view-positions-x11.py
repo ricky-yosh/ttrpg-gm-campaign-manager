@@ -399,8 +399,17 @@ def proof():
             assert offset(NT)==ny
             screenshot("npc-forward");same_content("npc-scrolled","npc-forward")
             mode_before=len(actions())
-            click("shell-mode-presenter");time.sleep(.7);screenshot("presenter-mode")
-            click("shell-mode-gm");time.sleep(.7);screenshot("after-mode-switch")
+            def select_mode_once(key):
+                # Synchronize the single admitted local mode gesture just
+                # after an actual elapsed checkpoint, then observe selected
+                # state. A fixed sleep cannot prove the mode changed.
+                count=wire_count("presentation.heartbeat")
+                wait(lambda:wire_count("presentation.heartbeat")>count,10)
+                time.sleep(.25);wait(lambda:enabled(key));click(key)
+                wait(lambda:20 in keyed(key)["states"])
+            select_mode_once("shell-mode-presenter");screenshot("presenter-mode")
+            select_mode_once("shell-mode-gm");wait(lambda:enabled("npc-edit"))
+            screenshot("after-mode-switch")
             assert len(actions())==mode_before
             assert offset(NT)==ny
             same_content("npc-scrolled","after-mode-switch")

@@ -153,3 +153,83 @@ This focused synthetic Linux X11 proof is for private decorative artwork
 comparison only, not nonfocused map authoring, specialized focused camera/
 catalog concurrency, large-image parity, Wayland, physical display or
 Windows/macOS/release qualification.
+
+## Selected exact-pin regression follow-up
+
+The committed `ba03d235117ee72408eb311ac1d5a0e64e7f598f` selected six-case
+report `/tmp/comparison-image-selected-regressions/report.json`, SHA-256
+`9be3271aa4237d35e853fce491e0b1efee89333f23c7eb43cc7fd1a612e96ec2`,
+completed with three passes and three failures on the same exact
+native `d3c7b8d94e1f35cab4759d0ef31beb6ae536e8cb262c4eb71e940f7724589a1d`
+and v27 host `cecef426f63ee0fadd20c1624c5f6cd2c031d0561dea1ca50b196b68cd3dc6bf`.
+Visible records 86.64s, comparison record positions 43.75s and docking
+35.92s passed. The original failed cases and evidence are retained:
+
+- **Nonfocused-directory-positions, 14.64s:** the harness latched the
+  first positive Session horizontal acknowledgement X235/Y240 before
+  the final momentum acknowledgement X240/Y240. Independent audit
+  reconstructed all four exact raw position-only transitions and
+  status brackets, including Session (0,240), Characters (480,480),
+  Session (235,240), Session (240,240). Original overlap failed at
+  X235. At the actual final X240, independent image comparison
+  showed exact translated pixels except one session-row hover fade
+  (y594–617 in the representative 1900×1700 screenshot; dominant
+  background color delta only two per channel), and exact unchanged
+  neighboring Characters region. The original invocation did not
+  finish its full workflow.
+- **Comparison-image, 25.84s:** all three expected exact camera/scroll
+  transitions succeeded with the same numeric camera values as the
+  direct successful proof; mode-restored and accepted-read art crops
+  had identical dimensions (770×401), but differed in 5,402 pixels
+  with maximum one channel step and best alignment at zero pixel
+  shift. This exact-pixel intermittent remount/rounding failure is
+  not counted as a pass or silently converted to a tolerance.
+- **Record-editor-view-positions, 27.04s:** earlier exact saved offsets
+  and Back/Forward operations had succeeded; the purported after-mode
+  screenshot was actually still Presenter mode. The harness had
+  used one fixed sleep after its GM mode click and had not observed
+  the selected control or returned focused pane. No record-position
+  crop could legitimately be compared in that screenshot.
+
+A scoped **verifier-only** correction retained strict raw and pixel
+assertions. Directory verification now waits for the latest completed
+independent status/acknowledgement and a bounded quiet interval, permits
+only bounded monotonically advancing intermediate horizontal writes to
+the same exact Session tab and independently audits each complete raw
+transition. It moves the pointer outside the pane and compares complete
+translated overlap and other-pane pixels without RGB tolerance.
+Record-editor mode gestures synchronize just after a real elapsed
+checkpoint acknowledgement and require actual selected-state and returned
+focused NPC controls, one admitted action each. Decorative art remount
+and fresh-reopen comparisons permit bounded repeat captures but require
+the exact same full RGB crop (no tolerance). These capture helpers retain
+later named retries; if a later attempt is selected, it replaces the
+canonical screenshot. No repeat captures were needed by either corrected
+directory or image direct exact comparison in the final report.
+
+The corrected focused report
+`/tmp/comparison-image-focused-strict-rerun/report.json`, SHA-256
+`d5321e055ebeeceedc7aca794d8a8dd34e000c3ca8e2eadb797d582e7bdb6f92`,
+completed **3/3 PASS**, same immutable binary pair and dirty verifier
+checkout based on `ba03d23`, with no pinned binary/tracked-verifier
+drift:
+
+- Nonfocused-directory-positions 26.44s, 40/40 paired successful replies,
+  final Session (240,240), Characters (480,480), three exact positions
+  plus confirmed SaveLayout. Full translated overlap, unaffected other
+  pane, mode/fresh reopen and held player pixels all exact.
+- Comparison-image 38.38s, 48/48 paired successful replies, exact
+  three mixed camera/scroll position transitions and one confirmed
+  SaveLayout, preserved focused draft and held player, exact first
+  sampled mode-restored and fresh-reopened artwork crops.
+- Record-editor-view-positions 51.03s, 93/93 paired successful replies,
+  16 workspace actions; actual selected Presenter/GM mode return,
+  exact NPC/session/thread offsets and mode/history/reopen/dock/layout
+  restoration, retained actual dirty draft, unchanged held player
+  pixels, full fresh CLI and position transition assertions.
+
+Independent source/verifier/evidence review approved the scoped correction.
+The original historical six-case batch was not rerun as a whole. The
+focused pass on the same pins resolves the three selected follow-up
+checks, not all platform rendering reproducibility or release gates.
+No native source changed in the verifier-only follow-up.

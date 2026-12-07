@@ -311,6 +311,21 @@ def proof():
             def equals(a,b):
                 assert crop(a).size==crop(b).size,(a,b,crop(a).size,crop(b).size)
                 assert ImageChops.difference(crop(a),crop(b)).getbbox() is None,(a,b)
+            def settled_equals(a,b):
+                # Remount can briefly repaint the immutable raster through a
+                # different presentation phase. Require an exact RGB crop,
+                # never a channel tolerance, and retain each failed capture.
+                for attempt in range(6):
+                    name=b if attempt==0 else f"{b}-retry-{attempt}"
+                    if attempt:screenshot(name)
+                    left,right=crop(a),crop(name)
+                    if left.size==right.size and ImageChops.difference(left,right).getbbox() is None:
+                        if attempt:
+                            for suffix in (".png","-art.png"):
+                                (OUT/(b+suffix)).write_bytes((OUT/(name+suffix)).read_bytes())
+                        return
+                    time.sleep(.45)
+                raise AssertionError((a,b,"no exact settled artwork crop"))
             def changed(a,b):
                 assert crop(a).size==crop(b).size
                 assert ImageChops.difference(crop(a),crop(b)).getbbox() is not None,(a,b)
@@ -386,7 +401,7 @@ def proof():
             screenshot("accepted-read");equals("accepted-dirty","accepted-read")
             click("shell-mode-presenter");wait(lambda:20 in keyed("shell-mode-presenter")["states"])
             click("shell-mode-gm");wait(lambda:20 in keyed("shell-mode-gm")["states"]);wait(artwork);time.sleep(.4)
-            screenshot("mode-restored");equals("accepted-read","mode-restored")
+            screenshot("mode-restored");settled_equals("accepted-read","mode-restored")
             assert len(positions())==3
             heartbeat_ready();click("save-layout");wait(lambda:enabled("layout-confirm-confirm"));click("layout-confirm-confirm")
             wait(lambda:actions()[-1]["kind"]=="saveLayout" and not last_ws()["layoutDirty"])
@@ -402,7 +417,7 @@ def proof():
             gm_wid=wait(lambda:window("Campaign Manager"));xdo("windowsize",gm_wid,1900,1700);xdo("windowmove",gm_wid,10,10);xdo("windowactivate","--sync",gm_wid)
             app_ref=wait(registered);gm_ref=wait(lambda:native_windows(access,app_ref).get("Campaign Manager"))
             wait(lambda:enabled("open-campaign"));click("open-campaign");wait(lambda:enabled("npc-edit"));wait(artwork);time.sleep(.7)
-            screenshot("fresh-reopened");equals("mode-restored","fresh-reopened")
+            screenshot("fresh-reopened");settled_equals("mode-restored","fresh-reopened")
             (OUT/"measurements.json").write_text(json.dumps(dict(**HASHES,camera=last,scroll=position(DT),initial=BASE_WS["state"]["working"]["focusedPane"],focused=NP,heldAE=0,restoredAE=0,delayedMixed=True),indent=2))
         except Exception:
             try:
