@@ -53,7 +53,17 @@ def seed(work):
     edit("campaign.save",path=str(package)); p.stdin.close();assert p.wait()==0
     return package,artwork,loc,market,archive,map_id,archived_map
 
-def capture(name,at,tree_at=None):
+def artwork_rect(tree):
+    matches=[e["rect"] for e in tree["elements"] if e.get("key")=="gm-map-canvas-image" and not e.get("exiting")]
+    assert len(matches)==1 and matches[0][2]>0 and matches[0][3]>0,matches
+    return matches[0]
+
+def image_point(rect,x,y):
+    assert 0<=x<=1 and 0<=y<=1
+    left,top,width,height=rect
+    return left+x*width,top+y*height
+
+def capture(name,at,tree_at=None,rect=None):
     work=Path(tempfile.mkdtemp(prefix="map-authoring-",dir=out))
     package,artwork,*ids=seed(work)
     env=dict(os.environ,CAMPAIGN_HOST=str(proxy),CAMPAIGN_REAL_HOST=str(host),CAMPAIGN_WORKER_TEST_MODE="normal",
@@ -69,20 +79,24 @@ def capture(name,at,tree_at=None):
     tap(5.,"new-map-name");type_at(5.2,"Lantern Gate")
     tap(5.8,"new-map-kind-City");tap(6.2,"new-map-location-0")
     tap(6.7,"new-map-image");tap(8.3,"new-map-create")
-    tap(10.2,"toggle-map-authoring")
-    tap(10.8,"map-edit-attach-1");tap(11.3,"map-edit-name");type_at(11.5," revised")
-    tap(12.2,"map-edit-apply-metadata")
-    tap(13.5,"map-edit-pin-location-1");tap(13.9,"map-edit-destination-0")
-    tap(14.3,"map-edit-pin-label");type_at(14.5,"Tea-house")
-    tap(15.2,"map-edit-arm-pin");tap(15.7,"gm-map-canvas")
-    tap(16.5,"save-campaign") # Explicit placement confirmation cannot be bypassed by Save.
-    tap(17.2,"map-edit-confirm-placement")
-    tap(18.6,"map-edit-arm-party");point(19.1,735,740)
-    tap(19.8,"map-edit-cancel-placement") # local only
-    tap(20.4,"map-edit-arm-party");point(20.9,735,740)
-    tap(21.6,"map-edit-confirm-placement")
-    tap(23.,"map-undo");tap(24.4,"map-redo")
-    tap(25.8,"save-campaign")
+    # Probe the actual rendered artwork rect on an independent disposable
+    # package, before any placement. Preserve original normalized targets.
+    if rect is not None:
+        party_x,party_y=image_point(rect,.7,.67)
+        tap(10.2,"toggle-map-authoring")
+        tap(10.8,"map-edit-attach-1");tap(11.3,"map-edit-name");type_at(11.5," revised")
+        tap(12.2,"map-edit-apply-metadata")
+        tap(13.5,"map-edit-pin-location-1");tap(13.9,"map-edit-destination-0")
+        tap(14.3,"map-edit-pin-label");type_at(14.5,"Tea-house")
+        tap(15.2,"map-edit-arm-pin");tap(15.7,"gm-map-canvas")
+        tap(16.5,"save-campaign") # Explicit placement confirmation cannot be bypassed by Save.
+        tap(17.2,"map-edit-confirm-placement")
+        tap(18.6,"map-edit-arm-party");point(19.1,party_x,party_y)
+        tap(19.8,"map-edit-cancel-placement") # local only
+        tap(20.4,"map-edit-arm-party");point(20.9,party_x,party_y)
+        tap(21.6,"map-edit-confirm-placement")
+        tap(23.,"map-undo");tap(24.4,"map-redo")
+        tap(25.8,"save-campaign")
     script=work/"journey.json";script.write_text(json.dumps(dict(events=events)))
     args=[binary,"--realtime","--window","gm","--size","1440x1700","--scale","1","--fps","30",
           "--script",script,"--at",str(at),"--tree",out/f"{name}.json","--snap",out/f"{name}.png"]
@@ -116,7 +130,9 @@ def map_record(package,map_id):
 
 def status(tree):return visible(tree,"status").strip()
 
-package,ids,tree,wire=capture("authoring",27.8,"4.35,7.8,10,16.1,16.9,18.3,19.5,20.1,22.7,23.9,25.3")
+_,_,geometry_tree,_=capture("authoring-geometry",10.0)
+rect=artwork_rect(geometry_tree)
+package,ids,tree,wire=capture("authoring",27.8,"4.35,7.8,10,16.1,16.9,18.3,19.5,20.1,22.7,23.9,25.3",rect)
 snapshots=[json.loads((out/f"authoring.{i}.json").read_text()) for i in range(11)]
 assert snapshots[0]["fileDialog"]["kind"]=="open" and snapshots[0]["fileDialog"]["filters"]
 assert "Prepared artwork" in status(snapshots[1]),status(snapshots[1])
@@ -125,6 +141,9 @@ assert has(snapshots[3],"map-edit-ghost") and "ghost only" in status(snapshots[3
 assert "Confirm or cancel" in status(snapshots[4]),status(snapshots[4])
 assert "Record applied" in status(snapshots[5]),status(snapshots[5])
 assert has(snapshots[6],"map-edit-ghost")
+# Independent same-run render verifies the probe matches the actual layout.
+assert all(artwork_rect(snapshots[i])==rect for i in range(2,11))
+assert "0.700, 0.670" in visible(snapshots[6],"map-edit-ghost"),visible(snapshots[6],"map-edit-ghost")
 assert not has(snapshots[7],"map-edit-ghost") and "Placement canceled" in status(snapshots[7])
 assert "Record applied" in status(snapshots[8]),status(snapshots[8])
 assert "Undid" in status(snapshots[9]),status(snapshots[9])
@@ -163,14 +182,13 @@ assert archive not in record["locationIds"] and "ARCHIVED_CANARY" not in json.du
 # then opens an archived map for read-only inspection. No mutation or publish.
 events=[]
 def tap(t,key):events.append(dict(t=t,type="tap",key=key,hold=.04,window="gm"))
-def point(t,x,y):events.append(dict(t=t,type="tap",x=x,y=y,hold=.04,window="gm"))
 tap(.5,"browse-open")
 events.append(dict(t=.9,type="file-dialog",path=str(package),window="gm"))
 tap(1.4,"open-campaign")
-point(3.,663,694) # accepted pin center on independently reopened canvas
+tap(3.,"gm-map-canvas-image") # exact image centre, the accepted pin (.5,.5)
 tap(3.8,"map-open-pin-location")
 tap(5.3,"workspace-back")
-point(6.8,663,694)
+tap(6.8,"gm-map-canvas-image")
 tap(7.6,"map-open-pin-map")
 tap(9.1,"workspace-search")
 tap(10.1,"record-search-query")
