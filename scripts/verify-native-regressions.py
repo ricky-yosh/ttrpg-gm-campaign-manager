@@ -40,6 +40,7 @@ CASES = {
     "lifecycle": Case("verify-headless.sh", "bash", timeout=600, group="shell", development_fixture=True),
     "workspace": Case("verify-workspace.sh", "bash", timeout=600, group="shell", development_fixture=True),
     "shell-modes": Case("verify-shell-modes-x11.py", "system-python", group="shell"),
+    "docking": Case("verify-docking-x11.py", "system-python", group="shell"),
     "accessibility": Case("verify-accessibility-x11.py", "system-python", group="shell"),
     "records": Case("verify-record-lifecycle.py"),
     "dossiers-inventory": Case("verify-dossiers-inventory.py"),
@@ -210,6 +211,10 @@ def main() -> int:
                                      if (path := ROOT / name).is_file()},
                   "requiresDevelopmentFixture": any(CASES[n].development_fixture for n in selected),
                   "scope": "synthetic GUI regression; not a release/physical monitor qualification"}
+        if any(str((VERIFIERS / CASES[name].script).relative_to(ROOT)) not in report["verifierSha256"]
+               for name in selected):
+            raise ValueError("Selected verifier is missing from the tracked manifest")
+        report["runnerSha256"] = digest(Path(__file__).resolve())
         out = new_evidence(args.evidence)
         write_report(out, report)
         def verifiers_unchanged() -> bool:
