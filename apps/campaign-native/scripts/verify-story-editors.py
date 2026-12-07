@@ -66,8 +66,10 @@ def seed(name):
 def capture(name,window,checkpoint,full):
     path,npc,session,thread=seed(name)
     events=[]
+    if window=="player":
+        events.append(dict(t=.02,type="resize",dw=400,dh=640,dur=.2,window="gm"))
     def tap(t,key):events.append(dict(t=t,type="tap",key=key,hold=.03,window="gm"))
-    def type_at(t,text):events.append(dict(t=t,type="type",text=text,every=.025,window="gm"))
+    def type_at(t,text):events.append(dict(t=t,type="type",text=text,every=0,window="gm"))
     def select_all(t):events.append(dict(t=t,type="key",name="a",cmd=True,window="gm"))
     tap(.35,"open-path");type_at(.5,str(path));t=len(str(path))*.025+1.1
     tap(t,"open-campaign");tap(t+1,"npc-0")
@@ -78,7 +80,7 @@ def capture(name,window,checkpoint,full):
         tap(t+5,"apply");tap(t+6,"save-campaign")
         tap(t+8,"stage-npc");tap(t+9,"play")
         tap(t+10,"workspace-sessions");tap(t+11,"directory-2-story-0")
-        tap(t+12,"session-title");select_all(t+12.1);type_at(t+12.2,"Market day revised")
+        tap(t+11.6,"session-edit");tap(t+12,"session-title");select_all(t+12.1);type_at(t+12.2,"Market day revised")
         tap(t+13,"session-whereLeftOff-leaf-0-c0");select_all(t+13.1);type_at(t+13.2,"Reached harbor noted")
         tap(t+14.5,"save-campaign")
         tap(t+16,"workspace-sessions")
@@ -87,7 +89,7 @@ def capture(name,window,checkpoint,full):
         tap(t+21,"workspace-threads");tap(t+22,"directory-2-story-0")
         tap(t+23,"thread-status-active")
         tap(t+24,"thread-title");select_all(t+24.1);type_at(t+24.2,"The courier revised")
-        events.append(dict(t=t+25,type="scroll",key="pane-2-viewport",dy=-950,dur=.35,window="gm"))
+        events.append(dict(t=t+25,type="scroll",key="pane-2-viewport",dy=-450,dur=.35,window="gm"))
         tap(t+26,"thread-current-leaf-0-c0");select_all(t+26.1);type_at(t+26.2,"PRIVATE_THREAD_CANARY revised")
         tap(t+27.5,"save-campaign")
         tap(t+29.5,"workspace-threads")
@@ -99,7 +101,7 @@ def capture(name,window,checkpoint,full):
         CAMPAIGN_WORKER_TEST_MODE="pass-through",CAMPAIGN_WORKER_TEST_LOG=str(out/f"{name}-wire.jsonl"))
     environment.pop("CAMPAIGN_DEVELOPMENT_FIXTURE_PATH",None)
     with (out/f"{name}.log").open("w") as log:
-        subprocess.run([binary,"--realtime","--window",window,"--scale","1","--script",str(script),"--at",str(t+checkpoint),
+        subprocess.run([binary,"--realtime","--window",window,"--size","1600x1400","--scale","1","--script",str(script),"--at",str(t+checkpoint),
                         "--snap",str(out/f"{name}.png"),"--tree",str(out/f"{name}.json")],env=environment,stdout=log,stderr=subprocess.STDOUT,check=True)
     tree=json.loads((out/f"{name}.json").read_text())
     wire=[json.loads(line) for line in (out/f"{name}-wire.jsonl").read_text().splitlines()]
@@ -133,17 +135,18 @@ def restore_view(path,name,session_view):
     if session_view:
         events.extend([dict(t=t+1.1,type="tap",key="workspace-sessions",hold=.03,window="gm"),
                        dict(t=t+2.1,type="tap",key="directory-2-story-0",hold=.03,window="gm")])
-        checkpoint=t+3.3
+        events.append(dict(t=t+2.8,type="tap",key="session-edit",hold=.03,window="gm"))
+        checkpoint=t+3.6
     else:
         # The saved workspace's focused thread restores independently of the
         # stopped Presenter. Reveal its accepted private notes by scrolling.
-        events.append(dict(t=t+1.2,type="scroll",key="pane-2-viewport",dy=-950,dur=.35,window="gm"))
+        events.append(dict(t=t+1.2,type="scroll",key="pane-2-viewport",dy=-450,dur=.35,window="gm"))
         checkpoint=t+2.5
     script=work/f"{name}.json";script.write_text(json.dumps(dict(events=events)))
     environment=dict(os.environ,CAMPAIGN_HOST=host)
     environment.pop("CAMPAIGN_DEVELOPMENT_FIXTURE_PATH",None)
     with (out/f"{name}.log").open("w") as log:
-        subprocess.run([binary,"--realtime","--window","gm","--scale","1","--script",str(script),"--at",str(checkpoint),
+        subprocess.run([binary,"--realtime","--window","gm","--size","1600x1400","--scale","1","--script",str(script),"--at",str(checkpoint),
                         "--snap",str(out/f"{name}.png"),"--tree",str(out/f"{name}.json")],env=environment,stdout=log,stderr=subprocess.STDOUT,check=True)
     tree=json.loads((out/f"{name}.json").read_text())
     assert "Stopped" in visible(tree,"presenter-status")

@@ -42,8 +42,9 @@ use crate::{
     rich_notes::RichNoteDocument,
     rich_notes_view::RichNotesEditor,
     scene_editor::{self, Editor as SceneEditor},
-    session_editor::{SessionEditor, SessionSubmission},
+    session_editor::{CaptureSubmission, SessionEditor, SessionSubmission},
     thread_editor::{ThreadEditor, ThreadLinkIndex, ThreadLinkTarget, ThreadSubmission},
+    thread_origin_view::{OriginCatalog, OriginInspection, SessionChoice},
     workspace::{
         Action as WorkspaceAction, Destination, Disposition, Id, RecordKind, Tab, WorkspaceStatus,
     },
@@ -240,6 +241,7 @@ struct AcceptedEditor {
     revision: u64,
     record: serde_json::Value,
     item_fields: Option<serde_json::Value>,
+    origin_inspection: Option<OriginInspection>,
 }
 #[derive(Clone, Debug)]
 struct NpcSubmission {
@@ -260,6 +262,7 @@ enum EditorSubmission {
     Map(Box<MapUpdateSubmission>),
     Npc(NpcSubmission),
     Session(SessionSubmission),
+    Capture(CaptureSubmission),
     Thread(ThreadSubmission),
     Item(ItemSubmission),
     Dossier(DossierSubmission),
@@ -272,6 +275,7 @@ impl EditorSubmission {
             Self::Map(s) => &s.identity.campaign_id,
             Self::Npc(s) => &s.campaign_id,
             Self::Session(s) => s.campaign_id(),
+            Self::Capture(s) => s.campaign_id(),
             Self::Thread(s) => &s.campaign_id,
             Self::Item(s) => s.campaign_id(),
             Self::Dossier(s) => &s.campaign_id,
@@ -284,6 +288,7 @@ impl EditorSubmission {
             Self::Map(s) => s.identity.expected_revision,
             Self::Npc(s) => s.expected_revision,
             Self::Session(s) => s.expected_revision(),
+            Self::Capture(s) => s.expected_revision(),
             Self::Thread(s) => s.expected_revision,
             Self::Item(s) => s.expected_revision(),
             Self::Dossier(s) => s.expected_revision,
@@ -308,6 +313,9 @@ impl EditorSubmission {
                     .and_then(serde_json::Value::as_str)
                     .ok_or("Missing session identity.")?
                     .to_owned(),
+            },
+            Self::Capture(s) => EditorTarget::Session {
+                id: s.session_id().into(),
             },
             Self::Thread(s) => EditorTarget::Thread {
                 id: s
@@ -346,6 +354,18 @@ impl EditorSubmission {
                 && response.item_fields.is_none()
                 && s.matches_ack(&response.campaign_id, response.revision, &response.record);
         }
+        if let Self::Capture(s) = self {
+            return self.target().is_ok_and(|t| t == response.target)
+                && response.item_fields.is_none()
+                && response.origin_inspection.is_none()
+                && s.matches_ack(&response.campaign_id, response.revision, &response.record);
+        }
+        if let Self::Thread(s) = self {
+            return self.target().is_ok_and(|t| t == response.target)
+                && response.item_fields.is_none()
+                && response.origin_inspection.is_none()
+                && s.matches_ack(&response.campaign_id, response.revision, &response.record);
+        }
         let mut expected = match self {
             Self::Map(_) | Self::MapDisplay(_) => unreachable!(),
             Self::Npc(s) => {
@@ -358,7 +378,7 @@ impl EditorSubmission {
                 value
             }
             Self::Session(s) => s.session().clone(),
-            Self::Thread(s) => s.thread.clone(),
+            Self::Thread(_) | Self::Capture(_) => unreachable!(),
             Self::Item(s) => s.item().clone(),
             Self::Dossier(s) => s.record.clone(),
             Self::Inventory(s) => s.inventory.clone(),
@@ -371,7 +391,7 @@ impl EditorSubmission {
         match self {
             Self::Map(_) | Self::MapDisplay(_) => unreachable!(),
             Self::Npc(_) | Self::Dossier(_) | Self::Item(_) => trim(&mut expected, "name"),
-            Self::Thread(_) => trim(&mut expected, "title"),
+            Self::Thread(_) | Self::Capture(_) => unreachable!(),
             Self::Session(_) => {
                 trim(&mut expected, "title");
                 trim(&mut expected, "date");
@@ -1452,6 +1472,36 @@ impl Model {
             .focused_tab()
             .and_then(|tab| EditorTarget::from_destination(&tab.destination))
     }
+    fn refresh_thread_origin(&mut self) -> Result<(), String> {
+        let Some(record) = self.editor_record.as_ref() else {
+            return Ok(());
+        };
+        let EditorTarget::Thread { id } = &record.target else {
+            return Ok(());
+        };
+        let (id, campaign_id, revision, raw) = (
+            id.clone(),
+            record.campaign_id.clone(),
+            record.revision,
+            record.record.clone(),
+        );
+        let inspection = self.host()?.thread_origin(&id)?;
+        if let Some(inspection) = &inspection {
+            inspection.validate_record(&campaign_id, revision, &raw)?;
+        }
+        let accepted = self
+            .editor_record
+            .as_mut()
+            .ok_or("Accepted thread disappeared.")?;
+        if accepted.campaign_id != campaign_id
+            || accepted.revision != revision
+            || accepted.record != raw
+        {
+            return Err("Thread origin scope changed.".into());
+        }
+        accepted.origin_inspection = inspection;
+        Ok(())
+    }
     fn sync_editor_focus(&mut self) -> Result<(), String> {
         let Some(target) = self.focused_editor_target() else {
             self.editor_record = None;
@@ -1475,6 +1525,14 @@ impl Model {
         if self.editor_record.as_ref().is_some_and(|r| {
             r.campaign_id == campaign_id && r.target == target && r.revision == self.revision
         }) {
+            if matches!(target, EditorTarget::Thread { .. })
+                && self
+                    .editor_record
+                    .as_ref()
+                    .is_some_and(|r| r.origin_inspection.is_none())
+            {
+                return self.refresh_thread_origin();
+            }
             return Ok(());
         }
         self.editor_record = None;
@@ -1567,8 +1625,9 @@ impl Model {
             revision: result.revision,
             record: result.record,
             item_fields: result.item_fields,
+            origin_inspection: None,
         });
-        Ok(())
+        self.refresh_thread_origin()
     }
 
     fn apply_editor(&mut self, submission: EditorSubmission) -> Result<(), String> {
@@ -1625,6 +1684,22 @@ impl Model {
                 }
             }
             EditorSubmission::Session(s) => self.host()?.update_session(s)?,
+            EditorSubmission::Capture(s) => {
+                if self
+                    .campaign
+                    .as_ref()
+                    .is_none_or(|c| c.is_archived("session", s.session_id()))
+                    || self.editor_record.as_ref().is_none_or(|r| {
+                        r.campaign_id != campaign_id
+                            || r.revision != self.revision
+                            || r.target != target
+                            || &r.record != s.original()
+                    })
+                {
+                    return Err("Quick Capture requires the exact active accepted session.".into());
+                }
+                self.host()?.capture_session(s)?
+            }
             EditorSubmission::Thread(s) => self.host()?.update_thread(s)?,
             EditorSubmission::Item(s) => self.host()?.update_item(s)?,
             EditorSubmission::Dossier(s) => self.host()?.update_dossier(s)?,
@@ -1636,7 +1711,15 @@ impl Model {
             revision: response.revision,
             record: response.record,
             item_fields: response.item_fields,
+            origin_inspection: None,
         };
+        let capture = matches!(submission, EditorSubmission::Capture(_));
+        let capture_id = if let EditorSubmission::Capture(s) = &submission {
+            Some(s.session_id().to_owned())
+        } else {
+            None
+        };
+        let thread_update = matches!(submission, EditorSubmission::Thread(_));
         let valid = submission.matches_ack(&accepted);
         // Preserve the exact acknowledgement before any later host call,
         // even if that refresh or Save fails.
@@ -1673,8 +1756,13 @@ impl Model {
             }
         };
         if snapshot.revision != self.revision
-            || (map_edit
+            || ((map_edit || capture || thread_update)
                 && (snapshot.path != self.active_path || snapshot.dirty != self.campaign_dirty))
+            || capture_id.as_ref().is_some_and(|id| {
+                snapshot.campaign.as_ref().is_none_or(|c| {
+                    !c.sessions.iter().any(|s| s.id == *id) || c.is_archived("session", id)
+                })
+            })
             || snapshot.campaign.as_ref().map(|c| c.id.as_str())
                 != self.campaign.as_ref().map(|c| c.id.as_str())
         {
@@ -1693,7 +1781,16 @@ impl Model {
             ));
         }
         self.refresh_item_catalog()?;
-        self.status = "Record applied to working campaign; save before publishing changes.".into();
+        if thread_update {
+            self.refresh_thread_origin()
+                .map_err(|e| format!("Thread applied; origin inspection unavailable: {e}"))?;
+        }
+        self.status = if capture {
+            "Private note captured in the working session. Save separately; nothing published."
+        } else {
+            "Record applied to working campaign; save before publishing changes."
+        }
+        .into();
         Ok(())
     }
 
@@ -2131,6 +2228,7 @@ impl Model {
                 revision,
                 record: serde_json::to_value(accepted.record()).map_err(|e| e.to_string())?,
                 item_fields: None,
+                origin_inspection: None,
             });
             self.scene_verified = Some(accepted.clone());
         }
@@ -2407,6 +2505,7 @@ impl Model {
                 revision: self.revision,
                 record: map.raw_record.clone(),
                 item_fields: None,
+                origin_inspection: None,
             });
         }
     }
@@ -3714,6 +3813,9 @@ impl State {
         self.stop_requested
     }
     fn external_dirty(&self) -> bool {
+        self.session_editor.capture_dirty() || self.record_editor_dirty()
+    }
+    fn record_editor_dirty(&self) -> bool {
         self.dossier.is_dirty()
             || self.inventory_editor.is_dirty()
             || self.npc_notes.is_dirty()
@@ -3887,6 +3989,80 @@ impl State {
         self.editor_generation = self.editor_generation.wrapping_add(1);
         &mut self.session_editor
     }
+    pub fn edit_session_mode(&mut self) {
+        self.set_session_mode(true);
+    }
+    pub fn read_session_mode(&mut self) {
+        self.set_session_mode(false);
+    }
+    fn set_session_mode(&mut self, editing: bool) {
+        if self.blocked() {
+            return;
+        }
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        if let Err(e) = self.session_editor.set_editing(editing) {
+            self.model.status = e;
+        }
+    }
+    pub fn discard_capture(&mut self) {
+        if self.blocked() {
+            return;
+        }
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        self.session_editor.discard_capture();
+        self.model.status = "Unsubmitted private capture discarded.".into();
+    }
+    pub fn capture_session_note(&mut self) {
+        if self.blocked() {
+            return;
+        }
+        if self.record_editor_dirty()
+            || self.model.npc_draft_dirty()
+            || self.model.map_label_dirty()
+        {
+            self.model.status =
+                "Apply or discard the other record draft explicitly before Quick Capture.".into();
+            return;
+        }
+        let Some(campaign) = self.campaign.as_ref() else {
+            return;
+        };
+        let submission = match self
+            .session_editor
+            .capture_candidate(&campaign.id, self.revision)
+        {
+            Ok(s) => s,
+            Err(e) => {
+                self.model.status = e;
+                return;
+            }
+        };
+        if campaign.is_archived("session", submission.session_id())
+            || self.loaded_editor.as_ref().is_none_or(|r| {
+                r.campaign_id != campaign.id
+                    || r.revision != self.revision
+                    || r.target
+                        != EditorTarget::Session {
+                            id: submission.session_id().into(),
+                        }
+                    || &r.record != submission.original()
+            })
+            || self.model.focused_editor_target()
+                != Some(EditorTarget::Session {
+                    id: submission.session_id().into(),
+                })
+        {
+            self.model.status = "Quick Capture requires the current active focused session.".into();
+            return;
+        }
+        if let Err(e) = self.submit_inner(
+            Box::new(move |m| m.apply_editor(EditorSubmission::Capture(submission))),
+            false,
+            false,
+        ) {
+            self.model.status = e;
+        }
+    }
     pub fn item_lens(&mut self) -> &mut ItemEditor {
         self.editor_generation = self.editor_generation.wrapping_add(1);
         &mut self.item_editor
@@ -3899,7 +4075,20 @@ impl State {
         let Some(c) = &self.campaign else {
             return ThreadLinkIndex::default();
         };
+        let sessions = c
+            .sessions
+            .iter()
+            .filter(|r| !c.is_archived("session", &r.id))
+            .map(|r| SessionChoice {
+                id: r.id.clone(),
+                title: r.title.clone(),
+                beats: r.beats.clone(),
+            })
+            .collect();
         ThreadLinkIndex {
+            origin_catalog: OriginCatalog::new(c.id.clone(), self.revision, sessions)
+                .ok()
+                .map(Arc::new),
             npcs: c
                 .npcs
                 .iter()
@@ -4528,6 +4717,12 @@ impl State {
     }
 
     fn candidate_editor(&self) -> Result<Option<EditorSubmission>, String> {
+        if self.session_editor.capture_dirty() {
+            return Err(
+                "Capture or discard the private note explicitly before Save, Apply, or switching."
+                    .into(),
+            );
+        }
         if self.scene_editor.is_dirty() {
             return Err("Apply or discard the Scene cue draft explicitly.".into());
         }
@@ -4773,6 +4968,10 @@ impl State {
                 self.session_editor
                     .accept(s, &campaign_id, revision, record)?
             }
+            EditorSubmission::Capture(s) => {
+                self.session_editor
+                    .accept_capture(s, &campaign_id, revision, record)?
+            }
             EditorSubmission::Thread(s) => {
                 self.thread_editor
                     .accept(s, &campaign_id, revision, record)?
@@ -4948,6 +5147,9 @@ impl State {
                     } else {
                         self.thread_editor.open(id.clone(), rev, raw)?;
                     }
+                    if let Some(inspection) = record.origin_inspection.clone() {
+                        self.thread_editor.install_origin_inspection(inspection)?;
+                    }
                 }
             }
         }
@@ -5019,6 +5221,20 @@ impl State {
             || self.reconcile_required.is_some()
             || self.editor_conflict.is_some()
             || self.recovery_draft.is_some()
+    }
+    /// Heartbeat is an elapsed-time-only checkpoint on the serial host worker.
+    /// Keep local editors mounted and focused during this narrow operation;
+    /// blocked() still gates every authoritative operation and sticky Stop.
+    pub(crate) fn workspace_input_blocked(&self) -> bool {
+        self.blocked()
+            && (self.heartbeat_pending.is_none()
+                || self.starting
+                || self.dialog_pending()
+                || self.failed
+                || self.stop_requested
+                || self.reconcile_required.is_some()
+                || self.editor_conflict.is_some()
+                || self.recovery_draft.is_some())
     }
     pub fn dialog_pending(&self) -> bool {
         self.file_picker.busy()
@@ -6409,18 +6625,29 @@ mod tests {
             .heartbeat
             .take_due(start + Duration::from_secs(5))
             .unwrap();
+        ui.heartbeat_pending = Some(attempt.clone());
+        ui.stop_requested = true;
+        assert!(ui.workspace_input_blocked());
+        ui.stop_requested = false;
+        ui.editor_conflict = Some("Retained synthetic draft".into());
+        assert!(ui.workspace_input_blocked());
+        ui.editor_conflict = None;
+        ui.heartbeat_pending = None;
         let mut outcome = success_outcome(Model::empty());
         outcome.model.heartbeat_ack=Some(serde_json::from_value(json!({"campaignId":"c","presentationRevision":4,"checkpointed":true,"elapsedMs":5100})).unwrap());
         let frame = ui.model.player.as_ref().unwrap().frame.clone();
         let prior_next = ui.model.presenter.as_ref().unwrap().next.clone();
         let prior_status = ui.model.status.clone();
         let guard = ui.guard();
+        ui.model.description = TextEdit::new("Late local input");
+        ui.editor_generation = ui.editor_generation.wrapping_add(1);
         ui.adopt_heartbeat(
             attempt,
             crate::host_worker::Ticket { id: 1, guard },
             outcome,
         );
         assert_eq!(ui.model.presenter.as_ref().unwrap().elapsed_ms, 5100);
+        assert_eq!(ui.model.description.text, "Late local input");
         assert_eq!(ui.model.presenter.as_ref().unwrap().next, prior_next);
         assert_eq!(ui.model.player.as_ref().unwrap().frame, frame);
         assert_eq!(ui.model.status, prior_status);
@@ -6562,6 +6789,7 @@ mod tests {
             revision: 7,
             record: json!({"gold":7,"entries":[]}),
             item_fields: None,
+            origin_inspection: None,
         });
         ui.sync_editors(false).unwrap();
         ui
@@ -6776,6 +7004,7 @@ mod tests {
                 revision: 8,
                 record: json!({"gold":75,"entries":[]}),
                 item_fields: None,
+                origin_inspection: None,
             },
         });
         model.editor_record = Some(model.editor_ack.as_ref().unwrap().accepted.clone());
@@ -6803,6 +7032,7 @@ mod tests {
                 revision: 9,
                 record: json!({"gold":0,"entries":[]}),
                 item_fields: None,
+                origin_inspection: None,
             },
         });
         ui.adopt(
@@ -6883,6 +7113,7 @@ mod tests {
             revision: 7,
             record: serde_json::to_value(npc).unwrap(),
             item_fields: None,
+            origin_inspection: None,
         });
         ui.sync_editors(false).unwrap();
         ui
@@ -6939,6 +7170,7 @@ mod tests {
             revision: 8,
             record: accepted.clone(),
             item_fields: None,
+            origin_inspection: None,
         };
         assert!(submission.matches_ack(&response));
         model.revision = 8;
@@ -6995,6 +7227,7 @@ mod tests {
             revision: 8,
             record: serde_json::to_value(replacement).unwrap(),
             item_fields: None,
+            origin_inspection: None,
         });
         assert!(ui.sync_editors(false).is_err());
         ui.npc_description_lens(epoch).text = "late old callback".into();

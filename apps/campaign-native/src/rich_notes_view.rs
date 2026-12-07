@@ -175,8 +175,9 @@ pub(crate) fn rich_notes_view<S: 'static>(
     let mut renderer = Renderer {
         editor,
         prefix,
-        lens: Rc::new(lens),
+        lens: Some(Rc::new(lens)),
         remaining: MAX_NODES,
+        read_bytes: 0,
     };
     col()
         .w_full()
@@ -188,11 +189,25 @@ pub(crate) fn rich_notes_view<S: 'static>(
         .child(renderer.stack(&editor.document.nodes(), Style::default()))
 }
 
+/// Read-only GM note projection. It uses the same understood structure and
+/// opaque/image placeholders, never text input lenses or publication.
+pub(crate) fn rich_notes_read_view(editor: &RichNotesEditor, prefix: &str) -> El {
+    let mut renderer = Renderer::<()> {
+        editor,
+        prefix,
+        lens: None,
+        remaining: MAX_NODES,
+        read_bytes: 512 * 1024,
+    };
+    renderer.stack(&editor.document.nodes(), Style::default())
+}
+
 struct Renderer<'a, S> {
     editor: &'a RichNotesEditor,
     prefix: &'a str,
-    lens: Lens<S>,
+    lens: Option<Lens<S>>,
     remaining: usize,
+    read_bytes: usize,
 }
 
 impl<S: 'static> Renderer<'_, S> {
@@ -219,13 +234,6 @@ impl<S: 'static> Renderer<'_, S> {
         self.remaining -= 1;
         match node {
             NoteNode::Text(leaf) => {
-                let Some(&index) = self.editor.indices.get(&leaf.path) else {
-                    return placeholder("Text retained unchanged (editing limit).");
-                };
-                let draft = &self.editor.drafts[index];
-                let path = leaf.path.clone();
-                let epoch = self.editor.epoch;
-                let lens = Rc::clone(&self.lens);
                 let size = if leaf.caption { 12.0 } else { style.size };
                 let mut font = TextStyle::new(
                     size,
@@ -242,6 +250,40 @@ impl<S: 'static> Renderer<'_, S> {
                     font = font.mono();
                 }
                 let color = tint(if style.link { "#9dd9ed" } else { "#eee7da" });
+                let Some(lens) = self.lens.as_ref() else {
+                    let mut end = leaf.text.len().min(64 * 1024).min(self.read_bytes);
+                    while !leaf.text.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    self.read_bytes -= end;
+                    let mut line = text(&leaf.text[..end])
+                        .key(leaf_key(self.prefix, &leaf.path))
+                        .font(font)
+                        .color(color)
+                        .wrap()
+                        .selectable(true);
+                    if end > 0 && (leaf.marks.underline || style.link) {
+                        line = line.spans(vec![rune::Span::new(0, end).underline(color)]);
+                    }
+                    if end > 0 && leaf.marks.strikethrough {
+                        line = line.strike(0, end, Some(color));
+                    }
+                    return if end < leaf.text.len() {
+                        col()
+                            .gap(4.)
+                            .child(line)
+                            .child(muted("Additional accepted text retained (display limit)."))
+                    } else {
+                        line
+                    };
+                };
+                let Some(&index) = self.editor.indices.get(&leaf.path) else {
+                    return placeholder("Text retained unchanged (editing limit).");
+                };
+                let draft = &self.editor.drafts[index];
+                let path = leaf.path.clone();
+                let epoch = self.editor.epoch;
+                let lens = Rc::clone(lens);
                 let mut field = text_input(&draft.edit, font)
                     .key(leaf_key(self.prefix, &path))
                     .label(if leaf.caption {

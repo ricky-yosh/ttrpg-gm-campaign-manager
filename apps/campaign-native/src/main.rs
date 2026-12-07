@@ -28,6 +28,7 @@ mod scene_editor;
 mod session_editor;
 mod state;
 mod thread_editor;
+mod thread_origin_view;
 mod workspace;
 mod workspace_view;
 
@@ -1370,7 +1371,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                 } else {
                     recovery
                 }
-            } else if state.blocked() {
+            } else if state.workspace_input_blocked() {
                 workspace_view::workspace(state, &kit).inert()
             } else {
                 workspace_view::workspace(state, &kit)

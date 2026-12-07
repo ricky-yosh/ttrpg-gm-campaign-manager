@@ -38,6 +38,17 @@ Tauri runtime is required by this nested workspace.
   and selected-marker show/hide controls edit the working map. Save commits
   those edits before publication. The GM sees original artwork; use Presenter
   Live/Next to inspect the separate fog-redacted public rendering.
+- **Private session and story authoring:** sessions open in Read mode over
+  accepted working notes. Quick Capture explicitly appends one literal private
+  paragraph to What happened, as one revision-checked undoable edit; it
+  neither saves nor publishes. Nonempty capture text blocks mode/focus/save
+  changes until explicitly captured or discarded; Edit mode uses the full
+  guarded session draft instead. Thread editing includes an optional historical
+  session or exact session/beat origin selected from active accepted sessions,
+  preserving unknown or archived historical references until deliberate Set or
+  Clear and applying together with other thread edits. Written source labels,
+  opaque rich-note trees, links, beat places and visits remain unchanged.
+  Neither story workflow is a Presenter staging source.
 - **GM item catalog:** query active items and typed shared field definitions
   at the accepted campaign revision. Name search, property sort, visible
   columns, selected item and table scroll checkpoint independently in the
@@ -74,7 +85,10 @@ Tauri runtime is required by this nested workspace.
 - **Host work:** startup, typed JSON-RPC, image decoding and compound refreshes
   execute on a dedicated serial worker. One command is outstanding at a time;
   the GM sees a pending status and authoring controls are inert until its
-  acknowledgement. GM preview selection and explicit Stop remain responsive.
+  acknowledgement. The elapsed-time-only Presenter heartbeat is an exception
+  for local workspace text entry: it keeps existing editor focus and draft
+  input without admitting concurrent host mutations. GM preview selection and
+  explicit Stop remain responsive.
   Stop immediately clears/closes the independent player window, then sends
   the guarded host Stop after any in-flight command is acknowledged. A delayed
   Play/Save cannot publish after this sticky local Stop. Acknowledged data
@@ -187,6 +201,17 @@ Run `python apps/campaign-native/scripts/verify-item-catalog.py /tmp/item-eviden
 from the repository root after building the host and native app. The verifier
 creates only synthetic packages and checks actual host calls and a separate
 readback of the saved item, definitions, inventory and Presenter checkpoint.
+
+Private story captures (real Rune scripted input and CLI readback):
+[private captured paragraph while Presenter is paused](evidence/quick-capture-paused.png),
+[accepted historical composite beat origin](evidence/thread-origin-set.png),
+and [explicitly cleared origin](evidence/thread-origin-clear.png).
+Run `python apps/campaign-native/scripts/verify-quick-capture-origin.py /tmp/story-evidence`.
+The verifier seeds a paused NPC checkpoint and synthetic story records, types
+through a deliberately delayed time heartbeat, checks that Save remains inert
+while the focused private text still accepts input, then captures, undoes,
+redoes and saves. It separately reopens, sets and clears the exact composite
+origin and reads the complete records and public checkpoint from a fresh CLI.
 
 The map verifier uses a new synthetic package for each capture; Pillow verifies
 both decoded public WebP and actual player screenshot pixels. No fixture feature

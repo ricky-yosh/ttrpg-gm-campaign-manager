@@ -173,6 +173,8 @@ pub struct SceneRegistryEntry {
 pub struct StorySummary {
     pub id: String,
     pub title: String,
+    #[serde(default)]
+    pub beats: Vec<crate::thread_origin_view::BeatChoice>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -696,6 +698,7 @@ impl Client {
                 | "inventory.update"
                 | "session.create"
                 | "session.update"
+                | "session.capture"
                 | "item.create"
                 | "item.update"
                 | "record.archive"
@@ -1015,6 +1018,28 @@ impl Client {
     }
     pub(crate) fn thread(&mut self, id: &str) -> Result<EditorRecord, String> {
         self.thread_call("thread.get", json!({"threadId":id}))
+    }
+    pub(crate) fn thread_origin(
+        &mut self,
+        id: &str,
+    ) -> Result<Option<crate::thread_origin_view::OriginInspection>, String> {
+        let had_rejection = self.rejection.is_some();
+        match self.call("thread.origin.get", json!({"threadId":id})) {
+            Ok(inspection) => Ok(Some(inspection)),
+            Err(_error)
+                if !had_rejection && self.rejection.as_ref().is_some_and(|e| e.code == -32601) =>
+            {
+                self.rejection.take();
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+    pub(crate) fn capture_session(
+        &mut self,
+        submission: &crate::session_editor::CaptureSubmission,
+    ) -> Result<EditorRecord, String> {
+        self.session_call("session.capture", submission.params())
     }
     pub(crate) fn create_session(
         &mut self,

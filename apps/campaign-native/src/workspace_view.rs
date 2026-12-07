@@ -6,7 +6,7 @@ use crate::{
     item_editor::item_view,
     location_faction::{DossierKind, dossier_view},
     muted,
-    session_editor::session_view,
+    session_editor::{session_read_view, session_view},
     state::State,
     thread_editor::thread_view,
     tint,
@@ -565,6 +565,29 @@ pub fn recovery_editor(state: &State, kit: &Kit) -> El {
             "retained-npc-notes",
             State::npc_notes_lens,
         ))
+    } else if state.session_editor.capture_dirty() {
+        let mut panel=col().w_full().gap(6.)
+            .child(muted("Retained private Quick Capture text. A previously submitted note may already be accepted; never resend automatically."))
+            .child(text(state.session_editor.retained_capture()).key("retained-session-capture").selectable(true).wrap());
+        if let Some(composition) = state.session_editor.retained_capture_preedit() {
+            panel = panel.child(muted("Uncommitted input composition")).child(
+                text(composition)
+                    .key("retained-session-capture-composition")
+                    .selectable(true)
+                    .wrap(),
+            );
+        }
+        if state.session_editor.is_dirty() {
+            panel = panel.child(session_view(
+                &state.session_editor,
+                kit,
+                "retained-session",
+                State::session_lens,
+                State::apply_external_draft,
+                State::discard_external_draft,
+            ));
+        }
+        panel
     } else if state.session_editor.is_dirty() {
         session_view(
             &state.session_editor,
@@ -715,7 +738,7 @@ fn pane_record_content(
                 if state.scene_editor.guard().is_some_and(|g|g.scene_id.is_none()){
                     crate::scene_editor::editor_view(&state.scene_editor,kit,"scene",State::scene_lens,crate::scene_editor::Actions{
                         browse:State::browse_scene_image,prepare:State::prepare_scene_image,apply:State::apply_scene,discard:State::discard_scene
-                    },state.blocked())
+                    },state.blocked(),state.workspace_input_blocked())
                 }else{
                     crate::scene_editor::directory_view(directory,&crate::scene_editor::DirectoryScope{campaign_id:c.id.clone(),revision:state.revision},kit,"scene-library",State::scene_directory_event,state.blocked()||state.draft_dirty())
                 }
@@ -725,7 +748,7 @@ fn pane_record_content(
             if focused && state.editor_ready(&tab.destination){
                 crate::scene_editor::editor_view(&state.scene_editor,kit,"scene",State::scene_lens,crate::scene_editor::Actions{
                     browse:State::browse_scene_image,prepare:State::prepare_scene_image,apply:State::apply_scene,discard:State::discard_scene
-                },state.blocked())
+                },state.blocked(),state.workspace_input_blocked())
             }else{
                 col().w_full().padding(12.).child(heading(&title(state,&tab.destination))).child(if focused{muted("Accepted Scene unavailable; refresh explicitly.")}else{button(kit,&format!("focus-pane-{pane_id}"),"Focus Scene",true,true,Action::Focus{tab_id:tab.id})})
             }
@@ -813,11 +836,19 @@ fn pane_record_content(
         }
         Destination::Record {record_kind:RecordKind::Session|RecordKind::Thread,..} => {
             if focused && state.editor_ready(&tab.destination){
-                if matches!(tab.destination,Destination::Record{record_kind:RecordKind::Session,..}){
-                    session_view(&state.session_editor,kit,"session",State::session_lens,State::apply_external_draft,State::discard_external_draft)
+                let history=row().gap(4.).child(action_button(kit,"story-history-undo","Undo campaign edit",false,|s|s.step_map_history(false)).disabled(state.draft_dirty()))
+                    .child(action_button(kit,"story-history-redo","Redo campaign edit",false,|s|s.step_map_history(true)).disabled(state.draft_dirty()));
+                let content=if matches!(tab.destination,Destination::Record{record_kind:RecordKind::Session,..}){
+                    if state.session_editor.editing(){
+                        col().w_full().gap(4.).child(action_button(kit,"session-read","Read / Quick Capture",false,State::read_session_mode).disabled(state.session_editor.is_dirty()))
+                            .child(session_view(&state.session_editor,kit,"session",State::session_lens,State::apply_external_draft,State::discard_external_draft))
+                    }else{
+                        session_read_view(&state.session_editor,kit,"session",State::session_lens,State::capture_session_note,State::edit_session_mode,State::discard_capture)
+                    }
                 }else{
                     thread_view(&state.thread_editor,&state.thread_index(),kit,"thread",State::thread_lens,State::apply_external_draft,State::discard_external_draft)
-                }
+                };
+                col().w_full().gap(4.).child(history).child(content)
             }else{
                 col().w_full().padding(16.).gap(12.).child(heading(&title(state,&tab.destination)))
                     .child(if state.editor_archived(&tab.destination){muted("Archived record (read only). Restore it explicitly before editing.")}else if focused{muted("Accepted story record unavailable; reopen or refresh explicitly.")}else{button(kit,&format!("focus-pane-{pane_id}"),"Focus to edit",true,true,Action::Focus{tab_id:tab.id})})

@@ -6,12 +6,16 @@
 use crate::{
     rich_notes::RichNoteDocument,
     rich_notes_view::{RichNotesEditor, rich_notes_view},
+    thread_origin_view::{OriginCatalog, OriginDraft, OriginInspection, OriginScope, origin_view},
 };
 use rune::{El, InputBudget, TextEdit, col, color::hex, row, text, text_input, tok::type_};
 use rune_kit::{Button, ButtonVariant, Kit};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 
 const MAX_FIELD_CHARS: usize = 16_384;
 static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1);
@@ -73,6 +77,8 @@ pub(crate) struct ThreadLinkIndex {
     pub npcs: Vec<ThreadLinkTarget>,
     pub locations: Vec<ThreadLinkTarget>,
     pub factions: Vec<ThreadLinkTarget>,
+    #[serde(skip)]
+    pub origin_catalog: Option<Arc<OriginCatalog>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -170,6 +176,7 @@ struct ThreadDraft {
     revision: u64,
     id: String,
     original: Value,
+    origin_ref: OriginDraft,
     status: Status,
     original_status: Status,
     fields: Vec<FieldDraft>,
@@ -215,8 +222,19 @@ impl ThreadDraft {
         let people = links(&original, "people")?;
         let locations = links(&original, "locations")?;
         let factions = links(&original, "factions")?;
+        let epoch = NEXT_EPOCH.fetch_add(1, Ordering::Relaxed);
+        let origin_ref = OriginDraft::new(
+            OriginScope {
+                campaign_id: campaign_id.clone(),
+                thread_id: id.clone(),
+                revision,
+                epoch,
+            },
+            &original,
+        )?;
         Ok(Self {
-            epoch: NEXT_EPOCH.fetch_add(1, Ordering::Relaxed),
+            epoch,
+            origin_ref,
             campaign_id,
             revision,
             id,
@@ -251,6 +269,7 @@ impl ThreadDraft {
             || self.fields.iter().any(FieldDraft::dirty)
             || self.current.is_dirty()
             || self.possibilities.is_dirty()
+            || self.origin_ref.is_dirty()
     }
 
     fn candidate(&self) -> Result<ThreadSubmission, String> {
@@ -278,7 +297,11 @@ impl ThreadDraft {
                     .into_value();
             }
         }
+        self.origin_ref.patch(&mut thread)?;
+        let (ack_revision, ack_thread) = self.origin_ref.expected_ack(&self.original, &thread)?;
         Ok(ThreadSubmission {
+            ack_revision,
+            ack_thread,
             epoch: self.epoch,
             campaign_id: self.campaign_id.clone(),
             expected_revision: self.revision,
@@ -303,6 +326,8 @@ fn links(raw: &Value, key: &str) -> Result<Vec<Link>, String> {
 
 #[derive(Debug, Clone)]
 pub(crate) struct ThreadSubmission {
+    ack_revision: u64,
+    ack_thread: Value,
     epoch: u64,
     pub campaign_id: String,
     pub expected_revision: u64,
@@ -310,6 +335,9 @@ pub(crate) struct ThreadSubmission {
 }
 
 impl ThreadSubmission {
+    pub(crate) fn matches_ack(&self, campaign: &str, revision: u64, record: &Value) -> bool {
+        campaign == self.campaign_id && revision == self.ack_revision && record == &self.ack_thread
+    }
     pub(crate) fn params(&self) -> Value {
         json!({"thread":self.thread,"expectedRevision":self.expected_revision})
     }
@@ -321,12 +349,14 @@ pub(crate) struct ThreadEditor {
     // RichNotesEditor has its own epoch guard. Old callbacks receive this
     // inert sink rather than targeting a new thread with the same note path.
     stale_notes: RichNotesEditor,
+    stale_origin: OriginDraft,
 }
 
 impl Default for ThreadEditor {
     fn default() -> Self {
         Self {
             draft: None,
+            stale_origin: OriginDraft::inert(),
             stale_input: TextEdit::new(""),
             stale_notes: RichNotesEditor::new(
                 RichNoteDocument::from_value(json!([
@@ -402,18 +432,10 @@ impl ThreadEditor {
             || draft.campaign_id != submission.campaign_id
             || draft.campaign_id != campaign_id
             || draft.revision != submission.expected_revision
-            || revision < submission.expected_revision
-            || revision > submission.expected_revision.saturating_add(1)
+            || !submission.matches_ack(campaign_id, revision, &thread)
             || draft.candidate()?.thread != submission.thread
         {
             return Err("Story thread response does not match the current draft.".into());
-        }
-        // The present core normalizes only surrounding title whitespace. It
-        // must not otherwise change the submitted JSON at Update time.
-        let mut expected = submission.thread.clone();
-        expected["title"] = json!(required_text(&expected, "title")?.trim());
-        if thread != expected {
-            return Err("Story thread response differs from the submitted dossier.".into());
         }
         let next = ThreadDraft::new(draft.campaign_id.clone(), revision, thread)?;
         self.draft = Some(next);
@@ -422,14 +444,18 @@ impl ThreadEditor {
 
     pub(crate) fn discard(&mut self) {
         if let Some(draft) = &self.draft {
-            self.draft = Some(
-                ThreadDraft::new(
-                    draft.campaign_id.clone(),
-                    draft.revision,
-                    draft.original.clone(),
-                )
-                .expect("accepted thread"),
-            );
+            let mut next = ThreadDraft::new(
+                draft.campaign_id.clone(),
+                draft.revision,
+                draft.original.clone(),
+            )
+            .expect("accepted thread");
+            if let Some(inspection) = draft.origin_ref.accepted_inspection() {
+                next.origin_ref
+                    .install_inspection(inspection)
+                    .expect("accepted origin");
+            }
+            self.draft = Some(next);
         }
     }
 
@@ -455,6 +481,24 @@ impl ThreadEditor {
         Ok(())
     }
 
+    pub(crate) fn install_origin_inspection(
+        &mut self,
+        inspection: OriginInspection,
+    ) -> Result<(), String> {
+        self.draft
+            .as_mut()
+            .ok_or("No focused thread")?
+            .origin_ref
+            .install_inspection(inspection)
+    }
+    fn origin_for(&mut self, epoch: u64) -> &mut OriginDraft {
+        if let Some(draft) = &mut self.draft
+            && draft.epoch == epoch
+        {
+            return &mut draft.origin_ref;
+        }
+        &mut self.stale_origin
+    }
     fn matches_epoch(&self, epoch: u64) -> bool {
         self.draft
             .as_ref()
@@ -670,6 +714,13 @@ pub(crate) fn thread_view<S: 'static>(
     for item in &draft.fields {
         panel = panel.child(field(draft, item, prefix, lens));
     }
+    panel = panel.child(origin_view(
+        &draft.origin_ref,
+        index.origin_catalog.as_ref(),
+        kit,
+        &format!("{prefix}-origin-link"),
+        move |state: &mut S| lens(state).origin_for(epoch),
+    ));
     panel = panel.child(connection_view(draft, index));
     for (section, label, key) in [
         (NoteSection::Current, "Where things stand", "current"),

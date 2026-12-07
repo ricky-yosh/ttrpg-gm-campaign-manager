@@ -12,6 +12,7 @@ log_path=os.environ["CAMPAIGN_WORKER_TEST_LOG"]
 child=subprocess.Popen([host,"serve"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
 saved=False
 logged=set()
+heartbeat_count=0
 try:
     with open(log_path,"w",buffering=1) as log:
         for line in sys.stdin:
@@ -41,14 +42,17 @@ try:
                 # The envelope remains valid and must not be retried.
                 result["result"]={"unsupportedSyntheticAck":True}
                 response=json.dumps(result)+"\n"
+            if method=="presentation.heartbeat":
+                heartbeat_count+=1
             delayed=((mode=="delay-play" and method=="presentation.play")
                      or (mode=="delay-save" and method=="campaign.save")
                      or (mode=="delay-layer" and method=="presentation.layers.apply")
-                     or (mode=="delay-heartbeat" and method=="presentation.heartbeat"))
+                     or (mode=="delay-heartbeat" and method=="presentation.heartbeat")
+                     or (mode=="delay-second-heartbeat" and method=="presentation.heartbeat" and heartbeat_count==2))
             if delayed and method not in logged:
                 logged.add(method)
                 log.write(json.dumps(dict(method=method,phase="delayed"))+"\n")
-                time.sleep(2)
+                time.sleep(4 if mode=="delay-second-heartbeat" else 2)
             sys.stdout.write(response);sys.stdout.flush()
             ack=dict(method=method,phase="ack",ok="result" in result)
             if method=="presentation.heartbeat" and "result" in result:

@@ -549,6 +549,7 @@ pub(crate) fn editor_view<S: 'static>(
     lens: fn(&mut S) -> &mut Editor,
     actions: Actions<S>,
     blocked: bool,
+    input_blocked: bool,
 ) -> El {
     let Some(d) = &editor.draft else {
         return text("Open a saved Scene or start a new cue.");
@@ -568,7 +569,7 @@ pub(crate) fn editor_view<S: 'static>(
             .color(tint("#e8e3d8"))
             .on_edit(move |s: &mut S| {
                 let editor = lens(s);
-                if blocked {
+                if input_blocked {
                     &mut editor.stale
                 } else {
                     editor.field(e, which)
@@ -881,6 +882,7 @@ mod tests {
                 apply: |s| s.submitted.push(s.editor.candidate("c", 3).unwrap()),
                 discard: |s| s.editor.discard(),
             },
+            false,
             false,
         )
     }

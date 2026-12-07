@@ -5,7 +5,7 @@
 
 use crate::{
     rich_notes::RichNoteDocument,
-    rich_notes_view::{RichNotesEditor, rich_notes_view},
+    rich_notes_view::{RichNotesEditor, rich_notes_read_view, rich_notes_view},
 };
 use rune::{El, InputBudget, TextEdit, TextStyle, col, color::hex, row, text, text_input};
 use rune_kit::{Button, ButtonVariant, Kit};
@@ -16,6 +16,7 @@ use std::{
 };
 
 const MAX_FIELD_CHARS: usize = 16_384;
+const MAX_CAPTURE_BYTES: usize = 64 * 1024;
 const MAX_VISIBLE_BEATS: usize = 256;
 const NOTE_KEYS: [&str; 4] = ["whereLeftOff", "prep", "happened", "summary"];
 const NOTE_LABELS: [&str; 4] = [
@@ -271,6 +272,41 @@ impl SessionSubmission {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct CaptureSubmission {
+    epoch: u64,
+    campaign_id: String,
+    expected_revision: u64,
+    session_id: String,
+    text: String,
+    original: Value,
+    expected: Value,
+}
+impl CaptureSubmission {
+    pub(crate) fn campaign_id(&self) -> &str {
+        &self.campaign_id
+    }
+    pub(crate) fn expected_revision(&self) -> u64 {
+        self.expected_revision
+    }
+    pub(crate) fn session_id(&self) -> &str {
+        &self.session_id
+    }
+    pub(crate) fn original(&self) -> &Value {
+        &self.original
+    }
+    pub(crate) fn params(&self) -> Value {
+        json!({"sessionId":self.session_id,"text":self.text,"expectedRevision":self.expected_revision})
+    }
+    pub(crate) fn matches_ack(&self, campaign_id: &str, revision: u64, record: &Value) -> bool {
+        campaign_id == self.campaign_id
+            && self.expected_revision.checked_add(1) == Some(revision)
+            && record == &self.expected
+    }
+}
+fn capture_input() -> TextEdit {
+    TextEdit::new("").with_input_budget(InputBudget::chars(MAX_CAPTURE_BYTES))
+}
 #[derive(Clone, Copy)]
 enum Metadata {
     Title,
@@ -282,11 +318,15 @@ pub(crate) struct SessionEditor {
     draft: Option<Draft>,
     stale_input: TextEdit,
     stale_notes: RichNotesEditor,
+    editing: bool,
+    capture: TextEdit,
 }
 impl Default for SessionEditor {
     fn default() -> Self {
         Self {
             draft: None,
+            editing: false,
+            capture: capture_input(),
             stale_input: TextEdit::new(""),
             stale_notes: RichNotesEditor::new(blank_notes()),
         }
@@ -299,17 +339,21 @@ impl SessionEditor {
         revision: u64,
         session: Value,
     ) -> Result<(), String> {
-        if self.is_dirty() {
+        if self.is_dirty() || self.capture_dirty() {
             return Err("Apply or discard the current session draft before navigating.".into());
         }
         self.draft = Some(Draft::new(campaign_id, revision, session)?);
+        self.editing = false;
+        self.capture = capture_input();
         Ok(())
     }
     pub(crate) fn clear(&mut self) -> Result<(), String> {
-        if self.is_dirty() {
+        if self.is_dirty() || self.capture_dirty() {
             return Err("Apply or discard the current session draft before navigating.".into());
         }
         self.draft = None;
+        self.editing = false;
+        self.capture = capture_input();
         Ok(())
     }
     pub(crate) fn identity(&self) -> Option<(&str, &str)> {
@@ -325,6 +369,9 @@ impl SessionEditor {
         campaign_id: &str,
         revision: u64,
     ) -> Result<SessionSubmission, String> {
+        if self.capture_dirty() {
+            return Err("Capture or discard the private note explicitly first.".into());
+        }
         let draft = self.draft.as_ref().ok_or("No focused session.")?;
         if draft.campaign_id != campaign_id || draft.revision != revision {
             return Err(
@@ -344,7 +391,8 @@ impl SessionEditor {
         session: Value,
     ) -> Result<(), String> {
         let d = self.draft.as_ref().ok_or("No focused session.")?;
-        if d.epoch != submission.epoch
+        if self.capture_dirty()
+            || d.epoch != submission.epoch
             || d.campaign_id != submission.campaign_id
             || d.campaign_id != campaign_id
             || d.revision != submission.expected_revision
@@ -390,7 +438,8 @@ impl SessionEditor {
         session: Value,
     ) -> Result<(), String> {
         let d = self.draft.as_ref().ok_or("No focused session.")?;
-        if d.dirty()
+        if self.capture_dirty()
+            || d.dirty()
             || d.campaign_id != campaign_id
             || revision < d.revision
             || session.get("id").and_then(Value::as_str) != Some(d.id.as_str())
@@ -403,12 +452,104 @@ impl SessionEditor {
         Ok(())
     }
     pub(crate) fn discard(&mut self) {
+        self.capture = capture_input();
         if let Some(d) = &self.draft {
             self.draft = Some(
                 Draft::new(d.campaign_id.clone(), d.revision, d.original.clone())
                     .expect("accepted session"),
             );
         }
+    }
+    pub(crate) fn editing(&self) -> bool {
+        self.editing
+    }
+    pub(crate) fn capture_dirty(&self) -> bool {
+        !self.capture.text.is_empty() || self.capture.preedit().is_some()
+    }
+    pub(crate) fn retained_capture(&self) -> &str {
+        &self.capture.text
+    }
+    pub(crate) fn retained_capture_preedit(&self) -> Option<&str> {
+        self.capture.preedit().map(|(text, _)| text)
+    }
+    pub(crate) fn set_editing(&mut self, editing: bool) -> Result<(), String> {
+        if self.editing == editing {
+            return Ok(());
+        }
+        if self.is_dirty() || self.capture_dirty() {
+            return Err("Apply or discard the current draft before changing session mode.".into());
+        }
+        let d = self.draft.as_mut().ok_or("No focused session.")?;
+        d.epoch = NEXT_EPOCH.fetch_add(1, Ordering::Relaxed);
+        self.editing = editing;
+        Ok(())
+    }
+    fn capture_for(&mut self, epoch: u64) -> &mut TextEdit {
+        if !self.editing && self.matches(epoch) {
+            return &mut self.capture;
+        }
+        &mut self.stale_input
+    }
+    pub(crate) fn discard_capture(&mut self) {
+        self.capture = capture_input();
+        if let Some(d) = &mut self.draft {
+            d.epoch = NEXT_EPOCH.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    pub(crate) fn capture_candidate(
+        &self,
+        campaign_id: &str,
+        revision: u64,
+    ) -> Result<CaptureSubmission, String> {
+        let d = self.draft.as_ref().ok_or("No focused session.")?;
+        if self.editing || d.dirty() || d.campaign_id != campaign_id || d.revision != revision {
+            return Err(
+                "Quick Capture requires the clean, exact active session in Read mode.".into(),
+            );
+        }
+        if self.capture.preedit().is_some() {
+            return Err("Finish composing the note before capture.".into());
+        }
+        if self.capture.text.len() > MAX_CAPTURE_BYTES || self.capture.text.trim().is_empty() {
+            return Err("Private note must contain 1–65536 UTF-8 bytes (before trimming).".into());
+        }
+        let mut expected = d.original.clone();
+        expected["happened"]
+            .as_array_mut()
+            .ok_or("Invalid accepted What happened document.")?
+            .push(json!({"type":"p","children":[{"text":self.capture.text.trim()}]}));
+        Ok(CaptureSubmission {
+            epoch: d.epoch,
+            campaign_id: campaign_id.into(),
+            expected_revision: revision,
+            session_id: d.id.clone(),
+            text: self.capture.text.clone(),
+            original: d.original.clone(),
+            expected,
+        })
+    }
+    pub(crate) fn accept_capture(
+        &mut self,
+        submission: &CaptureSubmission,
+        campaign_id: &str,
+        revision: u64,
+        record: Value,
+    ) -> Result<(), String> {
+        if !submission.matches_ack(campaign_id, revision, &record) {
+            return Err("Unexpected capture acknowledgement; reconcile before continuing.".into());
+        }
+        let current = self.capture_candidate(&submission.campaign_id, submission.expected_revision);
+        if !current.is_ok_and(|candidate| {
+            candidate.epoch == submission.epoch
+                && candidate.params() == submission.params()
+                && candidate.original == submission.original
+        }) {
+            return Err("Private capture was acknowledged, but the local draft changed. Review retained text; do not resend the accepted note.".into());
+        }
+        self.draft = Some(Draft::new(campaign_id.into(), revision, record)?);
+        self.capture = capture_input();
+        self.editing = false;
+        Ok(())
     }
     fn matches(&self, epoch: u64) -> bool {
         self.draft.as_ref().is_some_and(|d| d.epoch == epoch)
@@ -532,6 +673,69 @@ fn field<S: 'static>(
         .gap(3.)
         .child(muted(label))
         .child(body)
+}
+
+fn read_excerpt(value: &str) -> String {
+    let mut end = value.len().min(1024);
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut text = value[..end].to_owned();
+    if end < value.len() {
+        text.push('…');
+    }
+    text
+}
+pub(crate) fn session_read_view<S: 'static>(
+    editor: &SessionEditor,
+    kit: &Kit,
+    prefix: &str,
+    lens: fn(&mut S) -> &mut SessionEditor,
+    capture: fn(&mut S),
+    edit: fn(&mut S),
+    discard: fn(&mut S),
+) -> El {
+    let Some(d) = &editor.draft else {
+        return muted("Select a game session.");
+    };
+    let epoch = d.epoch;
+    let valid = !editor.capture.text.trim().is_empty()
+        && editor.capture.text.len() <= MAX_CAPTURE_BYTES
+        && editor.capture.preedit().is_none()
+        && !d.dirty();
+    let mut panel=col().w_full().min_w(0.).gap(10.).padding(10.)
+        .child(heading(format!("Game session · {}",read_excerpt(&d.title.original))))
+        .child(muted(format!("Session {} · {} · {}",d.number.original,if d.date.original.is_empty(){"No date".into()}else{read_excerpt(&d.date.original)},if d.original_previous{"Previous"}else{"Upcoming/current"})))
+        .child(button(kit,format!("{prefix}-edit"),"Edit session",false,!editor.capture_dirty(),move|s|{if lens(s).matches(epoch){edit(s);}}))
+        .child(heading("Private Quick Capture"))
+        .child(muted("Append one literal private paragraph to What happened. Capture does not save or publish."))
+        .child(text_input(&editor.capture,TextStyle::new(14.,400.))
+            .key(format!("{prefix}-capture-text")).label("Private quick capture text").w_full().min_w(0.).min_h(80.).padding(7.).radius(4.)
+            .fill(tint("#263239")).border(1.,tint("#52686e")).color(tint("#eee7da"))
+            .max_len(MAX_CAPTURE_BYTES).return_inserts_newline(true).on_edit(move|s:&mut S|lens(s).capture_for(epoch)))
+        .child(muted(format!("{} / {} UTF-8 bytes",editor.capture.text.len(),MAX_CAPTURE_BYTES)))
+        .child(row().gap(6.)
+            .child(button(kit,format!("{prefix}-capture-submit"),"Capture private note",true,valid,move|s|{if lens(s).matches(epoch){capture(s);}}))
+            .child(button(kit,format!("{prefix}-capture-discard"),"Discard capture",false,editor.capture_dirty(),move|s|{if lens(s).matches(epoch){discard(s);}})));
+    for (i, (key, label)) in NOTE_KEYS.into_iter().zip(NOTE_LABELS).enumerate() {
+        panel = panel.child(heading(label)).child(rich_notes_read_view(
+            &d.notes[i],
+            &format!("{prefix}-read-{key}"),
+        ));
+    }
+    panel = panel.child(heading(format!("Planned beats ({})", d.beats.len())));
+    for beat in d.beats.iter().take(MAX_VISIBLE_BEATS) {
+        panel = panel.child(muted(format!(
+            "{} · {}",
+            read_excerpt(&beat.title.original),
+            beat.original_status.wire()
+        )));
+    }
+    panel.child(muted(format!(
+        "{} recorded visits and {} references retained unchanged.",
+        d.original["visits"].as_array().map_or(0, Vec::len),
+        d.original["links"].as_array().map_or(0, Vec::len)
+    )))
 }
 
 /// Explicit host callbacks; they must submit the candidate with its accepted
@@ -850,6 +1054,106 @@ mod tests {
         assert!(editor.identity().is_none());
     }
 
+    #[test]
+    fn private_capture_exact_raw_append_utf8_bound_and_stale_ack() {
+        let mut editor = editor();
+        let original = fixture();
+        let epoch = editor.draft.as_ref().unwrap().epoch;
+        editor.capture_for(epoch).text = "   ".into();
+        assert!(editor.capture_candidate("campaign-1", 8).is_err());
+        assert!(editor.capture_dirty());
+        editor.capture_for(epoch).text = "🦀".repeat(MAX_CAPTURE_BYTES / 4);
+        assert!(editor.capture_candidate("campaign-1", 8).is_ok());
+        editor.capture_for(epoch).text.push(' ');
+        assert!(editor.capture_candidate("campaign-1", 8).is_err());
+        editor.discard_capture();
+        let epoch = editor.draft.as_ref().unwrap().epoch;
+        editor.capture_for(epoch).text = "  <img> literal
+PRIVATE_CAPTURE_CANARY   "
+            .into();
+        assert!(editor.set_editing(true).is_err());
+        assert!(editor.candidate("campaign-1", 8).is_err());
+        let submission = editor.capture_candidate("campaign-1", 8).unwrap();
+        assert_eq!(
+            submission.params()["text"],
+            "  <img> literal
+PRIVATE_CAPTURE_CANARY   "
+        );
+        let mut expected = original.clone();
+        expected["happened"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type":"p","children":[{"text":"<img> literal
+PRIVATE_CAPTURE_CANARY"}]}));
+        assert!(submission.matches_ack("campaign-1", 9, &expected));
+        assert!(!submission.matches_ack("campaign-1", 8, &expected));
+        let mut altered = expected.clone();
+        altered["visits"] = json!([]);
+        assert!(!submission.matches_ack("campaign-1", 9, &altered));
+        editor.capture_for(epoch).text.push_str("late");
+        assert!(
+            editor
+                .accept_capture(&submission, "campaign-1", 9, expected.clone())
+                .is_err()
+        );
+        assert!(editor.retained_capture().ends_with("late"));
+        editor.capture_for(epoch).text = submission.text.clone();
+        editor
+            .accept_capture(&submission, "campaign-1", 9, expected.clone())
+            .unwrap();
+        assert!(!editor.capture_dirty());
+        assert!(!editor.editing());
+        assert_eq!(editor.draft.as_ref().unwrap().original, expected);
+        editor.capture_for(epoch).text = "stale".into();
+        assert!(!editor.capture_dirty());
+        editor.set_editing(true).unwrap();
+        let new_epoch = editor.draft.as_ref().unwrap().epoch;
+        editor.input(new_epoch, Metadata::Title).text = "dirty whole session".into();
+        assert!(editor.set_editing(false).is_err());
+        assert!(editor.capture_candidate("campaign-1", 9).is_err());
+    }
+    #[test]
+    fn rune_read_capture_retains_composition_and_literal_text() {
+        fn read(s: &Fixture, _: &mut Cx<Fixture>) -> El {
+            session_read_view(
+                &s.editor,
+                &Kit::neutral(true),
+                "session",
+                |s: &mut Fixture| &mut s.editor,
+                |_| {},
+                |s| {
+                    s.editor.set_editing(true).unwrap();
+                },
+                |s| s.editor.discard_capture(),
+            )
+        }
+        let mut rt = Runtime::new(
+            Fixture { editor: editor() },
+            read,
+            (1000., 1150.),
+            Env::new(true, 1.),
+        );
+        settle(&mut rt);
+        assert!(rt.find("session-title").is_none());
+        tap(&mut rt, "session-capture-text");
+        rt.paste("Private note");
+        settle(&mut rt);
+        let submission = rt.state.editor.capture_candidate("campaign-1", 8).unwrap();
+        // A composition that races a successful acknowledgement must remain
+        // recoverable separately from the submitted literal text.
+        rt.ime(rune::Ime::Preedit("追加".into(), None, Vec::new()));
+        settle(&mut rt);
+        assert_eq!(rt.state.editor.retained_capture(), "Private note");
+        assert_eq!(rt.state.editor.retained_capture_preedit(), Some("追加"));
+        assert!(rt.state.editor.capture_candidate("campaign-1", 8).is_err());
+        assert!(
+            rt.state
+                .editor
+                .accept_capture(&submission, "campaign-1", 9, submission.expected.clone())
+                .is_err()
+        );
+        assert_eq!(rt.state.editor.retained_capture_preedit(), Some("追加"));
+    }
     struct Fixture {
         editor: SessionEditor,
     }
