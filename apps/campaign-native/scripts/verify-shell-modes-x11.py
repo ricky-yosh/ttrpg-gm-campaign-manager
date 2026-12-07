@@ -153,7 +153,7 @@ def do_click(connection, row):
 
 
 def snapshot(connection, ref, name):
-    rows = walk(connection, ref)
+    rows = wait(lambda: walk(connection, ref))
     (OUT / (name + ".json")).write_text(json.dumps(rows, indent=2, ensure_ascii=False) + "\n")
     return rows
 
@@ -161,8 +161,15 @@ def snapshot(connection, ref, name):
 def wait(fn, seconds=15):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
-        if value := fn():
-            return value
+        try:
+            if value := fn():
+                return value
+        except GLib.Error as error:
+            # Native Rune rebuilds accessible children during accepted host
+            # transitions. Only retry the read-only observation of vanished
+            # object paths; never repeat an attempted UI action or mutation.
+            if "org.freedesktop.DBus.Error.UnknownObject" not in str(error):
+                raise
         time.sleep(.1)
     raise AssertionError("Timed out waiting for native accessibility/UI transition")
 
@@ -267,6 +274,20 @@ def proof():
 
             app_ref = wait(registered)
             gm_ref = wait(lambda: native_windows(access, app_ref).get("Campaign Manager"))
+            def gm_rows():
+                return wait(lambda: walk(access, gm_ref))
+
+            def ready_row(key):
+                found = [r for r in walk(access, gm_ref) if r["id"] == key]
+                assert len(found) <= 1, (key, found)
+                if found and ENABLED in found[0]["states"] and "click" in found[0].get("actions", []):
+                    return found[0]
+                return None
+
+            def click(key):
+                # Retry only a complete read-only tree until the correct
+                # action is enabled, then invoke once with no action retry.
+                do_click(access, wait(lambda: ready_row(key)))
             time.sleep(.4)
             initial = snapshot(access, gm_ref, "gm-initial")
             for key in ["play","pause","resume","stop"]:
@@ -278,11 +299,11 @@ def proof():
             xdo("type","--delay",4,PACKAGE)
             xdo("key","F1")
             time.sleep(.2)
-            assert not any(r["id"]=="keyboard-help-close" for r in walk(access,gm_ref))
-            do_click(access,pick(walk(access,gm_ref),"open-campaign"))
+            assert not any(r["id"]=="keyboard-help-close" for r in gm_rows())
+            click("open-campaign")
             wait(lambda:wire_count("campaign.open")==1)
             time.sleep(.6)
-            do_click(access,pick(walk(access,gm_ref),"npc-0"))
+            click("npc-0")
             wait(lambda:wire_count("npc.get")>=2)
             time.sleep(.6)
             gm=snapshot(access,gm_ref,"gm-mode")
@@ -300,16 +321,16 @@ def proof():
             assert any(r["id"]=="keyboard-help-close" for r in help_rows)
             xdo("key","Escape")
             time.sleep(.4)
-            assert not any(r["id"]=="keyboard-help-close" for r in walk(access,gm_ref))
+            assert not any(r["id"]=="keyboard-help-close" for r in gm_rows())
             # Explicit stage/play/pause remains available in GM mode.
-            do_click(access,pick(walk(access,gm_ref),"stage-npc"))
+            click("stage-npc")
             wait(lambda:wire_count("presentation.stage")==1)
-            do_click(access,pick(walk(access,gm_ref),"play"))
+            click("play")
             wait(lambda:wire_count("presentation.play")==1)
             player_wid=wait(lambda:window("Player preview"))
             player_ref=wait(lambda:native_windows(access,app_ref).get("Player preview"))
             xdo("windowactivate","--sync",gm_wid)
-            do_click(access,pick(walk(access,gm_ref),"pause"))
+            click("pause")
             wait(lambda:wire_count("presentation.pause")==1)
             time.sleep(.5)
             def player_name(expected):
@@ -327,7 +348,7 @@ def proof():
             capture_player("held-player",PUBLIC_NAME)
             baseline={m:wire_count(m,sent=True) for m in ["presentation.stage","presentation.tabs.apply","workspace.apply","presentation.play","presentation.pause"]}
             # Mode transition is local only; navigation query is read-only.
-            do_click(access,pick(walk(access,gm_ref),"shell-mode-presenter"))
+            click("shell-mode-presenter")
             wait(lambda:wire_count("presentation.tabs.navigation")>=1)
             time.sleep(.6)
             assert all(wire_count(m,sent=True)==n for m,n in baseline.items())
@@ -338,13 +359,13 @@ def proof():
             assert ENABLED not in pick(mode,"presenter-nav-back")["states"]
             capture(gm_wid,"presenter-mode")
             # Retain First as an explicit tab, then stage and retain Second.
-            do_click(access,pick(mode,"presenter-tab-open"))
+            click("presenter-tab-open")
             wait(lambda:wire_count("presentation.tabs.apply")==1)
             time.sleep(.8)
-            do_click(access,pick(walk(access,gm_ref),"presenter-source-1"))
+            click("presenter-source-1")
             wait(lambda:wire_count("presentation.stage")==2)
             time.sleep(.6)
-            do_click(access,pick(walk(access,gm_ref),"presenter-tab-open"))
+            click("presenter-tab-open")
             wait(lambda:wire_count("presentation.tabs.apply")==2)
             time.sleep(.8)
             # Back via actual keyboard (Linux Alt+Left), Forward via AT-SPI.
@@ -352,14 +373,14 @@ def proof():
             xdo("key","Alt_L+Left")
             wait(lambda:wire_count("presentation.tabs.apply")==3)
             time.sleep(.7)
-            do_click(access,pick(walk(access,gm_ref),"presenter-nav-forward"))
+            click("presenter-nav-forward")
             wait(lambda:wire_count("presentation.tabs.apply")==4)
             time.sleep(.7)
             # Close Second tab and explicitly reopen with monotonic fresh ID.
-            do_click(access,pick(walk(access,gm_ref),"presenter-tab-close-2"))
+            click("presenter-tab-close-2")
             wait(lambda:wire_count("presentation.tabs.apply")==5)
             time.sleep(.8)
-            do_click(access,pick(walk(access,gm_ref),"presenter-nav-reopen"))
+            click("presenter-nav-reopen")
             wait(lambda:wire_count("presentation.tabs.apply")==6)
             time.sleep(.8)
             history=snapshot(access,gm_ref,"presenter-history")
@@ -370,14 +391,14 @@ def proof():
             same=subprocess.run(["compare","-metric","AE",str(OUT/"held-player.png"),str(OUT/"held-after-history.png"),"null:"],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
             assert same.returncode==0,(same.stderr,same.stdout)
             before_return={m:wire_count(m,sent=True) for m in ["presentation.tabs.apply","presentation.stage","workspace.apply"]}
-            do_click(access,pick(history,"shell-mode-gm"))
+            click("shell-mode-gm")
             time.sleep(.8)
             returned=snapshot(access,gm_ref,"gm-return")
             assert pick(returned,"npc-0")["name"]==PUBLIC_NAME
             assert not any(r["id"]=="presenter-nav-back" for r in returned)
             assert all(wire_count(m,sent=True)==n for m,n in before_return.items())
             capture(gm_wid,"gm-return")
-            do_click(access,pick(returned,"resume"))
+            click("resume")
             wait(lambda:wire_count("presentation.resume")==1)
             xdo("windowraise",player_wid)
             xdo("windowactivate","--sync",player_wid)
@@ -388,7 +409,7 @@ def proof():
             assert all(token not in json.dumps(player) for token in PRIVATE+[str(PACKAGE),GUIDE,HIDDEN])
             capture_player("resumed-player","Second Guide")
             xdo("windowactivate","--sync",gm_wid)
-            do_click(access,pick(walk(access,gm_ref),"stop"))
+            click("stop")
             wait(lambda:wire_count("presentation.stop")==1 and not window("Player preview"))
             assert not wire_count("npc.update",sent=True) and not wire_count("campaign.save",sent=True)
         finally:
