@@ -12174,3 +12174,256 @@ fn legacy_session_links_preserve_exact_ids_labels_and_historical_targets() {
     assert_eq!(fresh.ok("presentation.live", json!({})), Value::Null);
     fresh.close();
 }
+
+#[test]
+fn compound_new_location_pin_is_atomic_exact_private_and_portable() {
+    const PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAEUlEQVR4nGP4z1D/H4YZkDkAwLMO74j5T2kAAAAASUVORK5CYII=";
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("compound-pin.campaign");
+    let copy = folder.path().join("compound-pin-copy.campaign");
+    let mut host = Client::new();
+    let mut rev = revision(&host.ok(
+        "campaign.new",
+        json!({"name":"Atlas compound","expectedRevision":0}),
+    ));
+    let parent = host.ok(
+        "location.create",
+        json!({"name":"Parent place","expectedRevision":rev}),
+    );
+    rev = revision(&parent);
+    let parent_id = parent["location"]["id"].clone();
+    let archived_parent = host.ok(
+        "location.create",
+        json!({"name":"Old place","expectedRevision":rev}),
+    );
+    rev = revision(&archived_parent);
+    let archived_parent_id = archived_parent["location"]["id"].clone();
+    let mut maps = Vec::new();
+    for name in ["Atlas", "Detail", "Old map"] {
+        let existing_pins = if name == "Atlas" {
+            json!([{"id":"existing-pin","x":0.5,"y":0.5,"locationId":parent_id,"label":"Private existing label","destinationMapId":null}])
+        } else {
+            json!([])
+        };
+        let map=host.ok("map.create",json!({"name":name,"kind":"City","image":{"type":"img","url":PNG},
+            "width":3,"height":2,"party":{"x":0.4,"y":0.5},"locationIds":[parent_id],"pins":existing_pins,"expectedRevision":rev}));
+        rev = revision(&map);
+        maps.push(map["map"]["id"].clone());
+    }
+    let source = &maps[0];
+    let destination = &maps[1];
+    let archived_map = &maps[2];
+    rev=revision(&host.ok("map.configure",json!({"mapId":source,"expectedRevision":rev,
+        "grid":{"mode":"square","visible":true,"size":1.0,"offsetX":0.0,"offsetY":0.0,"orientation":"pointy"},"snap":true})));
+    rev = revision(&host.ok(
+        "map.fog.paint",
+        json!({"mapId":source,"mode":"reveal",
+        "rects":[{"min":{"x":0.0,"y":0.0},"max":{"x":1.0,"y":1.0}}],"expectedRevision":rev}),
+    ));
+    rev = revision(&host.ok(
+        "map.visibility.set",
+        json!({"mapId":source,"target":{"kind":"pin","pinId":"existing-pin"},
+        "visible":true,"publicLabel":"Public marker","expectedRevision":rev}),
+    ));
+    rev = revision(&host.ok(
+        "record.archive",
+        json!({"target":{"kind":"location","id":archived_parent_id},"expectedRevision":rev}),
+    ));
+    rev = revision(&host.ok(
+        "record.archive",
+        json!({"target":{"kind":"map","id":archived_map},"expectedRevision":rev}),
+    ));
+    rev = revision(&host.ok("campaign.save", json!({"path":path,"expectedRevision":rev})));
+    presenter_stage(&mut host, json!({"kind":"map","mapId":source}));
+    presenter_action(&mut host, "presentation.play");
+    presenter_action(&mut host, "presentation.pause");
+    let held = host.ok("presentation.live", json!({}));
+    assert_eq!(held["markers"].as_array().unwrap().len(), 1);
+    assert_eq!(held["markers"][0]["label"], "Public marker");
+    let before = host.ok("campaign.inspect", json!({}));
+    let history = host.ok("history.status", json!({}));
+    let workspace = host.ok("workspace.status", json!({}));
+    let presenter = host.ok("presentation.status", json!({}));
+    let journal = host.ok("state.subscribe", json!({}));
+    let original_map = host.ok("map.get", json!({"mapId":source}))["map"].clone();
+    let point = json!({"x":0.12345678901234567,"y":0.7654321098765432});
+    // A user's canceled provisional placement sends no compound mutation.
+    // Geometry preview is read-only and cannot leave a location orphan.
+    let preview = host.ok("map.snap", json!({"mapId":source,"point":point}));
+    assert_ne!(preview["effective"], point);
+    assert_eq!(host.ok("campaign.inspect", json!({})), before);
+    let valid = json!({"mapId":source,
+        "location":{"name":"  PRIVATE_NEW_LOCATION  ","parentId":parent_id},
+        "pin":{"point":point,"label":"  PRIVATE_NEW_PIN  ","destinationMapId":destination},
+        "expectedRevision":rev});
+    let mut rejects = Vec::new();
+    for (field, bad, code) in [
+        ("mapId", json!("missing"), "not_found"),
+        ("mapId", archived_map.clone(), "archived_record"),
+        ("expectedRevision", json!(rev - 1), "conflict"),
+    ] {
+        let mut v = valid.clone();
+        v[field] = bad;
+        rejects.push((v, code));
+    }
+    for (field, bad, code) in [
+        ("name", json!(" \t "), "validation"),
+        ("parentId", json!("missing"), "not_found"),
+        (
+            "parentId",
+            json!(format!(" {} ", parent_id.as_str().unwrap())),
+            "not_found",
+        ),
+        ("parentId", archived_parent_id.clone(), "archived_record"),
+        ("partyKnowledge", json!("known"), "invalid_params"),
+    ] {
+        let mut v = valid.clone();
+        v["location"][field] = bad;
+        rejects.push((v, code));
+    }
+    for (field, bad, code) in [
+        ("destinationMapId", json!("missing"), "not_found"),
+        ("destinationMapId", archived_map.clone(), "archived_record"),
+        ("destinationMapId", source.clone(), "validation"),
+        ("point", json!({"x":-0.02,"y":0.5}), "validation"),
+        ("point", json!({"x":0.5,"y":1.01}), "validation"),
+        ("visible", json!(true), "invalid_params"),
+    ] {
+        let mut v = valid.clone();
+        v["pin"][field] = bad;
+        rejects.push((v, code));
+    }
+    for (params, code) in rejects {
+        assert_eq!(
+            error_code(&host.request("map.pin.createWithLocation", params)),
+            code
+        );
+    }
+    assert_eq!(host.ok("campaign.inspect", json!({})), before);
+    assert_eq!(host.ok("history.status", json!({})), history);
+    assert_eq!(host.ok("workspace.status", json!({})), workspace);
+    assert_eq!(host.ok("state.subscribe", json!({})), journal);
+    assert_eq!(host.ok("presentation.live", json!({})), held);
+
+    let accepted = host.ok("map.pin.createWithLocation", valid);
+    assert_eq!(accepted["revision"], rev + 1);
+    rev = revision(&accepted);
+    let location = accepted["location"].clone();
+    let pin = accepted["pin"].clone();
+    let map = accepted["map"].clone();
+    let location_id = location["id"].clone();
+    let pin_id = pin["id"].clone();
+    assert_ne!(location_id, pin_id);
+    assert_eq!(location["name"], "PRIVATE_NEW_LOCATION");
+    assert_eq!(location["parentId"], parent_id);
+    assert_eq!(location["partyKnowledge"], "unknown");
+    assert_eq!(pin["locationId"], location_id);
+    assert_eq!(pin["destinationMapId"], *destination);
+    assert_eq!(pin["label"], "PRIVATE_NEW_PIN");
+    assert_eq!(pin["x"], point["x"]);
+    assert_eq!(pin["y"], point["y"]);
+    assert_eq!(map["pins"], json!([original_map["pins"][0], pin]));
+    let mut unchanged_map = map.clone();
+    unchanged_map["pins"] = original_map["pins"].clone();
+    assert_eq!(unchanged_map, original_map);
+    assert_eq!(
+        host.ok(
+            "knowledge.get",
+            json!({"target":{"kind":"location","id":location_id}})
+        )["state"],
+        "unknown"
+    );
+    let accepted_history = host.ok("history.status", json!({}));
+    assert_eq!(
+        accepted_history["history"]["length"].as_u64().unwrap(),
+        history["history"]["length"].as_u64().unwrap() + 1
+    );
+    assert_eq!(
+        accepted_history["history"]["undoLabel"],
+        "Create location and place pin"
+    );
+    assert_eq!(
+        host.ok("state.subscribe", json!({}))["cursor"]["sequence"]
+            .as_u64()
+            .unwrap(),
+        journal["cursor"]["sequence"].as_u64().unwrap() + 1
+    );
+    assert_eq!(host.ok("workspace.status", json!({})), workspace);
+    assert_eq!(host.ok("presentation.live", json!({})), held);
+    assert_eq!(
+        host.ok("presentation.status", json!({}))["presentationRevision"],
+        presenter["presentationRevision"]
+    );
+
+    let undone = host.ok("history.undo", json!({"expectedRevision":rev}));
+    rev = revision(&undone);
+    assert_eq!(undone["label"], "Create location and place pin");
+    assert_eq!(
+        error_code(&host.request("location.get", json!({"locationId":location_id}))),
+        "not_found"
+    );
+    assert_eq!(
+        host.ok("map.get", json!({"mapId":source}))["map"],
+        original_map
+    );
+    let redone = host.ok("history.redo", json!({"expectedRevision":rev}));
+    rev = revision(&redone);
+    assert_eq!(
+        host.ok("location.get", json!({"locationId":location_id}))["location"],
+        location
+    );
+    assert_eq!(host.ok("map.get", json!({"mapId":source}))["map"], map);
+    rev = revision(&host.ok("campaign.save", json!({"expectedRevision":rev})));
+    assert_eq!(host.ok("presentation.live", json!({})), held);
+    let status = host.ok("presentation.status", json!({}));
+    for frame in [&status["live"], &status["next"]] {
+        let text = frame.to_string();
+        for canary in [
+            "PRIVATE_NEW_LOCATION",
+            "PRIVATE_NEW_PIN",
+            location_id.as_str().unwrap(),
+            pin_id.as_str().unwrap(),
+        ] {
+            assert!(!text.contains(canary), "Player frame leaked {canary}");
+        }
+    }
+    assert_eq!(
+        host.ok(
+            "campaign.saveCopy",
+            json!({"path":copy,"expectedRevision":rev})
+        )["databaseVersion"],
+        25
+    );
+    host.close();
+
+    for package in [path, copy] {
+        let mut fresh = Client::new();
+        let loaded = fresh.ok(
+            "campaign.open",
+            json!({"path":package,"expectedRevision":0}),
+        );
+        assert_eq!(
+            fresh.ok("location.get", json!({"locationId":location_id}))["location"],
+            location
+        );
+        assert_eq!(fresh.ok("map.get", json!({"mapId":source}))["map"], map);
+        assert_eq!(fresh.ok("presentation.live", json!({})), Value::Null);
+        assert_eq!(
+            fresh.ok("history.status", json!({}))["history"]["canUndo"],
+            false
+        );
+        // Removing a placed pin is a separate intentional map edit, not
+        // deletion of the source location dossier.
+        let mut without = map.clone();
+        without["pins"] = original_map["pins"].clone();
+        fresh.ok(
+            "map.update",
+            json!({"map":without,"expectedRevision":revision(&loaded)}),
+        );
+        assert_eq!(
+            fresh.ok("location.get", json!({"locationId":location_id}))["location"],
+            location
+        );
+        fresh.close();
+    }
+}

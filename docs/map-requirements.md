@@ -416,7 +416,7 @@ the core never adjudicates hits, damage, range legality or saving throws.
 
 **Recommended:** retain stable pin IDs, validate destination links, expose
 references for CLI inspection, and group creation of a new location with its
-placed pin atomically. A canceled placement must not leave an orphan location.
+placed pin atomically. A canceled placement must not leave an orphan location. The Rust core implements the compound new location+pin action with exact active parent/map guards and one undo; see [contract](headless-development.md#compound-new-location-with-atlas-pin). Native provisional controls follow separately.
 Do not generalize every pin to every record type as an accidental schema change;
 NPC/item/enemy pin associations need an explicit extension of current behavior.
 

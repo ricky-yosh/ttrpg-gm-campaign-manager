@@ -50,7 +50,7 @@ EXPECTED = {
     "faction.create", "faction.update", "inventory.update", "item.create", "item.update",
     "thread.create", "thread.update", "session.create", "session.update", "session.capture",
     "session.visit.record", "session.visit.update", "session.visit.remove", "session.visit.reorder",
-    "session.beat.setPlace", "map.create", "map.update", "map.calibrate", "map.configure",
+    "session.beat.setPlace", "map.create", "map.pin.createWithLocation", "map.update", "map.calibrate", "map.configure",
     "map.fog.paint", "map.visibility.set", "map.visibility.setTitle", "map.visibility.reset",
     "creature.definition.create", "creature.instance.create", "creature.instance.update",
     "scene.create", "scene.update",
@@ -392,6 +392,19 @@ def main():
                                 party={"x": 0.25, "y": 0.75}, expectedRevision=rev)
             rev = map_record["revision"]
             map_id = map_record["map"]["id"]
+            compound = c.call("map.pin.createWithLocation", mapId=map_id,
+                              location={"name": "Separate new place"}, pin={"point": {"x": 0.5, "y": 0.75}},
+                              expectedRevision=rev)
+            assert compound["pin"]["locationId"] == compound["location"]["id"]
+            assert compound["location"]["partyKnowledge"] == "unknown"
+            malformed = copy.deepcopy(compound)
+            del malformed["pin"]["destinationMapId"]
+            c.reject("map.pin.createWithLocation", malformed)
+            malformed = copy.deepcopy(compound)
+            malformed["pin"]["privateProjection"] = "must reject"
+            c.reject("map.pin.createWithLocation", malformed)
+            rev = c.call("history.undo", expectedRevision=compound["revision"])["revision"]
+            map_record = c.call("map.get", mapId=map_id)
             map_edit = copy.deepcopy(map_record["map"])
             map_edit["name"] = "Renamed private map"
             map_record = c.call("map.update", map=map_edit, expectedRevision=rev)

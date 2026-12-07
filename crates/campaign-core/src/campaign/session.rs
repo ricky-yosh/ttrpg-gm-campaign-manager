@@ -297,6 +297,16 @@ record_list_reply!(ThreadListResult, threads, StoryThread);
 record_reply!(SessionResult, session, CampaignSession);
 record_list_reply!(SessionListResult, sessions, CampaignSession);
 record_reply!(MapResult, map, CampaignMap);
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateLocationPinResult<'a> {
+    revision: u64,
+    location: &'a Location,
+    pin: &'a MapPin,
+    map: &'a CampaignMap,
+}
+
 record_list_reply!(MapListResult, maps, CampaignMap);
 record_reply!(SceneResult, scene, scene::SceneCue);
 record_reply!(DefinitionResult, definition, CreatureDefinition);
@@ -1228,6 +1238,32 @@ struct GetMap {
     map_id: String,
 }
 
+/// An atlas-only compound edit: the new location is created only with its pin.
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateLocationPin {
+    map_id: String,
+    location: NewPinLocation,
+    pin: NewLocationPlacement,
+    expected_revision: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct NewPinLocation {
+    name: String,
+    parent_id: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct NewLocationPlacement {
+    point: MapPoint,
+    #[serde(default)]
+    label: String,
+    destination_map_id: Option<String>,
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PreviewTemplate {
@@ -1706,6 +1742,7 @@ impl Session {
         method!("map.snap" => SnapMap, MapSnapResult<'static>);
         method!("map.measure" => MeasureMap, MapMeasureResult<'static>);
         method!("map.create" => CreateMap, MapResult<'static>);
+        method!("map.pin.createWithLocation" => CreateLocationPin, CreateLocationPinResult<'static>);
         method!("map.update" => UpdateMap, MapResult<'static>);
         method!("map.calibrate" => CalibrateMap, MapResult<'static>);
         method!("map.configure" => ConfigureMap, MapResult<'static>);
@@ -1770,7 +1807,7 @@ impl Session {
                 "thread.create", "thread.update", "record.publicCard.set", "record.publicCard.reveal",
                 "session.create", "session.update", "session.capture", "session.visit.record", "session.visit.update",
                 "session.visit.remove", "session.visit.reorder", "session.beat.setPlace",
-                "map.create", "map.update", "map.calibrate", "map.configure", "map.delete",
+                "map.create", "map.pin.createWithLocation", "map.update", "map.calibrate", "map.configure", "map.delete",
                 "template.create", "template.update", "template.remove",
                 "map.fog.paint", "map.visibility.set", "map.visibility.setTitle", "map.visibility.reset",
                 "scene.create", "scene.update", "creature.definition.create", "creature.instance.create",
@@ -2480,6 +2517,7 @@ impl Session {
             "map.snap" => self.map_snap(parse::<SnapMap>(params)?),
             "map.measure" => self.map_measure(parse::<MeasureMap>(params)?),
             "map.create" => self.map_create(parse::<CreateMap>(params)?),
+            "map.pin.createWithLocation" => self.map_pin_create_with_location(parse(params)?),
             "map.update" => self.map_update(parse::<UpdateMap>(params)?),
             "map.calibrate" => self.map_calibrate(parse::<CalibrateMap>(params)?),
             "map.configure" => self.map_configure(parse::<ConfigureMap>(params)?),
@@ -4504,6 +4542,93 @@ impl Session {
         })
     }
 
+    fn map_pin_create_with_location(
+        &mut self,
+        input: CreateLocationPin,
+    ) -> Result<Value, CoreError> {
+        self.check_revision(input.expected_revision)?;
+        let current = self.campaign()?.clone();
+        let index = current
+            .maps
+            .iter()
+            .position(|map| map.id == input.map_id)
+            .ok_or_else(|| CoreError::new("not_found", "Map not found."))?;
+        require_active(&current, LifecycleKind::Map, &input.map_id)?;
+        let name = input.location.name.trim();
+        if name.is_empty() {
+            return Err(CoreError::new(
+                "validation",
+                "Location name must not be empty.",
+            ));
+        }
+        if let Some(parent_id) = &input.location.parent_id {
+            if !current
+                .locations
+                .iter()
+                .any(|location| location.id == *parent_id)
+            {
+                return Err(CoreError::new("not_found", "Parent location not found."));
+            }
+            require_active(&current, LifecycleKind::Location, parent_id)?;
+        }
+        if let Some(destination) = &input.pin.destination_map_id {
+            if destination == &input.map_id {
+                return Err(CoreError::new(
+                    "validation",
+                    "A pin cannot link to its own map.",
+                ));
+            }
+            if !current.maps.iter().any(|map| map.id == *destination) {
+                return Err(CoreError::new("not_found", "Destination map not found."));
+            }
+            require_active(&current, LifecycleKind::Map, destination)?;
+        }
+        map_geometry::validate_point(&input.pin.point, "Pin position")
+            .map_err(|error| CoreError::new("validation", error))?;
+
+        let location = Location {
+            id: self.ids.next_id(),
+            name: name.into(),
+            parent_id: input.location.parent_id,
+            party_knowledge: unknown_party_knowledge(),
+            ..Default::default()
+        };
+        let pin = MapPin {
+            id: self.ids.next_id(),
+            location_id: location.id.clone(),
+            x: input.pin.point.x,
+            y: input.pin.point.y,
+            label: input.pin.label.trim().into(),
+            destination_map_id: input.pin.destination_map_id,
+        };
+        let before = &current.maps[index];
+        let mut map = before.clone();
+        map.pins.push(pin.clone());
+        let position = current.locations.len();
+        let mut next = current.clone();
+        next.locations.push(location.clone());
+        next.maps[index] = map.clone();
+        let location_change = RecordChange::create(
+            RecordTarget::new(RecordKind::Location, &location.id),
+            serde_json::to_value(&location).map_err(json_error)?,
+            Some(position),
+        );
+        let map_change = update_change(RecordTarget::new(RecordKind::Map, &map.id), before, &map)?
+            .ok_or_else(|| CoreError::new("internal", "New pin did not change the map."))?;
+        self.commit(
+            current,
+            next,
+            "Create location and place pin",
+            vec![location_change, map_change],
+        )?;
+        encode_output(CreateLocationPinResult {
+            revision: self.revision,
+            location: &location,
+            pin: &pin,
+            map: &map,
+        })
+    }
+
     fn map_create(&mut self, input: CreateMap) -> Result<Value, CoreError> {
         self.check_revision(input.expected_revision)?;
         let current = self.campaign()?.clone();
@@ -6138,6 +6263,94 @@ mod tests {
 
     fn session() -> Session {
         Session::with_dependencies(Box::new(FixedClock), Box::new(CounterIds::default()))
+    }
+
+    #[cfg(feature = "legacy-sqlite")]
+    #[tokio::test]
+    async fn compound_pin_legacy_adapter_retains_exact_parent_destination_and_records() {
+        use std::{collections::VecDeque, sync::Mutex};
+        struct FixtureIds(Mutex<VecDeque<String>>);
+        impl IdSource for FixtureIds {
+            fn next_id(&self) -> String {
+                self.0.lock().unwrap().pop_front().expect("fixture ID")
+            }
+        }
+        let ids = [
+            "campaign",
+            " parent ",
+            " source map ",
+            " destination map ",
+            " new location ",
+            " new pin ",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let mut session =
+            Session::with_dependencies(Box::new(FixedClock), Box::new(FixtureIds(Mutex::new(ids))));
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("compound-legacy.campaign");
+        session
+            .execute(
+                "campaign.new",
+                json!({"name":"Atlas fixture","expectedRevision":0}),
+            )
+            .await
+            .unwrap();
+        session
+            .execute(
+                "location.create",
+                json!({"name":"Parent","expectedRevision":1}),
+            )
+            .await
+            .unwrap();
+        for (revision, name) in [(2, "Source"), (3, "Destination")] {
+            session.execute("map.create",json!({"name":name,"kind":"City",
+                "image":{"type":"img","url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAEUlEQVR4nGP4z1D/H4YZkDkAwLMO74j5T2kAAAAASUVORK5CYII="},
+                "width":3,"height":2,"expectedRevision":revision})).await.unwrap();
+        }
+        let accepted = session
+            .execute(
+                "map.pin.createWithLocation",
+                json!({
+                    "mapId":" source map ","location":{"name":"New place","parentId":" parent "},
+                    "pin":{"point":{"x":0.25,"y":0.75},"destinationMapId":" destination map "},
+                    "expectedRevision":4
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(accepted["location"]["id"], " new location ");
+        assert_eq!(accepted["location"]["parentId"], " parent ");
+        assert_eq!(accepted["pin"]["id"], " new pin ");
+        assert_eq!(accepted["pin"]["destinationMapId"], " destination map ");
+        session
+            .execute("campaign.save", json!({"path":path,"expectedRevision":5}))
+            .await
+            .unwrap();
+        drop(session);
+        let mut old = CampaignRepository::load(&path).unwrap();
+        old.name = "Unrelated legacy name edit".into();
+        CampaignRepository::save(&path, old).unwrap();
+        let mut fresh = Session::default();
+        fresh
+            .execute("campaign.open", json!({"path":path,"expectedRevision":0}))
+            .await
+            .unwrap();
+        assert_eq!(
+            fresh
+                .execute("location.get", json!({"locationId":" new location "}))
+                .await
+                .unwrap()["location"],
+            accepted["location"]
+        );
+        assert_eq!(
+            fresh
+                .execute("map.get", json!({"mapId":" source map "}))
+                .await
+                .unwrap()["map"],
+            accepted["map"]
+        );
     }
 
     #[tokio::test]
@@ -8311,6 +8524,7 @@ mod discovery_tests {
             "session.visit.reorder",
             "session.beat.setPlace",
             "map.create",
+            "map.pin.createWithLocation",
             "map.update",
             "map.calibrate",
             "map.configure",
