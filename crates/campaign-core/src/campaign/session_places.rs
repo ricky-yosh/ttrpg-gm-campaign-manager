@@ -199,7 +199,7 @@ pub(super) enum PlaceError {
 /// Lightweight GM-only planned-place descriptor. `available` refers to the
 /// target as a whole. A missing map/pin can still retain its authored identity.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct PlaceResolution {
     pub place: SessionPlaceRef,
     pub available: bool,
@@ -317,7 +317,7 @@ impl SessionVisit {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct VisitPinResolution {
     /// The provenance's current target, shown independently from the visit's
     /// recorded location. `false` includes both removed and relinked pins.
@@ -326,7 +326,7 @@ pub(super) struct VisitPinResolution {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct VisitResolution {
     pub visit: SessionVisit,
     pub location_available: bool,

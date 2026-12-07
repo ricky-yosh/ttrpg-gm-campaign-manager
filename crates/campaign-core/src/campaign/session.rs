@@ -371,6 +371,292 @@ struct HistoryActionResult {
 
 #[derive(Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SessionReferenceRow<'a> {
+    kind: &'a str,
+    target_id: &'a str,
+    label: &'a str,
+    available: bool,
+    name: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SessionReferencesResult<'a> {
+    revision: u64,
+    session_id: &'a str,
+    references: Vec<SessionReferenceRow<'a>>,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SessionBacklinkRow<'a> {
+    id: &'a str,
+    title: &'a str,
+    number: u32,
+    date: &'a str,
+    previous: bool,
+    label: &'a str,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SessionBacklinksResult<'a> {
+    revision: u64,
+    kind: &'a str,
+    target_id: &'a str,
+    sessions: Vec<SessionBacklinkRow<'a>>,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PlannedPlaceRow<'a> {
+    beat_id: &'a str,
+    title: &'a str,
+    status: &'a str,
+    place: session_places::PlaceResolution,
+}
+impl<'a> PlannedPlaceRow<'a> {
+    fn new(beat: &'a SessionBeat, place: &SessionPlaceRef, campaign: &Campaign) -> Self {
+        Self {
+            beat_id: &beat.id,
+            title: &beat.title,
+            status: &beat.status,
+            place: place.describe(campaign),
+        }
+    }
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SessionPlacesResult<'a> {
+    revision: u64,
+    session_id: &'a str,
+    planned: Vec<PlannedPlaceRow<'a>>,
+    visits: Vec<session_places::VisitResolution>,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SessionPlaceBacklinkRow<'a> {
+    id: &'a str,
+    title: &'a str,
+    number: u32,
+    date: &'a str,
+    previous: bool,
+    planned: Vec<PlannedPlaceRow<'a>>,
+    visits: Vec<session_places::VisitResolution>,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SessionPlaceBacklinksResult<'a> {
+    revision: u64,
+    place: SessionPlaceRef,
+    sessions: Vec<SessionPlaceBacklinkRow<'a>>,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TemplatePreviewResult<'a> {
+    revision: u64,
+    map_id: &'a str,
+    origin: map_templates::ResolvedOrigin,
+    geometry: map_templates::TemplateGeometry,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct TemplateListRow<'a> {
+    template: &'a MapTemplate,
+    geometry: map_templates::TemplateGeometry,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TemplateListResult<'a> {
+    revision: u64,
+    map_id: &'a str,
+    templates: Vec<TemplateListRow<'a>>,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TemplateGetResult<'a> {
+    revision: u64,
+    map_id: &'a str,
+    template: &'a MapTemplate,
+    geometry: map_templates::TemplateGeometry,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TemplateEditResult<'a, O> {
+    revision: u64,
+    map_id: &'a str,
+    template: MapTemplate,
+    origin: O,
+    geometry: map_templates::TemplateGeometry,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TemplateRemoveResult<'a> {
+    revision: u64,
+    map_id: &'a str,
+    removed: bool,
+    template: MapTemplate,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MapSnapResult<'a> {
+    revision: u64,
+    map_id: &'a str,
+    requested: MapPoint,
+    effective: MapPoint,
+    requested_image: MapPoint,
+    effective_image: MapPoint,
+    snap_requested: bool,
+    snapped: bool,
+    cell: Option<GridCell>,
+    grid: map_geometry::GridDisplay<'a>,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MeasurementSegmentResult<'a> {
+    from: &'a MapPoint,
+    to: &'a MapPoint,
+    image_distance: f64,
+    distance: f64,
+    units: &'a str,
+    from_cell: Option<&'a GridCell>,
+    to_cell: Option<&'a GridCell>,
+    diagonal_steps: Option<u64>,
+    next_diagonal_cost: Option<u8>,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MapMeasureResult<'a> {
+    revision: u64,
+    map_id: &'a str,
+    metric: MeasurementMetric,
+    units: &'a str,
+    snap_requested: bool,
+    snapped: bool,
+    calibration: Option<&'a MapCalibration>,
+    grid: map_geometry::GridDisplay<'a>,
+    points: &'a [MapPoint],
+    segments: Vec<MeasurementSegmentResult<'a>>,
+    image_total: f64,
+    total: f64,
+}
+
+/// Existing GM token identity projection: never includes art bytes/statblock.
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TokenIdentity {
+    id: String,
+    map_id: String,
+    source_kind: String,
+    source_id: String,
+    name: Option<String>,
+    available: bool,
+    has_artwork: bool,
+    x: f64,
+    y: f64,
+    anchor: String,
+    footprint: u32,
+    definition_id: Option<String>,
+    definition_name: Option<String>,
+    definition_available: Option<bool>,
+    source_version: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TokenResult {
+    revision: u64,
+    token: TokenIdentity,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TokenListResult<'a> {
+    revision: u64,
+    map_id: &'a str,
+    tokens: Vec<TokenIdentity>,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TokenRemoveResult {
+    revision: u64,
+    removed: bool,
+    token: TokenIdentity,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MovementResult<'a> {
+    revision: u64,
+    map_id: &'a str,
+    token_id: &'a str,
+    original: MapPoint,
+    requested_points: &'a [MapPoint],
+    points: &'a [MapPoint],
+    ghost: Option<&'a MapPoint>,
+    metric: MeasurementMetric,
+    units: &'a str,
+    snap_requested: bool,
+    snapped: bool,
+    calibration: Option<&'a MapCalibration>,
+    grid: map_geometry::GridDisplay<'a>,
+    segments: Vec<MeasurementSegmentResult<'a>>,
+    image_total: f64,
+    total: f64,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TokenPreviewResult<'a> {
+    revision: u64,
+    token: TokenIdentity,
+    movement: MovementResult<'a>,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TokenMoveResult<'a> {
+    revision: u64,
+    moved: bool,
+    token: TokenIdentity,
+    movement: MovementResult<'a>,
+}
+
+#[derive(Serialize, JsonSchema)]
+enum DiscoveryTransport {
+    #[serde(rename = "json-rpc-2.0-ndjson")]
+    JsonRpcNdjson,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DiscoveryResult {
+    protocol_version: u32,
+    transport: DiscoveryTransport,
+    queries: &'static [&'static str],
+    mutations: &'static [&'static str],
+    // The values are schema documents, not arbitrary application records.
+    // Their own schema is the JSON Schema object/boolean representation.
+    methods: std::collections::BTreeMap<String, schemars::Schema>,
+    output_schemas: std::collections::BTreeMap<String, schemars::Schema>,
+    limitations: &'static [&'static str],
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ClosedCampaignResult {
     revision: u64,
     dirty: bool,
@@ -440,14 +726,13 @@ struct AssetImportResult {
     url: String,
 }
 
-fn output_schema<T: Serialize + JsonSchema>() -> Value {
+fn output_schema<T: Serialize + JsonSchema>() -> schemars::Schema {
     // Serialization rather than deserialization contract: a nullable field
     // without skip_serializing_if is required in successful results.
-    let schema = SchemaSettings::draft2020_12()
+    SchemaSettings::draft2020_12()
         .for_serialize()
         .into_generator()
-        .into_root_schema_for::<T>();
-    serde_json::to_value(schema).expect("output schema serializes")
+        .into_root_schema_for::<T>()
 }
 
 fn encode_output<T: Serialize + JsonSchema>(result: T) -> Result<Value, CoreError> {
@@ -1287,13 +1572,13 @@ impl Session {
     }
 
     pub fn discover() -> Value {
-        let mut methods = serde_json::Map::new();
-        let mut output_schemas = serde_json::Map::new();
+        let mut methods = std::collections::BTreeMap::new();
+        let mut output_schemas = std::collections::BTreeMap::new();
         macro_rules! method {
             ($name:literal => $ty:ty) => {
                 methods.insert(
                     $name.into(),
-                    serde_json::to_value(schema_for!($ty)).expect("schema serializes"),
+                    schema_for!($ty),
                 );
             };
             ($name:literal => $input:ty, $output:ty) => {
@@ -1301,7 +1586,7 @@ impl Session {
                 output_schemas.insert($name.into(), output_schema::<$output>());
             };
         }
-        method!("system.describe" => Empty);
+        method!("system.describe" => Empty, DiscoveryResult);
         method!("campaign.inspect" => Empty, CampaignInspection<'static>);
         method!("campaign.new" => NewCampaign, CampaignInspection<'static>);
         method!("campaign.open" => OpenCampaign, CampaignInspection<'static>);
@@ -1377,13 +1662,13 @@ impl Session {
         method!("record.restore" => SetRecordLifecycle, LifecycleRecordResult);
         method!("record.deletePreview" => RecordLifecycleGet, DeletePreviewResult);
         method!("record.deletePermanent" => PermanentDeleteRecord, DeleteRecordResult);
-        method!("session.references" => GetSessionReferences);
-        method!("session.backlinks" => GetSessionBacklinks);
+        method!("session.references" => GetSessionReferences, SessionReferencesResult<'static>);
+        method!("session.backlinks" => GetSessionBacklinks, SessionBacklinksResult<'static>);
         method!("session.create" => CreateSession, SessionResult<'static>);
         method!("session.update" => UpdateSession, SessionResult<'static>);
         method!("session.capture" => CaptureSessionNote, SessionResult<'static>);
-        method!("session.places" => GetSession);
-        method!("session.placeBacklinks" => GetSessionPlaceBacklinks);
+        method!("session.places" => GetSession, SessionPlacesResult<'static>);
+        method!("session.placeBacklinks" => GetSessionPlaceBacklinks, SessionPlaceBacklinksResult<'static>);
         method!("session.visit.record" => RecordSessionVisit, SessionResult<'static>);
         method!("session.visit.update" => UpdateSessionVisit, SessionResult<'static>);
         method!("session.visit.remove" => RemoveSessionVisit, SessionResult<'static>);
@@ -1391,14 +1676,14 @@ impl Session {
         method!("session.beat.setPlace" => SetSessionBeatPlace, SessionResult<'static>);
         method!("map.list" => Empty, MapListResult<'static>);
         method!("map.get" => GetMap, MapResult<'static>);
-        method!("template.preview" => PreviewTemplate);
-        method!("template.list" => GetMap);
-        method!("template.get" => GetTemplate);
-        method!("template.create" => CreateTemplate);
-        method!("template.update" => UpdateTemplate);
-        method!("template.remove" => RemoveTemplate);
-        method!("map.snap" => SnapMap);
-        method!("map.measure" => MeasureMap);
+        method!("template.preview" => PreviewTemplate, TemplatePreviewResult<'static>);
+        method!("template.list" => GetMap, TemplateListResult<'static>);
+        method!("template.get" => GetTemplate, TemplateGetResult<'static>);
+        method!("template.create" => CreateTemplate, TemplateEditResult<'static, map_templates::ResolvedOrigin>);
+        method!("template.update" => UpdateTemplate, TemplateEditResult<'static, Option<map_templates::ResolvedOrigin>>);
+        method!("template.remove" => RemoveTemplate, TemplateRemoveResult<'static>);
+        method!("map.snap" => SnapMap, MapSnapResult<'static>);
+        method!("map.measure" => MeasureMap, MapMeasureResult<'static>);
         method!("map.create" => CreateMap, MapResult<'static>);
         method!("map.update" => UpdateMap, MapResult<'static>);
         method!("map.calibrate" => CalibrateMap, MapResult<'static>);
@@ -1419,19 +1704,19 @@ impl Session {
         method!("creature.instance.get" => GetCreatureInstance, InstanceResult<'static>);
         method!("creature.instance.create" => CreateCreatureInstance, InstanceResult<'static>);
         method!("creature.instance.update" => UpdateCreatureInstance, InstanceResult<'static>);
-        method!("token.list" => ListTokens);
-        method!("token.get" => GetToken);
-        method!("token.previewMove" => PreviewTokenMove);
-        method!("token.create" => CreateToken);
-        method!("token.move" => MoveToken);
-        method!("token.remove" => RemoveToken);
+        method!("token.list" => ListTokens, TokenListResult<'static>);
+        method!("token.get" => GetToken, TokenResult);
+        method!("token.previewMove" => PreviewTokenMove, TokenPreviewResult<'static>);
+        method!("token.create" => CreateToken, TokenResult);
+        method!("token.move" => MoveToken, TokenMoveResult<'static>);
+        method!("token.remove" => RemoveToken, TokenRemoveResult);
         method!("history.status" => Empty, HistoryStatusResult);
         method!("history.undo" => HistoryInput, HistoryActionResult);
         method!("history.redo" => HistoryInput, HistoryActionResult);
-        json!({
-            "protocolVersion": 1,
-            "transport": "json-rpc-2.0-ndjson",
-            "queries": [
+        serde_json::to_value(DiscoveryResult {
+            protocol_version: 1,
+            transport: DiscoveryTransport::JsonRpcNdjson,
+            queries: &[
                 "system.describe", "campaign.inspect", "recovery.inspect", "workspace.status", "asset.prepareImage", "npc.list", "npc.get", "presentation.npc",
                 "location.list", "location.get", "presentation.location", "knowledge.list", "knowledge.get",
                 "faction.list", "faction.get", "faction.members", "presentation.faction",
@@ -1447,7 +1732,7 @@ impl Session {
                 "token.list", "token.get", "token.previewMove",
                 "history.status"
             ],
-            "mutations": [
+            mutations: &[
                 "campaign.new", "campaign.open", "campaign.close", "campaign.save", "campaign.saveCopy", "recovery.checkpoint", "recovery.restore", "workspace.apply", "asset.import",
                 "presentation.stage", "presentation.layers.apply", "presentation.tabs.apply", "presentation.play", "presentation.pause",
                 "presentation.resume", "presentation.discard", "presentation.stop", "presentation.new", "presentation.heartbeat",
@@ -1465,9 +1750,9 @@ impl Session {
                 "creature.instance.update", "token.create", "token.move", "token.remove",
                 "record.archive", "record.restore", "record.deletePermanent", "history.undo", "history.redo"
             ],
-            "methods": Value::Object(methods),
-            "outputSchemas": Value::Object(output_schemas),
-            "limitations": [
+            methods,
+            output_schemas,
+            limitations: &[
                 "One independent campaign session per host; no desktop attachment.",
                 "Authoring changes require explicit save; GM workspace and Presenter checkpoints are independent. campaign.close requires stopped Presenter and explicit discard of dirty authoring, releases the package lock without saving/deleting, and keeps the host alive. EOF discards unsaved authoring work.",
                 "Edit history is one in-memory stream per campaign session, bounded to 100 entries and 16 MiB; it is not persisted.",
@@ -1481,9 +1766,9 @@ impl Session {
                 "Game-session preparation, explicit visits and planned beat places are persistent GM data. Movement, navigation and playback never record visits. Automatic crash recovery and remaining native UI integration are deferred.",
                 "recovery.checkpoint explicitly captures accepted dirty GM authoring and workspace state to a verified immutable portable file outside campaign packages. recovery.inspect verifies and summarizes it. recovery.restore optionally guards the inspected integrity digest and creates a new unsaved campaign identity with no history, saved package or Presenter state; it never opens or merges the source. No automatic recovery, retention or deletion.",
                 "asset.prepareImage validates and converts compact base64 PNG/JPEG/still WebP input, returns a WebP data URL and actual output dimensions, requires no campaign and does not write anything. asset.import installs already-encoded PNG/JPEG/WebP data URLs into an open saved package; no expectedRevision or conversion.",
-                "outputSchemas describes successful results for the advertised subset of methods, generated from their actual serialization DTOs. Other result schemas remain unimplemented."
+                "outputSchemas describes successful results for every advertised method, generated from the actual serialization DTOs. Schema documents are typed object/boolean JSON Schema values; structured errors are separate."
             ]
-        })
+        }).expect("discovery serializes")
     }
 
     pub fn inspect(&self) -> Value {
@@ -3681,20 +3966,20 @@ impl Session {
             .iter()
             .map(|link| {
                 let name = session_link_name(campaign, &link.kind, &link.target_id);
-                json!({
-                    "kind": link.kind,
-                    "targetId": link.target_id,
-                    "label": link.label,
-                    "available": name.is_some(),
-                    "name": name,
-                })
+                SessionReferenceRow {
+                    kind: &link.kind,
+                    target_id: &link.target_id,
+                    label: &link.label,
+                    available: name.is_some(),
+                    name,
+                }
             })
             .collect::<Vec<_>>();
-        Ok(json!({
-            "revision": self.revision,
-            "sessionId": session.id,
-            "references": references,
-        }))
+        encode_output(SessionReferencesResult {
+            revision: self.revision,
+            session_id: &session.id,
+            references,
+        })
     }
 
     fn session_backlinks(&self, input: GetSessionBacklinks) -> Result<Value, CoreError> {
@@ -3721,24 +4006,22 @@ impl Session {
                     .links
                     .iter()
                     .find(|link| link.kind == kind && link.target_id.trim() == target_id)
-                    .map(|link| {
-                        json!({
-                            "id": session.id,
-                            "title": session.title,
-                            "number": session.number,
-                            "date": session.date,
-                            "previous": session.previous,
-                            "label": link.label,
-                        })
+                    .map(|link| SessionBacklinkRow {
+                        id: &session.id,
+                        title: &session.title,
+                        number: session.number,
+                        date: &session.date,
+                        previous: session.previous,
+                        label: &link.label,
                     })
             })
             .collect::<Vec<_>>();
-        Ok(json!({
-            "revision": self.revision,
-            "kind": kind,
-            "targetId": target_id,
-            "sessions": sessions,
-        }))
+        encode_output(SessionBacklinksResult {
+            revision: self.revision,
+            kind,
+            target_id,
+            sessions,
+        })
     }
 
     fn session_create(&mut self, input: CreateSession) -> Result<Value, CoreError> {
@@ -3908,17 +4191,26 @@ impl Session {
             .iter()
             .find(|session| session.id == input.session_id)
             .ok_or_else(|| CoreError::new("not_found", "Game session not found."))?;
-        let planned = session.beats.iter().filter_map(|beat| beat.place.as_ref().map(|place| {
-            json!({"beatId": beat.id, "title": beat.title, "status": beat.status, "place": place.describe(campaign)})
-        })).collect::<Vec<_>>();
+        let planned = session
+            .beats
+            .iter()
+            .filter_map(|beat| {
+                beat.place
+                    .as_ref()
+                    .map(|place| PlannedPlaceRow::new(beat, place, campaign))
+            })
+            .collect::<Vec<_>>();
         let visits = session
             .visits
             .iter()
             .map(|visit| visit.describe(campaign))
             .collect::<Vec<_>>();
-        Ok(
-            json!({"revision": self.revision, "sessionId": session.id, "planned": planned, "visits": visits}),
-        )
+        encode_output(SessionPlacesResult {
+            revision: self.revision,
+            session_id: &session.id,
+            planned,
+            visits,
+        })
     }
 
     fn session_place_backlinks(&self, input: GetSessionPlaceBacklinks) -> Result<Value, CoreError> {
@@ -3927,19 +4219,42 @@ impl Session {
             .validate()
             .map_err(|error| CoreError::new("validation", error))?;
         let campaign = self.campaign()?;
-        let sessions = campaign.sessions.iter().filter_map(|session| {
-            let beats = session.beats.iter().filter_map(|beat| {
-                let place = beat.place.as_ref()?;
-                place.matches_query(campaign, &input.place).then(|| json!({"beatId": beat.id, "title": beat.title, "status": beat.status, "place": place.describe(campaign)}))
-            }).collect::<Vec<_>>();
-            let visits = session.visits.iter().filter(|visit| visit.matches_query(&input.place))
-                .map(|visit| visit.describe(campaign)).collect::<Vec<_>>();
-            (!beats.is_empty() || !visits.is_empty()).then(|| json!({
-                "id": session.id, "title": session.title, "number": session.number, "date": session.date,
-                "previous": session.previous, "planned": beats, "visits": visits
-            }))
-        }).collect::<Vec<_>>();
-        Ok(json!({"revision": self.revision, "place": input.place, "sessions": sessions}))
+        let sessions = campaign
+            .sessions
+            .iter()
+            .filter_map(|session| {
+                let beats = session
+                    .beats
+                    .iter()
+                    .filter_map(|beat| {
+                        let place = beat.place.as_ref()?;
+                        place
+                            .matches_query(campaign, &input.place)
+                            .then(|| PlannedPlaceRow::new(beat, place, campaign))
+                    })
+                    .collect::<Vec<_>>();
+                let visits = session
+                    .visits
+                    .iter()
+                    .filter(|visit| visit.matches_query(&input.place))
+                    .map(|visit| visit.describe(campaign))
+                    .collect::<Vec<_>>();
+                (!beats.is_empty() || !visits.is_empty()).then(|| SessionPlaceBacklinkRow {
+                    id: &session.id,
+                    title: &session.title,
+                    number: session.number,
+                    date: &session.date,
+                    previous: session.previous,
+                    planned: beats,
+                    visits,
+                })
+            })
+            .collect::<Vec<_>>();
+        encode_output(SessionPlaceBacklinksResult {
+            revision: self.revision,
+            place: input.place,
+            sessions,
+        })
     }
 
     fn change_session_places(
@@ -4282,12 +4597,12 @@ impl Session {
             .ok_or_else(|| CoreError::new("not_found", "Map not found."))?;
         let preview =
             map_templates::preview(map, &input.origin, &input.shape).map_err(template_error)?;
-        Ok(json!({
-            "revision": self.revision,
-            "mapId": map.id,
-            "origin": preview.origin,
-            "geometry": preview.geometry,
-        }))
+        encode_output(TemplatePreviewResult {
+            revision: self.revision,
+            map_id: &map.id,
+            origin: preview.origin,
+            geometry: preview.geometry,
+        })
     }
 
     fn template_list(&self, input: GetMap) -> Result<Value, CoreError> {
@@ -4302,14 +4617,14 @@ impl Session {
             .iter()
             .map(|template| {
                 let geometry = template.geometry(map).map_err(template_error)?;
-                Ok(json!({"template":template,"geometry":geometry}))
+                Ok(TemplateListRow { template, geometry })
             })
             .collect::<Result<Vec<_>, CoreError>>()?;
-        Ok(json!({
-            "revision": self.revision,
-            "mapId": map.id,
-            "templates": templates,
-        }))
+        encode_output(TemplateListResult {
+            revision: self.revision,
+            map_id: &map.id,
+            templates,
+        })
     }
 
     fn template_get(&self, input: GetTemplate) -> Result<Value, CoreError> {
@@ -4325,12 +4640,12 @@ impl Session {
             .find(|template| template.id == input.template_id)
             .ok_or_else(|| CoreError::new("not_found", "Map overlay not found."))?;
         let geometry = template.geometry(map).map_err(template_error)?;
-        Ok(json!({
-            "revision": self.revision,
-            "mapId": map.id,
-            "template": template,
-            "geometry": geometry,
-        }))
+        encode_output(TemplateGetResult {
+            revision: self.revision,
+            map_id: &map.id,
+            template,
+            geometry,
+        })
     }
 
     fn template_create(&mut self, input: CreateTemplate) -> Result<Value, CoreError> {
@@ -4368,13 +4683,13 @@ impl Session {
             CoreError::new("internal", "Map overlay creation did not change the map.")
         })?;
         self.commit(current, next, "Create map overlay", vec![change])?;
-        Ok(json!({
-            "revision": self.revision,
-            "mapId": input.map_id,
-            "template": template,
-            "origin": preview.origin,
-            "geometry": preview.geometry,
-        }))
+        encode_output(TemplateEditResult {
+            revision: self.revision,
+            map_id: &input.map_id,
+            template,
+            origin: preview.origin,
+            geometry: preview.geometry,
+        })
     }
 
     fn template_update(&mut self, input: UpdateTemplate) -> Result<Value, CoreError> {
@@ -4418,13 +4733,13 @@ impl Session {
         )? {
             self.commit(current, next, "Edit map overlay", vec![change])?;
         }
-        Ok(json!({
-            "revision": self.revision,
-            "mapId": input.map_id,
-            "template": template,
-            "origin": origin,
-            "geometry": geometry,
-        }))
+        encode_output(TemplateEditResult {
+            revision: self.revision,
+            map_id: &input.map_id,
+            template,
+            origin,
+            geometry,
+        })
     }
 
     fn template_remove(&mut self, input: RemoveTemplate) -> Result<Value, CoreError> {
@@ -4451,12 +4766,12 @@ impl Session {
         )?
         .ok_or_else(|| CoreError::new("internal", "Map overlay removal did not change the map."))?;
         self.commit(current, next, "Remove map overlay", vec![change])?;
-        Ok(json!({
-            "revision": self.revision,
-            "mapId": input.map_id,
-            "removed": true,
-            "template": removed,
-        }))
+        encode_output(TemplateRemoveResult {
+            revision: self.revision,
+            map_id: &input.map_id,
+            removed: true,
+            template: removed,
+        })
     }
 
     /// Fog and public placement edits are ordinary map authoring commands and
@@ -4647,18 +4962,24 @@ impl Session {
         .map_err(|error| CoreError::new("validation", error))?;
         let (requested_x, requested_y) = image_point(map, &outcome.requested);
         let (effective_x, effective_y) = image_point(map, &outcome.effective);
-        Ok(json!({
-            "revision": self.revision,
-            "mapId": map.id,
-            "requested": outcome.requested,
-            "effective": outcome.effective,
-            "requestedImage": {"x": requested_x, "y": requested_y},
-            "effectiveImage": {"x": effective_x, "y": effective_y},
-            "snapRequested": input.snap.unwrap_or(map.snap),
-            "snapped": outcome.snapped,
-            "cell": outcome.cell.as_ref().map(GridCell::to_json),
-            "grid": map_geometry::grid_json(&map.grid),
-        }))
+        encode_output(MapSnapResult {
+            revision: self.revision,
+            map_id: &map.id,
+            requested: outcome.requested,
+            effective: outcome.effective,
+            requested_image: MapPoint {
+                x: requested_x,
+                y: requested_y,
+            },
+            effective_image: MapPoint {
+                x: effective_x,
+                y: effective_y,
+            },
+            snap_requested: input.snap.unwrap_or(map.snap),
+            snapped: outcome.snapped,
+            cell: outcome.cell,
+            grid: map_geometry::grid_display(&map.grid),
+        })
     }
 
     fn map_measure(&self, input: MeasureMap) -> Result<Value, CoreError> {
@@ -4678,22 +4999,20 @@ impl Session {
         let measurement =
             map_geometry::measure(map, &input.points, metric, input.snap.unwrap_or(map.snap))
                 .map_err(|error| CoreError::new("validation", error))?;
-        let units = measurement.units.clone();
-        let segments = measurement_segments_json(&measurement);
-        Ok(json!({
-            "revision": self.revision,
-            "mapId": map.id,
-            "metric": metric.as_str(),
-            "units": units,
-            "snapRequested": input.snap.unwrap_or(map.snap),
-            "snapped": measurement.snapped,
-            "calibration": measurement.calibration,
-            "grid": map_geometry::grid_json(&map.grid),
-            "points": measurement.points,
-            "segments": segments,
-            "imageTotal": measurement.image_total,
-            "total": measurement.total,
-        }))
+        encode_output(MapMeasureResult {
+            revision: self.revision,
+            map_id: &map.id,
+            metric,
+            units: &measurement.units,
+            snap_requested: input.snap.unwrap_or(map.snap),
+            snapped: measurement.snapped,
+            calibration: measurement.calibration.as_ref(),
+            grid: map_geometry::grid_display(&map.grid),
+            points: &measurement.points,
+            segments: measurement_segments(&measurement),
+            image_total: measurement.image_total,
+            total: measurement.total,
+        })
     }
 
     fn map_delete(&mut self, input: DeleteMap) -> Result<Value, CoreError> {
@@ -5050,10 +5369,10 @@ impl Session {
             ));
         };
         self.commit(current, next, "Place token", vec![change])?;
-        Ok(json!({
-            "revision": self.revision,
-            "token": token_identity_json(self.campaign()?, &map.id, &token),
-        }))
+        encode_output(TokenResult {
+            revision: self.revision,
+            token: token_identity(self.campaign()?, &map.id, &token),
+        })
     }
 
     fn token_list(&self, input: ListTokens) -> Result<Value, CoreError> {
@@ -5066,13 +5385,13 @@ impl Session {
         let tokens = map
             .tokens
             .iter()
-            .map(|token| token_identity_json(campaign, &map.id, token))
+            .map(|token| token_identity(campaign, &map.id, token))
             .collect::<Vec<_>>();
-        Ok(json!({
-            "revision": self.revision,
-            "mapId": map.id,
-            "tokens": tokens,
-        }))
+        encode_output(TokenListResult {
+            revision: self.revision,
+            map_id: &map.id,
+            tokens,
+        })
     }
 
     fn token_get(&self, input: GetToken) -> Result<Value, CoreError> {
@@ -5087,10 +5406,10 @@ impl Session {
             .iter()
             .find(|token| token.id == input.token_id)
             .ok_or_else(|| CoreError::new("not_found", "Token placement not found."))?;
-        Ok(json!({
-            "revision": self.revision,
-            "token": token_identity_json(campaign, &map.id, token),
-        }))
+        encode_output(TokenResult {
+            revision: self.revision,
+            token: token_identity(campaign, &map.id, token),
+        })
     }
 
     fn token_remove(&mut self, input: RemoveToken) -> Result<Value, CoreError> {
@@ -5109,7 +5428,7 @@ impl Session {
             .position(|token| token.id == input.token_id)
             .ok_or_else(|| CoreError::new("not_found", "Token placement not found."))?;
         let token = before.tokens[token_index].clone();
-        let removed = token_identity_json(&current, &before.id, &token);
+        let removed = token_identity(&current, &before.id, &token);
         let mut next = current.clone();
         next.maps[map_index].tokens.remove(token_index);
         next.maps[map_index]
@@ -5121,18 +5440,18 @@ impl Session {
             &next.maps[map_index],
         )?
         else {
-            return Ok(json!({
-                "revision": self.revision,
-                "removed": false,
-                "token": removed,
-            }));
+            return encode_output(TokenRemoveResult {
+                revision: self.revision,
+                removed: false,
+                token: removed,
+            });
         };
         self.commit(current, next, "Remove token", vec![change])?;
-        Ok(json!({
-            "revision": self.revision,
-            "removed": true,
-            "token": removed,
-        }))
+        encode_output(TokenRemoveResult {
+            revision: self.revision,
+            removed: true,
+            token: removed,
+        })
     }
 
     fn token_preview_move(&self, input: PreviewTokenMove) -> Result<Value, CoreError> {
@@ -5156,10 +5475,10 @@ impl Session {
             input.metric.as_deref(),
             input.snap,
         )?;
-        Ok(json!({
-            "revision": self.revision,
-            "token": token_identity_json(campaign, &map.id, token),
-            "movement": movement_json(
+        encode_output(TokenPreviewResult {
+            revision: self.revision,
+            token: token_identity(campaign, &map.id, token),
+            movement: movement_result(
                 self.revision,
                 map,
                 token,
@@ -5168,7 +5487,7 @@ impl Session {
                 input.snap.unwrap_or(map.snap),
                 &measurement,
             ),
-        }))
+        })
     }
 
     fn token_move(&mut self, input: MoveToken) -> Result<Value, CoreError> {
@@ -5220,11 +5539,11 @@ impl Session {
             };
             self.commit(current, next, "Move token", vec![change])?;
         }
-        Ok(json!({
-            "revision": self.revision,
-            "moved": moved,
-            "token": token_identity_json(self.campaign()?, &map.id, &moved_token),
-            "movement": movement_json(
+        encode_output(TokenMoveResult {
+            revision: self.revision,
+            moved,
+            token: token_identity(self.campaign()?, &map.id, &moved_token),
+            movement: movement_result(
                 self.revision,
                 &map,
                 &before_token,
@@ -5233,7 +5552,7 @@ impl Session {
                 input.snap.unwrap_or(map.snap),
                 &measurement,
             ),
-        }))
+        })
     }
 
     fn history_status(&self) -> Result<Value, CoreError> {
@@ -5438,7 +5757,7 @@ fn workspace_destination_available(
     }
 }
 
-fn token_identity_json(campaign: &Campaign, map_id: &str, token: &MapToken) -> Value {
+fn token_identity(campaign: &Campaign, map_id: &str, token: &MapToken) -> TokenIdentity {
     let (
         available,
         name,
@@ -5486,23 +5805,23 @@ fn token_identity_json(campaign: &Campaign, map_id: &str, token: &MapToken) -> V
         }
         _ => (false, None, false, None, None, None, None),
     };
-    json!({
-        "id": token.id,
-        "mapId": map_id,
-        "sourceKind": token.source_kind,
-        "sourceId": token.source_id,
-        "name": name,
-        "available": available,
-        "hasArtwork": has_artwork,
-        "x": token.x,
-        "y": token.y,
-        "anchor": token.anchor,
-        "footprint": token.footprint,
-        "definitionId": definition_id,
-        "definitionName": definition_name,
-        "definitionAvailable": definition_available,
-        "sourceVersion": source_version,
-    })
+    TokenIdentity {
+        id: token.id.clone(),
+        map_id: map_id.into(),
+        source_kind: token.source_kind.clone(),
+        source_id: token.source_id.clone(),
+        name,
+        available,
+        has_artwork,
+        x: token.x,
+        y: token.y,
+        anchor: token.anchor.clone(),
+        footprint: token.footprint,
+        definition_id,
+        definition_name,
+        definition_available,
+        source_version,
+    }
 }
 
 fn compute_token_movement(
@@ -5542,34 +5861,36 @@ fn compute_token_movement(
     Ok((metric, measurement))
 }
 
-fn movement_json(
+fn movement_result<'a>(
     revision: u64,
-    map: &CampaignMap,
-    token: &MapToken,
+    map: &'a CampaignMap,
+    token: &'a MapToken,
     metric: MeasurementMetric,
-    requested_points: &[MapPoint],
+    requested_points: &'a [MapPoint],
     snap_requested: bool,
-    measurement: &Measurement,
-) -> Value {
-    let ghost = measurement.points.last().cloned();
-    json!({
-        "revision": revision,
-        "mapId": map.id,
-        "tokenId": token.id,
-        "original": {"x": token.x, "y": token.y},
-        "requestedPoints": requested_points,
-        "points": measurement.points,
-        "ghost": ghost,
-        "metric": metric.as_str(),
-        "units": measurement.units,
-        "snapRequested": snap_requested,
-        "snapped": measurement.snapped,
-        "calibration": measurement.calibration,
-        "grid": map_geometry::grid_json(&map.grid),
-        "segments": measurement_segments_json(measurement),
-        "imageTotal": measurement.image_total,
-        "total": measurement.total,
-    })
+    measurement: &'a Measurement,
+) -> MovementResult<'a> {
+    MovementResult {
+        revision,
+        map_id: &map.id,
+        token_id: &token.id,
+        original: MapPoint {
+            x: token.x,
+            y: token.y,
+        },
+        requested_points,
+        points: &measurement.points,
+        ghost: measurement.points.last(),
+        metric,
+        units: &measurement.units,
+        snap_requested,
+        snapped: measurement.snapped,
+        calibration: measurement.calibration.as_ref(),
+        grid: map_geometry::grid_display(&map.grid),
+        segments: measurement_segments(measurement),
+        image_total: measurement.image_total,
+        total: measurement.total,
+    }
 }
 
 fn update_change<T: Serialize>(
@@ -5600,22 +5921,20 @@ fn rename_label<T: Serialize>(
     }
 }
 
-fn measurement_segments_json(measurement: &Measurement) -> Vec<Value> {
+fn measurement_segments(measurement: &Measurement) -> Vec<MeasurementSegmentResult<'_>> {
     measurement
         .segments
         .iter()
-        .map(|segment| {
-            json!({
-                "from": segment.from,
-                "to": segment.to,
-                "imageDistance": segment.image_distance,
-                "distance": segment.distance,
-                "units": &measurement.units,
-                "fromCell": segment.from_cell.as_ref().map(GridCell::to_json),
-                "toCell": segment.to_cell.as_ref().map(GridCell::to_json),
-                "diagonalSteps": segment.diagonal_steps,
-                "nextDiagonalCost": segment.next_diagonal_cost,
-            })
+        .map(|segment| MeasurementSegmentResult {
+            from: &segment.from,
+            to: &segment.to,
+            image_distance: segment.image_distance,
+            distance: segment.distance,
+            units: &measurement.units,
+            from_cell: segment.from_cell.as_ref(),
+            to_cell: segment.to_cell.as_ref(),
+            diagonal_steps: segment.diagonal_steps,
+            next_diagonal_cost: segment.next_diagonal_cost,
         })
         .collect()
 }
@@ -7761,7 +8080,7 @@ mod discovery_tests {
     }
 
     #[test]
-    fn output_discovery_exposes_only_real_typed_result_subset_with_required_nullable_fields() {
+    fn output_discovery_exposes_every_actual_typed_result_with_required_nullable_fields() {
         let description = Session::discover();
         let methods = description["methods"].as_object().unwrap();
         let outputs = description["outputSchemas"].as_object().unwrap();
@@ -7874,6 +8193,25 @@ mod discovery_tests {
             "creature.instance.update",
             "scene.create",
             "scene.update",
+            "session.references",
+            "session.backlinks",
+            "session.places",
+            "session.placeBacklinks",
+            "template.preview",
+            "template.list",
+            "template.get",
+            "template.create",
+            "template.update",
+            "template.remove",
+            "map.snap",
+            "map.measure",
+            "token.create",
+            "token.get",
+            "token.list",
+            "token.remove",
+            "token.previewMove",
+            "token.move",
+            "system.describe",
         ];
         assert_eq!(outputs.len(), expected.len());
         for method in expected {
@@ -7887,13 +8225,8 @@ mod discovery_tests {
                 assert_eq!(outputs[method]["additionalProperties"], false);
             }
         }
-        for untyped in ["system.describe", "session.references", "token.get"] {
-            assert!(methods.contains_key(untyped));
-            assert!(
-                !outputs.contains_key(untyped),
-                "Do not advertise a broad placeholder for {untyped}"
-            );
-        }
+        assert_eq!(outputs.len(), methods.len());
+        assert!(methods.keys().all(|name| outputs.contains_key(name)));
         let assert_required = |schema: &Value, field: &str| {
             assert!(
                 schema["required"]
@@ -7903,6 +8236,72 @@ mod discovery_tests {
                 "{field}: {schema}"
             );
         };
+        let discovery = &outputs["system.describe"];
+        for field in [
+            "protocolVersion",
+            "transport",
+            "queries",
+            "mutations",
+            "methods",
+            "outputSchemas",
+            "limitations",
+        ] {
+            assert_required(discovery, field);
+        }
+        for field in ["methods", "outputSchemas"] {
+            assert_eq!(discovery["properties"][field]["type"], "object");
+            assert_eq!(
+                discovery["properties"][field]["additionalProperties"],
+                json!({"$ref":"#/$defs/Schema"})
+            );
+        }
+        assert!(discovery["$defs"]["Schema"]["type"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("object")));
+        assert!(discovery["$defs"]["Schema"]["type"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("boolean")));
+        assert_eq!(outputs["token.get"], outputs["token.create"]);
+        let token = &outputs["token.get"]["$defs"]["TokenIdentity"];
+        for field in [
+            "name",
+            "definitionId",
+            "definitionName",
+            "definitionAvailable",
+            "sourceVersion",
+        ] {
+            assert_required(token, field);
+            assert!(token["properties"][field]["type"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("null")));
+        }
+        let preview = &outputs["template.create"];
+        assert_required(preview, "origin");
+        assert_eq!(
+            preview["properties"]["origin"],
+            json!({"$ref":"#/$defs/ResolvedOrigin"})
+        );
+        let edit = &outputs["template.update"];
+        assert_required(edit, "origin");
+        assert!(edit["properties"]["origin"]["anyOf"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"type":"null"})));
+        let snap = &outputs["map.snap"];
+        assert_required(snap, "cell");
+        assert!(snap["properties"]["cell"]["anyOf"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"type":"null"})));
+        let visits = &outputs["session.places"]["$defs"]["VisitResolution"];
+        assert_required(visits, "pin");
+        assert!(visits["properties"]["pin"]["anyOf"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"type":"null"})));
         let aggregate = &outputs["campaign.inspect"];
         for method in [
             "campaign.new",

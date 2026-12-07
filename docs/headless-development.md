@@ -1523,11 +1523,23 @@ compatibility NPC Undo/Redo result includes a label and both required
 nullable NPC fields (undoing creation removes the record). These are
 GM authoring results, not player publication.
 
-Unmigrated methods remain absent rather than advertising permissive
-placeholders. The remaining session-reference/place query projections,
-token/geometry/overlay query/edit replies and the discovery envelope
-remain subsequent typed-result work. No database or result wire shape
-changes are introduced.
+The seventh batch completes the remaining exact successful result
+schemas: session references/backlinks and place resolutions, existing
+generic visual map/grid/measurement and retained drawing overlay
+query/edit results, and token identity/list/movement replies. These are
+GM-only shapes; no new geometry, targeting, adjudication or publication
+logic is introduced. Required nullable historical names, pin/visit
+provenance, optional cell/calibration, and update origin distinctions
+retain the old wire. The DiscoveryResult itself now uses an actual typed
+envelope with maps of `schemars::Schema` documents (object or boolean,
+the intentional JSON Schema document representation) rather than an
+untyped application-record placeholder; generating its own output schema
+does not recursively invoke discovery.
+
+All 127 discovered methods now advertise their actual successful output
+serialization schemas. Domain constraints and cross-field invariants
+remain enforced by the core, and structured error envelopes are separate.
+No database or result wire shape changes are introduced.
 
 The Cargo registry regression checks exact coverage and required-nullable
 fields. For standards-based consumer validation against a real default CLI
@@ -1561,7 +1573,13 @@ and recursive workspace split/pane/position/history serialization through
 actual status/apply calls. Direct mutation fixtures exercise real changed
 and no-op record results, compound item definitions, nullable NPC creation
 Undo and restored Redo, private literal capture, historical visit and
-beat plan edits, map display authoring and scene/creature updates. The discovery map remains a partial contract until the
+beat plan edits, map display authoring and scene/creature updates.
+The final fixture also validates historical reference/place descriptions,
+generic visual grid/cell/measurement and circle drawing overlay outputs,
+token identity and movement replies, and the discovery envelope itself
+plus every advertised input and output schema document, with no network
+reference retrieval. No new gameplay or geometry semantics are tested
+or advertised by the schema migration. The discovery map remains a partial contract until the
 remaining actual output DTOs are migrated.
 
 ### Storage and compatibility
@@ -1855,7 +1873,7 @@ attach to the desktop app.
 7. NPC/location/faction/story-thread deletion is not implemented. Item and map
    deletion are implemented and undoable.
 8. General GM reference/backlink queries cover supported directional authored fields; archive-first lifecycle and explicitly confirmed permanent deletion now apply across supported record kinds; arbitrary rich-text mentions, reciprocal relationship authoring, and a player-safe relationship projection remain open.
-9. Remaining typed output schemas, subscriptions/event streams, operation cancellation, and
+9. Subscriptions/event streams, operation cancellation, and
    deduplication/operation IDs are not implemented.
 10. Historical compatibility uses representative generated fixtures, not an
     exhaustive collection of every real campaign package.

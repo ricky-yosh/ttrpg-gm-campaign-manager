@@ -7,7 +7,10 @@
 use super::{
     CampaignMap, MapCalibration, MapGrid, MapPoint, HEX_ORIENTATIONS, MAP_GRID_MODES, MAP_UNITS,
 };
-use serde_json::{json, Value};
+use schemars::JsonSchema;
+use serde::Serialize;
+#[cfg(test)]
+use serde_json::Value;
 
 const MAX_MEASURE_POINTS: usize = 256;
 // Limit grid coordinates to 2^40, keeping at least twelve fractional bits in
@@ -18,19 +21,11 @@ const GRID_ERROR_FACTOR: f64 = 16.0;
 
 type CellPair = ((i64, i64), (i64, i64));
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[serde(untagged, deny_unknown_fields)]
 pub(super) enum GridCell {
     Square { col: i64, row: i64 },
     Hex { q: i64, r: i64 },
-}
-
-impl GridCell {
-    pub(super) fn to_json(&self) -> Value {
-        match self {
-            Self::Square { col, row } => json!({"col": col, "row": row}),
-            Self::Hex { q, r } => json!({"q": q, "r": r}),
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -41,7 +36,8 @@ pub(super) struct SnapOutcome {
     pub(super) cell: Option<GridCell>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
 pub(super) enum MeasurementMetric {
     Straight,
     SquareEqualDiagonals,
@@ -215,31 +211,82 @@ pub(super) fn image_distance(map: &CampaignMap, from: &MapPoint, to: &MapPoint) 
     (to_x - from_x).hypot(to_y - from_y)
 }
 
-pub(super) fn grid_json(grid: &MapGrid) -> Value {
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+enum GridUnit {
+    ImagePixels,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+enum GridSizeMeaning {
+    SquareSideLength,
+    HexCircumradius,
+    Inactive,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+enum GridOffsetMeaning {
+    CenterOfCellZeroZero,
+}
+
+/// Existing visual grid descriptor; no geometry or rule changes.
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct GridDisplay<'a> {
+    mode: &'a str,
+    visible: bool,
+    orientation: &'a str,
+    size: f64,
+    size_unit: GridUnit,
+    size_meaning: GridSizeMeaning,
+    offset: MapPoint,
+    offset_unit: GridUnit,
+    offset_meaning: GridOffsetMeaning,
+    center_spacing: Option<MapPoint>,
+}
+
+pub(super) fn grid_display(grid: &MapGrid) -> GridDisplay<'_> {
     let (size_meaning, center_spacing) = match grid.mode.as_str() {
-        "square" => ("squareSideLength", json!({"x": grid.size, "y": grid.size})),
+        "square" => (
+            GridSizeMeaning::SquareSideLength,
+            Some(MapPoint {
+                x: grid.size,
+                y: grid.size,
+            }),
+        ),
         "hex" if grid.orientation == "flat" => (
-            "hexCircumradius",
-            json!({"x": 1.5 * grid.size, "y": SQRT_3 * grid.size}),
+            GridSizeMeaning::HexCircumradius,
+            Some(MapPoint {
+                x: 1.5 * grid.size,
+                y: SQRT_3 * grid.size,
+            }),
         ),
         "hex" => (
-            "hexCircumradius",
-            json!({"x": SQRT_3 * grid.size, "y": 1.5 * grid.size}),
+            GridSizeMeaning::HexCircumradius,
+            Some(MapPoint {
+                x: SQRT_3 * grid.size,
+                y: 1.5 * grid.size,
+            }),
         ),
-        _ => ("inactive", Value::Null),
+        _ => (GridSizeMeaning::Inactive, None),
     };
-    json!({
-        "mode": grid.mode,
-        "visible": grid.visible,
-        "orientation": grid.orientation,
-        "size": grid.size,
-        "sizeUnit": "imagePixels",
-        "sizeMeaning": size_meaning,
-        "offset": {"x": grid.offset_x, "y": grid.offset_y},
-        "offsetUnit": "imagePixels",
-        "offsetMeaning": "centerOfCellZeroZero",
-        "centerSpacing": center_spacing,
-    })
+    GridDisplay {
+        mode: &grid.mode,
+        visible: grid.visible,
+        orientation: &grid.orientation,
+        size: grid.size,
+        size_unit: GridUnit::ImagePixels,
+        size_meaning,
+        offset: MapPoint {
+            x: grid.offset_x,
+            y: grid.offset_y,
+        },
+        offset_unit: GridUnit::ImagePixels,
+        offset_meaning: GridOffsetMeaning::CenterOfCellZeroZero,
+        center_spacing,
+    }
 }
 
 pub(super) fn snap_point(

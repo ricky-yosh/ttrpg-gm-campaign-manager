@@ -53,6 +53,11 @@ EXPECTED = {
     "map.fog.paint", "map.visibility.set", "map.visibility.setTitle", "map.visibility.reset",
     "creature.definition.create", "creature.instance.create", "creature.instance.update",
     "scene.create", "scene.update",
+    "session.references", "session.backlinks", "session.places", "session.placeBacklinks",
+    "template.preview", "template.list", "template.get", "template.create",
+    "template.update", "template.remove", "map.snap", "map.measure",
+    "token.create", "token.get", "token.list", "token.remove", "token.previewMove", "token.move",
+    "system.describe",
 }
 
 
@@ -108,16 +113,28 @@ class Client:
         schemas = description["outputSchemas"]
         self.inputs = description["methods"]
         assert set(schemas) == EXPECTED
-        assert set(schemas) <= set(description["methods"])
+        assert set(schemas) == set(description["methods"])
         assert set(description["methods"]) == set(description["queries"]) | set(description["mutations"])
-        for name in ("system.describe", "session.references", "token.get"):
-            assert name in description["methods"] and name not in schemas
         for name, schema in schemas.items():
             local_refs(schema)
             Draft202012Validator.check_schema(schema)
             self.validators[name] = Draft202012Validator(
                 schema, registry=Registry(retrieve=no_retrieval),
             )
+        # Catalog values are intentional JSON Schema documents, not arbitrary
+        # application data. Validate each input document and the typed
+        # discovery envelope itself; no recursive RPC/schema retrieval.
+        for schema in self.inputs.values():
+            local_refs(schema)
+            Draft202012Validator.check_schema(schema)
+        assert self.call("system.describe") == description
+        malformed = copy.deepcopy(description)
+        malformed["methods"]["campaign.inspect"] = "not a schema document"
+        self.reject("system.describe", malformed)
+        malformed = copy.deepcopy(description)
+        del malformed["outputSchemas"]
+        self.reject("system.describe", malformed)
+
 
     def reject(self, method, mutated):
         try:
@@ -337,6 +354,46 @@ def main():
                                           "offsetX":0.0,"offsetY":0.0,"orientation":"pointy"},
                                     snap=False)
             rev = configured_map["revision"]
+            point = {"x": 0.25, "y": 0.25}
+            unsnapped = c.call("map.snap", mapId=map_id, point=point, snap=False)
+            assert unsnapped["cell"] is None and unsnapped["requested"] == point
+            snapped = c.call("map.snap", mapId=map_id, point=point, snap=True)
+            assert set(snapped["cell"]) == {"col", "row"}
+            malformed = copy.deepcopy(snapped)
+            malformed["cell"]["q"] = 0
+            c.reject("map.snap", malformed)
+            measured = c.call("map.measure", mapId=map_id,
+                              points=[{"x":0.0,"y":0.0},{"x":1.0,"y":0.0}], snap=False)
+            assert measured["metric"] == "straight" and measured["segments"][0]["fromCell"] is None
+            malformed = copy.deepcopy(measured)
+            del malformed["segments"][0]["fromCell"]
+            c.reject("map.measure", malformed)
+            # Generic circle drawing overlay only; no targeting or rules.
+            origin = {"kind":"point","point":point,"snap":False}
+            shape = {"kind":"circle","radius":1.0,"units":"imagePixels"}
+            assert c.call("template.list", mapId=map_id)["templates"] == []
+            preview = c.call("template.preview", mapId=map_id, origin=origin, shape=shape)
+            assert preview["geometry"]["outline"] == {"kind":"circle"}
+            overlay = c.call("template.create", mapId=map_id, origin=origin, shape=shape,
+                             expectedRevision=rev)
+            rev = overlay["revision"]
+            overlay_id = overlay["template"]["id"]
+            listed = c.call("template.list", mapId=map_id)
+            got_overlay = c.call("template.get", mapId=map_id, templateId=overlay_id)
+            assert listed["templates"] == [{"template":got_overlay["template"],"geometry":got_overlay["geometry"]}]
+            edited_overlay = c.call("template.update", mapId=map_id, templateId=overlay_id,
+                                    expectedRevision=rev)
+            assert edited_overlay["origin"] is None and edited_overlay["revision"] == rev
+            malformed = copy.deepcopy(edited_overlay)
+            del malformed["origin"]
+            c.reject("template.update", malformed)
+            malformed = copy.deepcopy(preview)
+            malformed["geometry"]["outline"]["privateRecord"] = "not a drawing field"
+            c.reject("template.preview", malformed)
+            removed_overlay = c.call("template.remove", mapId=map_id, templateId=overlay_id,
+                                     expectedRevision=rev)
+            assert removed_overlay["removed"] and removed_overlay["template"]["id"] == overlay_id
+            rev = removed_overlay["revision"]
             titled = c.call("map.visibility.setTitle", mapId=map_id, publicTitle="Temporary title",
                             expectedRevision=rev)
             reset = c.call("map.visibility.reset", mapId=map_id, expectedRevision=titled["revision"])
@@ -345,6 +402,29 @@ def main():
             token = c.call("token.create", mapId=map_id, sourceKind="npc", sourceId=npc,
                            x=0.75, y=0.25, expectedRevision=rev)
             rev = token["revision"]
+            assert c.call("token.get", mapId=map_id, tokenId=token["token"]["id"]) == token
+            assert c.call("token.list", mapId=map_id)["tokens"] == [token["token"]]
+            malformed = copy.deepcopy(token)
+            del malformed["token"]["definitionAvailable"]
+            c.reject("token.get", malformed)
+            temporary = c.call("token.create", mapId=map_id, sourceKind="npc", sourceId=npc,
+                               x=0.25, y=0.25, snap=False, expectedRevision=rev)
+            rev = temporary["revision"]
+            temporary_id = temporary["token"]["id"]
+            points = [{"x":0.25,"y":0.25},{"x":0.5,"y":0.5}]
+            preview_move = c.call("token.previewMove", mapId=map_id, tokenId=temporary_id,
+                                  points=points, snap=False)
+            assert preview_move["movement"]["requestedPoints"] == points
+            moved = c.call("token.move", mapId=map_id, tokenId=temporary_id, points=points,
+                           snap=False, expectedRevision=rev)
+            assert moved["moved"] and moved["token"]["x"] == 0.5
+            malformed = copy.deepcopy(moved)
+            malformed["token"]["privateStatblock"] = {}
+            c.reject("token.move", malformed)
+            removed = c.call("token.remove", mapId=map_id, tokenId=temporary_id,
+                             expectedRevision=moved["revision"])
+            assert removed["removed"] and removed["token"]["id"] == temporary_id
+            rev = removed["revision"]
             rev = c.call("map.fog.paint", mapId=map_id, mode="reveal",
                          rects=[{"min": {"x": 0.0, "y": 0.0}, "max": {"x": 1.0, "y": 1.0}}],
                          expectedRevision=rev)["revision"]
@@ -361,6 +441,12 @@ def main():
                               expectedRevision=rev)
             assert captured["session"]["happened"][-1]["children"][0]["text"] == "Literal private <note>"
             rev = captured["revision"]
+            references = c.call("session.references", sessionId=session_id)
+            assert references["references"][0]["name"] == "Guide A"
+            assert c.call("session.backlinks", kind="npc", targetId=npc)["sessions"][0]["id"] == session_id
+            malformed = copy.deepcopy(references)
+            del malformed["references"][0]["name"]
+            c.reject("session.references", malformed)
             place = {"kind": "location", "locationId": location["location"]["id"]}
             first_visit = c.call("session.visit.record", sessionId=session_id, place=place,
                                  note="First visit", expectedRevision=rev)
@@ -374,11 +460,26 @@ def main():
             reordered = c.call("session.visit.reorder", sessionId=session_id, visitId=second_visit_id,
                                index=0, expectedRevision=corrected["revision"])
             assert reordered["session"]["visits"][0]["id"] == second_visit_id
+            places = c.call("session.places", sessionId=session_id)
+            assert places["visits"][0]["pin"]["place"]["available"]
+            assert places["visits"][1]["pin"] is None
+            malformed = copy.deepcopy(places)
+            del malformed["visits"][1]["pin"]
+            c.reject("session.places", malformed)
+
             removed_visit = c.call("session.visit.remove", sessionId=session_id, visitId=second_visit_id,
                                    expectedRevision=reordered["revision"])
             assert len(removed_visit["session"]["visits"]) == 1
             planned = c.call("session.beat.setPlace", sessionId=session_id, beatId="beat",
                              place=place, expectedRevision=removed_visit["revision"])
+            places = c.call("session.places", sessionId=session_id)
+            assert places["planned"][0]["beatId"] == "beat"
+            place_backlinks = c.call("session.placeBacklinks", place=place)
+            assert place_backlinks["sessions"][0]["planned"] == places["planned"]
+            malformed = copy.deepcopy(place_backlinks)
+            malformed["sessions"][0]["privateNotes"] = []
+            c.reject("session.placeBacklinks", malformed)
+
             cleared = c.call("session.beat.setPlace", sessionId=session_id, beatId="beat",
                              place=None, expectedRevision=planned["revision"])
             assert cleared["session"]["beats"][0]["place"] is None
@@ -746,6 +847,9 @@ def main():
             assert any(edge["target"]["id"] == npc and edge["target"]["name"] is None
                        and not edge["target"]["available"] for edge in historical["edges"])
             c.call("record.backlinks", kind="npc", targetId=npc)
+            unavailable = c.call("session.references", sessionId=session_id)
+            assert unavailable["references"][0]["name"] is None
+            assert not unavailable["references"][0]["available"]
 
             item = c.call("item.create", name="Fixture item", expectedRevision=rev)
             rev = c.call("item.delete", itemId=item["item"]["id"], expectedRevision=item["revision"],

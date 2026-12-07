@@ -109,8 +109,8 @@ pub(super) enum TemplateOrigin {
 
 /// Both requested and accepted points are returned for interactive previews.
 /// Token snapshots use the current accepted placement without resnapping it.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct ResolvedOrigin {
     pub(super) requested: MapPoint,
     pub(super) effective: MapPoint,
@@ -154,6 +154,7 @@ pub(super) fn resolve_origin(
 /// A geometric pair may be in image pixels or outside the normalized map.
 /// Field names at the output boundary identify which coordinate space it uses.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(super) struct GeometryPoint {
     pub(super) x: f64,
     pub(super) y: f64,
@@ -169,6 +170,7 @@ impl From<&MapPoint> for GeometryPoint {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(super) struct GeometryBounds {
     pub(super) min: GeometryPoint,
     pub(super) max: GeometryPoint,
@@ -198,7 +200,7 @@ impl GeometryBounds {
 /// right (+x), and increasing degrees turn clockwise (+y is down). The
 /// start is canonical in [0, 360), and sweep is the full aperture.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub(super) enum TemplateOutline {
     Circle,
     Cone {
@@ -216,7 +218,7 @@ pub(super) enum TemplateOutline {
 /// Analytic render instructions. The bounds are not clamped or rescaled;
 /// clip drawing to the image rectangle. No raster coverage or token list.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct TemplateGeometry {
     pub(super) origin_normalized: GeometryPoint,
     pub(super) origin_image_pixels: GeometryPoint,
