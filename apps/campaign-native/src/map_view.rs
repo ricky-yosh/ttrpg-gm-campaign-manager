@@ -562,6 +562,11 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                     ),
             );
     }
+    // Append private browsing after existing map controls so selecting a pin
+    // does not move legacy reveal and marker controls below a history panel.
+    if let Some(panel) = crate::workspace_view::pin_history_panel(state, kit) {
+        details = details.child(panel);
+    }
     pane.child(if camera_only {
         details.inert()
     } else {

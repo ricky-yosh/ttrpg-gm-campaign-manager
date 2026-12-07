@@ -1024,6 +1024,135 @@ fn connected_sessions_panel(state: &State, kit: &Kit) -> Option<El> {
     )
 }
 
+pub(crate) fn pin_history_panel(state: &State, kit: &Kit) -> Option<El> {
+    use crate::connected_sessions::Status;
+    let scope = state.pin_history_scope()?;
+    let cache = state.pin_history_cache(&scope);
+    let load = scope.clone();
+    let can_load = !state.blocked() && !state.draft_dirty() && state.gm_navigation_available();
+    let mut panel = col()
+        .key("pin-history-panel")
+        .w_full()
+        .min_w(0.)
+        .padding(8.)
+        .gap(6.)
+        .child(
+            row()
+                .gap(6.)
+                .center_y()
+                .flex_wrap()
+                .child(heading("Selected pin session history · GM only"))
+                .child(
+                    action_button(
+                        kit,
+                        "pin-history-load",
+                        if cache.is_some() {
+                            "Reload private pin history"
+                        } else {
+                            "Load private pin history"
+                        },
+                        false,
+                        move |s| s.load_pin_history(&load),
+                    )
+                    .disabled(!can_load),
+                ),
+        );
+    panel = panel.child(muted(format!(
+        "Map ID: {} · Pin ID: {}",
+        scope.camera.map_id, scope.pin_id
+    )));
+    let Some(cache) = cache else {
+        return Some(panel);
+    };
+    let offset = state.pin_history_offset();
+    if cache.rows.is_empty() {
+        return Some(panel.child(muted("No accepted pin session history.")));
+    }
+    let end = (offset + State::CONNECTED_PAGE).min(cache.rows.len());
+    if offset >= end {
+        return Some(panel.child(muted("Pin session history page unavailable; reload.")));
+    }
+    panel = panel.child(muted(format!(
+        "{} accepted facts · showing {}–{} · Opens the whole session",
+        cache.rows.len(),
+        offset + 1,
+        end
+    )));
+    let mut list = col().w_full().min_w(0.).gap(6.);
+    for (index, entry) in cache
+        .rows
+        .iter()
+        .enumerate()
+        .skip(offset)
+        .take(State::CONNECTED_PAGE)
+    {
+        let entry = entry.clone();
+        let target = entry.clone();
+        let request = scope.clone();
+        let status = match entry.status {
+            Status::Active => "Active",
+            Status::Archived => "Archived · historical",
+            Status::Missing => "Unavailable · historical",
+        };
+        list = list.child(
+            col()
+                .key(format!("pin-history-row-{index}"))
+                .w_full()
+                .min_w(0.)
+                .gap(3.)
+                .padding(4.)
+                .child(
+                    action_button(
+                        kit,
+                        &format!("pin-history-open-{index}"),
+                        &entry.header.display(),
+                        false,
+                        move |s| s.open_pin_history(request.clone(), index, target.clone()),
+                    )
+                    .disabled(
+                        entry.status != Status::Active
+                            || !state.gm_navigation_available()
+                            || state.draft_dirty(),
+                    ),
+                )
+                .child(muted(format!("{status} · {}", entry.detail())))
+                .child(
+                    text(entry.provenance())
+                        .font(rune::TextStyle::new(11., 400.))
+                        .wrap()
+                        .selectable(true)
+                        .key(format!("pin-history-provenance-{index}")),
+                ),
+        );
+    }
+    panel = panel.child(list.max_h(400.).scroll(ScrollSpec::default()));
+    let prev = scope.clone();
+    let next = scope.clone();
+    Some(
+        panel.child(
+            row()
+                .gap(4.)
+                .center_y()
+                .child(
+                    action_button(kit, "pin-history-prev", "Previous page", false, move |s| {
+                        s.pin_history_page(
+                            &prev,
+                            offset,
+                            offset.saturating_sub(State::CONNECTED_PAGE),
+                        )
+                    })
+                    .disabled(state.blocked() || offset == 0),
+                )
+                .child(
+                    action_button(kit, "pin-history-next", "Next page", false, move |s| {
+                        s.pin_history_page(&next, offset, end)
+                    })
+                    .disabled(state.blocked() || end >= cache.rows.len()),
+                ),
+        ),
+    )
+}
+
 fn pane_content(state: &State, kit: &Kit, pane_id: Id, active: Option<&Tab>, focused: bool) -> El {
     let Some(tab) = active else {
         return pane_record_content(state, kit, pane_id, active, focused);

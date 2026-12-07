@@ -29,6 +29,23 @@ pub(crate) struct Scope {
     pub browser_epoch: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PinScope {
+    pub connected: Scope,
+    pub camera: crate::camera_checkpoint::Scope,
+    pub editor: crate::map_authoring::EditIdentity,
+    pub pin_id: String,
+    pub raw_pin: Value,
+}
+pub(crate) fn raw_pin<'a>(raw: &'a Value, id: &str) -> Option<&'a Value> {
+    let mut pins = raw["pins"]
+        .as_array()?
+        .iter()
+        .filter(|p| p["id"].as_str() == Some(id));
+    let pin = pins.next()?;
+    (pins.next().is_none() && pin["locationId"].as_str().is_some_and(valid_id)).then_some(pin)
+}
+
 pub(crate) fn supported(kind: LifecycleKind) -> bool {
     matches!(
         kind,
@@ -193,7 +210,12 @@ impl Row {
                     ),
                 };
                 format!(
-                    "Recorded visit · {provenance} · {}",
+                    "Recorded visit · Fixed location: {} · {provenance} · {}",
+                    visit
+                        .location_name
+                        .as_deref()
+                        .map(bounded_label)
+                        .unwrap_or_else(|| "Unavailable".into()),
                     bounded_label(&visit.visit.note)
                 )
             }
@@ -365,16 +387,42 @@ impl Cache {
         origin: Option<&OriginRef>,
         campaign: &CampaignOverview,
     ) -> Result<Self, String> {
+        Self::accept_inner(scope, generic, places, origin, campaign, None)
+    }
+    pub(crate) fn accept_pin(
+        scope: Scope,
+        pin_id: &str,
+        places: PlaceBacklinks,
+        campaign: &CampaignOverview,
+    ) -> Result<Self, String> {
+        let generic = Backlinks {
+            revision: scope.owner.revision,
+            kind: "map".into(),
+            target_id: scope.owner.target.id.clone(),
+            sessions: vec![],
+        };
+        Self::accept_inner(scope, generic, Some(places), None, campaign, Some(pin_id))
+    }
+    fn accept_inner(
+        scope: Scope,
+        generic: Backlinks,
+        places: Option<PlaceBacklinks>,
+        origin: Option<&OriginRef>,
+        campaign: &CampaignOverview,
+        pin_id: Option<&str>,
+    ) -> Result<Self, String> {
         let invalid = || {
             "Connected sessions response is stale, malformed or exceeds the bounded private browser.".to_owned()
         };
-        if !supported(scope.owner.target.kind)
+        if !(supported(scope.owner.target.kind)
+            || (scope.owner.target.kind == LifecycleKind::Map && pin_id.is_some_and(valid_id)))
             || generic.revision != scope.owner.revision
             || generic.kind != scope.owner.target.kind.wire()
             || generic.target_id != scope.owner.target.id
             || generic.sessions.len() > MAX_SESSIONS
             || campaign.id != scope.owner.campaign_id
-            || (places.is_some() != (scope.owner.target.kind == LifecycleKind::Location))
+            || (places.is_some()
+                != (scope.owner.target.kind == LifecycleKind::Location || pin_id.is_some()))
             || (origin.is_some() && scope.owner.target.kind != LifecycleKind::Thread)
         {
             return Err(invalid());
@@ -440,9 +488,15 @@ impl Cache {
         if let Some(p) = places {
             if p.revision != scope.owner.revision
                 || p.place
-                    != (Place::Location {
-                        location_id: scope.owner.target.id.clone(),
-                    })
+                    != pin_id.map_or_else(
+                        || Place::Location {
+                            location_id: scope.owner.target.id.clone(),
+                        },
+                        |id| Place::Pin {
+                            map_id: scope.owner.target.id.clone(),
+                            pin_id: id.to_owned(),
+                        },
+                    )
                 || p.sessions.len() > MAX_SESSIONS
             {
                 return Err(invalid());
@@ -473,7 +527,11 @@ impl Cache {
                             .beats
                             .iter()
                             .any(|b| b.id == plan.beat_id && b.title == plan.title)
-                        || plan.place.location_id.as_ref() != Some(&scope.owner.target.id)
+                        || if pin_id.is_some() {
+                            plan.place.place != p.place
+                        } else {
+                            plan.place.location_id.as_ref() != Some(&scope.owner.target.id)
+                        }
                         || !place_matches(&plan.place, campaign)
                     {
                         return Err(invalid());
@@ -488,7 +546,13 @@ impl Cache {
                 for visit in s.visits {
                     if !visit.valid()
                         || !nested.insert(visit.visit.id.clone())
-                        || visit.visit.location_id != scope.owner.target.id
+                        || if let Some(id) = pin_id {
+                            !visit.visit.pin.as_ref().is_some_and(|r| {
+                                r.map_id == scope.owner.target.id && r.pin_id == id
+                            })
+                        } else {
+                            visit.visit.location_id != scope.owner.target.id
+                        }
                         || visit.location_name.as_deref()
                             != campaign
                                 .locations
@@ -612,6 +676,38 @@ mod tests {
             "planned":[{"beatId":"beat","title":"Direct","status":"planned","place":{"place":{"kind":"location","locationId":"place"},"available":true,"locationId":"place","locationName":"Place","mapName":null,"pinLabel":null}}],
             "visits":[{"visit":{"id":"visit","locationId":"place","pin":{"mapId":"map","pinId":"pin"},"note":"Private history"},"locationAvailable":true,"locationName":"Place","pin":{"matchesRecordedLocation":false,"place":{"place":{"kind":"pin","mapId":"map","pinId":"pin"},"available":true,"locationId":"other","locationName":"Other","mapName":"Chart","pinLabel":"Same"}}}]}]})).unwrap()
     }
+    #[test]
+    fn pin_history_exact_composite_keeps_fixed_visit_and_rejects_other_places() {
+        let c = campaign();
+        let scope = scope(LifecycleKind::Map, "map");
+        let mut p = places();
+        p.place = Place::Pin {
+            map_id: "map".into(),
+            pin_id: "pin".into(),
+        };
+        p.sessions[0].planned[0].place =
+            p.sessions[0].visits[0].pin.as_ref().unwrap().place.clone();
+        let accepted = Cache::accept_pin(scope.clone(), "pin", p.clone(), &c).unwrap();
+        assert_eq!(accepted.rows.len(), 2);
+        assert!(
+            accepted.rows[1]
+                .provenance()
+                .contains("Recorded location ID: place")
+        );
+        assert!(accepted.rows[1].detail().contains("Fixed location: Place"));
+        assert!(Cache::accept_pin(scope.clone(), "pin", places(), &c).is_err());
+        let mut unrelated = p.clone();
+        unrelated.sessions[0].visits[0].visit.pin = None;
+        unrelated.sessions[0].visits[0].pin = None;
+        assert!(Cache::accept_pin(scope.clone(), "pin", unrelated, &c).is_err());
+        let mut changed = p;
+        changed.sessions[0].planned[0].place.place = Place::Pin {
+            map_id: "different".into(),
+            pin_id: "pin".into(),
+        };
+        assert!(Cache::accept_pin(scope, "pin", changed, &c).is_err());
+    }
+
     #[test]
     fn distinct_exact_generic_plan_and_recorded_history_survive_pin_relink() {
         let c = campaign();

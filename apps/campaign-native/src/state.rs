@@ -1229,6 +1229,7 @@ pub struct Model {
     editor_record: Option<AcceptedEditor>,
     item_created: Option<ItemCreateReceipt>,
     connected_cache: Option<Arc<connected::Cache>>,
+    pin_history_cache: Option<(connected::PinScope, Arc<connected::Cache>)>,
     session_nav_cache: Option<Arc<session_nav::Cache>>,
     pub item_catalog: Option<crate::client::ItemCatalog>,
     creature_loaded: Option<(CreatureMount, creatures::Registry)>,
@@ -1311,6 +1312,7 @@ impl Model {
             editor_record: None,
             item_created: None,
             connected_cache: None,
+            pin_history_cache: None,
             session_nav_cache: None,
             item_catalog: None,
             creature_loaded: None,
@@ -1393,6 +1395,7 @@ impl Model {
             editor_record: self.editor_record.clone(),
             item_created: None,
             connected_cache: self.connected_cache.clone(),
+            pin_history_cache: self.pin_history_cache.clone(),
             session_nav_cache: self.session_nav_cache.clone(),
             item_catalog: self.item_catalog.clone(),
             creature_loaded: self.creature_loaded.clone(),
@@ -2477,6 +2480,113 @@ impl Model {
         Ok(())
     }
 
+    fn pin_history_scope_matches(&self, scope: &connected::PinScope) -> bool {
+        let c = &scope.connected;
+        self.map_camera_scope(c.generation).as_ref() == Some(&scope.camera)
+            && self
+                .workspace
+                .as_ref()
+                .is_some_and(|w| w.state.working.focused_pane == c.mount.1)
+            && self.active_map.as_ref().is_some_and(|m| {
+                m.selected_key().is_some_and(|k| {
+                    k.kind == crate::map_canvas::AnchorKind::Pin && k.id == scope.pin_id
+                }) && connected::raw_pin(&m.raw_record, &scope.pin_id) == Some(&scope.raw_pin)
+            })
+            && !self.draft_dirty()
+            && !self.map_label_dirty()
+    }
+    fn verify_pin_history_map(&mut self, scope: &connected::PinScope) -> Result<(), String> {
+        if !self.pin_history_scope_matches(scope) {
+            return Err("Selected pin history scope changed.".into());
+        }
+        let response = self.host()?.map(&scope.camera.map_id)?;
+        if response.revision != scope.camera.campaign_revision
+            || !self
+                .active_map
+                .as_ref()
+                .is_some_and(|m| m.raw_record == response.raw_map)
+            || connected::raw_pin(&response.raw_map, &scope.pin_id) != Some(&scope.raw_pin)
+        {
+            return Err("Accepted map/pin changed; reload history.".into());
+        }
+        Ok(())
+    }
+    fn read_pin_history(
+        &mut self,
+        scope: &connected::PinScope,
+    ) -> Result<connected::Cache, String> {
+        self.verify_pin_history_map(scope)?;
+        let places=self.host()?.call("session.placeBacklinks",serde_json::json!({"place":{"kind":"pin","mapId":scope.camera.map_id,"pinId":scope.pin_id}}))?;
+        connected::Cache::accept_pin(
+            scope.connected.clone(),
+            &scope.pin_id,
+            places,
+            self.campaign.as_ref().ok_or("No campaign")?,
+        )
+    }
+    fn load_pin_history(&mut self, scope: connected::PinScope) -> Result<(), String> {
+        self.pin_history_cache = None;
+        let cache = self.read_pin_history(&scope)?;
+        self.pin_history_cache = Some((scope, Arc::new(cache)));
+        self.status = "Accepted private pin session history loaded; no campaign change.".into();
+        Ok(())
+    }
+    fn open_pin_history(
+        &mut self,
+        scope: connected::PinScope,
+        index: usize,
+        row: connected::Row,
+    ) -> Result<(), String> {
+        if !self.pin_history_scope_matches(&scope)
+            || !self
+                .pin_history_cache
+                .as_ref()
+                .is_some_and(|(s, c)| s == &scope && c.active_row(index, &row))
+        {
+            return Err("Pin history row changed; reload the selected pin.".into());
+        }
+        let fresh = self.read_pin_history(&scope)?;
+        if !fresh.active_row(index, &row) {
+            return Err("Pin history fact changed.".into());
+        }
+        let accepted = self.host()?.session(&row.header.id)?;
+        if accepted.revision != scope.camera.campaign_revision
+            || !row.verify_session(&accepted.record, &scope.connected.owner)
+        {
+            return Err("Pin history session provenance changed.".into());
+        }
+        let destination = Destination::Record {
+            record_kind: RecordKind::Session,
+            record_id: row.header.id,
+        };
+        let mount = scope.connected.mount;
+        let existing = self
+            .workspace
+            .as_ref()
+            .ok_or("Workspace unavailable.")?
+            .state
+            .working
+            .tree
+            .destination_tab(&destination);
+        let pane = existing.map_or(mount.1, |(p, _)| p);
+        let tab = existing.map(|(_, t)| t.id);
+        self.workspace_action(WorkspaceAction::Open {
+            destination: destination.clone(),
+            pane_id: Some(mount.1),
+        })?;
+        if !self.workspace.as_ref().is_some_and(|w| {
+            w.state.active_layout == mount.0
+                && w.state.working.focused_pane == pane
+                && w.focused_tab().is_some_and(|t| {
+                    t.destination == destination && tab.is_none_or(|id| id == t.id)
+                })
+        }) {
+            self.host()?
+                .require_reconcile("workspace.apply pin history destination");
+            return Err("Opened pin history session differs from exact target.".into());
+        }
+        Ok(())
+    }
     fn connected_scope_matches(&self, scope: &connected::Scope) -> bool {
         self.focused_record_scope().as_ref() == Some(&scope.owner)
             && self.active_path == scope.path
@@ -8235,6 +8345,7 @@ enum GmNavigation {
     Location(hierarchy::OpenLink),
     LocationMap(hierarchy::OpenMapLink),
     Connected(connected::Scope, usize, Box<connected::Row>),
+    PinHistory(Box<connected::PinScope>, usize, Box<connected::Row>),
     SessionNav(Box<session_nav::Open>),
 }
 struct DeferredGmNavigation {
@@ -8479,6 +8590,8 @@ pub struct State {
     story_next_epoch: Cell<u64>,
     loaded_editor: Option<AcceptedEditor>,
     connected_epoch: u64,
+    pin_history_epoch: u64,
+    pin_history_offset: usize,
     connected_offset: usize,
     session_nav_epoch: u64,
     session_nav_offsets: [usize; 3],
@@ -9118,6 +9231,8 @@ impl State {
             story_next_epoch: Cell::new(0),
             loaded_editor: None,
             connected_epoch: 0,
+            pin_history_epoch: 0,
+            pin_history_offset: 0,
             connected_offset: 0,
             session_nav_epoch: 0,
             session_nav_offsets: [0; 3],
@@ -15148,6 +15263,147 @@ impl State {
             self.request_gm_navigation(nav, GmNavigation::SessionNav(Box::new(request)));
         }
     }
+    pub(crate) fn pin_history_scope(&self) -> Option<connected::PinScope> {
+        if self.shell_mode != shell::Mode::Gm
+            || self.failed
+            || self.stop_requested
+            || self.reconciling
+            || self.reconcile_required.is_some()
+            || self.show_recovery
+            || self.recovery_draft.is_some()
+            || self.show_keyboard_help
+            || self.palette.is_some()
+            || self.settings.is_some()
+            || self.model.pending.is_some()
+            || self.model.pending_workspace.is_some()
+            || self.show_map_authoring
+            || self.show_map_tools
+            || self.marker_view_data().is_some()
+            || self.compound_view_data().is_some()
+            || self.decoration_directory().is_some()
+            || self.map_editor.mode() != PlacementMode::Select
+            || self.map_editor.is_dirty()
+            || self.draft_dirty()
+            || self.model.map_label_dirty()
+        {
+            return None;
+        }
+        let camera = self.camera_scope()?;
+        let editor = self.map_editor.identity()?.clone();
+        let pin = self.map_editor.selected_pin()?;
+        let map = self.active_map.as_ref()?;
+        if editor.campaign_id != camera.campaign_id
+            || editor.map_id != camera.map_id
+            || editor.expected_revision != camera.campaign_revision
+            || !map
+                .selected_key()
+                .is_some_and(|k| k.kind == crate::map_canvas::AnchorKind::Pin && k.id == pin.id)
+        {
+            return None;
+        }
+        let raw_pin = connected::raw_pin(&map.raw_record, &pin.id)?;
+        if raw_pin["locationId"].as_str() != Some(&pin.location_id)
+            || raw_pin["label"].as_str() != Some(&pin.label)
+        {
+            return None;
+        }
+        let w = self.workspace.as_ref()?;
+        let mount = (
+            camera.layout_id,
+            w.state.working.focused_pane,
+            camera.tab_id,
+        );
+        let connected = connected::Scope {
+            owner: RecordScope::new(
+                camera.campaign_id.clone(),
+                camera.campaign_revision,
+                RecordTarget::new(LifecycleKind::Map, camera.map_id.clone()).ok()?,
+            )
+            .ok()?,
+            generation: self.generation,
+            mode_generation: self.mode_generation,
+            path: self.active_path.clone(),
+            mount,
+            pane_epoch: camera.mount_epoch,
+            draft_generation: self.guard().draft_generation,
+            browser_epoch: self.pin_history_epoch,
+        };
+        Some(connected::PinScope {
+            connected,
+            camera,
+            editor,
+            pin_id: pin.id.clone(),
+            raw_pin: raw_pin.clone(),
+        })
+    }
+    pub(crate) fn pin_history_cache(
+        &self,
+        scope: &connected::PinScope,
+    ) -> Option<&connected::Cache> {
+        self.model
+            .pin_history_cache
+            .as_ref()
+            .filter(|(s, _)| s == scope)
+            .map(|(_, c)| c.as_ref())
+    }
+    pub(crate) fn pin_history_offset(&self) -> usize {
+        self.pin_history_offset
+    }
+    pub(crate) fn pin_history_page(
+        &mut self,
+        scope: &connected::PinScope,
+        previous: usize,
+        next: usize,
+    ) {
+        if !self.blocked()
+            && self.pin_history_scope().as_ref() == Some(scope)
+            && self.pin_history_offset == previous
+            && self
+                .pin_history_cache(scope)
+                .is_some_and(|c| next < c.rows.len() && next.is_multiple_of(Self::CONNECTED_PAGE))
+        {
+            self.pin_history_offset = next;
+        }
+    }
+    pub(crate) fn load_pin_history(&mut self, expected: &connected::PinScope) {
+        if self.blocked()
+            || !self.gm_navigation_available()
+            || self.pin_history_scope().as_ref() != Some(expected)
+        {
+            return;
+        }
+        self.pin_history_epoch = self.pin_history_epoch.wrapping_add(1);
+        self.pin_history_offset = 0;
+        if let Some(scope) = self.pin_history_scope() {
+            self.report(move |m| m.load_pin_history(scope));
+        }
+    }
+    fn pin_history_current(
+        &self,
+        scope: &connected::PinScope,
+        index: usize,
+        row: &connected::Row,
+    ) -> bool {
+        self.pin_history_scope().as_ref() == Some(scope)
+            && index >= self.pin_history_offset
+            && index < self.pin_history_offset + Self::CONNECTED_PAGE
+            && self
+                .pin_history_cache(scope)
+                .is_some_and(|c| c.active_row(index, row))
+    }
+    pub(crate) fn open_pin_history(
+        &mut self,
+        scope: connected::PinScope,
+        index: usize,
+        row: connected::Row,
+    ) {
+        if let Some(nav) = self.gm_navigation_scope() {
+            self.request_gm_navigation(
+                nav,
+                GmNavigation::PinHistory(Box::new(scope), index, Box::new(row)),
+            );
+        }
+    }
     pub(crate) fn connected_scope(&self) -> Option<connected::Scope> {
         let owner = self.focused_record_scope()?;
         if !connected::supported(owner.target.kind)
@@ -16177,6 +16433,8 @@ impl State {
                 }
             }
             CanvasEvent::SelectionChanged(ref key) => {
+                self.pin_history_epoch = self.pin_history_epoch.wrapping_add(1);
+                self.pin_history_offset = 0;
                 if !self.map_editor.is_dirty() {
                     let id = key
                         .as_ref()
@@ -18578,6 +18836,9 @@ impl State {
                     self.connected_current(scope, *index, row)
                 }
                 GmNavigation::SessionNav(request) => self.session_nav_current(request),
+                GmNavigation::PinHistory(scope, index, row) => {
+                    self.pin_history_current(scope, *index, row)
+                }
             }
     }
     pub(crate) fn gm_shell_nav(
@@ -18640,6 +18901,9 @@ impl State {
                 }
                 GmNavigation::Connected(owner, index, row) => m.open_connected(owner, index, *row),
                 GmNavigation::SessionNav(request) => m.open_session_nav(*request),
+                GmNavigation::PinHistory(scope, index, row) => {
+                    m.open_pin_history(*scope, index, *row)
+                }
             }
         });
     }
