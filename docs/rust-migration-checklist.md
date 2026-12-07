@@ -495,6 +495,8 @@ after verification; do not infer a pass from a test name or another checkout.
 
 | Current v30 canonical faction workflow and acknowledgement status (B1/B3) | Exact successful status after verified canonical mutation only, harmless generation vs actual late-input reconciliation regression; nested 446 default/all-feature tests, strict Clippy/fmt, independent review. Full actual normal two-page membership/historical remove/directed structure, explicit Save and exact independent readback, held player AE=0, resumed/fresh public-only and all three adverse checks pass; [proof](native-faction-current-v30-proof.md). Historical failed attempts retained. |
 
+| Native private unapplied editor recovery fields | Strict v1 accepted-only compatibility; v2 digest-bound bounded private review fields separate from accepted B and saved A, explicit detached GM copy/discard, no automatic Apply/Save/Presenter; actual private X11 abrupt exact sibling/GM termination, original unchanged, B-only detached Save and exact C review/recheckpoint passed ([proof](native-unapplied-recovery-proof.md)). Complete specialized draft state and raw rehydration remain partial. |
+
 Standard checks from repo root:
 
 ```sh

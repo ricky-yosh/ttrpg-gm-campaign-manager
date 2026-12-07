@@ -591,6 +591,11 @@ impl NpcSubmission {
                 .is_none_or(|scope| scope == &self.owner_scope)
     }
 }
+pub(crate) fn recovery_text_fingerprint(text: &str) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
+}
 fn blank_note_document() -> RichNoteDocument {
     RichNoteDocument::from_value(serde_json::json!([{"type":"p","children":[{"text":""}]}]))
         .expect("static blank notes")
@@ -1277,6 +1282,8 @@ pub struct Model {
     recovery_ack: Option<(RecoveryRequest, PathBuf, RecoverySummary)>,
     pub(crate) auto_recovery_list: Option<recovery_view::AutoRecoveryList>,
     auto_recovery_ack: bool,
+    auto_recovery_incomplete: bool,
+    restored_draft_fields: Vec<(String, String)>,
     artwork_ack: Option<artwork::Ack>,
     artwork_prepared: Option<(artwork::PrepareTicket, Result<artwork::Prepared, String>)>,
     note_media_result: Option<NoteMediaResult>,
@@ -1366,6 +1373,8 @@ impl Model {
             recovery_ack: None,
             auto_recovery_list: None,
             auto_recovery_ack: false,
+            auto_recovery_incomplete: false,
+            restored_draft_fields: Vec::new(),
             artwork_ack: None,
             artwork_prepared: None,
             note_media_result: None,
@@ -1455,6 +1464,8 @@ impl Model {
             recovery_ack: None,
             auto_recovery_list: self.auto_recovery_list.clone(),
             auto_recovery_ack: false,
+            auto_recovery_incomplete: false,
+            restored_draft_fields: Vec::new(),
             artwork_ack: None,
             artwork_prepared: None,
             note_media_result: None,
@@ -1763,22 +1774,29 @@ impl Model {
         })
     }
 
-    fn auto_recovery_checkpoint(&mut self) -> Result<(), String> {
-        if !self.campaign_dirty || self.campaign.is_none() {
+    fn auto_recovery_checkpoint(
+        &mut self,
+        draft_fields: Vec<(String, String)>,
+    ) -> Result<(), String> {
+        if (!self.campaign_dirty && draft_fields.is_empty()) || self.campaign.is_none() {
             return Err("Automatic recovery requires dirty accepted authoring.".into());
         }
         let revision = self.revision;
         let summary: RecoverySummary = self.host()?.call(
             "recovery.autoCheckpoint",
-            serde_json::json!({"expectedRevision": revision}),
+            serde_json::json!({"expectedRevision": revision, "draftFields": draft_fields}),
         )?;
         summary.validate()?;
+        summary.validate_draft_fields(&draft_fields)?;
         if summary.captured_revision != revision
             || self.campaign.as_ref().map(|c| &c.id) != Some(&summary.campaign_id)
         {
             return Err("Automatic recovery receipt does not match the accepted campaign.".into());
         }
         self.auto_recovery_ack = true;
+        self.auto_recovery_incomplete = draft_fields
+            .iter()
+            .any(|(name, _)| name == "Recovery coverage warning");
         Ok(())
     }
 
@@ -1846,12 +1864,29 @@ impl Model {
                 self.recovery_ack = Some((request, expected, summary));
                 Ok(())
             }
-            RecoveryRequest::Restore { .. } => {
+            RecoveryRequest::Restore { summary, .. } => {
                 if self.dirty() || self.active() {
                     return Err(
                         "Stop presentation and resolve dirty drafts before restoring.".into(),
                     );
                 }
+                #[derive(serde::Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct DraftReadback {
+                    fields: Vec<(String, String)>,
+                }
+                let retained = if summary.draft_field_count > 0 {
+                    let readback: DraftReadback = self.host()?.call(
+                        "recovery.readDraft",
+                        serde_json::json!({
+                            "path":request.path(),"expectedIntegritySha256":summary.integrity_sha256
+                        }),
+                    )?;
+                    readback.fields
+                } else {
+                    Vec::new()
+                };
+                summary.validate_draft_fields(&retained)?;
                 let raw: serde_json::Value = self.host()?.call(method, request.params())?;
                 let result = request.validate_restore_ack(&raw).and_then(|()| {
                     serde::Deserialize::deserialize(&raw).map_err(|e| e.to_string())
@@ -1864,6 +1899,7 @@ impl Model {
                 // Adopt the validated mutation before independent queries.
                 self.close_player();
                 self.accept_snapshot(snapshot, true);
+                self.restored_draft_fields = retained;
                 self.pending = None;
                 self.status="Recovery restored as a fresh unsaved detached draft. Source and snapshot untouched.".into();
                 let check: Result<(), String> = (|| {
@@ -8691,7 +8727,7 @@ pub struct State {
     note_mention_search: TextEdit,
     stale_mention_search: TextEdit,
     mention_owner: Option<note_media::Owner>,
-    auto_recovery_key: Option<(u64, String, u64)>,
+    auto_recovery_key: Option<(u64, String, u64, u64)>,
     auto_recovery_pending: Option<crate::host_worker::Ticket>,
     auto_recovery_due: Option<Instant>,
     picker_epoch: u64,
@@ -8860,6 +8896,7 @@ pub struct State {
     restart_armed: bool,
     pub retired_host_notice: Option<String>,
     pub retired_host_texts: Vec<(String, String)>,
+    recovered_review_campaign: Option<String>,
     failed: bool,
     reconcile_required: Option<String>,
     reconciling: bool,
@@ -9518,6 +9555,7 @@ impl State {
             restart_armed: false,
             retired_host_notice: None,
             retired_host_texts: Vec::new(),
+            recovered_review_campaign: None,
             failed: false,
             reconcile_required: None,
             reconciling: false,
@@ -11971,6 +12009,7 @@ impl State {
     pub fn discard_retired_host_texts(&mut self) {
         if !self.busy() && !self.dialog_pending() {
             self.retired_host_texts.clear();
+            self.recovered_review_campaign = None;
             if !self.external_dirty() && self.recovery_draft.is_none() {
                 self.editor_conflict = None;
                 self.editor_generation = self.editor_generation.wrapping_add(1);
@@ -18662,6 +18701,18 @@ impl State {
     /// Heartbeat is an elapsed-time-only checkpoint on the serial host worker.
     /// Keep local editors mounted and focused during this narrow operation;
     /// blocked() still gates every authoritative operation and sticky Stop.
+    pub(crate) fn lifecycle_recovery_input_only(&self) -> bool {
+        self.auto_recovery_pending.as_ref().is_some_and(|ticket| {
+            self.worker.as_ref().and_then(|w| w.outstanding()) == Some(ticket)
+        }) && self.retired_host_texts.is_empty()
+            && !self.failed
+            && !self.stop_requested
+            && !self.dialog_pending()
+            && self.reconcile_required.is_none()
+            && self.editor_conflict.is_none()
+            && self.recovery_draft.is_none()
+            && self.draft_transition.is_none()
+    }
     pub(crate) fn workspace_input_blocked(&self) -> bool {
         self.blocked()
             && (self.heartbeat_pending.is_none()
@@ -23026,6 +23077,8 @@ impl State {
             }
             if let Some(error) = outcome.error {
                 self.model.status = format!("Automatic recovery unavailable: {error}");
+            } else if outcome.model.auto_recovery_incomplete {
+                self.model.status = "Automatic recovery saved accepted authoring and bounded local fields; some oversized local fields were not captured.".into();
             }
             if self.stop_requested {
                 self.submit_stop();
@@ -23193,6 +23246,7 @@ impl State {
         let faction_ack = outcome.model.faction_ack.take();
         let had_faction_mutation_ack = matches!(&faction_ack, Some(FactionAck::Mutation(..)));
         let recovery_ack = outcome.model.recovery_ack.take();
+        let restored_draft_fields = std::mem::take(&mut outcome.model.restored_draft_fields);
         let artwork_ack = outcome.model.artwork_ack.take();
         let artwork_prepared = outcome.model.artwork_prepared.take();
         let card_ack = outcome.model.card_ack.take();
@@ -24053,6 +24107,11 @@ impl State {
             self.note_mention_search =
                 TextEdit::new("").with_input_budget(rune::InputBudget::chars(512));
         }
+        if !restored_draft_fields.is_empty() {
+            self.recovered_review_campaign = self.campaign.as_ref().map(|c| c.id.clone());
+            self.retired_host_texts.extend(restored_draft_fields);
+            self.model.status = "Detached campaign restored with private unapplied editor buffers. Review/copy or explicitly discard; no automatic Apply or Save.".into();
+        }
         if let Some((request, path, summary)) = recovery_ack {
             let checkpoint = request.method() == "recovery.checkpoint";
             let exact_path = summary.path.clone();
@@ -24343,13 +24402,221 @@ impl State {
     }
     // Debounce accepted authoring revisions. Never Save or replay an editor
     // command, never retry a rejected receipt on every render.
+    fn recovery_buffer_fields(&self) -> Vec<(String, String)> {
+        if self
+            .recovered_review_campaign
+            .as_ref()
+            .is_some_and(|id| self.campaign.as_ref().is_some_and(|c| &c.id == id))
+        {
+            return self.retired_host_texts.clone();
+        }
+        if !self.draft_dirty() {
+            return vec![];
+        }
+        let mut fields = Vec::new();
+        let owner = self
+            .loaded_editor
+            .as_ref()
+            .map(|e| format!("{:?}", e.target))
+            .unwrap_or_else(|| "Local draft".into());
+        let mut add = |name: &str, value: &str, composition: Option<&str>| {
+            fields.push((format!("{owner}: {name}"), value.into()));
+            if let Some(preedit) = composition {
+                fields.push((format!("{owner}: {name} (composition)"), preedit.into()));
+            }
+        };
+        if self.model.npc_draft_dirty() || self.model.description.is_composing() {
+            add(
+                "NPC player description",
+                &self.model.description.text,
+                self.model.description.preedit().map(|(s, _)| s),
+            );
+        }
+        for (value, preedit) in self.retained_npc_name() {
+            if !value.is_empty() || preedit.is_some() {
+                add("NPC name", value, preedit);
+            }
+        }
+        if let Some(reference) = self.npc_reference.as_ref() {
+            for (name, value, preedit) in reference.retained_fields() {
+                add(name, value, preedit);
+            }
+        }
+        for (name, value, preedit) in self.retained_dossier_fields() {
+            add(name, value, preedit);
+        }
+        for (name, value, preedit) in self
+            .retained_inventory_fields()
+            .into_iter()
+            .chain(self.retained_item_fields())
+            .chain(self.retained_thread_fields())
+        {
+            add(&name, &value, preedit.as_deref());
+        }
+        if let Some(panel) = self.faction_panel.as_ref() {
+            for (name, value, preedit) in panel.retained_fields() {
+                add(name, value, preedit);
+            }
+        }
+        for (name, value, preedit) in self.retained_relationship_labels() {
+            add(&name, value, preedit);
+        }
+        if self.artwork_dirty()
+            && let Some((value, preedit)) = self.artwork_editor.retained_path()
+        {
+            add("Artwork path (informational only)", value, preedit);
+        }
+        if self.scene_editor.is_dirty()
+            && let Some((_, name, title, path)) = self.scene_editor.draft_fingerprint()
+        {
+            add("Scene GM name", name, None);
+            add("Scene public title", title, None);
+            add("Scene image path (informational only)", path, None);
+        }
+        if self.public_card_dirty()
+            && let Some(card) = self.public_card_editor.as_ref()
+        {
+            add(
+                "Public card title",
+                card.text(CardField::Title),
+                card.preedit(CardField::Title),
+            );
+            add(
+                "Public card description",
+                card.text(CardField::Description),
+                card.preedit(CardField::Description),
+            );
+        }
+        if self.session_places_dirty()
+            && let Some(places) = self.session_places.as_ref()
+        {
+            add(
+                "Session place note",
+                places.retained_note().unwrap_or(""),
+                places.retained_composition(),
+            );
+        }
+        if self.creature_dirty()
+            && let Some(creature) = self.creature_composer.as_ref()
+        {
+            for (label, (value, preedit)) in [
+                "Creature source ID",
+                "Creature version",
+                "Creature name",
+                "Creature notes",
+            ]
+            .into_iter()
+            .zip(creature.retained())
+            {
+                add(label, &value, preedit.as_deref());
+            }
+        }
+        if let Some(d) = self.decoration_draft.as_ref().filter(|d| d.is_dirty()) {
+            for (label, value, preedit) in d.retained() {
+                add(label, value, preedit);
+            }
+        }
+        if let Some(d) = self.compound_draft.as_ref().filter(|d| d.is_dirty()) {
+            for (label, value, preedit) in d.retained() {
+                add(&format!("Compound draft {label}"), value, preedit);
+            }
+        }
+
+        if !self.session_editor.retained_capture().is_empty()
+            || self.session_editor.retained_capture_preedit().is_some()
+        {
+            add(
+                "Session quick capture",
+                self.session_editor.retained_capture(),
+                self.session_editor.retained_capture_preedit(),
+            );
+        }
+        if let Some(map) = self
+            .model
+            .active_map
+            .as_ref()
+            .filter(|m| m.label_dirty() || m.public_label.is_composing())
+        {
+            add(
+                "Map public label",
+                &map.public_label.text,
+                map.public_label.preedit().map(|(s, _)| s),
+            );
+        }
+        fields.extend(
+            self.npc_notes
+                .recovery_fields(&format!("{owner}: NPC private note")),
+        );
+        fields.extend(self.session_editor.recovery_fields(&owner));
+        for (label, note) in self
+            .session_editor
+            .dirty_notes()
+            .chain(self.thread_editor.dirty_notes())
+        {
+            fields.extend(note.recovery_fields(&format!("{owner}: {label}")));
+        }
+        // A valid structured candidate also retains exact raw JSON for explicit
+        // review, including fields not individually mounted as text inputs.
+        if let Ok(Some(candidate)) = self.candidate_editor() {
+            let raw = match candidate {
+                EditorSubmission::Npc(s) => s.expected_record().ok(),
+                EditorSubmission::Session(s) => Some(s.params()),
+                EditorSubmission::Capture(s) => Some(s.params()),
+                EditorSubmission::Thread(s) => Some(s.params()),
+                EditorSubmission::Item(s) => Some(s.params()),
+                EditorSubmission::Dossier(s) => Some(s.params()),
+                EditorSubmission::Inventory(s) => Some(s.params()),
+                _ => None,
+            };
+            if let Some(raw) = raw {
+                fields.push((
+                    format!("{owner}: candidate JSON (not applied)"),
+                    raw.to_string(),
+                ));
+            }
+        }
+        let mut bounded = Vec::new();
+        let mut bytes = 2usize;
+        let mut omitted = false;
+        for field in fields {
+            // Exact JSON escaping counts against the core's byte budget.
+            // Bound the allocation before serializing very large strings.
+            if field.0.len() > 512 || field.1.len() > 4 * 1024 * 1024 || bounded.len() >= 511 {
+                omitted = true;
+                continue;
+            }
+            let length = serde_json::to_vec(&field).map_or(usize::MAX, |encoded| encoded.len());
+            if bytes.saturating_add(length).saturating_add(1) > 4 * 1024 * 1024 - 256 {
+                omitted = true;
+                continue;
+            }
+            bytes += length + 1;
+            bounded.push(field);
+        }
+        if omitted {
+            bounded.push(("Recovery coverage warning".into(),"Some local fields exceeded the private recovery budget and were not captured. Accepted campaign state is still recoverable.".into()));
+        }
+        bounded
+    }
+
     fn poll_auto_recovery(&mut self, tx: &mut Tx) -> bool {
+        let draft_fields = self.recovery_buffer_fields();
+        let mut digest = std::collections::hash_map::DefaultHasher::new();
+        draft_fields.hash(&mut digest);
+        let draft_hash = digest.finish();
         let key = self
             .model
             .campaign
             .as_ref()
-            .filter(|_| self.model.campaign_dirty)
-            .map(|c| (self.generation, c.id.clone(), self.model.revision));
+            .filter(|_| self.model.campaign_dirty || !draft_fields.is_empty())
+            .map(|c| {
+                (
+                    self.generation,
+                    c.id.clone(),
+                    self.model.revision,
+                    draft_hash,
+                )
+            });
         if key != self.auto_recovery_key {
             self.auto_recovery_key = key;
             if self.auto_recovery_key.is_none() {
@@ -24361,7 +24628,20 @@ impl State {
         let Some(due) = self.auto_recovery_due else {
             return false;
         };
-        if self.blocked()
+        let exact_recovered_review = self
+            .recovered_review_campaign
+            .as_ref()
+            .is_some_and(|id| self.campaign.as_ref().is_some_and(|c| &c.id == id))
+            && !self.retired_host_texts.is_empty()
+            && !self.busy()
+            && !self.failed
+            && !self.dialog_pending()
+            && !self.stop_requested
+            && self.reconcile_required.is_none()
+            && self.editor_conflict.is_none()
+            && self.recovery_draft.is_none()
+            && self.draft_transition.is_none();
+        if (self.blocked() && !exact_recovered_review)
             || self.settings.is_some()
             || self.palette.is_some()
             || self.model.pending.is_some()
@@ -24378,7 +24658,7 @@ impl State {
         }
         let task = Task {
             model: self.model.snapshot(),
-            operation: Box::new(Model::auto_recovery_checkpoint),
+            operation: Box::new(move |m| m.auto_recovery_checkpoint(draft_fields)),
             stopping: false,
             submitted_preview: self.model.preview_mode,
         };
@@ -28306,6 +28586,26 @@ mod tests {
         });
         assert!(ui.elapsed_heartbeat_only());
         ticket
+    }
+
+    #[test]
+    fn automatic_recovery_only_keeps_lifecycle_text_input_mounted() {
+        let mut ui = npc_editor_fixture();
+        let release = hold_test_worker(&mut ui);
+        let ticket = ui.worker.as_ref().unwrap().outstanding().unwrap().clone();
+        assert!(ui.blocked() && !ui.lifecycle_recovery_input_only());
+        ui.auto_recovery_pending = Some(ticket.clone());
+        assert!(ui.blocked() && ui.lifecycle_recovery_input_only());
+        ui.save_path
+            .replace_text("/tmp/synthetic-keystroke.campaign");
+        ui.auto_recovery_pending.as_mut().unwrap().id += 1;
+        assert!(!ui.lifecycle_recovery_input_only());
+        ui.auto_recovery_pending = Some(ticket);
+        ui.stop_requested = true;
+        assert!(!ui.lifecycle_recovery_input_only());
+        ui.stop_requested = false;
+        ui.auto_recovery_pending = None;
+        release_test_worker(&mut ui, release);
     }
 
     #[test]

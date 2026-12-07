@@ -21,6 +21,9 @@ use std::{
 
 const FORMAT: &str = "ttrpg-campaign-recovery";
 const VERSION: u32 = 1;
+const DRAFT_VERSION: u32 = 2;
+const MAX_DRAFT_FIELDS: usize = 512;
+const MAX_DRAFT_BYTES: usize = 4 * 1024 * 1024;
 const SUFFIX: &str = ".campaign-recovery.json";
 const MAX_RECOVERY_BYTES: usize = 112 * 1024 * 1024;
 const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
@@ -53,6 +56,25 @@ pub(super) struct RecoverySummary {
     source: Option<RecoverySource>,
     integrity_sha256: String,
     bytes: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    draft_field_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    draft_fields_sha256: Option<String>,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+pub(super) fn validate_draft(fields: &[(String, String)]) -> Result<()> {
+    if fields.len() > MAX_DRAFT_FIELDS
+        || fields
+            .iter()
+            .any(|(label, _)| label.is_empty() || label.len() > 512)
+    {
+        return Err("Invalid recovery draft field labels/count.".into());
+    }
+    Budget::new(MAX_DRAFT_BYTES, "Recovery draft exceeds 4 MiB.").count(&fields)
 }
 
 impl RecoverySummary {
@@ -71,6 +93,18 @@ struct RecoveryData {
     source: Option<RecoverySource>,
     campaign: Campaign,
     workspace: native_workspace::State,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_draft_fields"
+    )]
+    draft_fields: Option<Vec<(String, String)>>,
+}
+
+fn present_draft_fields<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<Vec<(String, String)>>, D::Error> {
+    Vec::<(String, String)>::deserialize(deserializer).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -97,12 +131,21 @@ struct RecoveryDataRef<'a> {
     source: Option<&'a RecoverySource>,
     campaign: &'a Campaign,
     workspace: &'a native_workspace::State,
+    #[serde(skip_serializing_if = "<[ (String,String) ]>::is_empty")]
+    draft_fields: &'a [(String, String)],
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct RecoveryDraftReadback {
+    pub(super) fields: Vec<(String, String)>,
 }
 
 pub(super) struct RestoredRecovery {
     pub(super) summary: RecoverySummary,
     pub(super) campaign: Campaign,
     pub(super) workspace: native_workspace::State,
+    pub(super) draft_fields: Vec<(String, String)>,
 }
 
 struct Budget {
@@ -343,6 +386,14 @@ fn make_summary(
         source: data.source.clone(),
         integrity_sha256,
         bytes,
+        draft_field_count: data.draft_fields.as_ref().map_or(0, Vec::len),
+        draft_fields_sha256: data
+            .draft_fields
+            .as_ref()
+            .map(|fields| {
+                canonical_sha256(&serde_json::to_value(fields).map_err(|e| e.to_string())?)
+            })
+            .transpose()?,
     };
     Budget::new(
         MAX_SUMMARY_BYTES - 512,
@@ -417,7 +468,12 @@ fn read_verified(path: &Path) -> Result<RestoredRecovery> {
     let file: RecoveryFile = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     drop(bytes);
     let data = file.data;
-    if data.format != FORMAT || data.version != VERSION {
+    if data.format != FORMAT
+        || !matches!(
+            (data.version, data.draft_fields.as_ref().map(Vec::len)),
+            (VERSION, None) | (DRAFT_VERSION, Some(1..))
+        )
+    {
         return Err("Unsupported recovery file format or version.".into());
     }
     validate_capture(&data.captured_at)?;
@@ -429,6 +485,7 @@ fn read_verified(path: &Path) -> Result<RestoredRecovery> {
     if !valid_sha256(&file.integrity_sha256) {
         return Err("Invalid recovery integrity digest.".into());
     }
+    validate_draft(data.draft_fields.as_deref().unwrap_or_default())?;
     data.campaign.validate()?;
     data.workspace.validate()?;
     if data.workspace.has_presenter_sidebar_preference() {
@@ -454,6 +511,7 @@ fn read_verified(path: &Path) -> Result<RestoredRecovery> {
         summary,
         campaign: data.campaign,
         workspace: data.workspace,
+        draft_fields: data.draft_fields.unwrap_or_default(),
     })
 }
 
@@ -505,7 +563,7 @@ pub(super) fn checkpoint(
         source,
         captured_at,
         captured_revision,
-        ".campaign-recovery-",
+        (".campaign-recovery-", &[]),
     )
 }
 
@@ -516,8 +574,10 @@ fn checkpoint_with_prefix(
     source: Option<(&Path, &Campaign)>,
     captured_at: &str,
     captured_revision: u64,
-    temporary_prefix: &str,
+    options: (&str, &[(String, String)]),
 ) -> Result<RecoverySummary> {
+    let (temporary_prefix, draft_fields) = options;
+    validate_draft(draft_fields)?;
     campaign.validate()?;
     workspace.validate()?;
     validate_capture(captured_at)?;
@@ -548,12 +608,17 @@ fn checkpoint_with_prefix(
     let gm_workspace = workspace.gm_recovery_snapshot();
     let snapshot = RecoveryDataRef {
         format: FORMAT,
-        version: VERSION,
+        version: if draft_fields.is_empty() {
+            VERSION
+        } else {
+            DRAFT_VERSION
+        },
         captured_at,
         captured_revision,
         source: provenance.as_ref(),
         campaign,
         workspace: &gm_workspace,
+        draft_fields,
     };
     let placeholder = "0".repeat(64);
     let mut budget = Budget::new(MAX_RECOVERY_BYTES, BUDGET_ERROR);
@@ -813,7 +878,9 @@ impl AutoStore {
         source: Option<(&Path, &Campaign)>,
         captured_at: &str,
         revision: u64,
+        draft_fields: &[(String, String)],
     ) -> Result<RecoverySummary> {
+        validate_draft(draft_fields)?;
         self.cleanup_temporaries()?;
         self.trim(AUTO_RETAIN, None)?;
         let path = self
@@ -826,7 +893,7 @@ impl AutoStore {
             source,
             captured_at,
             revision,
-            AUTO_TEMP_PREFIX,
+            (AUTO_TEMP_PREFIX, draft_fields),
         )?;
         if let Err(error) = self.trim(AUTO_RETAIN, Some(&path)) {
             return Err(format!(
@@ -868,8 +935,16 @@ pub(super) fn auto_checkpoint(
     source: Option<(&Path, &Campaign)>,
     captured_at: &str,
     revision: u64,
+    draft_fields: &[(String, String)],
 ) -> Result<RecoverySummary> {
-    AutoStore::open(&auto_root()?)?.checkpoint(campaign, workspace, source, captured_at, revision)
+    AutoStore::open(&auto_root()?)?.checkpoint(
+        campaign,
+        workspace,
+        source,
+        captured_at,
+        revision,
+        draft_fields,
+    )
 }
 
 pub(super) fn auto_list() -> Result<AutoRecoveryList> {
@@ -912,7 +987,7 @@ mod tests {
         for revision in 1..=7 {
             campaign.name = format!("Revision {revision}");
             store
-                .checkpoint(&campaign, &workspace, None, "2026-01-01", revision)
+                .checkpoint(&campaign, &workspace, None, "2026-01-01", revision, &[])
                 .unwrap();
         }
         assert!(!stale.exists());
@@ -942,7 +1017,7 @@ mod tests {
             None,
             "2026-01-01",
             0,
-            AUTO_TEMP_PREFIX,
+            (AUTO_TEMP_PREFIX, &[]),
         )
         .unwrap();
         fs::OpenOptions::new()
@@ -1005,10 +1080,35 @@ mod tests {
                 None,
                 "2026-01-01",
                 1,
+                &[],
             )
             .unwrap();
         assert!(link.is_symlink());
         assert_eq!(fs::read(&target).unwrap(), b"keep me");
+    }
+
+    #[test]
+    fn legacy_recovery_rejects_explicit_empty_or_null_draft_fields() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("legacy.campaign-recovery.json");
+        checkpoint(
+            &path,
+            &campaign(),
+            &native_workspace::State::default(),
+            None,
+            "2026-01-01",
+            1,
+        )
+        .unwrap();
+        let original = fs::read(&path).unwrap();
+        for injected in [json!([]), Value::Null] {
+            let mut raw: Value = serde_json::from_slice(&original).unwrap();
+            raw["data"]["draftFields"] = injected;
+            fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+            assert!(restore(&path).is_err());
+        }
+        fs::write(&path, original).unwrap();
+        assert!(restore(&path).is_ok());
     }
 
     #[test]

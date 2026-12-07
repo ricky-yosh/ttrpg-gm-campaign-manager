@@ -476,9 +476,12 @@ fn lifecycle(state: &State, kit: &Kit) -> El {
                     .grow(1.0)
                     .min_w(0.0),
                 )
-                .child(action_button(kit, "new-campaign", "New", true, |s| {
-                    s.report(Model::request_new)
-                })),
+                .child(
+                    action_button(kit, "new-campaign", "New", true, |s| {
+                        s.report(Model::request_new)
+                    })
+                    .disabled(state.blocked()),
+                ),
         );
     let open = col()
         .grow(2.0)
@@ -497,14 +500,16 @@ fn lifecycle(state: &State, kit: &Kit) -> El {
                     .grow(1.0)
                     .min_w(0.0),
                 )
-                .child(browse_button(
-                    kit,
-                    "browse-open",
-                    file_picker::Purpose::OpenCampaign,
-                ))
-                .child(action_button(kit, "open-campaign", "Open", false, |s| {
-                    s.report(Model::request_open)
-                })),
+                .child(
+                    browse_button(kit, "browse-open", file_picker::Purpose::OpenCampaign)
+                        .disabled(state.blocked()),
+                )
+                .child(
+                    action_button(kit, "open-campaign", "Open", false, |s| {
+                        s.report(Model::request_open)
+                    })
+                    .disabled(state.blocked()),
+                ),
         );
     let save_field = if state.active_path.is_some() {
         muted("Saving always uses the active package.")
@@ -527,11 +532,10 @@ fn lifecycle(state: &State, kit: &Kit) -> El {
             .gap(4.)
             .center_y()
             .child(save_field)
-            .child(browse_button(
-                kit,
-                "browse-save",
-                file_picker::Purpose::FirstSave,
-            ))
+            .child(
+                browse_button(kit, "browse-save", file_picker::Purpose::FirstSave)
+                    .disabled(state.blocked()),
+            )
     } else {
         save_field
     };
@@ -545,14 +549,10 @@ fn lifecycle(state: &State, kit: &Kit) -> El {
             "First save: unused .campaign folder"
         }))
         .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(save_field)
-                .child(action_button(kit, "save-campaign", "Save", true, |s| {
-                    s.save_with_draft()
-                })),
+            row().w_full().gap(8.0).center_y().child(save_field).child(
+                action_button(kit, "save-campaign", "Save", true, |s| s.save_with_draft())
+                    .disabled(state.blocked()),
+            ),
         );
 
     let mut toolbar = col()
@@ -584,19 +584,22 @@ fn lifecycle(state: &State, kit: &Kit) -> El {
                         false,
                         State::request_close_campaign,
                     )
-                    .disabled(state.campaign.is_none()),
+                    .disabled(state.campaign.is_none() || state.blocked()),
                 )
-                .child(action_button(
-                    kit,
-                    "toggle-recovery",
-                    if state.show_recovery {
-                        "Hide Recovery"
-                    } else {
-                        "Recovery…"
-                    },
-                    false,
-                    State::toggle_recovery_surface,
-                )),
+                .child(
+                    action_button(
+                        kit,
+                        "toggle-recovery",
+                        if state.show_recovery {
+                            "Hide Recovery"
+                        } else {
+                            "Recovery…"
+                        },
+                        false,
+                        State::toggle_recovery_surface,
+                    )
+                    .disabled(state.blocked()),
+                ),
         )
         .child(row().w_full().gap(18.0).child(name).child(open).child(save));
     if state.active_path.is_some() {
@@ -604,17 +607,20 @@ fn lifecycle(state: &State, kit: &Kit) -> El {
             row()
                 .gap(8.)
                 .center_y()
-                .child(action_button(
-                    kit,
-                    "toggle-save-copy",
-                    if state.show_copy_controls {
-                        "Hide Save Copy"
-                    } else {
-                        "Save Copy…"
-                    },
-                    false,
-                    |s| s.show_copy_controls = !s.show_copy_controls,
-                ))
+                .child(
+                    action_button(
+                        kit,
+                        "toggle-save-copy",
+                        if state.show_copy_controls {
+                            "Hide Save Copy"
+                        } else {
+                            "Save Copy…"
+                        },
+                        false,
+                        |s| s.show_copy_controls = !s.show_copy_controls,
+                    )
+                    .disabled(state.blocked()),
+                )
                 .child(muted(
                     "Verified copy of the last committed package; unsaved changes excluded.",
                 )),
@@ -634,18 +640,20 @@ fn lifecycle(state: &State, kit: &Kit) -> El {
                         .grow(1.)
                         .min_w(0.),
                     )
-                    .child(browse_button(
-                        kit,
-                        "browse-copy",
-                        file_picker::Purpose::SaveCopy,
-                    ))
-                    .child(action_button(
-                        kit,
-                        "create-saved-copy",
-                        "Create saved copy",
-                        true,
-                        State::create_saved_copy,
-                    )),
+                    .child(
+                        browse_button(kit, "browse-copy", file_picker::Purpose::SaveCopy)
+                            .disabled(state.blocked()),
+                    )
+                    .child(
+                        action_button(
+                            kit,
+                            "create-saved-copy",
+                            "Create saved copy",
+                            true,
+                            State::create_saved_copy,
+                        )
+                        .disabled(state.blocked()),
+                    ),
             );
         }
     }
@@ -2573,15 +2581,17 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         .w_full()
         .h_full()
         .fill(tint("#1c262d"))
-        .child(if state.blocked() {
-            lifecycle(state, &kit).inert()
-        } else {
-            lifecycle(state, &kit)
-        });
+        .child(
+            if state.blocked() && !state.lifecycle_recovery_input_only() {
+                lifecycle(state, &kit).inert()
+            } else {
+                lifecycle(state, &kit)
+            },
+        );
     if state.show_recovery {
         let mut automatic = col().gap(4.).padding(8.)
             .child(text("Automatic crash recovery"))
-            .child(muted("Private snapshots of accepted unsaved authoring. Choose a snapshot, then inspect and explicitly restore it as a detached draft."))
+            .child(muted("Private snapshots of accepted unsaved authoring and bounded local editor fields. Choose a snapshot, then inspect and explicitly restore it as a detached draft."))
             .child(enabled_action_button(&kit, "recovery-auto-list", "Find automatic snapshots", false, !state.recovery_guard(false).blocked, State::list_auto_recovery));
         if let Some(list) = state.auto_recovery_list() {
             if list.snapshots.is_empty() {
@@ -2709,10 +2719,41 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         let mut drafts = col()
             .padding(8.)
             .child(muted("Retained local text (copy before explicit discard)"));
-        for (label, value) in &state.retired_host_texts {
+        for (index, (label, value)) in state.retired_host_texts.iter().enumerate() {
+            let preview: String = value.chars().take(2048).collect();
             drafts = drafts
                 .child(muted(label.clone()))
-                .child(text(value.clone()).selectable(true).wrap());
+                .child(text(preview.clone()).selectable(true).wrap());
+            if preview.len() < value.len() {
+                // Avoid making the text renderer shape multi-megabyte JSON.
+                // Copy remains an explicit private GM gesture, never automatic.
+                let owner = label.clone();
+                let expected = crate::state::recovery_text_fingerprint(value);
+                drafts = drafts
+                    .child(muted(
+                        "Preview truncated; the full recovery field is retained.",
+                    ))
+                    .child(
+                        Button::new("Copy full retained field")
+                            .on_press_tx(move |s: &mut State, tx| {
+                                if let Some((label, value)) = s.retired_host_texts.get(index)
+                                    && label == &owner
+                                    && crate::state::recovery_text_fingerprint(value) == expected
+                                {
+                                    tx.copy_then(value.clone(), |s: &mut State, result, _| {
+                                        s.status = if result.is_ok() {
+                                            "Private retained field copied."
+                                        } else {
+                                            "Clipboard copy failed; retained field unchanged."
+                                        }
+                                        .into();
+                                    });
+                                }
+                            })
+                            .build(&kit)
+                            .key(format!("copy-retained-field-{index}")),
+                    );
+            }
         }
         layout = layout.child(
             col()

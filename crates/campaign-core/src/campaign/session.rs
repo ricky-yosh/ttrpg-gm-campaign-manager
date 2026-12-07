@@ -207,6 +207,15 @@ struct RecoveryCheckpointInput {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AutoRecoveryCheckpointInput {
     expected_revision: u64,
+    #[serde(default)]
+    draft_fields: Vec<(String, String)>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RecoveryReadDraftInput {
+    path: PathBuf,
+    expected_integrity_sha256: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1682,6 +1691,7 @@ impl Session {
         method!("recovery.autoCheckpoint" => AutoRecoveryCheckpointInput, recovery::RecoverySummary);
         method!("recovery.autoList" => Empty, recovery::AutoRecoveryList);
         method!("recovery.inspect" => RecoveryInspectInput, recovery::RecoverySummary);
+        method!("recovery.readDraft" => RecoveryReadDraftInput, recovery::RecoveryDraftReadback);
         method!("recovery.restore" => RecoveryRestoreInput, CampaignInspection<'static>);
         method!("workspace.status" => Empty, WorkspaceResult<'static>);
         method!("workspace.apply" => WorkspaceInput, WorkspaceResult<'static>);
@@ -1815,7 +1825,7 @@ impl Session {
             protocol_version: 1,
             transport: DiscoveryTransport::JsonRpcNdjson,
             queries: &[
-                "system.describe", "operation.status", "state.subscribe", "state.events", "campaign.inspect", "recovery.inspect", "recovery.autoList", "workspace.status", "asset.prepareImage", "npc.list", "npc.get", "presentation.npc",
+                "system.describe", "operation.status", "state.subscribe", "state.events", "campaign.inspect", "recovery.inspect", "recovery.readDraft", "recovery.autoList", "workspace.status", "asset.prepareImage", "npc.list", "npc.get", "presentation.npc",
                 "location.list", "location.get", "presentation.location", "knowledge.list", "knowledge.get", "playerLink.list",
                 "faction.list", "faction.get", "faction.members", "presentation.faction",
                 "presentation.status", "presentation.live", "presentation.noteImage.preview", "presentation.tabs.navigation",
@@ -1864,7 +1874,7 @@ impl Session {
                 "campaign.saveCopy creates a verified copy of the last committed database and referenced assets, including committed workspace and presentation checkpoints. Unsaved authoring changes are excluded; the source session is unchanged.",
                 "workspace.apply manages typed single-window GM layouts, tabs, view positions, and navigation. Saved-package changes checkpoint immediately without saving authoring edits or publishing to the projector; legacy Dockview state is preserved separately.",
                 "Game-session preparation, explicit visits and planned beat places are persistent GM data. Movement, navigation and playback never record visits. Remaining native UI integration is deferred.",
-                "recovery.checkpoint explicitly captures accepted dirty GM authoring and workspace state to a verified immutable portable file outside campaign packages. recovery.inspect verifies and summarizes it. recovery.restore optionally guards the inspected integrity digest and creates a new unsaved campaign identity with no history, saved package or Presenter state; it never opens or merges the source. recovery.autoCheckpoint captures the same accepted state into an app-owned private store with five retained snapshots; recovery.autoList lists verified candidates. No implicit restore or authoring Save.",
+                "recovery.checkpoint explicitly captures accepted dirty GM authoring and workspace state to a verified immutable portable file outside campaign packages. recovery.inspect verifies and summarizes it. recovery.restore optionally guards the inspected integrity digest and creates a new unsaved campaign identity with no history, saved package or Presenter state; it never opens or merges the source. recovery.autoCheckpoint captures the accepted state plus optional private unapplied editor fields into an app-owned private store with five retained snapshots; recovery.autoList lists verified candidates; recovery.readDraft returns the private review fields only with the inspected exact integrity digest. No implicit restore or authoring Save.",
                 "asset.prepareImage validates and converts compact base64 PNG/JPEG/still WebP input, returns a WebP data URL and actual output dimensions, requires no campaign and does not write anything. asset.import installs already-encoded PNG/JPEG/WebP data URLs into an open saved package; no expectedRevision or conversion.",
                 "outputSchemas describes successful results for every advertised method, generated from the actual serialization DTOs. Schema documents are typed object/boolean JSON Schema values; structured errors are separate."
             ]
@@ -2289,6 +2299,20 @@ impl Session {
                 let summary = recovery::inspect(&input.path)
                     .map_err(|error| CoreError::new("storage", error))?;
                 encode_output(summary)
+            }
+            "recovery.readDraft" => {
+                let input = parse::<RecoveryReadDraftInput>(params)?;
+                let recovered =
+                    recovery::restore(&input.path).map_err(|e| CoreError::new("storage", e))?;
+                if recovered.summary.integrity_sha256() != input.expected_integrity_sha256 {
+                    return Err(CoreError::new(
+                        "recovery_changed",
+                        "Recovery snapshot differs from the inspected digest.",
+                    ));
+                }
+                encode_output(recovery::RecoveryDraftReadback {
+                    fields: recovered.draft_fields,
+                })
             }
             "recovery.restore" => self.recovery_restore(parse::<RecoveryRestoreInput>(params)?),
             "asset.import" => self.asset_import(parse::<AssetImport>(params)?),
@@ -2950,7 +2974,7 @@ impl Session {
     ) -> Result<Value, CoreError> {
         self.check_revision(input.expected_revision)?;
         let campaign = self.campaign()?;
-        if !self.dirty {
+        if !self.dirty && input.draft_fields.is_empty() {
             return Err(CoreError::new(
                 "validation",
                 "No accepted unsaved authoring changes to recover.",
@@ -2973,6 +2997,7 @@ impl Session {
                 source,
                 &self.clock.now(),
                 self.revision,
+                &input.draft_fields,
             )
             .map_err(|error| CoreError::new("storage", error))?,
         )
@@ -8671,6 +8696,7 @@ mod discovery_tests {
             "recovery.autoCheckpoint",
             "recovery.autoList",
             "recovery.inspect",
+            "recovery.readDraft",
             "asset.import",
             "asset.prepareImage",
             "record.search",

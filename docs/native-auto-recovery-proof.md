@@ -15,7 +15,7 @@ Discovery is not an assertion that a particular earlier session crashed.
 The GM explicitly opens Recovery, selects **Find automatic snapshots**, selects
 a candidate, inspects the verified file, and confirms **Restore as detached
 draft**. Nothing is automatically opened, merged, or saved. Unapplied local
-editor buffers are **not** captured by this accepted-authoring slice. Undo
+editor buffers are **not** captured by this historical accepted-authoring slice. The subsequent [unapplied local buffer recovery](native-unapplied-recovery-proof.md) adds bounded copy-only private review fields independent of accepted authoring. Undo
 and Redo are not persisted. No Presenter checkpoint is captured or republished.
 
 ## Evidence

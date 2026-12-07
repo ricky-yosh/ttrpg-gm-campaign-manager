@@ -40,6 +40,10 @@ pub(crate) struct RecoverySummary {
     pub source: Option<RecoverySource>,
     pub integrity_sha256: String,
     pub bytes: u64,
+    #[serde(default)]
+    pub draft_field_count: usize,
+    #[serde(default)]
+    pub draft_fields_sha256: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -74,6 +78,12 @@ impl RecoverySummary {
             || self.captured_at.is_empty()
             || self.captured_at.len() > 128
             || !digest(&self.integrity_sha256)
+            || self.draft_field_count > 512
+            || (self.draft_field_count == 0) != self.draft_fields_sha256.is_none()
+            || self
+                .draft_fields_sha256
+                .as_ref()
+                .is_some_and(|s| !digest(s))
             || self.bytes == 0
             || self.bytes > MAX_BYTES
             || self.source.as_ref().is_some_and(|s| {
@@ -81,6 +91,32 @@ impl RecoverySummary {
             })
         {
             return Err("Invalid verified recovery summary.".into());
+        }
+        Ok(())
+    }
+    pub(crate) fn validate_draft_fields(&self, fields: &[(String, String)]) -> Result<(), String> {
+        use sha2::{Digest, Sha256};
+        if fields.len() != self.draft_field_count
+            || fields.len() > 512
+            || fields.iter().any(|(label, value)| {
+                label.is_empty() || label.len() > 512 || value.len() > 4 * 1024 * 1024
+            })
+        {
+            return Err("Recovery private draft field count or label differs.".into());
+        }
+        if fields.is_empty() {
+            return if self.draft_fields_sha256.is_none() {
+                Ok(())
+            } else {
+                Err("Unexpected private draft digest.".into())
+            };
+        }
+        let encoded = serde_json::to_vec(fields).map_err(|e| e.to_string())?;
+        if encoded.len() > 4 * 1024 * 1024
+            || self.draft_fields_sha256.as_deref()
+                != Some(format!("{:x}", Sha256::digest(&encoded)).as_str())
+        {
+            return Err("Recovery private draft content differs from inspected digest or exceeds its budget.".into());
         }
         Ok(())
     }
@@ -200,7 +236,7 @@ pub(crate) enum Request {
         guard: RecoveryGuard,
         epoch: u64,
         path: PathBuf,
-        summary: RecoverySummary,
+        summary: Box<RecoverySummary>,
     },
 }
 impl Request {
@@ -579,7 +615,7 @@ impl RecoveryView {
             Action::ConfirmRestore if guard.restore() && self.armed => {
                 let summary = self.current_inspection(guard).ok_or("Inspect the recovery file again.")?.clone();
                 self.armed = false; self.inspected = None; self.epoch = epoch();
-                Ok(Some(Request::Restore{guard:guard.clone(),epoch:self.epoch,path:summary.path.clone(),summary}))
+                Ok(Some(Request::Restore{guard:guard.clone(),epoch:self.epoch,path:summary.path.clone(),summary:Box::new(summary)}))
             }
             _ => Err("Resolve dirty drafts or active presentation separately; inspect and explicitly confirm a current recovery.".into())
         }
@@ -725,6 +761,10 @@ pub(crate) fn recovery_view<S: 'static>(
                 "{} · revision {} · {} bytes",
                 s.captured_at, s.captured_revision, s.bytes
             )))
+            .child(muted(format!(
+                "Private unapplied editor fields: {} (review only, never applied automatically)",
+                s.draft_field_count
+            )))
             .child(muted(format!("Verified file: {}", s.path.display())))
             .child(muted(format!("Integrity SHA-256: {}", s.integrity_sha256)))
             .child(muted(
@@ -781,7 +821,26 @@ mod tests {
             source: None,
             integrity_sha256: "a".repeat(64),
             bytes: 100,
+            draft_field_count: 0,
+            draft_fields_sha256: None,
         }
+    }
+    #[test]
+    fn private_draft_summary_rejects_same_count_changed_text() {
+        use sha2::{Digest, Sha256};
+        let fields = vec![("Synthetic owner note".to_string(), "Private C".to_string())];
+        let mut s = summary();
+        s.draft_field_count = 1;
+        s.draft_fields_sha256 = Some(format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&fields).unwrap())
+        ));
+        assert!(s.validate().is_ok());
+        assert!(s.validate_draft_fields(&fields).is_ok());
+        let mut altered = fields.clone();
+        altered[0].1 = "Changed C".into();
+        assert!(s.validate_draft_fields(&altered).is_err());
+        assert!(s.validate_draft_fields(&[]).is_err());
     }
     fn action(
         v: &mut RecoveryView,

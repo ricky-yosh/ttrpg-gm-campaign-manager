@@ -13936,7 +13936,6 @@ fn automatic_recovery_retains_accepted_draft_after_abrupt_host_exit_without_savi
         "validation"
     );
     let mut rev = revision(&saved);
-    let mut newest = Value::Null;
     for index in 1..=7 {
         let change = host.ok(
             "npc.update",
@@ -13949,10 +13948,20 @@ fn automatic_recovery_retains_accepted_draft_after_abrupt_host_exit_without_savi
             error_code(&host.request("recovery.autoCheckpoint", json!({"expectedRevision":rev-1}))),
             "conflict"
         );
-        newest = host.ok("recovery.autoCheckpoint", json!({"expectedRevision":rev}));
+        let checkpoint = host.ok("recovery.autoCheckpoint", json!({"expectedRevision":rev}));
+        assert_eq!(checkpoint["capturedRevision"], rev);
         assert_eq!(host.ok("campaign.inspect", json!({})), before);
         assert_eq!(host.ok("history.status", json!({})), history);
     }
+    let accepted = host.ok("campaign.inspect", json!({}));
+    let local_fields = json!([["NPC private note leaf [0,0]", "Private C not applied"]]);
+    let newest = host.ok(
+        "recovery.autoCheckpoint",
+        json!({"expectedRevision":rev,"draftFields":local_fields}),
+    );
+    assert_eq!(newest["draftFieldCount"], 1);
+    assert_eq!(host.ok("campaign.inspect", json!({})), accepted);
+    assert!(!accepted.to_string().contains("Private C not applied"));
     let path = newest["path"].as_str().unwrap();
     assert!(std::path::Path::new(path).starts_with(&state));
     let forbidden_explicit = std::path::Path::new(path)
@@ -13978,8 +13987,27 @@ fn automatic_recovery_retains_accepted_draft_after_abrupt_host_exit_without_savi
     assert!(empty["campaign"].is_null());
     assert_eq!(next.ok("recovery.autoList", json!({})), listed);
     assert_eq!(next.ok("campaign.inspect", json!({})), empty);
+    assert_eq!(
+        error_code(&next.request(
+            "recovery.readDraft",
+            json!({"path":path,"expectedIntegritySha256":"0".repeat(64)})
+        )),
+        "recovery_changed"
+    );
+    assert_eq!(
+        next.ok(
+            "recovery.readDraft",
+            json!({"path":path,"expectedIntegritySha256":newest["integritySha256"]})
+        ),
+        json!({"fields":local_fields})
+    );
     let restored = next.ok("recovery.restore", json!({"path":path,"expectedRevision":0,"expectedIntegritySha256":newest["integritySha256"]}));
     assert_eq!(restored["campaign"]["npcs"][0]["name"], "Accepted 7");
+    assert!(!restored.to_string().contains("Private C not applied"));
+    assert!(!next
+        .ok("presentation.npc", json!({"npcId":id}))
+        .to_string()
+        .contains("Private C not applied"));
     assert_ne!(restored["campaign"]["id"], saved["campaign"]["id"]);
     assert_eq!(restored["dirty"], true);
     assert!(restored["path"].is_null());
@@ -13988,6 +14016,13 @@ fn automatic_recovery_retains_accepted_draft_after_abrupt_host_exit_without_savi
         false
     );
     assert!(next.ok("presentation.live", json!({})).is_null());
+    let retained_again = next.ok(
+        "recovery.autoCheckpoint",
+        json!({"expectedRevision":revision(&restored),"draftFields":local_fields}),
+    );
+    assert_eq!(retained_again["campaignId"], restored["campaign"]["id"]);
+    assert_eq!(next.ok("recovery.readDraft",json!({"path":retained_again["path"],"expectedIntegritySha256":retained_again["integritySha256"]})),json!({"fields":local_fields}));
+    assert_eq!(next.ok("campaign.inspect", json!({})), restored);
     let mut original = fresh();
     let reopened = original.ok("campaign.open", json!({"path":source,"expectedRevision":0}));
     assert_eq!(reopened["campaign"]["npcs"][0]["name"], "Committed");

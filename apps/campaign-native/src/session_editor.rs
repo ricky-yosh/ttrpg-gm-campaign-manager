@@ -387,6 +387,59 @@ impl SessionEditor {
             )
             .filter(|n| n.detached_dirty())
     }
+    pub(crate) fn recovery_fields(&self, owner: &str) -> Vec<(String, String)> {
+        let mut fields = Vec::new();
+        let mut text = |label: &str, value: &str, composition: Option<&str>| {
+            fields.push((format!("{owner}: {label}"), value.into()));
+            if let Some(preedit) = composition {
+                fields.push((format!("{owner}: {label} (composition)"), preedit.into()));
+            }
+        };
+        if let Some(d) = &self.draft {
+            for (label, field) in [
+                ("Session title", &d.title),
+                ("Session number", &d.number),
+                ("Session date", &d.date),
+            ] {
+                if field.dirty() {
+                    text(
+                        label,
+                        &field.edit.text,
+                        field.edit.preedit().map(|(s, _)| s),
+                    );
+                }
+            }
+            if d.previous != d.original_previous {
+                text("Session previous", &d.previous.to_string(), None);
+            }
+            if let Some(beats) = &d.beats {
+                for (id, title, preedit) in beats.retained_titles() {
+                    text(&format!("Beat {id} title"), title, preedit);
+                }
+            }
+        }
+        if !self.stale_input.text.is_empty() || self.stale_input.is_composing() {
+            text(
+                "Detached session input",
+                &self.stale_input.text,
+                self.stale_input.preedit().map(|(s, _)| s),
+            );
+        }
+        if !self.stale_beat_title.text.is_empty() || self.stale_beat_title.is_composing() {
+            text(
+                "Detached beat title",
+                &self.stale_beat_title.text,
+                self.stale_beat_title.preedit().map(|(s, _)| s),
+            );
+        }
+        if let Some(beats) = self.draft.as_ref().and_then(|d| d.beats.as_ref()) {
+            for (id, note) in beats.retained_notes() {
+                fields.extend(note.recovery_fields(&format!("{owner}: beat {id} notes")));
+            }
+        }
+        fields
+    }
+
     pub(crate) fn dirty_notes(&self) -> impl Iterator<Item = (&'static str, &RichNotesEditor)> {
         self.draft
             .iter()

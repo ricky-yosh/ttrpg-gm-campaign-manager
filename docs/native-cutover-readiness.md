@@ -22,7 +22,7 @@ bounded automatic recovery with session-only Undo/Redo, private persisted
 faction banners, GM-only NPC focal positions, one guarded explicit draft,
 private exact-record mentions and computed backlinks, and a confirmed
 temporary note-image spotlight. Current implementation evidence:
-- [Automatic recovery](native-auto-recovery-proof.md): bounded app-owned accepted-working-state snapshots, explicit detached restore and session-only Undo/Redo; unapplied local editor buffers and power-loss durability remain open.
+- [Automatic recovery](native-auto-recovery-proof.md): bounded app-owned accepted-working-state snapshots, explicit detached restore and session-only Undo/Redo; bounded [unapplied local editor buffer recovery](native-unapplied-recovery-proof.md) now preserves private review fields separately from accepted authoring; complete specialized editor workflow serialization, in-place draft rehydration, aggregate limits and power-loss durability remain open.
 - [Private artwork](native-private-artwork-v28-proof.md): private persisted faction banner and GM-only NPC focal metadata verified, with held player pixels unchanged.
 - [Private rich-note mentions](native-private-mentions-v29-proof.md): exact typed mentions, inline private click and computed private backlinks verified; bounded rich editing and beat-detail parity remain open.
 - [Temporary note-image spotlight](native-note-spotlight-v30-proof.md): preview/confirm, frozen independent cue, held Pause/Next, Clear and restore verified without permanent Scene.

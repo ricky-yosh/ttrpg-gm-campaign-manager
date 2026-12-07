@@ -335,6 +335,35 @@ impl RichNotesEditor {
             })
             .collect()
     }
+    /// Private crash-recovery text only. Never resolves media or applies a patch.
+    pub(crate) fn recovery_fields(&self, label: &str) -> Vec<(String, String)> {
+        let mut fields = Vec::new();
+        if self.working_changed {
+            fields.push((
+                format!("{label} (local document JSON)"),
+                self.working.as_value().to_string(),
+            ));
+        }
+        for draft in &self.drafts {
+            if draft.edit.text != draft.expected || draft.edit.is_composing() {
+                let field = format!("{label} leaf {:?}", draft.path);
+                fields.push((field.clone(), draft.edit.text.clone()));
+                if let Some((preedit, _)) = draft.edit.preedit() {
+                    fields.push((format!("{field} (composition)"), preedit.into()));
+                }
+            }
+        }
+        if self.detached_dirty() {
+            fields.push((
+                format!("{label} detached input"),
+                self.stale_input.text.clone(),
+            ));
+            if let Some((preedit, _)) = self.stale_input.preedit() {
+                fields.push((format!("{label} detached composition"), preedit.into()));
+            }
+        }
+        fields
+    }
     pub(crate) fn detached_dirty(&self) -> bool {
         !self.stale_input.text.is_empty() || self.stale_input.is_composing()
     }
