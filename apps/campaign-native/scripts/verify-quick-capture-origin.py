@@ -69,7 +69,11 @@ def run(name,events,at,window="gm"):
     wire=out/(name+"-wire.jsonl")
     env=dict(os.environ,CAMPAIGN_HOST=str(app/"scripts/worker-host-proxy.py"),CAMPAIGN_REAL_HOST=host,
              CAMPAIGN_WORKER_TEST_MODE="delay-second-heartbeat" if name=="quick-capture" else "pass-through",CAMPAIGN_WORKER_TEST_LOG=str(wire))
-    checkpoints=["--tree-at",",".join(str(i/4) for i in range(20,61))] if name=="quick-capture" else []
+    checkpoints={
+        "quick-capture":["--tree-at",",".join(str(i/4) for i in range(20,61))],
+        "thread-origin-set":["--tree-at","6.2,9.5"],
+        "thread-origin-clear":["--tree-at","4.3"],
+    }.get(name,[])
     with (out/(name+".log")).open("w") as log:
         subprocess.run([binary,"--realtime","--window",window,"--size","1600x1400","--scale","1","--fps","30","--script",str(script),
                         "--at",str(at),"--snap",str(out/(name+".png")),"--tree",str(out/(name+".json")),*checkpoints],env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
@@ -80,6 +84,7 @@ def opening():
             dict(t=1.4,type="tap",key="open-campaign",hold=.04,window="gm")]
 def tap(e,t,k):e.append(dict(t=t,type="tap",key=k,hold=.04,window="gm"))
 def typ(e,t,x):e.append(dict(t=t,type="type",text=x,every=0,window="gm"))
+def scroll(e,t,dy):e.append(dict(t=t,type="scroll",key="pane-2-viewport",dy=dy,dur=.35,window="gm"))
 def visible(tree,key):return " ".join(x.get("text","") or "" for x in tree["elements"] if x.get("key")==key)
 def sent(wire,m):return sum(r["phase"]=="sent" and r["method"]==m for r in wire)
 def readback():
@@ -120,16 +125,28 @@ assert "PRIVATE_" not in json.dumps(presenter)
 e=opening()
 tap(e,3,"workspace-threads");tap(e,4.2,"directory-2-story-0")
 tap(e,5.4,"thread-title");e.append(dict(t=5.5,type="key",name="a",cmd=True,window="gm"));typ(e,5.65,"The courier revised")
-tap(e,7,"thread-origin-link-browse-1");tap(e,8.2,"thread-origin-link-link-beat-0")
-tap(e,9.4,"thread-apply");tap(e,11,"save-campaign")
-tree,wire=run("thread-origin-set",e,12.5)
+# The historical origin sits below the metadata fields in the scrollable
+# pane. Reveal the exact existing controls, then return to Apply at the top.
+scroll(e,6.6,-450)
+tap(e,7.4,"thread-origin-link-browse-1");scroll(e,8.0,-300)
+tap(e,8.9,"thread-origin-link-link-beat-0")
+scroll(e,9.8,1400);tap(e,10.8,"thread-apply");tap(e,12.4,"save-campaign")
+tree,wire=run("thread-origin-set",e,14.4)
+prior=json.loads((out/"thread-origin-set.0.json").read_text())
+assert visible(prior,"thread-title")=="The courier revised"
+assert any("Accepted: Archived session · archived / Old beat" in (x.get("text")or"") for x in prior["elements"]),prior
+draft=json.loads((out/"thread-origin-set.1.json").read_text())
+assert any("Draft: Harbor arrival" in (x.get("text")or"") and b["id"] in (x.get("text")or"") and "Courier beat · same-beat (not applied)" in (x.get("text")or"") for x in draft["elements"]),draft
 assert sent(wire,"thread.update")==1 and sent(wire,"campaign.save")==1
 expected_thread=json.loads(json.dumps(thread));expected_thread["title"]="The courier revised";expected_thread["originRef"]={"kind":"beat","sessionId":b["id"],"beatId":"same-beat"}
 _,actual,origin,presenter,live=readback()
 assert actual["session"]==expected and origin["thread"]==expected_thread,(expected_thread,origin)
 assert live is None and "PRIVATE_" not in json.dumps(presenter)
-e=opening();tap(e,3.3,"thread-origin-link-clear");tap(e,4.5,"thread-apply");tap(e,6,"save-campaign")
-tree,wire=run("thread-origin-clear",e,7.5)
+e=opening();scroll(e,3.1,-450);tap(e,3.9,"thread-origin-link-clear")
+scroll(e,4.6,1400);tap(e,5.5,"thread-apply");tap(e,7.0,"save-campaign")
+tree,wire=run("thread-origin-clear",e,8.5)
+draft=json.loads((out/"thread-origin-clear.0.json").read_text())
+assert any("Draft: clear origin (not applied)" in (x.get("text")or"") for x in draft["elements"]),draft
 assert sent(wire,"thread.update")==1 and sent(wire,"campaign.save")==1
 expected_thread.pop("originRef")
 _,actual,origin,presenter,live=readback()
