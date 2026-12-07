@@ -1456,7 +1456,7 @@ impl Client {
         self.presenter_sidebar_support = Some(supported);
         Ok(supported)
     }
-    pub(crate) fn sidebar_apply_raw(
+    pub(crate) fn workspace_apply_raw(
         &mut self,
         status: &WorkspaceStatus,
         action: WorkspaceAction,

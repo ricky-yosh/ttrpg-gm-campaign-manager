@@ -1583,7 +1583,26 @@ fn pane(
                 .grow(1.0)
                 .min_h(0.0)
                 .min_w(0.0);
-            let viewport = if active.is_some_and(|tab| {
+            let content = pane_content(state, kit, pane_id, active, focused);
+            if let Some((scope, key, x, y)) =
+                active.and_then(|tab| state.directory_scroll_view(pane_id, tab))
+            {
+                let restore = key.clone();
+                viewport.child(
+                    col()
+                        .key(key)
+                        .w_full()
+                        .grow(1.)
+                        .min_h(0.)
+                        .min_w(0.)
+                        .scroll_xy()
+                        .on_mount(move |_: &mut State, tx| {
+                            tx.scroll_to_instant(restore.clone(), x, y)
+                        })
+                        .on_scroll_offset(state.directory_scroll_observer(scope))
+                        .child(content),
+                )
+            } else if active.is_some_and(|tab| {
                 matches!(
                     tab.destination,
                     Destination::Directory {
@@ -1591,11 +1610,10 @@ fn pane(
                     }
                 )
             }) {
-                viewport
+                viewport.child(content)
             } else {
-                viewport.scroll(ScrollSpec::default())
-            };
-            viewport.child(pane_content(state, kit, pane_id, active, focused))
+                viewport.scroll(ScrollSpec::default()).child(content)
+            }
         });
     if camera_only && !focused {
         pane.inert()
@@ -1644,6 +1662,7 @@ fn render_node(state: &State, kit: &Kit, node: &Node, focused: Id, panes: &[Id])
 }
 
 pub fn workspace(state: &State, kit: &Kit) -> El {
+    state.begin_directory_scroll_render();
     let Some(status) = &state.workspace else {
         return el().key("workspace-empty").grow(1.0).min_w(0.0).h_full().padding(20.0)
             .child(

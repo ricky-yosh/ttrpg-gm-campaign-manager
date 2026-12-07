@@ -161,7 +161,7 @@ impl Attempt {
 /// Exact UI-visible tree equality, except the one requested tab position.
 /// Core's native workspace decoder already bounds depth and width, but
 /// iterative traversal avoids recursion within this verifier as well.
-fn same_tree(prior: &Node, ack: &Node, tab_id: Id, position: &ViewPosition) -> bool {
+pub(crate) fn same_tree(prior: &Node, ack: &Node, tab_id: Id, position: &ViewPosition) -> bool {
     let mut stack = vec![(prior, ack)];
     let mut count = 0usize;
     let mut found = false;
