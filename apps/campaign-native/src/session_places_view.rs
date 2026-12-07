@@ -106,7 +106,7 @@ pub(crate) struct PlaceResolution {
     pub pin_label: Option<String>,
 }
 impl PlaceResolution {
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         if !self.place.validate()
             || self.location_id.as_deref().is_some_and(|id| !valid_id(id))
             || (self.location_name.is_some() && self.location_id.is_none())
@@ -154,7 +154,7 @@ pub(crate) struct VisitResolution {
     pub pin: Option<VisitPinResolution>,
 }
 impl VisitResolution {
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         if !self.visit.validate() || self.location_available != self.location_name.is_some() {
             return false;
         }

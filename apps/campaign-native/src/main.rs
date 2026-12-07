@@ -8,6 +8,7 @@ mod camera_checkpoint;
 mod client;
 mod command_palette;
 mod comparison_image;
+mod connected_sessions;
 mod creature_catalog_view;
 mod faction_members_view;
 mod file_picker;

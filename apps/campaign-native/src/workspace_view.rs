@@ -893,6 +893,131 @@ pub fn recovery_editor(state: &State, kit: &Kit) -> El {
         .child(col().w_full().grow(1.).min_h(0.).scroll(ScrollSpec::default()).child(recovered))
 }
 
+fn connected_sessions_panel(state: &State, kit: &Kit) -> Option<El> {
+    use crate::connected_sessions::Status;
+    let scope = state.connected_scope()?;
+    let cache = state.connected_cache(&scope);
+    let load = scope.clone();
+    let can_load = !state.blocked() && !state.draft_dirty() && state.gm_navigation_available();
+    let mut panel = col()
+        .key("connected-sessions-panel")
+        .w_full()
+        .min_w(0.)
+        .padding(8.)
+        .gap(6.)
+        .child(
+            row()
+                .gap(6.)
+                .center_y()
+                .flex_wrap()
+                .child(heading("Connected sessions · GM only"))
+                .child(
+                    action_button(
+                        kit,
+                        "connected-load",
+                        if cache.is_some() {
+                            "Reload accepted sessions"
+                        } else {
+                            "Load connected sessions"
+                        },
+                        false,
+                        move |s| s.load_connected(&load),
+                    )
+                    .disabled(!can_load),
+                ),
+        );
+    let Some(cache) = cache else {
+        return Some(panel);
+    };
+    let offset = state.connected_offset();
+    if cache.rows.is_empty() {
+        return Some(panel.child(muted("No accepted connected sessions.")));
+    }
+    let end = (offset + State::CONNECTED_PAGE).min(cache.rows.len());
+    if offset >= end {
+        return Some(panel.child(muted("Connected session page unavailable; reload.")));
+    }
+    panel = panel.child(muted(format!(
+        "{} accepted facts · showing {}–{} · Opens the whole session",
+        cache.rows.len(),
+        offset + 1,
+        end
+    )));
+    let mut list = col().w_full().min_w(0.).gap(6.);
+    for (index, entry) in cache
+        .rows
+        .iter()
+        .enumerate()
+        .skip(offset)
+        .take(State::CONNECTED_PAGE)
+    {
+        let entry = entry.clone();
+        let target = entry.clone();
+        let request = scope.clone();
+        let status = match entry.status {
+            Status::Active => "Active",
+            Status::Archived => "Archived · historical",
+            Status::Missing => "Unavailable · historical",
+        };
+        list = list.child(
+            col()
+                .key(format!("connected-row-{index}"))
+                .w_full()
+                .min_w(0.)
+                .gap(3.)
+                .padding(4.)
+                .child(
+                    action_button(
+                        kit,
+                        &format!("connected-open-{index}"),
+                        &entry.header.display(),
+                        false,
+                        move |s| s.open_connected(request.clone(), index, target.clone()),
+                    )
+                    .disabled(
+                        entry.status != Status::Active
+                            || !state.gm_navigation_available()
+                            || state.draft_dirty(),
+                    ),
+                )
+                .child(muted(format!("{status} · {}", entry.detail())))
+                .child(
+                    text(entry.provenance())
+                        .font(rune::TextStyle::new(11., 400.))
+                        .wrap()
+                        .selectable(true)
+                        .key(format!("connected-provenance-{index}")),
+                ),
+        );
+    }
+    panel = panel.child(list.max_h(400.).scroll(ScrollSpec::default()));
+    let prev = scope.clone();
+    let next = scope.clone();
+    Some(
+        panel.child(
+            row()
+                .gap(4.)
+                .center_y()
+                .child(
+                    action_button(kit, "connected-prev", "Previous page", false, move |s| {
+                        s.connected_page(
+                            &prev,
+                            offset,
+                            offset.saturating_sub(State::CONNECTED_PAGE),
+                        )
+                    })
+                    .disabled(state.blocked() || offset == 0),
+                )
+                .child(
+                    action_button(kit, "connected-next", "Next page", false, move |s| {
+                        s.connected_page(&next, offset, end)
+                    })
+                    .disabled(state.blocked() || end >= cache.rows.len()),
+                ),
+        ),
+    )
+}
+
 fn pane_content(state: &State, kit: &Kit, pane_id: Id, active: Option<&Tab>, focused: bool) -> El {
     let Some(tab) = active else {
         return pane_record_content(state, kit, pane_id, active, focused);
@@ -975,8 +1100,11 @@ fn pane_content(state: &State, kit: &Kit, pane_id: Id, active: Option<&Tab>, foc
                     control.inert()
                 } else {
                     control
-                })
-                .child(content);
+                });
+            if let Some(connected) = connected_sessions_panel(state, kit) {
+                view = view.child(connected);
+            }
+            view = view.child(content);
             if let Some(record) = state.read_only_record.as_ref().filter(|r| r.scope == scope) {
                 view = view.child(crate::record_lifecycle_view::read_only_record_view(record));
             }

@@ -234,6 +234,12 @@ pub struct SceneRegistryEntry {
 }
 #[derive(Clone, Debug, Deserialize)]
 pub struct StorySummary {
+    #[serde(default)]
+    pub(crate) number: Option<u32>,
+    #[serde(default)]
+    pub(crate) date: Option<String>,
+    #[serde(default)]
+    pub(crate) previous: Option<bool>,
     #[serde(default, rename = "originRef")]
     pub(crate) origin_ref: Option<crate::thread_origin_view::OriginRef>,
     pub id: String,
