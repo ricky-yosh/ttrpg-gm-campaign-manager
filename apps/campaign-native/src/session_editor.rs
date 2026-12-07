@@ -444,10 +444,7 @@ impl SessionEditor {
         for beat in expected["beats"].as_array_mut().expect("accepted beats") {
             trim(beat, "title")?;
         }
-        for link in expected["links"].as_array_mut().expect("accepted links") {
-            trim(link, "targetId")?;
-            trim(link, "label")?;
-        }
+
         if session != expected {
             return Err("Session response does not preserve the submitted fields.".into());
         }
@@ -1047,6 +1044,27 @@ mod tests {
         assert!(!editor.is_dirty());
     }
 
+    #[test]
+    fn exact_retained_session_links_accept_only_unmodified_id_and_label() {
+        let mut raw = fixture();
+        raw["links"] = json!([{"kind":"npc","targetId":" same ","label":"  historic  "},{"kind":"npc","targetId":"same","label":"different"}]);
+        let mut editor = SessionEditor::default();
+        editor.open("campaign-1".into(), 8, raw.clone()).unwrap();
+        let epoch = editor.draft.as_ref().unwrap().epoch;
+        editor.input(epoch, Metadata::Title).text = " revised ".into();
+        let submitted = editor.candidate("campaign-1", 8).unwrap();
+        let mut response = submitted.session().clone();
+        assert_eq!(response["links"], raw["links"]);
+        response["links"][0]["targetId"] = json!("same");
+        assert!(
+            editor
+                .accept(&submitted, "campaign-1", 9, response)
+                .is_err()
+        );
+        editor
+            .accept(&submitted, "campaign-1", 9, submitted.session().clone())
+            .unwrap();
+    }
     #[test]
     fn invalid_number_and_stale_completion_never_erase_draft() {
         let mut editor = editor();

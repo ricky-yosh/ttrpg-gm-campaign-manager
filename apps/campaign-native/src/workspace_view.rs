@@ -512,7 +512,39 @@ fn note_owner_actions() -> crate::rich_notes_view::OwnerActions<State> {
     }
 }
 pub fn recovery_editor(state: &State, kit: &Kit) -> El {
-    let content = if state.faction_dirty() {
+    let content = if state.artwork_dirty() {
+        let mut panel=col().w_full().gap(6.).child(muted("Retained private artwork input. An earlier Apply may have been acknowledged. Never retry automatically."));
+        if let Some(g) = state.artwork_editor.guard() {
+            panel = panel.child(muted(g.slot.label()));
+        }
+        if let Some((path, preedit)) = state.artwork_editor.retained_path() {
+            panel = panel.child(text(path).selectable(true).wrap());
+            if let Some(p) = preedit {
+                panel = panel
+                    .child(muted("Uncommitted composition"))
+                    .child(text(p).selectable(true).wrap());
+            }
+        }
+        for (path, preedit) in state.artwork_late_paths() {
+            if !path.is_empty() {
+                panel = panel
+                    .child(muted("Detached path"))
+                    .child(text(path).selectable(true).wrap());
+            }
+            if let Some(p) = preedit {
+                panel = panel
+                    .child(muted("Detached composition"))
+                    .child(text(p).selectable(true).wrap());
+            }
+        }
+        panel.child(
+            Button::new("Discard retained artwork")
+                .variant(ButtonVariant::Ghost)
+                .disabled(state.busy())
+                .on_press(State::discard_external_draft)
+                .build(kit),
+        )
+    } else if state.faction_dirty() {
         let mut panel=col().w_full().gap(6.).child(muted("Retained private canonical faction draft. A submitted edit may already be acknowledged; never retry automatically."));
         if let Some(editor) = state.faction_panel.as_ref() {
             for (label, value, preedit) in editor.retained_fields() {
@@ -890,6 +922,66 @@ pub(crate) fn faction_record_panel(state: &State, kit: &Kit, regular: impl FnOnc
         }
     }
 }
+fn artwork_knowledge_panel(state: &State, kit: &Kit, regular: impl FnOnce() -> El) -> El {
+    if state.artwork_editor.guard().is_some() {
+        return col()
+            .key("artwork-open-panel")
+            .w_full()
+            .padding(12.)
+            .gap(8.)
+            .child(crate::artwork_editor::view(
+                &state.artwork_editor,
+                kit,
+                "record-artwork",
+                crate::artwork_editor::Actions {
+                    lens: State::artwork_lens,
+                    input_lens: State::artwork_input_lens,
+                    browse: State::browse_artwork,
+                    prepare: State::prepare_artwork,
+                    apply: State::apply_artwork,
+                    discard: State::discard_artwork,
+                    cancel: State::cancel_artwork_prepare,
+                },
+                state.blocked(),
+                state.workspace_input_blocked(),
+            ));
+    }
+    let mut controls = row().gap(5.).flex_wrap();
+    for &slot in state.artwork_slots() {
+        controls = controls.child(
+            Button::new(slot.label())
+                .variant(ButtonVariant::Ghost)
+                .disabled(state.blocked() || state.draft_dirty())
+                .on_press(move |s: &mut State| s.open_artwork(slot))
+                .build(kit)
+                .key(format!("artwork-slot-{slot:?}")),
+        );
+    }
+    let mut body = col()
+        .key("artwork-closed-panel")
+        .w_full()
+        .gap(6.)
+        .child(controls);
+    if state.knowledge_available() {
+        body = body
+            .child(
+                Button::new("Read party knowledge")
+                    .variant(ButtonVariant::Ghost)
+                    .disabled(state.blocked() || state.draft_dirty())
+                    .on_press(State::refresh_knowledge)
+                    .build(kit)
+                    .key("knowledge-refresh"),
+            )
+            .child(crate::party_knowledge_view::view(
+                state.current_knowledge(),
+                kit,
+                "party-knowledge",
+                state.blocked() || state.draft_dirty(),
+                State::apply_knowledge,
+            ));
+    }
+    body.child(regular())
+}
 fn public_card_record_panel(state: &State, kit: &Kit, regular: impl FnOnce() -> El) -> El {
     if state.show_public_card {
         let body = state.public_card_editor.as_ref().map_or_else(
@@ -996,7 +1088,7 @@ fn pane_record_content(
         Destination::Record { .. } if tab.destination.npc_id().is_some() => {
             let id = tab.destination.npc_id().unwrap();
             if focused && state.editor_ready(&tab.destination) && state.selected.as_ref().is_some_and(|npc| npc.id == id) {
-                faction_record_panel(state,kit,||editor(state, kit))
+                artwork_knowledge_panel(state,kit,||faction_record_panel(state,kit,||editor(state, kit)))
             } else {
                 let npc = state.campaign.as_ref().and_then(|campaign| campaign.npcs.iter().find(|npc| npc.id == id));
                 let mut panel = col().w_full().padding(16.0).gap(12.0)
@@ -1017,8 +1109,8 @@ fn pane_record_content(
         }
         Destination::Record {record_kind:RecordKind::Location|RecordKind::Faction,..} => {
             if focused && state.editor_ready(&tab.destination) {
-                if matches!(&tab.destination,Destination::Record{record_kind:RecordKind::Faction,..}){faction_record_panel(state,kit,||dossier_view(&state.dossier,&state.dossier_index(),kit,"dossier",State::dossier_lens,State::apply_external_draft,State::discard_external_draft))}
-                 else{dossier_view(&state.dossier,&state.dossier_index(),kit,"dossier",State::dossier_lens,State::apply_external_draft,State::discard_external_draft)}
+                artwork_knowledge_panel(state,kit,||if matches!(&tab.destination,Destination::Record{record_kind:RecordKind::Faction,..}){faction_record_panel(state,kit,||dossier_view(&state.dossier,&state.dossier_index(),kit,"dossier",State::dossier_lens,State::apply_external_draft,State::discard_external_draft))}
+                 else{dossier_view(&state.dossier,&state.dossier_index(),kit,"dossier",State::dossier_lens,State::apply_external_draft,State::discard_external_draft)})
             } else {
                 col().w_full().padding(16.).gap(12.).child(heading(&title(state,&tab.destination)))
                     .child(if state.editor_archived(&tab.destination) {muted("Archived record (read only). Restore it explicitly before editing.")} else if focused {muted("Accepted record unavailable; open or refresh explicitly.")} else {button(kit,&format!("focus-pane-{pane_id}"),"Focus to edit",true,true,Action::Focus{tab_id:tab.id})})
@@ -1026,7 +1118,7 @@ fn pane_record_content(
         }
         Destination::Record {record_kind:RecordKind::Item,..} => {
             if focused && state.editor_ready(&tab.destination) {
-                public_card_record_panel(state,kit,||item_view(&state.item_editor,kit,"item",State::item_lens,State::apply_external_draft,State::discard_external_draft))
+                artwork_knowledge_panel(state,kit,||public_card_record_panel(state,kit,||item_view(&state.item_editor,kit,"item",State::item_lens,State::apply_external_draft,State::discard_external_draft)))
             }else{
                 col().w_full().padding(16.).gap(12.).child(heading(&title(state,&tab.destination)))
                     .child(if state.editor_archived(&tab.destination){muted("Archived item (read only). Restore it explicitly before editing.")}else if focused{muted("Accepted item unavailable; reopen or refresh explicitly.")}else{button(kit,&format!("focus-pane-{pane_id}"),"Focus to edit",true,true,Action::Focus{tab_id:tab.id})})

@@ -2,6 +2,7 @@
 //! and map authoring, and the backend's persisted Presenter contract.
 #![forbid(unsafe_code)]
 
+mod artwork_editor;
 mod client;
 mod faction_members_view;
 mod file_picker;
@@ -16,6 +17,7 @@ mod map_canvas;
 mod map_display_tools;
 mod map_view;
 mod maps;
+mod party_knowledge_view;
 mod player_layers_view;
 mod presenter_controls;
 mod presenter_heartbeat;
@@ -1559,6 +1561,15 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                 .fill(tint("#101b22"))
                 .gap(15.0)
                 .child(muted(format!("Campaign revision {}", state.revision)))
+                .child(if state.artwork_prepare_pending() {
+                    Button::new("Cancel image preparation")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(State::cancel_pending_artwork)
+                        .build(&kit)
+                        .key("cancel-pending-artwork")
+                } else {
+                    row().key("no-artwork-preparation")
+                })
                 .child(
                     muted(state.status.clone())
                         .grow(1.0)

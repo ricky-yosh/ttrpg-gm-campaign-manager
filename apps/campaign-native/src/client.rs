@@ -756,6 +756,7 @@ impl Client {
                 | "faction.update"
                 | "faction.affiliation.set"
                 | "faction.structure.set"
+                | "knowledge.set"
                 | "inventory.update"
                 | "session.create"
                 | "session.update"

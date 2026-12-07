@@ -561,12 +561,6 @@ impl EditorSubmission {
                         trim(beat, "title");
                     }
                 }
-                if let Some(links) = expected["links"].as_array_mut() {
-                    for link in links {
-                        trim(link, "targetId");
-                        trim(link, "label");
-                    }
-                }
             }
 
             Self::Inventory(_) => {
@@ -641,6 +635,35 @@ fn faction_target(target: &EditorTarget) -> Option<(affiliations::Kind, &str)> {
         _ => None,
     }
 }
+use crate::{artwork_editor as artwork, party_knowledge_view as knowledge};
+
+fn artwork_kind(target: &EditorTarget) -> Option<artwork::Kind> {
+    Some(match target {
+        EditorTarget::Npc { .. } => artwork::Kind::Npc,
+        EditorTarget::Dossier {
+            kind: DossierKind::Location,
+            ..
+        } => artwork::Kind::Location,
+        EditorTarget::Dossier {
+            kind: DossierKind::Faction,
+            ..
+        } => artwork::Kind::Faction,
+        EditorTarget::Item { .. } => artwork::Kind::Item,
+        _ => return None,
+    })
+}
+fn knowledge_target(target: &EditorTarget) -> Option<knowledge::Target> {
+    Some(knowledge::Target {
+        id: target.id()?.into(),
+        kind: match artwork_kind(target)? {
+            artwork::Kind::Npc => knowledge::Kind::Npc,
+            artwork::Kind::Location => knowledge::Kind::Location,
+            artwork::Kind::Faction => knowledge::Kind::Faction,
+            _ => return None,
+        },
+    })
+}
+
 pub struct Model {
     host: Option<Client>,
     pub campaign: Option<CampaignOverview>,
@@ -661,6 +684,9 @@ pub struct Model {
     saved_scene_sources: Option<(String, Vec<crate::client::SceneRegistryEntry>)>,
     search_ack: Option<(SearchCommand, SearchPage)>,
     recovery_ack: Option<(RecoveryRequest, PathBuf, RecoverySummary)>,
+    artwork_ack: Option<artwork::Ack>,
+    artwork_prepared: Option<(artwork::PrepareTicket, Result<artwork::Prepared, String>)>,
+    knowledge_snapshot: Option<knowledge::Snapshot>,
     card_ack: Option<(CardSubmission, CardInspection, bool)>,
     faction_ack: Option<FactionAck>,
     editor_ack: Option<EditorAck>,
@@ -719,6 +745,9 @@ impl Model {
             saved_scene_sources: None,
             search_ack: None,
             recovery_ack: None,
+            artwork_ack: None,
+            artwork_prepared: None,
+            knowledge_snapshot: None,
             card_ack: None,
             faction_ack: None,
             editor_ack: None,
@@ -777,6 +806,9 @@ impl Model {
             saved_scene_sources: self.saved_scene_sources.clone(),
             search_ack: None,
             recovery_ack: None,
+            artwork_ack: None,
+            artwork_prepared: None,
+            knowledge_snapshot: self.knowledge_snapshot.clone(),
             card_ack: None,
             faction_ack: None,
             editor_ack: None,
@@ -1971,6 +2003,163 @@ impl Model {
             return Err("Accepted public card owner changed.".into());
         }
         record.public_card_inspection = inspection;
+        Ok(())
+    }
+    fn apply_artwork(&mut self, submission: artwork::Submission) -> Result<(), String> {
+        let scope = &submission.guard.scope;
+        let target = self
+            .focused_editor_target()
+            .ok_or("No focused artwork record.")?;
+        if artwork_kind(&target) != Some(submission.guard.slot.kind())
+            || target.id() != Some(submission.guard.record_id.as_str())
+            || self.revision != scope.revision
+            || self.active_path != scope.path
+            || self
+                .campaign
+                .as_ref()
+                .is_none_or(|c| c.id != scope.campaign_id || target.is_archived(c))
+            || self.editor_record.as_ref().is_none_or(|r| {
+                r.target != target
+                    || r.revision != scope.revision
+                    || r.campaign_id != scope.campaign_id
+                    || &r.record != submission.original_record()
+                    || r.item_fields.as_ref() != submission.item_fields()
+            })
+        {
+            return Err("Artwork requires the exact accepted active record.".into());
+        }
+        let raw: serde_json::Value = self
+            .host()?
+            .call(submission.method(), submission.params())?;
+        let mut after = scope.clone();
+        after.revision = scope.revision.checked_add(1).ok_or("Revision exhausted.")?;
+        let ack = match submission.verify_ack(&after, raw) {
+            Ok(ack) => ack,
+            Err(e) => {
+                self.host()?.require_reconcile(submission.method());
+                return Err(e);
+            }
+        };
+        self.revision = ack.revision;
+        self.campaign_dirty = true;
+        let check = (|| {
+            let snapshot = self.host()?.inspect()?;
+            if snapshot.revision != ack.revision
+                || !snapshot.dirty
+                || snapshot.path != scope.path
+                || snapshot
+                    .campaign
+                    .as_ref()
+                    .is_none_or(|c| c.id != scope.campaign_id || target.is_archived(c))
+            {
+                return Err("Artwork campaign readback differs.".to_owned());
+            }
+            self.accept_snapshot(snapshot, false);
+            self.editor_record = None;
+            self.item_catalog = None;
+            self.sync_editor_focus()?;
+            if self.editor_record.as_ref().is_none_or(|r| {
+                r.target != target
+                    || r.revision != ack.revision
+                    || &r.record != submission.expected_record()
+                    || r.item_fields.as_ref() != submission.item_fields()
+            }) {
+                return Err("Artwork whole record readback differs.".into());
+            }
+            Ok(())
+        })();
+        if let Err(e) = check {
+            self.host()?.require_reconcile(submission.method());
+            return Err(e);
+        }
+        self.artwork_ack = Some(ack);
+        self.status = "Artwork applied to working record. Save separately; no publication.".into();
+        Ok(())
+    }
+    fn inspect_knowledge(&mut self, scope: knowledge::Scope) -> Result<(), String> {
+        if self.revision != scope.revision
+            || self.active_path != scope.path
+            || self.campaign_dirty != scope.dirty
+            || self
+                .campaign
+                .as_ref()
+                .is_none_or(|c| c.id != scope.campaign_id)
+            || self
+                .focused_editor_target()
+                .as_ref()
+                .and_then(knowledge_target)
+                != Some(scope.target.clone())
+        {
+            return Err("Party knowledge scope changed.".into());
+        }
+        let raw = self
+            .host()?
+            .call("campaign.inspect", serde_json::json!({}))?;
+        let get = self.host()?.call(
+            knowledge::Snapshot::GET,
+            knowledge::Snapshot::get_params(&scope.target),
+        )?;
+        self.knowledge_snapshot = Some(knowledge::Snapshot::inspect(scope, raw, get)?);
+        Ok(())
+    }
+    fn apply_knowledge(&mut self, submission: knowledge::Submission) -> Result<(), String> {
+        let scope = &submission.scope;
+        self.inspect_knowledge(scope.clone())?;
+        if self
+            .knowledge_snapshot
+            .as_ref()
+            .is_none_or(|s| !submission.matches_before(s))
+        {
+            return Err("Party knowledge changed since explicit selection.".into());
+        }
+        let reply: knowledge::Inspection = self
+            .host()?
+            .call(knowledge::Submission::METHOD, submission.params())?;
+        let mut next = scope.clone();
+        next.revision = scope.revision.checked_add(1).ok_or("Revision exhausted.")?;
+        next.dirty = true;
+        if reply.revision != next.revision {
+            self.host()?
+                .require_reconcile(knowledge::Submission::METHOD);
+            return Err("Party knowledge acknowledgement revision differs.".into());
+        }
+        self.revision = next.revision;
+        self.campaign_dirty = true;
+        let check = (|| {
+            let raw = self
+                .host()?
+                .call("campaign.inspect", serde_json::json!({}))?;
+            let get = self.host()?.call(
+                knowledge::Snapshot::GET,
+                knowledge::Snapshot::get_params(&scope.target),
+            )?;
+            let ack = submission.verify_ack(next.clone(), reply, raw, get)?;
+            let snapshot = self.host()?.inspect()?;
+            if snapshot.path != next.path
+                || snapshot.revision != next.revision
+                || !snapshot.dirty
+                || snapshot
+                    .campaign
+                    .as_ref()
+                    .is_none_or(|c| c.id != next.campaign_id)
+            {
+                return Err("Party knowledge campaign readback differs.".into());
+            }
+            self.accept_snapshot(snapshot, false);
+            self.editor_record = None;
+            self.sync_editor_focus()?;
+            self.knowledge_snapshot
+                .as_mut()
+                .ok_or("Missing knowledge snapshot.")?
+                .adopt(&next, ack)?;
+            Ok(())
+        })();
+        if let Err(e) = check {
+            self.host()?
+                .require_reconcile(knowledge::Submission::METHOD);
+            return Err(e);
+        }
+        self.status = "Party knowledge updated in working record. Save separately.".into();
         Ok(())
     }
     fn apply_public_card(&mut self, submission: CardSubmission) -> Result<(), String> {
@@ -4604,6 +4793,10 @@ pub struct State {
     pub(crate) show_faction_panel: bool,
     faction_pending: Option<Box<affiliations::Mutation>>,
     stale_faction_input: TextEdit,
+    pub(crate) artwork_editor: artwork::Editor,
+    stale_artwork_editor: artwork::Editor,
+    artwork_picker: Option<(file_picker::Ticket, artwork::PickerTicket)>,
+    pending_artwork_prepare: Option<artwork::PrepareTicket>,
     pub(crate) public_card_editor: Option<PublicCardEditor>,
     pub(crate) show_public_card: bool,
     card_epoch: u64,
@@ -4712,6 +4905,10 @@ impl State {
             show_faction_panel: false,
             faction_pending: None,
             stale_faction_input: TextEdit::new(""),
+            artwork_editor: artwork::Editor::default(),
+            stale_artwork_editor: artwork::Editor::default(),
+            artwork_picker: None,
+            pending_artwork_prepare: None,
             public_card_editor: None,
             show_public_card: false,
             card_epoch: 0,
@@ -4964,8 +5161,20 @@ impl State {
             .as_ref()
             .is_some_and(PlaceComposer::is_dirty)
     }
+    pub(crate) fn artwork_dirty(&self) -> bool {
+        self.artwork_editor.is_dirty()
+            || self.artwork_editor.has_late_path()
+            || self.stale_artwork_editor.has_late_path()
+    }
+    pub(crate) fn artwork_late_paths(&self) -> [(&str, Option<&str>); 2] {
+        [
+            self.artwork_editor.late_path(),
+            self.stale_artwork_editor.late_path(),
+        ]
+    }
     fn record_editor_dirty(&self) -> bool {
-        self.faction_dirty()
+        self.artwork_dirty()
+            || self.faction_dirty()
             || self.public_card_dirty()
             || self.session_places_dirty()
             || self.other_record_editor_dirty()
@@ -5108,6 +5317,252 @@ impl State {
     }
     pub(crate) fn scene_lens(&mut self) -> &mut SceneEditor {
         &mut self.scene_editor
+    }
+    fn artwork_scope(&self) -> Option<artwork::Scope> {
+        let r = self.model.editor_record.as_ref()?;
+        let c = self.model.campaign.as_ref()?;
+        if c.id != r.campaign_id
+            || r.revision != self.model.revision
+            || r.target.is_archived(c)
+            || self.model.focused_editor_target().as_ref() != Some(&r.target)
+        {
+            return None;
+        }
+        Some(artwork::Scope {
+            host_generation: self.generation,
+            campaign_id: c.id.clone(),
+            path: self.model.active_path.clone(),
+            revision: self.model.revision,
+        })
+    }
+    pub(crate) fn artwork_slots(&self) -> &'static [artwork::Slot] {
+        self.loaded_editor
+            .as_ref()
+            .and_then(|r| artwork_kind(&r.target))
+            .map_or(&[], artwork::Kind::slots)
+    }
+    pub(crate) fn open_artwork(&mut self, slot: artwork::Slot) {
+        if self.blocked() || self.draft_dirty() || !self.artwork_slots().contains(&slot) {
+            return;
+        }
+        let Some(scope) = self.artwork_scope() else {
+            return;
+        };
+        let Some(r) = self.model.editor_record.as_ref() else {
+            return;
+        };
+        if let Err(e) =
+            self.artwork_editor
+                .begin(scope, slot, r.record.clone(), r.item_fields.clone())
+        {
+            self.model.status = e;
+        }
+    }
+    fn artwork_guard_current(&self, g: &artwork::Guard) -> bool {
+        self.artwork_scope().as_ref() == Some(&g.scope)
+            && self.model.editor_record.as_ref().is_some_and(|r| {
+                r.target.id() == Some(g.record_id.as_str())
+                    && artwork_kind(&r.target) == Some(g.slot.kind())
+            })
+    }
+    pub(crate) fn artwork_lens(&mut self) -> &mut artwork::Editor {
+        if !self.blocked()
+            && self
+                .artwork_editor
+                .guard()
+                .is_some_and(|g| self.artwork_guard_current(g))
+        {
+            &mut self.artwork_editor
+        } else {
+            &mut self.stale_artwork_editor
+        }
+    }
+    pub(crate) fn artwork_input_lens(&mut self) -> &mut artwork::Editor {
+        if !self.workspace_input_blocked()
+            && self
+                .artwork_editor
+                .guard()
+                .is_some_and(|g| self.artwork_guard_current(g))
+        {
+            &mut self.artwork_editor
+        } else {
+            &mut self.stale_artwork_editor
+        }
+    }
+    pub(crate) fn discard_artwork(&mut self) {
+        if self.busy() || self.dialog_pending() {
+            return;
+        }
+        if let Some(g) = self.artwork_editor.guard().cloned() {
+            self.artwork_editor.discard(&g);
+            self.artwork_editor = artwork::Editor::default();
+            self.stale_artwork_editor = artwork::Editor::default();
+            self.editor_generation = self.editor_generation.wrapping_add(1);
+            self.model.external_draft_dirty = self.external_dirty();
+            if self.editor_conflict.is_some() && !self.draft_dirty() {
+                self.editor_conflict = None;
+                let _ = self.sync_editors(false);
+            }
+        }
+    }
+    pub(crate) fn browse_artwork(&mut self, tx: &mut Tx) {
+        if self.blocked() {
+            return;
+        }
+        let Some(g) = self.artwork_editor.guard().cloned() else {
+            return;
+        };
+        if !self.artwork_guard_current(&g) {
+            return;
+        }
+        let inner = match self.artwork_editor.begin_picker(&g) {
+            Ok(t) => t,
+            Err(e) => {
+                self.model.status = e;
+                return;
+            }
+        };
+        let ticket = match self
+            .file_picker
+            .begin(Purpose::ArtworkImage, self.picker_guard())
+        {
+            Ok(t) => t,
+            Err(e) => {
+                self.artwork_editor.complete_picker(&inner, &g.scope, None);
+                self.model.status = e;
+                return;
+            }
+        };
+        self.artwork_picker = Some((ticket.clone(), inner));
+        let options = file_picker::options(
+            Purpose::ArtworkImage,
+            file_picker::Hints {
+                directory: self
+                    .model
+                    .active_path
+                    .as_deref()
+                    .and_then(|p| p.parent())
+                    .map(std::path::Path::to_path_buf),
+                campaign_name: None,
+            },
+        );
+        file_picker::show(tx, ticket, options, |s: &mut State, ticket, result, _tx| {
+            s.complete_picker(ticket, result)
+        });
+    }
+    pub(crate) fn prepare_artwork(&mut self) {
+        if self.blocked() {
+            return;
+        }
+        let Some(g) = self.artwork_editor.guard().cloned() else {
+            return;
+        };
+        if !self.artwork_guard_current(&g) {
+            return;
+        }
+        let ticket = match self.artwork_editor.start_prepare(&g) {
+            Ok(t) => t,
+            Err(e) => {
+                self.model.status = e;
+                return;
+            }
+        };
+        let sent = ticket.clone();
+        self.pending_artwork_prepare = Some(ticket.clone());
+        if let Err(e) = self.submit_inner(
+            Box::new(move |m| {
+                let result = artwork::Prepared::read_and_prepare(&sent);
+                m.artwork_prepared = Some((sent, result));
+                Ok(())
+            }),
+            false,
+            false,
+        ) {
+            self.pending_artwork_prepare = None;
+            self.artwork_editor.cancel_prepare(&ticket);
+            self.model.status = e;
+        }
+    }
+    pub(crate) fn artwork_prepare_pending(&self) -> bool {
+        self.pending_artwork_prepare.is_some()
+    }
+    pub(crate) fn cancel_pending_artwork(&mut self) {
+        if let Some(t) = self.pending_artwork_prepare.clone() {
+            self.cancel_artwork_prepare(&t);
+        }
+    }
+    pub(crate) fn cancel_artwork_prepare(&mut self, ticket: &artwork::PrepareTicket) {
+        if self.pending_artwork_prepare.as_ref() == Some(ticket)
+            && self.artwork_editor.cancel_prepare(ticket)
+        {
+            self.model.status =
+                "Artwork preparation canceled locally; worker result will be ignored.".into();
+        }
+    }
+    pub(crate) fn apply_artwork(&mut self) {
+        if self.blocked()
+            || self.artwork_editor.has_late_path()
+            || self.stale_artwork_editor.has_late_path()
+            || self.other_record_editor_dirty()
+            || self.model.npc_draft_dirty()
+            || self.faction_dirty()
+            || self.public_card_dirty()
+            || self.session_places_dirty()
+        {
+            return;
+        }
+        let Some(scope) = self.artwork_scope() else {
+            return;
+        };
+        match self.artwork_editor.submission(&scope) {
+            Ok(submission) => self.report(move |m| m.apply_artwork(submission)),
+            Err(e) => self.model.status = e,
+        }
+    }
+    fn knowledge_scope(&self) -> Option<knowledge::Scope> {
+        let s = self.artwork_scope()?;
+        let target = knowledge_target(&self.model.editor_record.as_ref()?.target)?;
+        Some(knowledge::Scope {
+            host_generation: s.host_generation,
+            campaign_id: s.campaign_id,
+            path: s.path,
+            revision: s.revision,
+            dirty: self.model.campaign_dirty,
+            target,
+        })
+    }
+    pub(crate) fn knowledge_available(&self) -> bool {
+        self.knowledge_scope().is_some()
+    }
+    pub(crate) fn current_knowledge(&self) -> Option<&knowledge::Snapshot> {
+        let s = self.knowledge_scope()?;
+        self.model
+            .knowledge_snapshot
+            .as_ref()
+            .filter(|k| k.scope == s)
+    }
+    pub(crate) fn refresh_knowledge(&mut self) {
+        if self.blocked() || self.draft_dirty() {
+            return;
+        }
+        if let Some(s) = self.knowledge_scope() {
+            self.report(move |m| m.inspect_knowledge(s));
+        }
+    }
+    pub(crate) fn apply_knowledge(&mut self, a: knowledge::Action) {
+        if self.blocked() || self.draft_dirty() {
+            return;
+        }
+        let Some(scope) = self.knowledge_scope() else {
+            return;
+        };
+        let Some(k) = self.current_knowledge() else {
+            return;
+        };
+        match k.candidate(&scope, &a, false) {
+            Ok(s) => self.report(move |m| m.apply_knowledge(s)),
+            Err(e) => self.model.status = e,
+        }
     }
     pub(crate) fn scene_directory_event(&mut self, event: scene_editor::DirectoryAction) {
         if self.blocked() || self.draft_dirty() || !self.model.scenes_focused() {
@@ -6468,6 +6923,11 @@ impl State {
                     .into(),
             );
         }
+        if self.artwork_dirty() {
+            return Err(
+                "Apply or discard artwork explicitly before Save, Apply or switching.".into(),
+            );
+        }
         if self.faction_dirty() {
             return Err("Apply or cancel canonical faction draft explicitly before Save, Apply or switching.".into());
         }
@@ -6621,6 +7081,10 @@ impl State {
         }
     }
     fn discard_all_editors(&mut self) {
+        self.artwork_editor = artwork::Editor::default();
+        self.artwork_picker = None;
+        self.pending_artwork_prepare = None;
+        self.stale_artwork_editor = artwork::Editor::default();
         if let Some(record) = &self.model.selected {
             self.model.description = TextEdit::new(record.public_description());
         }
@@ -6839,6 +7303,7 @@ impl State {
         if self.loaded_editor.as_ref() == accepted.as_ref() {
             return Ok(());
         }
+        self.artwork_editor = artwork::Editor::default();
         let same = accepted.as_ref().is_some_and(|record| {
             self.loaded_editor.as_ref().is_some_and(|old| {
                 old.campaign_id == record.campaign_id && old.target == record.target
@@ -7269,12 +7734,21 @@ impl State {
                     self.scene_editor
                         .guard()
                         .map(|g| format!("scene:{}", g.draft_epoch))
+                })
+                .or_else(|| {
+                    self.artwork_editor
+                        .guard()
+                        .map(|g| format!("artwork:{}:{:?}:{}", g.record_id, g.slot, g.draft_epoch))
                 }),
             draft_generation: hasher.finish(),
         }
     }
 
     pub fn browse(&mut self, purpose: Purpose, tx: &mut Tx) {
+        if purpose == Purpose::ArtworkImage {
+            self.browse_artwork(tx);
+            return;
+        }
         if self.blocked()
             || (purpose == Purpose::SceneImage && self.scene_editor.guard().is_none())
             || (purpose == Purpose::Image && self.map_create.guard().is_none())
@@ -7311,7 +7785,31 @@ impl State {
 
     fn complete_picker(&mut self, ticket: file_picker::Ticket, result: rune::FileDialogResult) {
         let current = self.picker_guard();
+        let art_match = self
+            .artwork_picker
+            .as_ref()
+            .is_some_and(|(outer, _)| outer == &ticket);
         let outcome = self.file_picker.complete(ticket, &current, result);
+        if art_match && let Some((_, inner)) = self.artwork_picker.take() {
+            let path = match outcome {
+                file_picker::Outcome::Selected(s) => Some(s.text().to_owned()),
+                _ => None,
+            };
+            if let Some(scope) = self.artwork_scope() {
+                if !self.failed
+                    && self.reconcile_required.is_none()
+                    && !self.stop_requested
+                    && self.artwork_editor.complete_picker(&inner, &scope, path)
+                {
+                    self.model.status =
+                        "Artwork path selected or canceled. Explicitly Prepare before Apply."
+                            .into();
+                } else {
+                    self.artwork_editor.complete_picker(&inner, &scope, None);
+                }
+            }
+            return;
+        }
         if self.failed || self.reconcile_required.is_some() || self.stop_requested {
             return;
         }
@@ -7336,7 +7834,7 @@ impl State {
                     Purpose::FirstSave => &mut self.model.save_path,
                     Purpose::SaveCopy => &mut self.copy_path,
                     Purpose::Image => &mut self.map_image_path,
-                    Purpose::SceneImage => unreachable!(),
+                    Purpose::SceneImage | Purpose::ArtworkImage => unreachable!(),
                 };
                 *field = TextEdit::new(selection.text());
                 self.model.status = if selection.purpose==Purpose::Image {"Image path selected. Explicitly Prepare before Create."}else{"Path selected. Confirm the separate Open, Save or Create saved copy button to proceed."}.into();
@@ -7371,6 +7869,12 @@ impl State {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.model.description.text.hash(&mut hasher);
         self.editor_generation.hash(&mut hasher);
+        self.artwork_editor.retained_path().hash(&mut hasher);
+        self.artwork_late_paths().hash(&mut hasher);
+        self.artwork_editor
+            .guard()
+            .map(|g| g.draft_epoch)
+            .hash(&mut hasher);
         if let Some((g, name, title, path)) = self.scene_editor.draft_fingerprint() {
             g.draft_epoch.hash(&mut hasher);
             name.hash(&mut hasher);
@@ -8472,6 +8976,9 @@ impl State {
         });
     }
     fn fail_closed(&mut self, error: String) {
+        if let Some(ticket) = self.pending_artwork_prepare.take() {
+            self.artwork_editor.cancel_prepare(&ticket);
+        }
         self.recovery_view.invalidate();
         if let Some(ticket) = self.pending_scene_prepare.take() {
             self.scene_editor.cancel_prepare(&ticket);
@@ -8606,6 +9113,8 @@ impl State {
         let faction_ack = outcome.model.faction_ack.take();
         let had_faction_mutation_ack = matches!(&faction_ack, Some(FactionAck::Mutation(..)));
         let recovery_ack = outcome.model.recovery_ack.take();
+        let artwork_ack = outcome.model.artwork_ack.take();
+        let artwork_prepared = outcome.model.artwork_prepared.take();
         let card_ack = outcome.model.card_ack.take();
         let ack = outcome.model.editor_ack.take();
         let measure_ack = outcome.model.map_measure_ack.take();
@@ -8997,7 +9506,49 @@ impl State {
         } else {
             Ok(())
         };
-        if let Err(error) = faction_result
+        let artwork_result = (|| {
+            if let Some((ticket, result)) = artwork_prepared {
+                self.pending_artwork_prepare = None;
+                if let Some(scope) = self.artwork_scope() {
+                    if let Err(e) = self
+                        .artwork_editor
+                        .complete_prepare(&ticket, &scope, result)
+                    {
+                        self.model.status = e;
+                    } else {
+                        self.model.status="Artwork prepared locally. Explicitly Apply or Discard; nothing persisted.".into();
+                    }
+                } else {
+                    self.artwork_editor.cancel_prepare(&ticket);
+                }
+            }
+            if let Some(ticket) = self.pending_artwork_prepare.take() {
+                self.artwork_editor.cancel_prepare(&ticket);
+            }
+            if let Some(ack) = artwork_ack {
+                let scope = self
+                    .artwork_scope()
+                    .ok_or("Artwork acknowledged without current record.")?;
+                if self.artwork_editor.has_late_path() || self.stale_artwork_editor.has_late_path()
+                {
+                    return Err(
+                        "Artwork acknowledgement raced detached path input; retain and reconcile."
+                            .into(),
+                    );
+                }
+                self.artwork_editor.accept(&scope, ack)?;
+                self.loaded_editor = None;
+            }
+            Ok::<(), String>(())
+        })();
+        if artwork_result.is_err() {
+            self.reconcile_required =
+                Some("Artwork acknowledgement differs from retained draft.".into());
+            self.model.blank_player();
+            self.close_player_ui();
+        }
+        if let Err(error) = artwork_result
+            .and(faction_result)
             .and(card_result)
             .and(editor_result)
             .and(create_result)
@@ -9174,9 +9725,26 @@ impl State {
             }
         }
     }
+    fn detect_late_artwork(&mut self) -> bool {
+        if !(self.artwork_editor.has_late_path() || self.stale_artwork_editor.has_late_path())
+            || self.editor_conflict.is_some()
+        {
+            return false;
+        }
+        self.editor_conflict = Some(
+            "Late artwork path belongs to an older editor. Copy or discard explicitly.".into(),
+        );
+        if !self.failed && !self.stop_requested && self.reconcile_required.is_none() {
+            self.model.status = "Retained detached artwork input; no automatic write.".into();
+        }
+        true
+    }
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         self.model.workspace_clock = now;
         let mut changed = self.check_projector(tx);
+        if self.detect_late_artwork() {
+            changed = true;
+        }
         if (!self.stale_faction_input.text.is_empty() || self.stale_faction_input.is_composing())
             && self.editor_conflict.is_none()
         {
@@ -9625,6 +10193,35 @@ mod tests {
         ui
     }
     #[test]
+    fn artwork_state_dirty_and_late_callback_guards() {
+        let mut ui = public_card_fixture();
+        ui.open_artwork(artwork::Slot::ItemImage);
+        let old = ui.artwork_editor.guard().unwrap().clone();
+        assert!(ui.artwork_lens().choose_path(&old, "candidate.png".into()));
+        assert!(ui.artwork_dirty() && ui.candidate_editor().unwrap_err().contains("artwork"));
+        ui.save_with_draft();
+        assert!(ui.status.contains("artwork"));
+        assert_eq!(
+            ui.artwork_editor.retained_path().unwrap().0,
+            "candidate.png"
+        );
+        ui.open_artwork(artwork::Slot::ItemImage);
+        assert_eq!(ui.artwork_editor.guard(), Some(&old));
+        ui.discard_artwork();
+        assert!(!ui.artwork_dirty());
+        ui.open_artwork(artwork::Slot::ItemImage);
+        assert!(!ui.artwork_lens().choose_path(&old, "late.png".into()));
+        let active = ui.artwork_editor.guard().unwrap().clone();
+        ui.model.active_path = Some("/tmp/another.campaign".into());
+        assert!(ui.artwork_lens().guard().is_none());
+        assert!(!ui.artwork_lens().choose_path(&active, "wrong.png".into()));
+        ui.artwork_input_lens().path_field(&active, false).text = "late retained.png".into();
+        assert!(ui.detect_late_artwork());
+        assert!(ui.editor_conflict.is_some() && ui.artwork_dirty());
+        ui.discard_external_draft();
+        assert!(!ui.artwork_dirty() && ui.editor_conflict.is_none());
+    }
+    #[test]
     fn public_card_state_dynamic_guard_dirty_save_and_stale_input() {
         let mut ui = public_card_fixture();
         let g = ui.public_card_editor.as_ref().unwrap().guard();
@@ -9791,6 +10388,30 @@ mod tests {
         ui.toggle_session_places();
         assert!(ui.show_session_places);
         ui
+    }
+    #[test]
+    fn session_ack_preserves_exact_retained_link_identity_and_label() {
+        let mut ui = session_place_fixture();
+        let mut record = ui.model.editor_record.clone().unwrap();
+        record.record["links"] =
+            serde_json::json!([{"kind":"npc","targetId":" exact ","label":"  historical  "}]);
+        ui.session_editor.clear().unwrap();
+        ui.session_editor
+            .open(
+                record.campaign_id.clone(),
+                record.revision,
+                record.record.clone(),
+            )
+            .unwrap();
+        let submitted = EditorSubmission::Session(
+            ui.session_editor
+                .candidate(&record.campaign_id, record.revision)
+                .unwrap(),
+        );
+        record.revision += 1;
+        assert!(submitted.matches_ack(&record));
+        record.record["links"][0]["label"] = serde_json::json!("historical");
+        assert!(!submitted.matches_ack(&record));
     }
     #[test]
     fn session_place_mode_dynamic_callbacks_and_dirty_guards() {
