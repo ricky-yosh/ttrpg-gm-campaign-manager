@@ -15,7 +15,10 @@ use serde_json::Value;
 use std::{
     io::{self, BufRead, BufReader, Write},
     process::{Child, Command, ExitStatus, Stdio},
-    sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -126,8 +129,174 @@ fn read_frame(input: &mut impl BufRead, limit: usize) -> io::Result<Vec<u8>> {
 
 type PipeResult<T> = Result<T, String>;
 
+/// Read-only status for the one owned child associated with a worker
+/// generation. A closed pipe/transport, kill request, or elapsed timeout
+/// does NOT imply a waited exit. Only the owning Child can publish that.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TerminationStatus {
+    AwaitingSpawn,
+    /// Another thread is publishing a tiny monitor transition; poll again.
+    ObservationPending,
+    Spawning,
+    Owned {
+        pid: u32,
+    },
+    Waiting {
+        pid: u32,
+    },
+    ReaperPending {
+        pid: u32,
+    },
+    ReaperFailed {
+        pid: u32,
+    },
+    /// Spawn was not attempted or Command::spawn returned no owned Child.
+    /// No live child handle was transferred to this transport.
+    NeverSpawned,
+    Waited {
+        pid: u32,
+        status: ExitStatus,
+    },
+    /// Unexpected unwind/monitor failure: no receipt, no restart authority.
+    Unconfirmed,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ExitEvidence {
+    NeverSpawned,
+    Waited { pid: u32, status: ExitStatus },
+}
+/// Future restart adapter consumes only this evidence, plus the exact old
+/// worker join. It must never infer termination from Transport::is_closed().
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TerminationReceipt {
+    pub generation: u64,
+    pub exit: ExitEvidence,
+}
+
+#[derive(Clone)]
+pub(crate) struct TerminationMonitor {
+    generation: u64,
+    status: Arc<Mutex<TerminationStatus>>,
+}
+impl TerminationMonitor {
+    /// Create a read-only UI-side monitor and a single-use, noncloneable
+    /// worker-side spawn permit. Dropping an unattempted permit (including
+    /// worker initialization never running) proves no child was acquired.
+    pub(crate) fn new(generation: u64) -> Result<(Self, SpawnPermit), String> {
+        if generation == 0 {
+            return Err("Invalid owned-host generation.".into());
+        }
+        let monitor = Self {
+            generation,
+            status: Arc::new(Mutex::new(TerminationStatus::AwaitingSpawn)),
+        };
+        Ok((
+            monitor.clone(),
+            SpawnPermit {
+                monitor,
+                stage: PermitStage::Unused,
+            },
+        ))
+    }
+    #[allow(dead_code)] // Future restart UI observes this without blocking or owning the Child.
+    pub(crate) fn status(&self) -> TerminationStatus {
+        match self.status.try_lock() {
+            Ok(status) => status.clone(),
+            Err(std::sync::TryLockError::WouldBlock) => TerminationStatus::ObservationPending,
+            Err(std::sync::TryLockError::Poisoned(_)) => TerminationStatus::Unconfirmed,
+        }
+    }
+    #[allow(dead_code)] // Future restart UI also requires the exact old-worker join receipt.
+    pub(crate) fn receipt(&self) -> Option<TerminationReceipt> {
+        let exit = match self.status() {
+            TerminationStatus::NeverSpawned => ExitEvidence::NeverSpawned,
+            TerminationStatus::Waited { pid, status } => ExitEvidence::Waited { pid, status },
+            _ => return None,
+        };
+        Some(TerminationReceipt {
+            generation: self.generation,
+            exit,
+        })
+    }
+    fn set(&self, status: TerminationStatus) {
+        // A poisoned monitor never authorizes a restart. Terminal evidence
+        // cannot be overwritten, and Waited is only produced by waited().
+        use TerminationStatus::*;
+        if let Ok(mut current) = self.status.lock() {
+            if matches!(
+                *current,
+                NeverSpawned | Waited { .. } | ReaperFailed { .. } | Unconfirmed
+            ) {
+                return;
+            }
+            let allowed = match (&*current, &status) {
+                (AwaitingSpawn, Spawning | NeverSpawned | Unconfirmed) => true,
+                (Spawning, NeverSpawned | Unconfirmed) => true,
+                (Spawning, Owned { pid }) => *pid != 0,
+                (
+                    Owned { pid: a } | Waiting { pid: a },
+                    Waiting { pid: b } | ReaperPending { pid: b },
+                ) => a == b,
+                (ReaperPending { pid: a }, ReaperFailed { pid: b }) => a == b,
+                _ => false,
+            };
+            *current = if allowed { status } else { Unconfirmed };
+        }
+    }
+    fn waited(&self, pid: u32, status: ExitStatus) {
+        if let Ok(mut current) = self.status.lock()
+            && matches!(*current,TerminationStatus::Owned{pid:p}|TerminationStatus::Waiting{pid:p}|TerminationStatus::ReaperPending{pid:p} if p==pid)
+        {
+            *current = TerminationStatus::Waited { pid, status };
+        }
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PermitStage {
+    Unused,
+    Attempted,
+    Completed,
+}
+/// The monitor cannot spawn or create an exit receipt. Only this unique
+/// permit, passed into the worker's actual owned spawn, acquires a Child.
+pub(crate) struct SpawnPermit {
+    monitor: TerminationMonitor,
+    stage: PermitStage,
+}
+impl SpawnPermit {
+    fn spawn(mut self, command: &mut Command) -> io::Result<(Child, TerminationMonitor)> {
+        self.stage = PermitStage::Attempted;
+        self.monitor.set(TerminationStatus::Spawning);
+        match command.spawn() {
+            Ok(child) => {
+                self.monitor
+                    .set(TerminationStatus::Owned { pid: child.id() });
+                self.stage = PermitStage::Completed;
+                Ok((child, self.monitor.clone()))
+            }
+            Err(error) => {
+                // std returned no owned Child. No later transport can be
+                // attached to or infer anything from a PID.
+                self.monitor.set(TerminationStatus::NeverSpawned);
+                self.stage = PermitStage::Completed;
+                Err(error)
+            }
+        }
+    }
+}
+impl Drop for SpawnPermit {
+    fn drop(&mut self) {
+        match self.stage {
+            PermitStage::Unused => self.monitor.set(TerminationStatus::NeverSpawned),
+            PermitStage::Attempted => self.monitor.set(TerminationStatus::Unconfirmed),
+            PermitStage::Completed => {}
+        }
+    }
+}
+
 pub(crate) struct Transport {
     child: Option<Child>,
+    termination: TerminationMonitor,
     writer: Option<SyncSender<Vec<u8>>>,
     written: Option<Receiver<PipeResult<()>>>,
     frames: Option<Receiver<PipeResult<Vec<u8>>>>,
@@ -137,6 +306,16 @@ pub(crate) struct Transport {
 
 impl Transport {
     pub(crate) fn spawn(command: &mut Command, limits: Limits) -> Result<Self, TransportError> {
+        // Existing callers keep their semantics. A future restart adapter
+        // creates the per-generation monitor/permit before worker startup.
+        let (_, permit) = TerminationMonitor::new(1).expect("static host generation");
+        Self::spawn_monitored(command, limits, permit)
+    }
+    pub(crate) fn spawn_monitored(
+        command: &mut Command,
+        limits: Limits,
+        permit: SpawnPermit,
+    ) -> Result<Self, TransportError> {
         if limits.request_bytes == 0
             || limits.response_bytes == 0
             || limits.shutdown_grace.is_zero()
@@ -145,11 +324,12 @@ impl Transport {
                 "Invalid transport limits.".into(),
             ));
         }
-        let mut child = command
+        command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
+            .stderr(Stdio::inherit());
+        let (mut child, termination) = permit
+            .spawn(command)
             .map_err(|error| TransportError::BeforeSend(error.to_string()))?;
         let mut stdin = child.stdin.take().expect("configured piped stdin");
         let stdout = child.stdout.take().expect("configured piped stdout");
@@ -172,7 +352,7 @@ impl Transport {
                 }
             });
         if let Err(error) = spawn_writer {
-            let _ = terminate(child, limits.shutdown_grace);
+            let _ = terminate(child, limits.shutdown_grace, &termination);
             return Err(TransportError::BeforeSend(error.to_string()));
         }
         let spawn_reader = thread::Builder::new()
@@ -191,12 +371,13 @@ impl Transport {
         if let Err(error) = spawn_reader {
             drop(writer);
             drop(written);
-            let _ = terminate(child, limits.shutdown_grace);
+            let _ = terminate(child, limits.shutdown_grace, &termination);
             return Err(TransportError::BeforeSend(error.to_string()));
         }
 
         Ok(Self {
             child: Some(child),
+            termination,
             writer: Some(writer),
             written: Some(written),
             frames: Some(frames),
@@ -294,11 +475,16 @@ impl Transport {
         let Some(mut child) = self.child.take() else {
             return Ok(None);
         };
+        let pid = child.id();
+        self.termination.set(TerminationStatus::Waiting { pid });
         match wait_until(&mut child, self.limits.shutdown_grace) {
-            Ok(Some(status)) => Ok(Some(status)),
-            Ok(None) => terminate(child, self.limits.shutdown_grace).map(Some),
+            Ok(Some(status)) => {
+                self.termination.waited(pid, status);
+                Ok(Some(status))
+            }
+            Ok(None) => terminate(child, self.limits.shutdown_grace, &self.termination).map(Some),
             Err(error) => {
-                let _ = terminate(child, self.limits.shutdown_grace);
+                let _ = terminate(child, self.limits.shutdown_grace, &self.termination);
                 Err(error)
             }
         }
@@ -313,7 +499,7 @@ impl Transport {
     fn abort(&mut self) -> io::Result<()> {
         self.close_pipes();
         if let Some(child) = self.child.take() {
-            terminate(child, self.limits.shutdown_grace)?;
+            terminate(child, self.limits.shutdown_grace, &self.termination)?;
         }
         Ok(())
     }
@@ -359,7 +545,13 @@ fn wait_until(child: &mut Child, timeout: Duration) -> io::Result<Option<ExitSta
     }
 }
 
-fn terminate(mut child: Child, timeout: Duration) -> io::Result<ExitStatus> {
+fn terminate(
+    mut child: Child,
+    timeout: Duration,
+    monitor: &TerminationMonitor,
+) -> io::Result<ExitStatus> {
+    let pid = child.id();
+    monitor.set(TerminationStatus::Waiting { pid });
     let result = (|| {
         if let Some(status) = child.try_wait()? {
             return Ok(status);
@@ -372,15 +564,39 @@ fn terminate(mut child: Child, timeout: Duration) -> io::Result<ExitStatus> {
             )
         })
     })();
-    if result.is_err() {
-        // Never wait indefinitely on the caller. Even if the first kill
-        // raced an exit, wait in the detached reaper to collect the status.
-        thread::spawn(move || {
-            let _ = child.kill();
-            let _ = child.wait();
-        });
+    match result {
+        Ok(status) => {
+            monitor.waited(pid, status);
+            Ok(status)
+        }
+        Err(error) => {
+            // Never wait indefinitely on the caller. The monitor survives
+            // the transport and reports an actual waited exit only if the
+            // detached owned-child reaper succeeds.
+            defer_reap(child, monitor);
+            Err(error)
+        }
     }
-    result
+}
+fn defer_reap(mut child: Child, monitor: &TerminationMonitor) {
+    let pid = child.id();
+    monitor.set(TerminationStatus::ReaperPending { pid });
+    let receipt = monitor.clone();
+    if thread::Builder::new()
+        .name("campaign-host-reaper".into())
+        .spawn(move || {
+            let _ = child.kill();
+            match child.wait() {
+                Ok(status) => receipt.waited(pid, status),
+                Err(_) => receipt.set(TerminationStatus::ReaperFailed { pid }),
+            }
+        })
+        .is_err()
+    {
+        // No wait evidence. A failed reaper launch must never authorize
+        // another owned host or pretend the earlier process exited.
+        monitor.set(TerminationStatus::ReaperFailed { pid });
+    }
 }
 
 #[cfg(test)]
@@ -567,5 +783,174 @@ mod deadline_transport_tests {
                 Err(TransportError::BeforeSend(_))
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod owned_termination_tests {
+    use super::*;
+
+    #[test]
+    fn unused_permit_and_unknown_attempt_never_confuse_exit_evidence() {
+        assert!(TerminationMonitor::new(0).is_err());
+        let (monitor, permit) = TerminationMonitor::new(9).unwrap();
+        assert_eq!(monitor.status(), TerminationStatus::AwaitingSpawn);
+        assert!(monitor.receipt().is_none());
+        // A worker which never enters initialization drops this permit.
+        drop(permit);
+        assert_eq!(
+            monitor.receipt(),
+            Some(TerminationReceipt {
+                generation: 9,
+                exit: ExitEvidence::NeverSpawned,
+            })
+        );
+        let (unknown, mut abandoned) = TerminationMonitor::new(10).unwrap();
+        // Simulate unwind during the spawn call itself; no proof of either
+        // successful acquisition or failure was obtained.
+        abandoned.stage = PermitStage::Attempted;
+        unknown.set(TerminationStatus::Spawning);
+        assert!(unknown.receipt().is_none());
+        drop(abandoned);
+        assert_eq!(unknown.status(), TerminationStatus::Unconfirmed);
+        assert!(unknown.receipt().is_none());
+        let (failed, mut permit) = TerminationMonitor::new(11).unwrap();
+        failed.set(TerminationStatus::Spawning);
+        failed.set(TerminationStatus::Owned { pid: 42 });
+        failed.set(TerminationStatus::ReaperPending { pid: 42 });
+        failed.set(TerminationStatus::ReaperFailed { pid: 42 });
+        assert_eq!(failed.status(), TerminationStatus::ReaperFailed { pid: 42 });
+        assert!(failed.receipt().is_none());
+        // Synthetic monitor state, not an owned child; no process action.
+        permit.stage = PermitStage::Attempted;
+        drop(permit);
+        assert!(failed.receipt().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_spawn_and_invalid_preflight_prove_no_owned_child() {
+        let (monitor, permit) = TerminationMonitor::new(3).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let missing = temp.path().join("not-an-executable");
+        assert!(matches!(
+            Transport::spawn_monitored(&mut Command::new(missing), Limits::default(), permit),
+            Err(TransportError::BeforeSend(_))
+        ));
+        assert_eq!(monitor.receipt().unwrap().exit, ExitEvidence::NeverSpawned);
+        let (invalid, permit) = TerminationMonitor::new(4).unwrap();
+        let limits = Limits {
+            request_bytes: 0,
+            ..Limits::default()
+        };
+        assert!(matches!(
+            Transport::spawn_monitored(&mut Command::new("sh"), limits, permit),
+            Err(TransportError::BeforeSend(_))
+        ));
+        assert_eq!(
+            invalid.receipt(),
+            Some(TerminationReceipt {
+                generation: 4,
+                exit: ExitEvidence::NeverSpawned
+            })
+        );
+    }
+
+    #[cfg(unix)]
+    fn receipt_after_wait(monitor: &TerminationMonitor) -> TerminationReceipt {
+        let end = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < end {
+            if let Some(receipt) = monitor.receipt() {
+                return receipt;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        panic!("Owned child not confirmed waited: {:?}", monitor.status());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn graceful_delayed_owned_exit_is_unconfirmed_until_actual_wait() {
+        let temp = tempfile::tempdir().unwrap();
+        let eof = temp.path().join("eof-observed");
+        let release = temp.path().join("release");
+        let mut command = Command::new("python3");
+        command.arg("-c").arg("import sys,time,pathlib\nsys.stdin.read();pathlib.Path(sys.argv[1]).write_text('eof')\nwhile not pathlib.Path(sys.argv[2]).exists():time.sleep(.01)\nsys.exit(7)").arg(&eof).arg(&release);
+        let (monitor, permit) = TerminationMonitor::new(21).unwrap();
+        let config = Limits {
+            shutdown_grace: Duration::from_secs(4),
+            ..Limits::default()
+        };
+        let mut transport = Transport::spawn_monitored(&mut command, config, permit).unwrap();
+        let TerminationStatus::Owned { pid } = monitor.status() else {
+            panic!("Owned child not recorded")
+        };
+        assert!(monitor.receipt().is_none());
+        let shutdown = thread::spawn(move || transport.shutdown());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !eof.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(eof.exists());
+        // Pipes are closed and the child saw EOF, but it has not exited.
+        assert!(matches!(monitor.status(),TerminationStatus::Waiting{pid:p} if p==pid));
+        assert!(monitor.receipt().is_none());
+        std::fs::write(release, b"release").unwrap();
+        let status = shutdown.join().unwrap().unwrap().unwrap();
+        assert_eq!(status.code(), Some(7));
+        assert_eq!(
+            monitor.receipt(),
+            Some(TerminationReceipt {
+                generation: 21,
+                exit: ExitEvidence::Waited { pid, status }
+            })
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn timeout_and_detached_reaper_confirm_only_own_waited_child() {
+        let (monitor, permit) = TerminationMonitor::new(31).unwrap();
+        let mut command = Command::new("sh");
+        command.args(["-c", "read -r line; while :; do :; done"]);
+        let config = Limits {
+            deadlines: Policy::bounded(
+                Duration::from_millis(50),
+                Duration::from_millis(50),
+                Duration::from_millis(50),
+            )
+            .unwrap(),
+            shutdown_grace: Duration::from_millis(100),
+            ..Limits::default()
+        };
+        let mut transport = Transport::spawn_monitored(&mut command, config, permit).unwrap();
+        let TerminationStatus::Owned { pid } = monitor.status() else {
+            panic!("Missing owned child")
+        };
+        assert!(matches!(
+            transport.call::<_, Value>("fixture", serde_json::json!({})),
+            Err(TransportError::Uncertain(_))
+        ));
+        assert!(transport.is_closed());
+        let receipt = receipt_after_wait(&monitor);
+        assert_eq!(receipt.generation, 31);
+        assert!(matches!(receipt.exit,ExitEvidence::Waited{pid:p,..} if p==pid));
+        assert!(matches!(
+            transport.call::<_, Value>("fixture", serde_json::json!({})),
+            Err(TransportError::BeforeSend(_))
+        ));
+
+        // Exercise the actual detached fallback reaper independent of
+        // scheduler races in the bounded terminate loop.
+        let (detached, permit) = TerminationMonitor::new(32).unwrap();
+        let (child, owned) = permit
+            .spawn(Command::new("sh").args(["-c", "while :; do :; done"]))
+            .unwrap();
+        let pid = child.id();
+        assert!(detached.receipt().is_none());
+        defer_reap(child, &owned);
+        assert!(
+            matches!(receipt_after_wait(&detached),TerminationReceipt{generation:32,exit:ExitEvidence::Waited{pid:p,..}} if p==pid)
+        );
     }
 }
