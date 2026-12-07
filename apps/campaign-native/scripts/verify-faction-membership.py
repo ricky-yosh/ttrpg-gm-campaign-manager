@@ -89,7 +89,7 @@ def run(name,work,e,at,checkpoints="",mode="normal",window="gm"):
     wire=out/(name+"-wire.jsonl")
     env=dict(os.environ,CAMPAIGN_HOST=str(Path(__file__).resolve()),CAMPAIGN_FACTION_REAL_HOST=str(host),CAMPAIGN_FACTION_PROXY=mode,CAMPAIGN_FACTION_WIRE=str(wire))
     env.pop("CAMPAIGN_DEVELOPMENT_FIXTURE_PATH",None)
-    args=[binary,"--realtime","--window",window,"--size","1600x1500","--scale","1","--fps","30","--script",script,"--at",str(at),"--tree",out/f"{name}.json","--snap",out/f"{name}.png"]
+    args=[binary,"--realtime","--window",window,"--size","1600x1800" if window=="gm" else "1600x1500","--scale","1","--fps","30","--script",script,"--at",str(at),"--tree",out/f"{name}.json","--snap",out/f"{name}.png"]
     if checkpoints:args+=["--tree-at",checkpoints]
     with (out/f"{name}.log").open("w")as log:subprocess.run(args,env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
     return json.loads((out/f"{name}.json").read_text()),[json.loads(l) for l in wire.read_text().splitlines()]

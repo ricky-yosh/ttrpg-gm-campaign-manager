@@ -159,3 +159,26 @@ Synthetic actual screenshots:
 No full release, physical display, Windows/macOS, maps-of/appears-on controls,
 additional association pagination, or prototype faction subgroup persistence
 is claimed.
+
+## Selected regression follow-up (same immutable binary pair)
+
+The original completed selected run, `/tmp/hierarchy-directory-selected/report.json`
+(SHA-256 `d489dcd16407119383c9a62160fb45e5daeff9b8e4fb7946810ca49554c10ea4`),
+was **4/6 PASS**: search (45.05s), dossiers-inventory (58.92s), dossier-art
+(22.09s), location-faction-dossier-page (86.28s). Faction-membership
+(9.09s) and artwork-knowledge (26.11s) failed before hierarchy actions:
+existing NPC controls were clipped below the test GM viewport (`faction-open`
+y1529.25 vs bottom1449; `party-knowledge-known` y1681.25 vs bottom1649).
+The original failures remain recorded.
+
+Only the scripted GM viewport heights were increased (membership 1500→1800,
+knowledge 1700→1900; membership player viewport remains 1500). All semantic
+assertions are unchanged (independent verifier/evidence review approved). The focused completed rerun
+`/tmp/hierarchy-directory-focused-rerun/report.json` (SHA-256
+`23b8025357ff24a3091ad8577aec816a4798df06839ca9d7c92640a274bfc2c5`)
+was **2/2 PASS**: faction-membership 113.07s, artwork-knowledge 125.55s.
+Both reports pin identical native `07adf41542fe7d8c879a8d4ea86cdcfc3b1823584169d0e3f691b392e3b04354`
+and host `cecef426f63ee0fadd20c1624c5f6cd2c031d0561dea1ca50b196b68cd3dc6bf`
+SHA-256; the checkout field records verifier execution context, not a new
+binary build. This is a verifier-only follow-up, not an original six-case pass
+or a narrow-window interaction claim.
