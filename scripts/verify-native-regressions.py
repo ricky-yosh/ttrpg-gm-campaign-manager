@@ -55,6 +55,8 @@ CASES = {
     "session-places": Case("verify-session-places.py"),
     "session-beats": Case("verify-session-beats.py", timeout=900),
     "session-beats-recovery": Case("verify-session-beats.py", args=("--recovery",), timeout=900),
+    "beat-images": Case("verify-beat-images.py", timeout=900),
+    "beat-images-recovery": Case("verify-beat-images.py", args=("--recovery",), timeout=900),
     "relationships": Case("verify-relationships.py"),
     "faction-membership": Case("verify-faction-membership.py"),
     "artwork-knowledge": Case("verify-artwork-knowledge.py"),
