@@ -240,6 +240,10 @@ pub struct StorySummary {
     pub(crate) date: Option<String>,
     #[serde(default)]
     pub(crate) previous: Option<bool>,
+    #[serde(default)]
+    pub(crate) status: Option<String>,
+    #[serde(default)]
+    pub(crate) origin: Option<String>,
     #[serde(default, rename = "originRef")]
     pub(crate) origin_ref: Option<crate::thread_origin_view::OriginRef>,
     pub id: String,

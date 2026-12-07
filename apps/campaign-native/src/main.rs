@@ -58,6 +58,7 @@ mod session_editor;
 mod session_places_view;
 mod shell_shortcuts;
 mod state;
+mod story_directory;
 mod thread_editor;
 mod thread_origin_view;
 mod visible_records;

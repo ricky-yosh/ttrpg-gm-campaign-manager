@@ -14,6 +14,7 @@ use crate::npc_private_reference::{
     PrivateReferenceDraft, ReferenceEvent, ReferenceInput, ReferenceScope,
 };
 use crate::rich_notes_view::ImageRequest;
+use crate::story_directory as story_browser;
 use crate::{
     camera_checkpoint::{
         self, Accepted as CameraAccepted, Attempt as CameraAttempt, Queue as CameraQueue,
@@ -2066,6 +2067,85 @@ impl Model {
         })
     }
 
+    fn matches_story_scope(&self, scope: &story_browser::Scope) -> bool {
+        self.active_path == scope.path
+            && self.revision == scope.revision
+            && self
+                .campaign
+                .as_ref()
+                .is_some_and(|c| c.id == scope.campaign_id)
+            && self.workspace.as_ref().is_some_and(|w| {
+                w.campaign_id == scope.campaign_id
+                    && w.workspace_revision == scope.workspace_revision
+                    && w.state.active_layout == scope.layout_id
+                    && (w.state.working.focused_pane == scope.pane_id) == scope.focused
+                    && w.state
+                        .working
+                        .tree
+                        .active_tab(scope.pane_id)
+                        .is_some_and(|t| {
+                            t.id == scope.tab_id
+                                && t.destination
+                                    == Destination::Directory {
+                                        directory: scope.kind.directory(),
+                                    }
+                        })
+            })
+            && !self.draft_dirty()
+            && !self.map_label_dirty()
+    }
+    fn open_story_directory_record(
+        &mut self,
+        scope: story_browser::Scope,
+        id: String,
+    ) -> Result<(), String> {
+        if !self.matches_story_scope(&scope)
+            || !self
+                .campaign
+                .as_ref()
+                .is_some_and(|c| story_browser::may_open(c, &scope, &id))
+        {
+            return Err("Story directory row no longer matches the accepted source.".into());
+        }
+        let target = crate::record_lifecycle_view::RecordTarget::new(
+            match scope.kind {
+                story_browser::Kind::Sessions => LifecycleKind::Session,
+                story_browser::Kind::Threads => LifecycleKind::Thread,
+            },
+            id,
+        )?;
+        let destination = Destination::from_target(target);
+        let w = self.workspace.as_ref().ok_or("Workspace unavailable.")?;
+        let existing = w.state.working.tree.destination_tab(&destination);
+        let pane = existing.map_or(scope.pane_id, |(p, _)| p);
+        let tab = existing.map(|(_, t)| t.id);
+        self.workspace_action(WorkspaceAction::Open {
+            destination: destination.clone(),
+            pane_id: Some(scope.pane_id),
+        })?;
+        if !self.workspace.as_ref().is_some_and(|w| {
+            w.state.active_layout == scope.layout_id
+                && w.state.working.focused_pane == pane
+                && w.focused_tab().is_some_and(|t| {
+                    t.destination == destination && tab.is_none_or(|id| id == t.id)
+                })
+        }) {
+            self.host()?
+                .require_reconcile("workspace.apply story directory destination");
+            return Err("Opened story destination differs from exact target.".into());
+        }
+        Ok(())
+    }
+    fn create_story_from_directory(
+        &mut self,
+        scope: story_browser::Scope,
+        title: String,
+    ) -> Result<(), String> {
+        if !scope.focused || !self.matches_story_scope(&scope) {
+            return Err("Story create source changed.".into());
+        }
+        self.create_story(scope.kind.record(), title)
+    }
     fn open_hierarchy_record(&mut self, scope: hierarchy::Scope, id: String) -> Result<(), String> {
         let campaign = self
             .campaign
@@ -7999,6 +8079,9 @@ pub struct State {
     hierarchy_memory: hierarchy::Memory,
     hierarchy_mounts: RefCell<BTreeMap<Id, hierarchy::Mount>>,
     hierarchy_next_epoch: Cell<u64>,
+    story_memory: story_browser::Memory,
+    story_mounts: RefCell<BTreeMap<Id, story_browser::Mount>>,
+    story_next_epoch: Cell<u64>,
     loaded_editor: Option<AcceptedEditor>,
     connected_epoch: u64,
     connected_offset: usize,
@@ -8631,6 +8714,9 @@ impl State {
             hierarchy_memory: hierarchy::Memory::default(),
             hierarchy_mounts: RefCell::new(BTreeMap::new()),
             hierarchy_next_epoch: Cell::new(0),
+            story_memory: story_browser::Memory::default(),
+            story_mounts: RefCell::new(BTreeMap::new()),
+            story_next_epoch: Cell::new(0),
             loaded_editor: None,
             connected_epoch: 0,
             connected_offset: 0,
@@ -9982,6 +10068,214 @@ impl State {
             .take(Self::MAX_DIRECTORY_MOUNTS)
             .collect()
     }
+    fn refresh_story_mounts(&self) {
+        let mut mounts = self.story_mounts.borrow_mut();
+        let Some(w) = self.workspace.as_ref().filter(|_| {
+            self.shell_mode == shell::Mode::Gm
+                && self.palette.is_none()
+                && self.settings.is_none()
+                && !self.show_recovery
+                && !self.show_keyboard_help
+                && self.model.pending.is_none()
+                && self.model.pending_workspace.is_none()
+        }) else {
+            mounts.clear();
+            return;
+        };
+        let focus = w.state.working.focused_pane;
+        let mut panes = Vec::new();
+        w.state.working.tree.collect_panes(&mut panes);
+        panes.sort_by_key(|p| (*p != focus, *p));
+        let next: Vec<_> = panes
+            .into_iter()
+            .filter_map(|pane| {
+                let tab = w.state.working.tree.active_tab(pane)?;
+                let kind = match tab.destination {
+                    Destination::Directory {
+                        directory: crate::workspace::DirectoryKind::Sessions,
+                    } => story_browser::Kind::Sessions,
+                    Destination::Directory {
+                        directory: crate::workspace::DirectoryKind::Threads,
+                    } => story_browser::Kind::Threads,
+                    _ => return None,
+                };
+                Some((pane, tab.id, pane == focus, kind))
+            })
+            .take(Self::MAX_DIRECTORY_MOUNTS)
+            .collect();
+        mounts.retain(|pane, m| {
+            next.iter().any(|(p, t, f, k)| {
+                p == pane
+                    && *t == m.tab
+                    && *f == m.focused
+                    && *k == m.kind
+                    && m.layout == w.state.active_layout
+            })
+        });
+        for (pane, tab, focused, kind) in next {
+            mounts.entry(pane).or_insert_with(|| {
+                let epoch = self.story_next_epoch.get().wrapping_add(1);
+                self.story_next_epoch.set(epoch);
+                story_browser::Mount {
+                    epoch,
+                    layout: w.state.active_layout,
+                    tab,
+                    focused,
+                    kind,
+                }
+            });
+        }
+    }
+    pub(crate) fn story_scope(
+        &self,
+        pane: Id,
+        tab: &Tab,
+        kind: story_browser::Kind,
+    ) -> Option<story_browser::Scope> {
+        if self.shell_mode != shell::Mode::Gm
+            || self.failed
+            || self.stop_requested
+            || self.reconciling
+            || self.reconcile_required.is_some()
+            || self.editor_conflict.is_some()
+            || self.recovery_draft.is_some()
+            || self.show_recovery
+            || self.show_keyboard_help
+            || self.palette.is_some()
+            || self.settings.is_some()
+            || self.model.pending.is_some()
+            || self.model.pending_workspace.is_some()
+        {
+            return None;
+        }
+        let w = self.workspace.as_ref()?;
+        let c = self.campaign.as_ref()?;
+        let mount = *self.story_mounts.borrow().get(&pane)?;
+        let focused = w.state.working.focused_pane == pane;
+        if w.campaign_id != c.id
+            || tab.destination
+                != (Destination::Directory {
+                    directory: kind.directory(),
+                })
+            || !w
+                .state
+                .working
+                .tree
+                .active_tab(pane)
+                .is_some_and(|t| t.id == tab.id && t.destination == tab.destination)
+            || mount.layout != w.state.active_layout
+            || mount.tab != tab.id
+            || mount.kind != kind
+            || mount.focused != focused
+        {
+            return None;
+        }
+        let browser = self.story_memory.browser(kind);
+        let scope = story_browser::Scope {
+            host_generation: self.generation,
+            mode_generation: self.mode_generation,
+            pane_epoch: mount.epoch,
+            campaign_id: c.id.clone(),
+            path: self.active_path.clone(),
+            revision: self.revision,
+            workspace_revision: w.workspace_revision,
+            layout_id: w.state.active_layout,
+            pane_id: pane,
+            tab_id: tab.id,
+            focused,
+            kind,
+            epoch: browser.epoch,
+            query: browser.search.text.clone(),
+            resolved_open: browser.resolved_open,
+        };
+        self.story_memory.matches(&scope).then_some(scope)
+    }
+    fn story_scope_current(&self, scope: &story_browser::Scope, input: bool) -> bool {
+        self.workspace
+            .as_ref()
+            .and_then(|w| w.state.working.tree.active_tab(scope.pane_id))
+            .and_then(|tab| self.story_scope(scope.pane_id, tab, scope.kind))
+            .is_some_and(|mut current| {
+                if input {
+                    current.query.clone_from(&scope.query);
+                    current.workspace_revision = scope.workspace_revision;
+                }
+                current == *scope
+            })
+    }
+    pub(crate) fn story_browser(&self, kind: story_browser::Kind) -> &story_browser::Browser {
+        self.story_memory.browser(kind)
+    }
+    pub(crate) fn story_search_lens(&mut self, scope: &story_browser::Scope) -> &mut TextEdit {
+        if !self.workspace_input_blocked() && scope.focused && self.story_scope_current(scope, true)
+        {
+            &mut self.story_memory.browser_mut(scope.kind).search
+        } else {
+            &mut self.story_memory.scratch
+        }
+    }
+    pub(crate) fn story_title_lens(&mut self, scope: &story_browser::Scope) -> &mut TextEdit {
+        if !self.workspace_input_blocked() && scope.focused && self.story_scope_current(scope, true)
+        {
+            &mut self.new_story_title
+        } else {
+            &mut self.story_memory.scratch
+        }
+    }
+    pub(crate) fn story_toggle_resolved(&mut self, scope: &story_browser::Scope) {
+        if self.blocked()
+            || !self.story_scope_current(scope, false)
+            || scope.kind != story_browser::Kind::Threads
+        {
+            return;
+        }
+        let browser = self.story_memory.browser(scope.kind);
+        if browser.search.is_composing()
+            || self.new_story_title.is_composing()
+            || !browser.search.text.trim().is_empty()
+        {
+            return;
+        }
+        self.story_memory.browser_mut(scope.kind).toggle_resolved();
+    }
+    pub(crate) fn story_open(&mut self, scope: &story_browser::Scope, id: &str) -> bool {
+        if self.blocked()
+            || self.draft_dirty()
+            || self.model.map_label_dirty()
+            || !self.story_scope_current(scope, false)
+            || self.story_memory.browser(scope.kind).search.is_composing()
+            || self.new_story_title.is_composing()
+        {
+            return false;
+        }
+        if !self
+            .campaign
+            .as_ref()
+            .is_some_and(|c| story_browser::may_open(c, scope, id))
+        {
+            return false;
+        }
+        let scope = scope.clone();
+        let id = id.to_owned();
+        self.report(move |m| m.open_story_directory_record(scope, id));
+        true
+    }
+    pub(crate) fn story_create(&mut self, scope: &story_browser::Scope) {
+        if self.blocked()
+            || self.draft_dirty()
+            || self.model.map_label_dirty()
+            || !scope.focused
+            || !self.story_scope_current(scope, false)
+            || self.story_memory.browser(scope.kind).search.is_composing()
+            || self.new_story_title.is_composing()
+        {
+            return;
+        }
+        let title = self.new_story_title.text.clone();
+        let scope = scope.clone();
+        self.report(move |m| m.create_story_from_directory(scope, title));
+    }
+
     fn refresh_hierarchy_mounts(&self) {
         let mut mounts = self.hierarchy_mounts.borrow_mut();
         let Some(w) = self.workspace.as_ref().filter(|_| {
@@ -10310,6 +10604,7 @@ impl State {
     pub(crate) fn invalidate_directory_scroll_mount(&self) {
         self.note_copy_epoch.revoke();
         self.hierarchy_mounts.borrow_mut().clear();
+        self.story_mounts.borrow_mut().clear();
         self.comparison_image_mounts.borrow_mut().clear();
         if !self.directory_observer_scope.borrow().is_empty() {
             self.directory_observer_scope.borrow_mut().clear();
@@ -10330,6 +10625,7 @@ impl State {
     }
     pub(crate) fn begin_directory_scroll_render(&self) {
         self.refresh_hierarchy_mounts();
+        self.refresh_story_mounts();
         let old = std::mem::take(&mut *self.directory_observer_scope.borrow_mut());
         let mounts = self.directory_mounts();
         let new_focused = mounts.iter().any(|(_, _, _, f)| *f);
@@ -15736,6 +16032,11 @@ impl State {
     }
     fn sync_editors(&mut self, discard_authorized: bool) -> Result<(), String> {
         self.hierarchy_memory.sync(
+            self.generation,
+            self.model.campaign.as_ref(),
+            self.model.active_path.clone(),
+        );
+        self.story_memory.sync(
             self.generation,
             self.model.campaign.as_ref(),
             self.model.active_path.clone(),
@@ -23217,6 +23518,128 @@ mod tests {
             ui.model
                 .open_hierarchy_record(scope, "missing".into())
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn story_directory_local_filter_scope_and_retired_mount_never_open_wrong_row() {
+        let mut model = Model::connect();
+        model.campaign_name = TextEdit::new("Synthetic story directory");
+        model.request_new().unwrap();
+        model
+            .create_story(RecordKind::Session, "Synthetic session".into())
+            .unwrap();
+        let id = model.campaign.as_ref().unwrap().sessions[0].id.clone();
+        model
+            .workspace_action(WorkspaceAction::Open {
+                destination: Destination::Directory {
+                    directory: crate::workspace::DirectoryKind::Sessions,
+                },
+                pane_id: None,
+            })
+            .unwrap();
+        let mut ui = State::new();
+        ui.starting = false;
+        ui.model = model;
+        ui.sync_editors(false).unwrap();
+        ui.begin_directory_scroll_render();
+        let w = ui.workspace.as_ref().unwrap();
+        let pane = w.state.working.focused_pane;
+        let tab = w.focused_tab().unwrap().clone();
+        let scope = ui
+            .story_scope(pane, &tab, story_browser::Kind::Sessions)
+            .unwrap();
+        let rev = ui.revision;
+        let wr = scope.workspace_revision;
+        ui.story_search_lens(&scope).replace_text("No match");
+        assert!(!ui.story_scope_current(&scope, false));
+        assert!(!ui.story_open(&scope, &id));
+        let no_match = ui
+            .story_scope(pane, &tab, story_browser::Kind::Sessions)
+            .unwrap();
+        assert!(
+            ui.model
+                .open_story_directory_record(no_match.clone(), id.clone())
+                .is_err()
+        );
+        assert_eq!(ui.workspace.as_ref().unwrap().workspace_revision, wr);
+        ui.story_search_lens(&no_match).replace_text("Synthetic");
+        let current = ui
+            .story_scope(pane, &tab, story_browser::Kind::Sessions)
+            .unwrap();
+        assert!(
+            ui.model
+                .open_story_directory_record(current.clone(), id.clone())
+                .is_ok()
+        );
+        ui.sync_editors(false).unwrap();
+        ui.begin_directory_scroll_render();
+        assert_eq!(ui.revision, rev);
+        assert_eq!(
+            ui.model.focused_editor_target(),
+            Some(EditorTarget::Session { id: id.clone() })
+        );
+        ui.story_search_lens(&current).replace_text("stale input");
+        assert_eq!(
+            ui.story_browser(story_browser::Kind::Sessions).search.text,
+            "Synthetic"
+        );
+        assert!(ui.model.open_story_directory_record(current, id).is_err());
+        assert_eq!(ui.revision, rev);
+    }
+
+    #[test]
+    fn story_directory_title_preedit_rejects_retained_resolved_toggle() {
+        let mut model = Model::connect();
+        model.campaign_name = TextEdit::new("Synthetic thread directory");
+        model.request_new().unwrap();
+        model
+            .create_story(RecordKind::Thread, "Synthetic thread".into())
+            .unwrap();
+        model
+            .workspace_action(WorkspaceAction::Open {
+                destination: Destination::Directory {
+                    directory: crate::workspace::DirectoryKind::Threads,
+                },
+                pane_id: None,
+            })
+            .unwrap();
+        let mut ui = State::new();
+        ui.starting = false;
+        ui.model = model;
+        ui.sync_editors(false).unwrap();
+        let mut rt = rune::Runtime::new(ui, crate::view, (1360., 1000.), rune::Env::new(true, 1.));
+        settle_inventory(&mut rt);
+        let w = rt.state.workspace.as_ref().unwrap();
+        let pane = w.state.working.focused_pane;
+        let tab = w.focused_tab().unwrap().clone();
+        let scope = rt
+            .state
+            .story_scope(pane, &tab, story_browser::Kind::Threads)
+            .unwrap();
+        let (x, y) = rt.find("new-story-title").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle_inventory(&mut rt);
+        rt.ime(rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+        settle_inventory(&mut rt);
+        assert!(rt.state.new_story_title.is_composing());
+        rt.state.story_toggle_resolved(&scope);
+        assert!(
+            !rt.state
+                .story_browser(story_browser::Kind::Threads)
+                .resolved_open
+        );
+        assert!(rt.state.new_story_title.is_composing());
+        rt.ime(rune::Ime::Commit("確定".into()));
+        settle_inventory(&mut rt);
+        assert_eq!(rt.state.new_story_title.text, "確定");
+        rt.state.story_toggle_resolved(&scope);
+        assert!(
+            rt.state
+                .story_browser(story_browser::Kind::Threads)
+                .resolved_open
         );
     }
 

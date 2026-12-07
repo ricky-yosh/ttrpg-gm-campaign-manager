@@ -1439,6 +1439,161 @@ fn public_card_record_panel(state: &State, kit: &Kit, regular: impl FnOnce() -> 
             .child(regular())
     }
 }
+fn story_directory(
+    state: &State,
+    kit: &Kit,
+    pane: Id,
+    tab: &Tab,
+    kind: crate::story_directory::Kind,
+) -> El {
+    use crate::story_directory::{self as story, Group};
+    let scope = state.story_scope(pane, tab, kind);
+    let browser = state.story_browser(kind);
+    let mut body = col()
+        .key(format!("directory-{pane}-story-browser"))
+        .w_full()
+        .min_w(0.)
+        .gap(8.)
+        .padding(16.)
+        .child(heading(kind.directory().label()));
+    if let Some(owner) = scope.as_ref().filter(|s| s.focused) {
+        let title_scope = owner.clone();
+        let create_scope = owner.clone();
+        let query_scope = owner.clone();
+        body = body
+            .child(input(
+                &state.new_story_title,
+                "new-story-title",
+                "New story record title",
+                move |s| s.story_title_lens(&title_scope),
+            ))
+            .child(
+                Button::new("Create record")
+                    .variant(ButtonVariant::Contrast)
+                    .disabled(
+                        state.blocked()
+                            || state.draft_dirty()
+                            || state.map_label_dirty()
+                            || browser.search.is_composing()
+                            || state.new_story_title.is_composing(),
+                    )
+                    .on_press(move |s: &mut State| s.story_create(&create_scope))
+                    .build(kit)
+                    .key("create-story"),
+            )
+            .child(input(
+                &browser.search,
+                &format!("directory-{pane}-story-search"),
+                kind.search_label(),
+                move |s| s.story_search_lens(&query_scope),
+            ));
+    } else if !browser.search.text.is_empty() {
+        body = body.child(muted(format!("Filter: {}", browser.search.text)));
+    }
+    let Some(c) = state.campaign.as_ref() else {
+        return body;
+    };
+    let directory = match story::browse(c, kind, &browser.search.text, browser.resolved_open) {
+        Ok(d) => d,
+        Err(e) => return body.child(muted(e)),
+    };
+    let searching = !browser.search.text.trim().is_empty();
+    let disabled = scope.is_none()
+        || state.blocked()
+        || state.draft_dirty()
+        || state.map_label_dirty()
+        || browser.search.is_composing()
+        || state.new_story_title.is_composing();
+    for section in directory.sections {
+        let group = section.group;
+        let mut card = col()
+            .key(format!("directory-{pane}-story-group-{}", group.key()))
+            .w_full()
+            .gap(5.);
+        if group == Group::Resolved {
+            let owner = scope.clone();
+            card = card.child(
+                Button::new(format!(
+                    "{} {} · {}",
+                    if section.expanded { "−" } else { "+" },
+                    group.label(),
+                    section.count
+                ))
+                .variant(ButtonVariant::Ghost)
+                .disabled(
+                    scope.is_none()
+                        || state.blocked()
+                        || browser.search.is_composing()
+                        || searching
+                        || state.new_story_title.is_composing(),
+                )
+                .on_press(move |s: &mut State| {
+                    if let Some(owner) = owner.as_ref() {
+                        s.story_toggle_resolved(owner)
+                    }
+                })
+                .build(kit)
+                .key(format!("directory-{pane}-story-resolved-toggle")),
+            );
+        } else {
+            card = card.child(heading(&format!("{} · {}", group.label(), section.count)));
+        }
+        if section.count == 0 {
+            card = card.child(muted(if searching {
+                "No matches"
+            } else {
+                "No records in this group"
+            }));
+        }
+        for entry in section.rows {
+            let owner = scope.clone();
+            let key_owner = owner.clone();
+            let id = entry.id.clone();
+            let keyboard_id = id.clone();
+            let label = if entry.detail.is_empty() {
+                entry.caption
+            } else {
+                format!("{} · {}", entry.caption, entry.detail)
+            };
+            let control = Button::new(label)
+                .variant(ButtonVariant::Ghost)
+                .disabled(disabled)
+                .on_press(move |s: &mut State| {
+                    if let Some(owner) = owner.as_ref() {
+                        s.story_open(owner, &id);
+                    }
+                })
+                .build(kit)
+                .key(format!("directory-{pane}-story-{}", entry.active_index))
+                .on_key_preview(move |s: &mut State, event, tx| {
+                    if event.key != rune::Key::Enter
+                        || event.mods.shift
+                        || event.mods.cmd
+                        || event.mods.alt
+                        || event.mods.ctrl
+                        || event.mods.logo
+                        || tx.key_modifier_state().alt_graph()
+                    {
+                        return false;
+                    }
+                    if let Some(owner) = key_owner.as_ref() {
+                        s.story_open(owner, &keyboard_id);
+                        true
+                    } else {
+                        false
+                    }
+                });
+            card = card.child(control);
+        }
+        body = body.child(card);
+    }
+    if directory.truncated {
+        body = body.child(muted(
+            "Showing bounded matching records; use global Search for additional records.",
+        ));
+    }
+    body
+}
 fn hierarchy_directory(
     state: &State,
     kit: &Kit,
@@ -1871,24 +2026,8 @@ fn pane_record_content(
                     .child(if state.editor_archived(&tab.destination){muted("Archived record (read only). Restore it explicitly before editing.")}else if focused{muted("Accepted story record unavailable; reopen or refresh explicitly.")}else{button(kit,&format!("focus-pane-{pane_id}"),"Focus to edit",true,true,Action::Focus{tab_id:tab.id})})
             }
         }
-        Destination::Directory{directory:directory_kind@(DirectoryKind::Sessions|DirectoryKind::Threads)}=>{
-            let (record_kind,archive_kind)=match directory_kind{DirectoryKind::Sessions=>(RecordKind::Session,"session"),_=>(RecordKind::Thread,"thread")};
-            let mut directory=col().w_full().padding(16.).gap(10.).child(heading(directory_kind.label()));
-            if focused{
-                directory=directory.child(input(&state.new_story_title,"new-story-title","New story record title",|s|&mut s.new_story_title))
-                    .child(action_button(kit,"create-story","Create record",true,move|s|{
-                        let title=s.new_story_title.text.clone();
-                        s.report(move|model|model.create_story(record_kind,title));
-                    }));
-            }
-            if let Some(c)=&state.campaign{
-                let records=match directory_kind{DirectoryKind::Sessions=>&c.sessions,_=>&c.threads};
-                for (index,record) in records.iter().filter(|r|!c.is_archived(archive_kind,&r.id)).enumerate(){
-                    directory=directory.child(button(kit,&format!("directory-{pane_id}-story-{index}"),&record.title,false,true,Action::Open{destination:Destination::Record{record_kind,record_id:record.id.clone()},pane_id:Some(pane_id)}));
-                }
-            }
-            directory
-        }
+        Destination::Directory{directory:DirectoryKind::Sessions}=>story_directory(state,kit,pane_id,tab,crate::story_directory::Kind::Sessions),
+        Destination::Directory{directory:DirectoryKind::Threads}=>story_directory(state,kit,pane_id,tab,crate::story_directory::Kind::Threads),
         Destination::Directory { directory: DirectoryKind::Maps } => {
             let mut directory = col().w_full().padding(16.0).gap(10.0).child(heading("Maps"));
             if focused {directory=directory.child(crate::map_view::create_map_panel(state,kit));}
