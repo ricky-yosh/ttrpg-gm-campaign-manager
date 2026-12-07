@@ -17,6 +17,7 @@ mod location_faction;
 mod map_authoring;
 mod map_canvas;
 mod map_display_tools;
+mod map_pin_location_view;
 mod map_view;
 mod maps;
 mod party_knowledge_view;

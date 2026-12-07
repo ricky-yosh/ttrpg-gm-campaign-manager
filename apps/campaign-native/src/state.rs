@@ -2,6 +2,7 @@
 //! validation, persistence and Presenter semantics remain in the CLI host.
 
 use crate::creature_catalog_view as creatures;
+use crate::map_pin_location_view as compound;
 use crate::{
     camera_checkpoint::{
         self, Accepted as CameraAccepted, Attempt as CameraAttempt, Queue as CameraQueue,
@@ -717,6 +718,12 @@ struct CreatureMount {
     map_id: Option<String>,
     map_mount_epoch: Option<u64>,
 }
+struct CompoundAck {
+    submission: compound::Submission,
+    ack: compound::Ack,
+    map: compound::MapReply,
+    location: compound::LocationReply,
+}
 pub struct Model {
     host: Option<Client>,
     pub campaign: Option<CampaignOverview>,
@@ -731,6 +738,8 @@ pub struct Model {
     creature_ack: Option<(creatures::CreatureSubmission, creatures::CreatureAck)>,
     marker_loaded: Option<(CreatureMount, creatures::Registry, creatures::AcceptedMap)>,
     marker_ack: Option<(creatures::MarkerSubmission, creatures::MarkerAck)>,
+    compound_loaded: Option<(CreatureMount, compound::AcceptedMap)>,
+    compound_ack: Option<Box<CompoundAck>>,
     pub(crate) lifecycle_panel: Option<LifecyclePanel>,
     pub(crate) archive_directory: Option<LifecycleDirectory>,
     pub(crate) read_only_record: Option<ReadOnlyRecord>,
@@ -799,6 +808,8 @@ impl Model {
             creature_ack: None,
             marker_loaded: None,
             marker_ack: None,
+            compound_loaded: None,
+            compound_ack: None,
             lifecycle_panel: None,
             archive_directory: None,
             read_only_record: None,
@@ -867,6 +878,8 @@ impl Model {
             creature_ack: None,
             marker_loaded: self.marker_loaded.clone(),
             marker_ack: None,
+            compound_loaded: self.compound_loaded.clone(),
+            compound_ack: None,
             lifecycle_panel: self.lifecycle_panel.clone(),
             archive_directory: self.archive_directory.clone(),
             read_only_record: self.read_only_record.clone(),
@@ -977,6 +990,7 @@ impl Model {
             self.item_catalog = None;
             self.creature_loaded = None;
             self.marker_loaded = None;
+            self.compound_loaded = None;
             self.scene_directory = None;
         }
         if !same_campaign || reset_selection {
@@ -2500,6 +2514,230 @@ impl Model {
         })();
         if result.is_err() {
             self.host()?.require_reconcile(method);
+        }
+        result
+    }
+    fn read_compound(
+        &mut self,
+        mount: &CreatureMount,
+        scope: &compound::Scope,
+        dirty: bool,
+    ) -> Result<
+        (
+            CampaignState,
+            serde_json::Value,
+            compound::AcceptedMap,
+            compound::MapReply,
+        ),
+        String,
+    > {
+        if self.creature_mount().as_ref() != Some(mount)
+            || mount.map_id.as_deref() != Some(scope.map_id.as_str())
+            || mount.path != scope.package_path
+            || mount.campaign_id != scope.campaign_id
+            || mount.layout != scope.layout_id
+            || mount.tab != scope.tab_id
+        {
+            return Err("Compound atlas scope changed.".into());
+        }
+        let mut raw: serde_json::Value = self
+            .host()?
+            .call("campaign.inspect", serde_json::json!({}))?;
+        let snapshot: CampaignState =
+            serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?;
+        if snapshot.revision != scope.revision
+            || snapshot.path != scope.package_path
+            || snapshot.dirty != dirty
+            || snapshot
+                .campaign
+                .as_ref()
+                .is_none_or(|c| c.id != scope.campaign_id)
+        {
+            return Err("Compound campaign inspection scope differs.".into());
+        }
+        let campaign = raw["campaign"].take();
+        let archives = campaign["recordLifecycle"]["archived"]
+            .as_array()
+            .ok_or("Missing retained archives.")?;
+        let choices = |key: &str, kind: &str| -> Result<Vec<compound::Choice>, String> {
+            campaign[key]
+                .as_array()
+                .ok_or("Missing catalog records.")?
+                .iter()
+                .map(|r| {
+                    let id = r["id"].as_str().ok_or("Missing catalog ID.")?.to_owned();
+                    let name = r["name"]
+                        .as_str()
+                        .ok_or("Missing catalog name.")?
+                        .to_owned();
+                    let archived = archives
+                        .iter()
+                        .any(|a| a["kind"].as_str() == Some(kind) && a["id"].as_str() == Some(&id));
+                    Ok(compound::Choice { id, name, archived })
+                })
+                .collect()
+        };
+        let mut known = HashSet::from([scope.campaign_id.clone()]);
+        let mut identities = |rows: &serde_json::Value| -> Result<(), String> {
+            for r in rows.as_array().ok_or("Missing identity list.")? {
+                known.insert(
+                    r["id"]
+                        .as_str()
+                        .ok_or("Missing exact retained identity.")?
+                        .to_owned(),
+                );
+            }
+            Ok(())
+        };
+        for key in [
+            "locations",
+            "maps",
+            "npcs",
+            "factions",
+            "items",
+            "itemFields",
+            "sessions",
+            "threads",
+            "creatureDefinitions",
+            "creatureInstances",
+        ] {
+            identities(&campaign[key])?;
+        }
+        identities(&campaign["inventory"]["entries"])?;
+        if let Some(scenes) = campaign.get("scenes") {
+            identities(scenes)?;
+        }
+        for map in campaign["maps"].as_array().ok_or("Missing atlas.")? {
+            for key in ["pins", "tokens", "templates"] {
+                identities(&map[key])?;
+            }
+        }
+        for session in campaign["sessions"].as_array().ok_or("Missing sessions.")? {
+            for key in ["beats", "visits"] {
+                if let Some(rows) = session.get(key) {
+                    identities(rows)?;
+                }
+            }
+        }
+        let catalog = compound::Catalog::new(
+            scope.clone(),
+            choices("locations", "location")?,
+            choices("maps", "map")?,
+            known,
+        )?;
+        let map: compound::MapReply = self
+            .host()?
+            .call("map.get", serde_json::json!({"mapId":scope.map_id}))?;
+        let inspected = campaign["maps"]
+            .as_array()
+            .and_then(|maps| {
+                maps.iter()
+                    .find(|m| m["id"].as_str() == Some(scope.map_id.as_str()))
+            })
+            .ok_or("Compound map missing.")?;
+        if map.revision != scope.revision || &map.map != inspected {
+            return Err("Independent compound map readback differs.".into());
+        }
+        let accepted = compound::AcceptedMap::new(scope.clone(), map.map.clone(), catalog)?;
+        Ok((snapshot, campaign, accepted, map))
+    }
+    fn load_compound(
+        &mut self,
+        mount: CreatureMount,
+        scope: compound::Scope,
+    ) -> Result<(), String> {
+        if self.revision != scope.revision {
+            return Err("Compound map revision changed.".into());
+        }
+        let (_, _, accepted, _) = self.read_compound(&mount, &scope, self.campaign_dirty)?;
+        if self
+            .active_map
+            .as_ref()
+            .is_none_or(|m| &m.raw_record != accepted.raw())
+        {
+            return Err("Compound atlas source differs.".into());
+        }
+        self.compound_loaded = Some((mount, accepted));
+        self.status = "Draft new private location and pin; no records created.".into();
+        Ok(())
+    }
+    fn apply_compound(
+        &mut self,
+        mount: CreatureMount,
+        sub: compound::Submission,
+    ) -> Result<(), String> {
+        let scope = &sub.guard().scope;
+        if self.revision != scope.revision {
+            return Err("Compound map revision changed.".into());
+        }
+        let (_, mut before, accepted, _) =
+            self.read_compound(&mount, scope, self.campaign_dirty)?;
+        if self
+            .compound_loaded
+            .as_ref()
+            .is_none_or(|(m, a)| m != &mount || a != &accepted)
+            || self
+                .active_map
+                .as_ref()
+                .is_none_or(|m| &m.raw_record != accepted.raw())
+        {
+            return Err("Compound draft source changed.".into());
+        }
+        sub.validate_source(&accepted)?;
+        let ack: compound::Ack = self.host()?.call(sub.method(), sub.params())?;
+        let result = (|| {
+            if !sub.matches_ack(&ack) {
+                return Err("Compound exact acknowledgement differs.".into());
+            }
+            let mut next_scope = scope.clone();
+            next_scope.revision = sub.expected_revision();
+            next_scope.mount_epoch = next_scope
+                .mount_epoch
+                .checked_add(1)
+                .ok_or("Compound epoch exhausted.")?;
+            let (snapshot, after, next, map) = self.read_compound(&mount, &next_scope, true)?;
+            let lid = ack.location["id"]
+                .as_str()
+                .ok_or("Missing acknowledged location.")?;
+            let location: compound::LocationReply = self
+                .host()?
+                .call("location.get", serde_json::json!({"locationId":lid}))?;
+            if !sub.matches_readback(&ack, &next, &map, &location) {
+                return Err("Compound independent readback differs.".into());
+            }
+            before["locations"]
+                .as_array_mut()
+                .ok_or("Missing accepted locations.")?
+                .push(ack.location.clone());
+            let owner = before["maps"]
+                .as_array_mut()
+                .and_then(|ms| {
+                    ms.iter_mut()
+                        .find(|m| m["id"].as_str() == Some(scope.map_id.as_str()))
+                })
+                .ok_or("Missing accepted atlas owner.")?;
+            *owner = ack.map.clone();
+            before["updatedAt"] = after["updatedAt"].clone();
+            if before != after {
+                return Err("Compound whole-campaign transition differs.".into());
+            }
+            self.accept_snapshot(snapshot, false);
+            self.refresh_active_map_exact(Some(&ack.map))?;
+            self.refresh_maps()?;
+            self.compound_loaded = Some((mount, next));
+            self.compound_ack = Some(Box::new(CompoundAck {
+                submission: sub.clone(),
+                ack,
+                map,
+                location,
+            }));
+            self.external_draft_dirty = false;
+            self.status =
+                "One private location and hidden pin edit accepted. Save explicitly.".into();
+            Ok(())
+        })();
+        if result.is_err() {
+            self.host()?.require_reconcile(sub.method());
         }
         result
     }
@@ -5527,6 +5765,12 @@ pub struct State {
     marker_host_generation: u64,
     marker_source: Option<creatures::Source>,
     marker_pending: Option<creatures::MarkerSubmission>,
+    compound_draft: Option<compound::Draft>,
+    compound_pending: Option<compound::Submission>,
+    compound_epoch: u64,
+    compound_mount: Option<CreatureMount>,
+    stale_compound_name: TextEdit,
+    stale_compound_label: TextEdit,
     marker_page: usize,
     marker_source_page: usize,
     stale_creature_input: TextEdit,
@@ -5657,6 +5901,12 @@ impl State {
             marker_host_generation: 0,
             marker_source: None,
             marker_pending: None,
+            compound_draft: None,
+            compound_pending: None,
+            compound_epoch: 0,
+            compound_mount: None,
+            stale_compound_name: TextEdit::new(""),
+            stale_compound_label: TextEdit::new(""),
             marker_page: 0,
             marker_source_page: 0,
             stale_creature_input: TextEdit::new(""),
@@ -5771,7 +6021,8 @@ impl State {
             || self.stale_creature_input.is_composing()
     }
     fn other_creature_dirty(&self) -> bool {
-        !self.stale_creature_input.text.is_empty()
+        self.compound_dirty()
+            || !self.stale_creature_input.text.is_empty()
             || self.stale_creature_input.is_composing()
             || self.model.npc_draft_dirty()
             || self.model.map_label_dirty()
@@ -5905,6 +6156,232 @@ impl State {
             Err(e) => self.model.status = e,
         }
     }
+    fn compound_detached_dirty(&self) -> bool {
+        !self.stale_compound_name.text.is_empty()
+            || self.stale_compound_name.is_composing()
+            || !self.stale_compound_label.text.is_empty()
+            || self.stale_compound_label.is_composing()
+    }
+    fn compound_dirty(&self) -> bool {
+        self.compound_detached_dirty()
+            || self
+                .compound_draft
+                .as_ref()
+                .is_some_and(compound::Draft::is_dirty)
+    }
+    fn other_compound_dirty(&self) -> bool {
+        self.model.npc_draft_dirty()
+            || self.model.map_label_dirty()
+            || self.creature_dirty()
+            || self.marker_dirty()
+            || self.session_editor.capture_dirty()
+            || self.artwork_dirty()
+            || self.relationship_dirty()
+            || self.faction_dirty()
+            || self.public_card_dirty()
+            || self.session_places_dirty()
+            || self.other_record_editor_dirty()
+    }
+    fn sync_compound_draft(&mut self) {
+        if self.compound_dirty() {
+            return;
+        }
+        let Some((mount, accepted)) = self.model.compound_loaded.as_ref() else {
+            self.compound_draft = None;
+            self.compound_mount = None;
+            return;
+        };
+        if self.model.creature_mount().as_ref() != Some(mount)
+            || accepted.scope().revision != self.model.revision
+            || accepted.scope().host_generation != self.generation
+        {
+            self.compound_draft = None;
+            self.compound_mount = None;
+            self.model.compound_loaded = None;
+            return;
+        }
+        if self.compound_draft.is_none() {
+            self.compound_mount = Some(mount.clone());
+            self.compound_draft = Some(compound::Draft::new(accepted.clone()));
+        }
+    }
+    pub(crate) fn compound_view_data(&self) -> Option<&compound::Draft> {
+        let (mount, accepted) = self.model.compound_loaded.as_ref()?;
+        let draft = self.compound_draft.as_ref()?;
+        (self.compound_mount.as_ref() == Some(mount)
+            && self.model.creature_mount().as_ref() == Some(mount)
+            && accepted.scope().revision == self.model.revision
+            && accepted.scope().host_generation == self.generation
+            && draft.accepted() == accepted)
+            .then_some(draft)
+    }
+    pub(crate) fn load_compound(&mut self) {
+        if self.blocked()
+            || self.draft_dirty()
+            || self.map_label_dirty()
+            || self.marker_view_data().is_some()
+        {
+            return;
+        }
+        let Some(mount) = self.model.creature_mount().filter(|m| m.map_id.is_some()) else {
+            return;
+        };
+        let Some(epoch) = self.compound_epoch.checked_add(1) else {
+            return;
+        };
+        self.compound_epoch = epoch;
+        let scope = compound::Scope {
+            host_generation: self.generation,
+            package_path: mount.path.clone(),
+            campaign_id: mount.campaign_id.clone(),
+            revision: self.model.revision,
+            layout_id: mount.layout,
+            tab_id: mount.tab,
+            map_id: mount.map_id.clone().unwrap(),
+            mount_epoch: epoch,
+        };
+        self.show_map_authoring = false;
+        self.show_map_tools = false;
+        self.cancel_display_pointer();
+        if let Some(map) = self.model.active_map.as_mut() {
+            map.canvas.cancel();
+        }
+        self.report(move |m| m.load_compound(mount, scope));
+    }
+    fn compound_guard_current(&self, g: &compound::Guard) -> bool {
+        self.compound_view_data().is_some_and(|d| d.guard() == *g)
+    }
+    pub(crate) fn compound_input(
+        &mut self,
+        g: &compound::Guard,
+        field: compound::Field,
+    ) -> &mut TextEdit {
+        if !self.workspace_input_blocked()
+            && !self.other_compound_dirty()
+            && !self.compound_detached_dirty()
+            && self.compound_guard_current(g)
+        {
+            self.editor_generation = self.editor_generation.wrapping_add(1);
+            let (_, accepted) = self.model.compound_loaded.as_ref().unwrap();
+            return self
+                .compound_draft
+                .as_mut()
+                .unwrap()
+                .input(accepted, g, field, true);
+        }
+        match field {
+            compound::Field::Name => &mut self.stale_compound_name,
+            compound::Field::Label => &mut self.stale_compound_label,
+        }
+    }
+    pub(crate) fn compound_event(&mut self, g: compound::Guard, event: compound::Event) {
+        if self.blocked()
+            || self.other_compound_dirty()
+            || self.compound_detached_dirty()
+            || !self.compound_guard_current(&g)
+        {
+            return;
+        }
+        let Some(map) = self.active_map.as_ref() else {
+            return;
+        };
+        let (mount, accepted) = self.model.compound_loaded.as_ref().unwrap();
+        let mount = mount.clone();
+        let viewport = map.canvas.viewport();
+        let camera = map.canvas.camera();
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        match self
+            .compound_draft
+            .as_mut()
+            .unwrap()
+            .event(accepted, &g, event, viewport, camera, true)
+        {
+            Ok(compound::Effect::None) => {}
+            Ok(compound::Effect::Armed(_)) => {
+                self.model.status = "Click the artwork to choose a provisional point.".into()
+            }
+            Ok(compound::Effect::Cancelled) => {
+                self.compound_draft = None;
+                self.compound_mount = None;
+                self.model.compound_loaded = None;
+                self.model.status =
+                    "Provisional location and pin canceled; no records created.".into();
+            }
+            Ok(compound::Effect::Submit(sub)) => {
+                let sent = sub.as_ref().clone();
+                match self.submit_inner(
+                    Box::new(move |m| m.apply_compound(mount, sent)),
+                    false,
+                    false,
+                ) {
+                    Ok(()) => self.compound_pending = Some(*sub),
+                    Err(e) => {
+                        let _ = self.compound_draft.as_mut().unwrap().rejected(&sub);
+                        self.model.status = e;
+                    }
+                }
+            }
+            Err(e) => self.model.status = e,
+        }
+    }
+    pub(crate) fn compound_canvas_event(
+        &mut self,
+        captured_open: bool,
+        captured: Option<&compound::CanvasGuard>,
+        event: &CanvasEvent,
+    ) -> bool {
+        if matches!(event, CanvasEvent::CameraChanged(_)) {
+            return false;
+        }
+        if !captured_open {
+            return self.compound_view_data().is_some();
+        }
+        let Some(g) = captured else {
+            return true;
+        };
+        if self.blocked()
+            || self.other_compound_dirty()
+            || self.compound_detached_dirty()
+            || !self.compound_guard_current(g.guard())
+        {
+            return true;
+        }
+        if let CanvasEvent::PlacementClicked(screen) = event {
+            let Some(map) = self.active_map.as_ref() else {
+                return true;
+            };
+            let viewport = map.canvas.viewport();
+            let camera = map.canvas.camera();
+            let Some(geometry) = crate::map_canvas::Geometry::new(
+                [map.record.width, map.record.height],
+                viewport,
+                camera,
+            ) else {
+                return true;
+            };
+            let point = geometry.screen_to_map(*screen);
+            if !(0.0..=viewport.width).contains(&screen.x)
+                || !(0.0..=viewport.height).contains(&screen.y)
+            {
+                return true;
+            }
+            let (_, accepted) = self.model.compound_loaded.as_ref().unwrap();
+            match self
+                .compound_draft
+                .as_mut()
+                .unwrap()
+                .stage_point(accepted, g, viewport, camera, point, true)
+            {
+                Ok(()) => {
+                    self.editor_generation = self.editor_generation.wrapping_add(1);
+                    self.model.status =
+                        "Review explicit artwork point; nothing created until Confirm.".into();
+                }
+                Err(e) => self.model.status = e,
+            }
+        }
+        true
+    }
     fn marker_dirty(&self) -> bool {
         self.marker_source.is_some()
             || self
@@ -5962,6 +6439,39 @@ impl State {
     }
     pub(crate) fn retained_atlas_draft(&self) -> Vec<String> {
         let mut values = vec![];
+        if let Some(d) = self.compound_draft.as_ref().filter(|d| {
+            d.is_dirty()
+                && (d.in_flight()
+                    || self.compound_view_data().is_none()
+                    || self.compound_detached_dirty())
+        }) {
+            let g = d.guard();
+            let (parent, destination) = d.retained_choices();
+            values.push(format!("Compound new location+pin draft · map {} · revision {} · parent {parent:?} · destination {destination:?}",g.scope.map_id,g.scope.revision));
+            if let Some(p) = d.ghost_point() {
+                values.push(format!("Artwork point: {}, {}", p.x, p.y));
+            }
+            for (caption, text, composition) in d.retained() {
+                if !text.is_empty() {
+                    values.push(format!("{caption}: {text}"));
+                }
+                if let Some(p) = composition {
+                    values.push(format!("Uncommitted composition: {p}"));
+                }
+            }
+        }
+        for (caption, e) in [
+            ("Detached location name", &self.stale_compound_name),
+            ("Detached pin label", &self.stale_compound_label),
+        ] {
+            if !e.text.is_empty() {
+                values.push(format!("{caption}: {}", e.text));
+            }
+            if let Some((p, _)) = e.preedit() {
+                values.push(format!("Uncommitted {caption}: {p}"));
+            }
+        }
+
         if let Some(c) = self
             .creature_composer
             .as_ref()
@@ -6443,7 +6953,8 @@ impl State {
         ]
     }
     fn record_editor_dirty(&self) -> bool {
-        self.marker_dirty()
+        self.compound_dirty()
+            || self.marker_dirty()
             || self.creature_dirty()
             || self.artwork_dirty()
             || self.relationship_dirty()
@@ -6566,7 +7077,8 @@ impl State {
         self.editor_generation = self.editor_generation.wrapping_add(1);
     }
     fn other_relationship_dirty(&self) -> bool {
-        self.creature_dirty()
+        self.compound_dirty()
+            || self.creature_dirty()
             || self.marker_dirty()
             || self.other_record_editor_dirty()
             || self.artwork_dirty()
@@ -7231,7 +7743,8 @@ impl State {
     }
 
     fn other_faction_dirty(&self) -> bool {
-        self.creature_dirty()
+        self.compound_dirty()
+            || self.creature_dirty()
             || self.marker_dirty()
             || self.relationship_dirty()
             || self.other_record_editor_dirty()
@@ -7490,7 +8003,8 @@ impl State {
             })
     }
     fn other_card_draft_dirty(&self) -> bool {
-        self.creature_dirty()
+        self.compound_dirty()
+            || self.creature_dirty()
             || self.marker_dirty()
             || self.relationship_dirty()
             || self.other_record_editor_dirty()
@@ -7667,7 +8181,8 @@ impl State {
             })
     }
     fn other_session_place_draft_dirty(&self) -> bool {
-        self.creature_dirty()
+        self.compound_dirty()
+            || self.creature_dirty()
             || self.marker_dirty()
             || self.relationship_dirty()
             || self.other_record_editor_dirty()
@@ -7955,7 +8470,7 @@ impl State {
         &mut self.map_tools
     }
     pub fn toggle_map_tools(&mut self) {
-        if self.marker_view_data().is_some() {
+        if self.marker_view_data().is_some() || self.compound_view_data().is_some() {
             return;
         }
         if self.blocked() {
@@ -8270,7 +8785,7 @@ impl State {
         self.model.status = "Placement canceled; accepted map unchanged.".into();
     }
     pub fn toggle_map_authoring(&mut self) {
-        if self.marker_view_data().is_some() {
+        if self.marker_view_data().is_some() || self.compound_view_data().is_some() {
             return;
         }
         if self.map_tools.is_dirty() {
@@ -8623,6 +9138,9 @@ impl State {
     }
 
     fn candidate_editor(&self) -> Result<Option<EditorSubmission>, String> {
+        if self.compound_dirty() {
+            return Err("Confirm or discard the compound new location and pin draft explicitly before Save or switching.".into());
+        }
         if self.creature_dirty() || self.marker_dirty() {
             return Err("Confirm or discard the fictional creature/marker draft explicitly before Save or switching.".into());
         }
@@ -8793,6 +9311,12 @@ impl State {
         }
     }
     fn discard_all_editors(&mut self) {
+        self.compound_draft = None;
+        self.compound_pending = None;
+        self.compound_mount = None;
+        self.model.compound_loaded = None;
+        self.stale_compound_name = TextEdit::new("");
+        self.stale_compound_label = TextEdit::new("");
         self.marker_draft = None;
         self.marker_source = None;
         self.marker_mount = None;
@@ -9619,6 +10143,13 @@ impl State {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.model.description.text.hash(&mut hasher);
         self.editor_generation.hash(&mut hasher);
+        if let Some(d) = &self.compound_draft {
+            d.retained().hash(&mut hasher);
+        }
+        self.stale_compound_name.text.hash(&mut hasher);
+        self.stale_compound_label.text.hash(&mut hasher);
+        self.stale_compound_name.preedit().hash(&mut hasher);
+        self.stale_compound_label.preedit().hash(&mut hasher);
         if let Some(composer) = &self.creature_composer {
             composer.retained().hash(&mut hasher);
         }
@@ -11130,6 +11661,7 @@ impl State {
         }
         let prior_faction_guard = self.faction_guard();
         let prior_faction_catalog = self.faction_panel_catalog.clone();
+        let compound_ack = outcome.model.compound_ack.take();
         let marker_ack = outcome.model.marker_ack.take();
         let creature_ack = outcome.model.creature_ack.take();
         let relationship_ack = outcome.model.relationship_ack.take();
@@ -11271,6 +11803,58 @@ impl State {
                 self.close_player_ui();
             }
         }
+        if let Some(pending) = self.compound_pending.take() {
+            let result = if let Some(result) = compound_ack {
+                (|| {
+                    let (mount, next) = self
+                        .model
+                        .compound_loaded
+                        .as_ref()
+                        .ok_or("Compound independent readback missing.")?;
+                    if result.submission != pending
+                        || self.compound_mount.as_ref() != Some(mount)
+                        || self.model.creature_mount().as_ref() != Some(mount)
+                        || next.scope().host_generation != self.generation
+                        || self.compound_detached_dirty()
+                    {
+                        return Err("Compound draft mount or detached input changed.".into());
+                    }
+                    self.compound_draft
+                        .as_mut()
+                        .ok_or("Retained compound draft missing.")?
+                        .accept(
+                            &pending,
+                            &result.ack,
+                            next.clone(),
+                            &result.map,
+                            &result.location,
+                        )?;
+                    self.compound_epoch = self.compound_epoch.max(next.scope().mount_epoch);
+                    self.compound_draft = None;
+                    self.compound_mount = None;
+                    self.model.compound_loaded = None;
+                    Ok(())
+                })()
+            } else if outcome.error.is_some()
+                && outcome.uncertain.is_none()
+                && outcome.unavailable.is_none()
+                && outcome.unrecognized_ack.is_none()
+            {
+                self.compound_draft
+                    .as_mut()
+                    .ok_or("Retained compound draft missing.".into())
+                    .and_then(|d| d.rejected(&pending))
+            } else {
+                Err("Compound acknowledgement unavailable; do not retry.".into())
+            };
+            if let Err(error) = result {
+                self.reconcile_required = Some(error.clone());
+                self.model.status = error;
+                self.model.blank_player();
+                self.close_player_ui();
+            }
+        }
+        self.sync_compound_draft();
         self.sync_creature_composer();
         self.sync_marker_draft();
         if let Err(error) = camera_result.and_then(|()| self.sync_camera_queue()) {
@@ -13696,6 +14280,58 @@ mod tests {
             .unwrap(),
         );
         (state, camera)
+    }
+
+    #[test]
+    fn compound_atlas_mount_and_detached_input_cannot_bypass_explicit_draft() {
+        use compound::{Choice, Event, Field};
+        use serde_json::json;
+        let (model, _) = camera_model_fixture();
+        let mut ui = State::new();
+        ui.starting = false;
+        ui.model = model;
+        let mount = ui.model.creature_mount().unwrap();
+        let scope = compound::Scope {
+            host_generation: ui.generation,
+            package_path: mount.path.clone(),
+            campaign_id: mount.campaign_id.clone(),
+            revision: ui.model.revision,
+            layout_id: mount.layout,
+            tab_id: mount.tab,
+            map_id: mount.map_id.clone().unwrap(),
+            mount_epoch: 1,
+        };
+        let catalog = compound::Catalog::new(
+            scope.clone(),
+            vec![],
+            vec![Choice {
+                id: "test-map".into(),
+                name: "Synthetic".into(),
+                archived: false,
+            }],
+            HashSet::from(["test-map".into()]),
+        )
+        .unwrap();
+        let raw = json!({"id":"test-map","name":"Synthetic","width":4,"height":4,"pins":[],"visibility":{"pins":{}}});
+        let accepted = compound::AcceptedMap::new(scope, raw, catalog).unwrap();
+        ui.model.compound_loaded = Some((mount, accepted));
+        ui.sync_compound_draft();
+        let g = ui.compound_view_data().unwrap().guard();
+        ui.compound_input(&g, Field::Name).text = "Private new garden".into();
+        assert!(ui.draft_dirty() && ui.candidate_editor().is_err());
+        ui.compound_event(g.clone(), Event::Cancel);
+        assert!(!ui.draft_dirty() && ui.compound_view_data().is_none());
+        ui.compound_input(&g, Field::Name).text = "Late detached private".into();
+        assert!(
+            ui.draft_dirty()
+                && ui
+                    .retained_atlas_draft()
+                    .iter()
+                    .any(|v| v.contains("Late detached private"))
+        );
+        assert!(ui.candidate_editor().is_err());
+        ui.discard_external_draft();
+        assert!(!ui.compound_dirty());
     }
 
     #[cfg(unix)]

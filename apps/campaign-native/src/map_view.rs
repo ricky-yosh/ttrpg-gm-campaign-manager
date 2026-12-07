@@ -26,6 +26,8 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
     let camera_only = state.camera_only_input();
     let marker_view = state.marker_view_data();
     let marker_open = marker_view.is_some();
+    let compound_view = state.compound_view_data();
+    let compound_open = compound_view.is_some();
     let mut pane = col()
         .w_full()
         .gap(6.0)
@@ -47,7 +49,7 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                         false,
                         State::toggle_map_authoring,
                     )
-                    .disabled(marker_open),
+                    .disabled(marker_open || compound_open),
                 )
                 .child(
                     action_button(
@@ -61,7 +63,7 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                         false,
                         State::toggle_map_tools,
                     )
-                    .disabled(marker_open),
+                    .disabled(marker_open || compound_open),
                 )
                 .child(
                     action_button(
@@ -79,7 +81,19 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                             State::load_markers
                         },
                     )
-                    .disabled(state.blocked() || state.draft_dirty()),
+                    .disabled(compound_open || state.blocked() || state.draft_dirty()),
+                )
+                .child(
+                    action_button(
+                        kit,
+                        "map-compound",
+                        "New location + pin",
+                        false,
+                        State::load_compound,
+                    )
+                    .disabled(
+                        marker_open || compound_open || state.blocked() || state.draft_dirty(),
+                    ),
                 );
             if camera_only { header.inert() } else { header }
         })
@@ -108,14 +122,16 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                 .child(
                     Button::new("Confirm movement")
                         .variant(ButtonVariant::Contrast)
-                        .disabled(marker_open || camera_only || !map.canvas.can_commit())
+                        .disabled(
+                            compound_open || marker_open || camera_only || !map.canvas.can_commit(),
+                        )
                         .on_press(|s: &mut State| s.report(Model::commit_map_move))
                         .build(kit)
                         .key("map-commit"),
                 )
                 .child(
                     action_button(kit, "map-cancel", "Cancel", false, State::cancel_map_move)
-                        .disabled(marker_open || camera_only),
+                        .disabled(compound_open || marker_open || camera_only),
                 ),
         );
     if let Some(error) = &map.image_error {
@@ -152,8 +168,10 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
         let camera_lens_scope = camera_scope.clone();
         let tab = map.tab_id;
         let layout = map.layout_id;
-        let placement_armed =
-            state.marker_armed() || state.map_editor.mode() != PlacementMode::Select;
+        let compound_guard = compound_view.and_then(|d| d.canvas_guard().cloned());
+        let placement_armed = compound_guard.is_some()
+            || state.marker_armed()
+            || state.map_editor.mode() != PlacementMode::Select;
         let marker_guard = marker_view.map(|(d, _, _)| d.guard());
         // Each accepted map tab owns a distinct surface mount. Reusing a
         // same-size canvas key across map-to-map navigation can skip Rune's
@@ -176,8 +194,9 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                         "gm-map-canvas",
                         CanvasDecorations {
                             placement_armed,
-                            authoring_ghost: state
-                                .marker_ghost()
+                            authoring_ghost: compound_view
+                                .and_then(|d| d.ghost_point())
+                                .or_else(|| state.marker_ghost())
                                 .or_else(|| state.map_editor.ghost().and_then(|g| g.point())),
                             display_armed: state.show_map_tools,
                             display_shape: if display_needed {
@@ -194,6 +213,13 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                         (
                             move |s: &mut State| s.map_canvas_lens(&lens_identity, tab, layout),
                             move |s, event| {
+                                if s.compound_canvas_event(
+                                    compound_open,
+                                    compound_guard.as_ref(),
+                                    &event,
+                                ) {
+                                    return;
+                                }
                                 if s.marker_canvas_event(
                                     marker_guard.as_ref(),
                                     scope.as_ref(),
@@ -224,6 +250,21 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
         if let Some(error) = grid_error {
             pane = pane.child(muted(error));
         }
+    }
+    if let Some(draft) = compound_view {
+        return pane.child(crate::map_pin_location_view::composer_view(
+            draft,
+            kit,
+            "compound-pin",
+            crate::map_pin_location_view::Admission {
+                actions_blocked: state.blocked(),
+                input_blocked: state.workspace_input_blocked(),
+            },
+            crate::map_pin_location_view::ViewActions {
+                event: State::compound_event,
+                input: State::compound_input,
+            },
+        ));
     }
     if let Some((draft, registry, map)) = marker_view {
         return pane.child(crate::creature_catalog_view::marker_view(
