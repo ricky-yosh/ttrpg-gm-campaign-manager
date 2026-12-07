@@ -292,7 +292,15 @@ def proof():
             app_ref = wait(registered)
             gm_ref = wait(lambda: native_windows(access, app_ref).get("Campaign Manager"))
             def rows():return wait(lambda:walk(access,gm_ref))
-            def keyed(key):return wait(lambda:pick(walk(access,gm_ref),key))
+            def light_rows():
+                found=[]
+                def descend(ref):
+                    p=properties(access,ref,A)
+                    found.append(dict(ref=ref,id=p.get("AccessibleId",""),name=p.get("Name","")))
+                    for child in children(access,ref):descend(child)
+                descend(gm_ref)
+                return found
+            def keyed(key):return wait(lambda:node(access,tuple(pick(light_rows(),key)["ref"])))
             def focused(key):return FOCUSED in keyed(key)["states"]
             def focus(key):
                 xdo("windowactivate","--sync",gm_wid)
@@ -302,7 +310,17 @@ def proof():
                     assert call(access,tuple(r["ref"]),COMPONENT,"GrabFocus")[0]
                     return focused(key)
                 wait(grab)
+            def fresh_elapsed_ack():
+                # A palette may remain mounted during the elapsed worker.
+                # Synchronize one authoritative gesture to a fresh real ACK,
+                # then re-read the exact enabled target; never retry a click.
+                assert not (OUT/"hold-heartbeat").exists()
+                count=wire_count("presentation.heartbeat")
+                wait(lambda:wire_count("presentation.heartbeat")>count
+                    and wire_count("presentation.heartbeat",sent=True)==wire_count("presentation.heartbeat"))
             def click(key):
+                if key.startswith("palette-") and key!="palette-stop":
+                    fresh_elapsed_ack()
                 r=wait(lambda:r if (r:=keyed(key)) and ENABLED in r["states"] else None)
                 do_click(access,r)
             def exists(key):return any(r["id"]==key for r in rows())
@@ -316,7 +334,8 @@ def proof():
             def wire():return [json.loads(x) for x in WIRE.read_text().splitlines() if x.endswith("}")]
             def actions(): return [r["params"]["action"] for r in wire() if r["phase"]=="sent" and r["method"]=="workspace.apply"]
             def after_action(before):
-                wait(lambda:wire_count("workspace.apply")>before);settled()
+                wait(lambda:wire_count("workspace.apply")==before+1);settled()
+                assert wire_count("workspace.apply",sent=True)==before+1
             def open_palette(kind="layout"):
                 settled();focus("layout-switcher-open" if kind=="layout" else "command-search-open");xdo("key","ctrl+shift+l" if kind=="layout" else "ctrl+k");wait(lambda:exists("palette-input") and focused("palette-input"))
             def type_text(value):
@@ -324,16 +343,26 @@ def proof():
             def replace(value):
                 focus("palette-input");xdo("key","ctrl+a");type_text(value)
             def find_result(name):
-                return next((r for r in rows() if r["id"].startswith("palette-result-") and name in r["name"] and ENABLED in r["states"]),None)
+                candidates=[r for r in light_rows() if r["id"].startswith("palette-result-") and name in r["name"]]
+                assert len(candidates)<=1,(name,candidates)
+                if candidates:
+                    row=node(access,tuple(candidates[0]["ref"]))
+                    if ENABLED in row["states"]:return row
             def select_result(name):
+                fresh_elapsed_ack()
                 item=wait(lambda:r if (r:=find_result(name)) and ENABLED in r["states"] else None);do_click(access,item)
+            def choose_highlighted(name):
+                fresh_elapsed_ack()
+                row=wait(lambda:r if (r:=find_result(name)) and 20 in r["states"] else None)
+                assert row and focused("palette-input")
+                xdo("key","Return")
             def search(value,name):
                 open_palette("search");type_text(value);wait(lambda:find_result(name));
                 before=wire_count("workspace.apply");select_result(name);after_action(before)
             def manager():
-                open_palette();type_text("manage");wait(lambda:find_result("Manage layouts"));xdo("key","Return");wait(lambda:exists("palette-save-as") and focused("palette-input"))
+                open_palette();type_text("manage");wait(lambda:find_result("Manage layouts"));choose_highlighted("Manage layouts");wait(lambda:exists("palette-save-as") and focused("palette-input"))
             def choose_layout(name):
-                open_palette();type_text(name);wait(lambda:find_result(name));xdo("key","Return")
+                open_palette();type_text(name);wait(lambda:find_result(name));choose_highlighted(name)
             wait(lambda:exists("open-campaign") and ENABLED in keyed("open-campaign")["states"])
             click("open-campaign");wait(lambda:wire_count("campaign.open")==1);settled()
             # Focused rich text/ordinary editor cannot activate global chords.
@@ -348,7 +377,7 @@ def proof():
                 xdo("windowraise",player_wid);xdo("windowactivate","--sync",player_wid);wait(lambda:pick(walk(access,player_ref),"public-name")["name"]==PUBLIC);time.sleep(.2);capture(player_wid,name);assert int(run(env,"identify","-format","%k",OUT/(name+".png")))>16;xdo("windowactivate","--sync",gm_wid)
             held_capture("held-before")
             # Keyboard layout filtering and highlighted choice: exact Beta.
-            before=wire_count("workspace.apply");open_palette();type_text("prep");wait(lambda:find_result("Alpha prep") and find_result("Beta prep"));snapshot(access,gm_ref,"layout-filter");capture(gm_wid,"layout-filter");xdo("key","Down");xdo("key","Return");after_action(before);assert actions()[-1]==dict(kind="switchLayout",layoutId=BETA,disposition=None)
+            before=wire_count("workspace.apply");open_palette();type_text("prep");wait(lambda:find_result("Alpha prep") and find_result("Beta prep"));snapshot(access,gm_ref,"layout-filter");capture(gm_wid,"layout-filter");xdo("key","Down");choose_highlighted("Beta prep");after_action(before);assert actions()[-1]==dict(kind="switchLayout",layoutId=BETA,disposition=None)
             # Read-only command/global query cancellation; no layout action.
             def extents(key):
                 r=keyed(key);return call(access,tuple(r["ref"]),COMPONENT,"GetExtents",GLib.Variant("(u)",(1,)))[0]
@@ -413,12 +442,18 @@ def proof():
             search("Twin Lantern","South Pass")
             manager();before=wire_count("workspace.apply");click("palette-revert");wait(lambda:exists("palette-confirm-yes"));assert "Delta prep" in keyed("palette-confirm-label")["name"];click("palette-confirm-cancel");assert wire_count("workspace.apply")==before;click("palette-revert");wait(lambda:exists("palette-confirm-yes"));click("palette-confirm-yes");after_action(before);assert actions()[-1]==dict(kind="revertLayout")
             search("Twin Lantern","North Pass");manager();before=wire_count("workspace.apply");click("palette-save");wait(lambda:exists("palette-confirm-yes"));assert "Delta prep" in keyed("palette-confirm-label")["name"];click("palette-confirm-yes");after_action(before);assert actions()[-1]==dict(kind="saveLayout")
-            manager();delete=next(r for r in rows() if r["id"].startswith("palette-delete-") and "Gamma prep" in r["name"]);before=wire_count("workspace.apply");do_click(access,delete);wait(lambda:exists("palette-confirm-yes"));assert "Gamma prep" in keyed("palette-confirm-label")["name"];click("palette-confirm-cancel");assert wire_count("workspace.apply")==before;click(delete["id"]);wait(lambda:exists("palette-confirm-yes"));click("palette-confirm-yes");after_action(before);assert actions()[-1]["kind"]=="deleteLayout"
+            manager();delete=next(r for r in rows() if r["id"].startswith("palette-delete-") and "Gamma prep" in r["name"]);before=wire_count("workspace.apply");click(delete["id"]);wait(lambda:exists("palette-confirm-yes"));assert "Gamma prep" in keyed("palette-confirm-label")["name"];click("palette-confirm-cancel");assert wire_count("workspace.apply")==before;click(delete["id"]);wait(lambda:exists("palette-confirm-yes"));click("palette-confirm-yes");after_action(before);assert actions()[-1]["kind"]=="deleteLayout"
             held_capture("held-after");same=subprocess.run(["compare","-metric","AE",str(OUT/"held-before.png"),str(OUT/"held-after.png"),"null:"],env=env,text=True,capture_output=True);assert same.returncode==0,(same.stdout,same.stderr)
             public=snapshot(access,player_ref,"held-player-tree");assert all(c not in json.dumps(public) for c in PRIVATE+[CID,NPC["id"],str(PACKAGE)])
             # Stop remains directly available even with palette active.
             open_palette();click("palette-stop");wait(lambda:wire_count("presentation.stop")==1 and not window("Player preview"));settled()
             assert all(r["ok"] for r in wire() if r["phase"]=="ack"),wire()
+        except Exception:
+            try:
+                snapshot(access,gm_ref,"failed-state")
+                capture(gm_wid,"failed-state")
+            except Exception:pass
+            raise
         finally:
             for p in reversed(PROCESSES):
                 if p.poll() is None:
