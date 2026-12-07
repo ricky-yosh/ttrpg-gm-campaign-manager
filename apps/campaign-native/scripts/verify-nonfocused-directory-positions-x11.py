@@ -200,11 +200,11 @@ def proof():
     # Private temporary XDG dirs and bus; no global accessibility setting or user profile changes.
     with tempfile.TemporaryDirectory(prefix="campaign-a11y-",ignore_cleanup_errors=True) as private:
         runtime = Path(private)
-        for name in ("runtime", "cache", "config", "data"):
+        for name in ("runtime", "cache", "config", "data", "state", "home"):
             (runtime / name).mkdir(mode=0o700)
         env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime / "runtime"),
                    XDG_CACHE_HOME=str(runtime / "cache"), XDG_CONFIG_HOME=str(runtime / "config"),
-                   XDG_DATA_HOME=str(runtime / "data"), GSETTINGS_BACKEND="memory", NO_AT_BRIDGE="0")
+                   XDG_DATA_HOME=str(runtime / "data"), XDG_STATE_HOME=str(runtime / "state"), HOME=str(runtime / "home"), GSETTINGS_BACKEND="memory", NO_AT_BRIDGE="0")
         for name in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XAUTHORITY",
                      "AT_SPI_BUS_ADDRESS", "DBUS_SESSION_BUS_ADDRESS", "DBUS_STARTER_ADDRESS",
                      "DBUS_STARTER_BUS_TYPE", "CAMPAIGN_DEVELOPMENT_FIXTURE_PATH"):
@@ -372,7 +372,7 @@ def proof():
             wait(lambda:FOCUSED in keyed(field_key)["states"])
             xdo("key","End");xdo("type"," LOCAL_DRAFT")
             wait(lambda:"LOCAL_DRAFT" in keyed(field_key)["text"])
-            assert not enabled("shell-mode-presenter")
+            assert 20 in keyed("shell-mode-gm")["states"]
             capture(gm_wid,"draft-before-scroll")
             # First pane's real vertical wheel enters the delayed serial checkpoint.
             wheel(SP,1)
@@ -384,7 +384,11 @@ def proof():
             assert wire_count("workspace.apply")==0,"Both character gestures must arrive while the session ACK is held"
             wait(lambda:wire_count("workspace.apply")>=2,15)
             settled_position(CT,lambda p:p["scrollX"]>100 and p["scrollY"]>100)
-            assert len(scroll_actions())==2
+            initial_scrolls=scroll_actions()
+            first_character=next(i for i,a in enumerate(initial_scrolls) if a["tabId"]==CT)
+            assert 1<=first_character<=4 and all(a["tabId"]==ST for a in initial_scrolls[:first_character])
+            assert all(a["tabId"]==CT for a in initial_scrolls[first_character:])
+            assert all(0<a["position"]["scrollY"]<b["position"]["scrollY"] for a,b in zip(initial_scrolls[:first_character],initial_scrolls[1:first_character]))
             capture(gm_wid,"after-acks")
             assert focus_is_npc()
             wait(lambda:FOCUSED in state(access,field_ref))
@@ -419,26 +423,81 @@ def proof():
                 cp=ImageChops.difference(pane_crop("both-scrolled-dirty",CP),pane_crop(name,CP))
                 if delta.getbbox() is None and cp.getbbox() is None:
                     if attempt:
+                        (OUT/"horizontal-both-attempt-0.png").write_bytes((OUT/"horizontal-both.png").read_bytes())
                         (OUT/"horizontal-both.png").write_bytes((OUT/(name+".png")).read_bytes())
                     break
             else:raise AssertionError((sx,delta.getbbox(),cp.getbbox()))
-            click("discard");wait(lambda:enabled("npc-edit") and enabled("shell-mode-presenter"))
+            # Dirty and clean story-directory rows intentionally use different
+            # disabled/enabled paint. Preserve all dirty-motion proof above;
+            # compare restoration using the identical clean visual state.
+            clean_scope=copy.deepcopy(last_ws());clean_count=len(actions())
+            assert not enabled(f"directory-{SP}-story-0")
+            def fresh_elapsed_ack():
+                before=wire_count("presentation.heartbeat")
+                wait(lambda:wire_count("presentation.heartbeat")>before
+                     and wire_count("presentation.heartbeat",sent=True)==wire_count("presentation.heartbeat"),10)
+            # Focus reveal during note input moved the local NPC viewport
+            # but did not change its accepted scroll position (zero).
+            # Bring the off-clip Cancel header into view using actual wheel.
+            assert position(NT)["scrollY"]==0
+            xdo("mousemove","--window",gm_wid,650,800,"click","--repeat",8,"--delay",35,4)
+            time.sleep(1)
+            screenshot("visible-cancel-header")
+            fresh_elapsed_ack();wait(lambda:enabled("discard"))
+            x,y,w,h=extents("discard")
+            assert 268<=x+w/2<=1080 and 475<=y+h/2<=1650,(x,y,w,h)
+            assert last_ws()==clean_scope and len(actions())==clean_count
+
+            assert w>0 and h>0
+            xdo("mousemove","--window",gm_wid,int(x+w/2),int(y+h/2),"click","1")
+            wait(lambda:enabled("npc-edit") and enabled("shell-mode-presenter"))
+            def unchanged_scope():
+                assert last_ws()==clean_scope and len(actions())==wire_count("workspace.apply")==clean_count
+                assert focus_is_npc()
+            def clean_ready():
+                return enabled("npc-edit") and 20 in keyed("shell-mode-gm")["states"] and enabled(f"directory-{SP}-story-0")
+            def clean_capture(name,reference=None):
+                for attempt in range(8):
+                    wait(clean_ready)
+                    candidate=name if attempt==0 else f"{name}-retry-{attempt}"
+                    screenshot(candidate)
+                    if not clean_ready():continue
+                    # Same exact pane crop geometry and zero pixel difference.
+                    if reference is not None and any(
+                        ImageChops.difference(pane_crop(reference,pane),pane_crop(candidate,pane)).getbbox() is not None for pane in (SP,CP)):
+                        continue
+                    if attempt:
+                        (OUT/(name+"-attempt-0.png")).write_bytes((OUT/(name+".png")).read_bytes())
+                        (OUT/(name+".png")).write_bytes((OUT/(candidate+".png")).read_bytes())
+                    return
+                raise AssertionError((name,"no exact clean viewport capture"))
+            unchanged_scope();clean_capture("clean-before-mode");unchanged_scope()
             def select_mode(key):
-                for _ in range(4):
-                    if 20 in keyed(key)["states"]:break
-                    click(key);time.sleep(.6)
+                assert 20 not in keyed(key)["states"]
+                fresh_elapsed_ack()
+                x,y,w,h=extents(key)
+                xdo("mousemove","--window",gm_wid,int(x+w/2),int(y+h/2),"click","1")
                 wait(lambda:20 in keyed(key)["states"])
             select_mode("shell-mode-presenter")
             select_mode("shell-mode-gm")
-            wait(lambda:enabled("npc-edit"));time.sleep(.6)
-            assert focus_is_npc()
+            wait(clean_ready)
+            unchanged_scope()
             assert position(ST)["scrollX"]==sx and position(ST)["scrollY"]==sy
             assert position(CT)["scrollX"]==cx and position(CT)["scrollY"]==cy
-            screenshot("mode-restored")
-            for pane in (SP,CP):
-                assert ImageChops.difference(pane_crop("horizontal-both",pane),pane_crop("mode-restored",pane)).getbbox() is None,pane
-            click("save-layout");wait(lambda:enabled("layout-confirm-confirm"));click("layout-confirm-confirm")
-            wait(lambda:actions()[-1]["kind"]=="saveLayout" and not last_ws()["layoutDirty"])
+            clean_capture("mode-restored","clean-before-mode");unchanged_scope()
+            fresh_elapsed_ack();click("save-layout");wait(lambda:enabled("layout-confirm-confirm"))
+            fresh_elapsed_ack();unchanged_scope()
+            wait(lambda:20 in keyed("shell-mode-gm")["states"] and enabled("layout-confirm-confirm"))
+            x,y,w,h=extents("layout-confirm-confirm")
+            assert w>0 and h>0
+            xdo("mousemove","--window",gm_wid,int(x+w/2),int(y+h/2),"click","1")
+            wait(lambda:len(actions())==clean_count+1 and actions()[-1]["kind"]=="saveLayout" and not last_ws()["layoutDirty"])
+            assert actions()[-1]=={"kind":"saveLayout"}
+            expected_save=copy.deepcopy(clean_scope)
+            expected_save["workspaceRevision"]+=1;expected_save["layoutDirty"]=False
+            saved=next(x for x in expected_save["state"]["layouts"] if x["id"]==expected_save["state"]["activeLayout"])
+            saved["saved"]=copy.deepcopy(expected_save["state"]["working"])
+            assert last_ws()==expected_save
             capture(player_wid,"held-after")
             assert subprocess.run(["compare","-metric","AE",str(OUT/"held-before.png"),str(OUT/"held-after.png"),"null:"],capture_output=True,text=True).returncode==0
             click("stop");wait(lambda:wire_count("presentation.stop")==1 and not window("Player preview"))
@@ -452,9 +511,7 @@ def proof():
             gm_ref=wait(lambda:native_windows(access,app_ref).get("Campaign Manager"))
             wait(lambda:enabled("open-campaign"));click("open-campaign")
             wait(lambda:enabled("npc-edit"))
-            screenshot("fresh-reopened")
-            for pane in (SP,CP):
-                assert ImageChops.difference(pane_crop("mode-restored",pane),pane_crop("fresh-reopened",pane)).getbbox() is None,pane
+            clean_capture("fresh-reopened","mode-restored")
             (OUT/"measurements.json").write_text(json.dumps(dict(session=dict(tab=ST,x=sx,y=sy),characters=dict(tab=CT,x=cx,y=cy),focused=NT,focusedPane=NP,continued_focused_input=True,held_player_AE=0,translated_session_crop_AE=0,unaffected_character_crop_AE=0,mode_and_fresh_reopen_crop_AE=0,delayed_first_ack_seconds=2.0,**HASHES),indent=2))
         finally:
             for p in reversed(PROCESSES):
@@ -480,13 +537,27 @@ assert state["working"]["focusedPane"]==NP
 assert next(layout["saved"] for layout in state["layouts"] if layout["id"]==state["activeLayout"])==state["working"]
 trace=[json.loads(l) for l in WIRE.read_text().splitlines()]
 assert all(r["ok"] for r in trace if r["phase"]=="ack")
+save_index=next(i for i,r in enumerate(trace) if r["phase"]=="sent" and r["method"]=="workspace.apply" and r["params"]["action"]=={"kind":"saveLayout"})
+save_result=trace[save_index+1]["result"]
+assert save_result["state"]==rr[1]["state"] and save_result["campaignId"]==rr[1]["campaignId"]
 sent=[r for r in trace if r["phase"]=="sent"]
 actions=[r["params"]["action"] for r in sent if r["method"]=="workspace.apply"]
-assert 4<=len(actions)<=11 and [a["kind"] for a in actions]==["setPosition"]*(len(actions)-1)+["saveLayout"],actions
-assert [a["tabId"] for a in actions[:-1]]==[ST,CT]+[ST]*(len(actions)-3),actions
-# A single final horizontal wheel may settle through bounded positive
-# intermediate X values. Every transition is still fully raw-audited below.
-horizontal=[a["position"] for a in actions[2:-1]]
+assert 4<=len(actions)<=15 and [a["kind"] for a in actions]==["setPosition"]*(len(actions)-1)+["saveLayout"],actions
+first_character=next(i for i,a in enumerate(actions) if a.get("tabId")==CT)
+first_horizontal=next(i for i,a in enumerate(actions[: -1]) if a.get("tabId")==ST and a["position"]["scrollX"]>0)
+assert 1<=first_character<=4 and first_character<first_horizontal<len(actions)-1
+assert [a["tabId"] for a in actions[:first_character]]==[ST]*first_character
+assert [a["tabId"] for a in actions[first_character:first_horizontal]]==[CT]*(first_horizontal-first_character)
+assert [a["tabId"] for a in actions[first_horizontal:-1]]==[ST]*(len(actions)-1-first_horizontal)
+vertical=[a["position"] for a in actions[:first_character]]
+assert all(p["scrollX"]==0 for p in vertical) and vertical[-1]["scrollY"]==m["session"]["y"]
+assert all(0<a["scrollY"]<b["scrollY"] for a,b in zip(vertical,vertical[1:]))
+character=[a["position"] for a in actions[first_character:first_horizontal]]
+assert character[-1]["scrollX"]==m["characters"]["x"] and character[-1]["scrollY"]==m["characters"]["y"]
+assert all(a["scrollX"]<=b["scrollX"] and a["scrollY"]<=b["scrollY"] and a!=b for a,b in zip(character,character[1:]))
+# Momentum may settle through bounded monotonic intermediate values;
+# each exact complete checkpoint remains independently raw-audited.
+horizontal=[a["position"] for a in actions[first_horizontal:-1]]
 assert horizontal and all(p["scrollY"]==m["session"]["y"] for p in horizontal)
 assert all(0<a["scrollX"]<b["scrollX"] for a,b in zip(horizontal,horizontal[1:]))
 assert horizontal[0]["scrollX"]>0 and horizontal[-1]["scrollX"]==m["session"]["x"]

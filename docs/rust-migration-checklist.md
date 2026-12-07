@@ -489,6 +489,8 @@ after verification; do not infer a pass from a test name or another checkout.
 
 | Guarded native local draft navigation and passive mode history read | Typed single pending transition for ordinary tab/roster/workspace/history/mode and campaign lifecycle, separate exact accepted Apply and explicit Save acknowledgement; Cancel preserves, workspace Discard drops only local draft. Matched ticket and exact destination/revision/campaign checks, no automatic retry, independently reviewed. Actual private X11 two-NPC Cancel/Discard/Save, mode Cancel/Save and physical return, Close/Save and fresh CLI readback passed twice; prior failed mode return preserved ([proof](native-draft-navigation-proof.md)). Some specialized transactions and direct-link/directory surfaces still require explicit Apply/Discard first; UI buffers not yet crash-persisted. |
 
+| Current v30 nonfocused directory scroll/remount follow-up (E1/E2) | Strict actual private X11 full journey passes with exact delayed dual-axis checkpoints, retained local dirty input, physically revealed Cancel, local mode round-trip, confirmed named layout and fresh independent CLI/native reopen, AE=0 unchanged player and translated/mode/reopen pixels, raw wire audit; reviewed. [Proof](native-nonfocused-directory-positions-proof.md). Other historical failures retained. |
+
 Standard checks from repo root:
 
 ```sh

@@ -98,3 +98,41 @@ Actual synthetic screenshots:
 Other focused specialized queue combinations, nonfocused record comparisons
 and interactive nonfocused private map camera remain separate milestones.
 Physical/mixed-DPI/Wayland/other-platform acceptance is not claimed.
+
+## Current v30 follow-up (owner draft and mode decisions)
+
+The strict current workflow passed on the independently reviewed
+`9a72789` development candidate after passive local mode/Cancel admission,
+exact read-only accessibility resolution, explicit physical reveal of the
+off-clip Cancel header, and one-shot physically visible mode/layout
+confirmation gestures. A programmatic focus reveal had visually scrolled
+the focused NPC while leaving its accepted position at zero; scrolling
+back to zero before Cancel was physically verified and left the entire
+accepted workspace unchanged. Dirty scroll/input assertions remain;
+clean mode/reopen comparison uses identical clean paint, exact crop
+geometry and zero pixel difference, not a comparison of dirty disabled
+text versus clean enabled text.
+
+Evidence: `/tmp/v30-nonfocused-layout-confirm`. Measurements SHA-256
+`164225ee97da788fe050496a5987f37ffcb22042c46ed6fd735df22f455c1f40`,
+raw wire SHA-256
+`9b477f70b5af00879c73469641daf17d7e528bcf09277da70d6d08529f9d5174`;
+native SHA-256
+`5f3ff9b2594f99603c823e99d1c5e582e1cdea1e3a31b48c54a75f0b373db6f6`,
+host SHA-256
+`bdcb57f4221db9cbc774899cac760e2c95850242ffb659bfe2e3f46359fcee01`.
+Recorded session x/y 240/240, Characters x/y 480/480, focused NPC/pane
+unchanged, exact retained input, translated overlap and unaffected pane
+AE=0, held player AE=0, clean mode and fresh saved-layout reopening
+AE=0. Raw audit independently verifies each full status/position
+transition and no unrelated mutation; actual trace has four workspace
+actions (session vertical, Characters dual-axis, session horizontal,
+explicit saveLayout). Bounded monotonic intermediate wheel momentum
+checkpoints are permitted only with the same complete raw-state audit.
+
+Earlier v30 failures remain preserved in `/tmp/v30-nonfocused-current`
+(momentum count), `/tmp/v30-nonfocused-current-final`
+and `/tmp/v30-nonfocused-cancel` (off-clip Cancel), and
+`/tmp/v30-nonfocused-cancel-reveal` (instantaneous enabled assertion
+during heartbeat). The final exact workflow passed; this is not a
+replacement for the historical broad suite or physical platform gate.
