@@ -276,10 +276,14 @@ def target(name):
     return dict(kind="record", recordKind="location", recordId=IDS[name])
 assert opens == [search, target("south"), search, target("north"), search, target("archived")], opens
 assert all(r["method"] in {
-    "campaign.inspect", "campaign.open", "presentation.status", "presentation.live",
+    "state.subscribe", "campaign.inspect", "campaign.open", "presentation.status", "presentation.live",
     "map.list", "workspace.status", "workspace.apply", "record.search", "location.get",
     "record.lifecycle.get", "record.references", "record.backlinks",
 } for r in sent), sent
+assert [r["method"] for r in sent[:4]] == [
+    "state.subscribe", "campaign.inspect", "presentation.live", "state.subscribe",
+]
+assert sum(r["method"] == "state.subscribe" for r in sent) == 2
 assert sum(r["method"] == "workspace.apply" for r in sent) == len(opens)
 assert not any("PRIVATE_SEARCH_" in json.dumps(r) for page in pages for r in page)
 
