@@ -10,6 +10,7 @@ mod command_palette;
 mod comparison_image;
 mod connected_sessions;
 mod creature_catalog_view;
+mod draft_navigation;
 mod faction_members_view;
 mod file_picker;
 mod hierarchy_directory;
@@ -701,6 +702,7 @@ fn roster(state: &State, kit: &Kit) -> El {
             .enumerate()
             .filter(|(_, npc)| !campaign.is_archived("npc", &npc.id))
         {
+            let npc_id = npc.id.clone();
             list = list.child(action_button(
                 kit,
                 &format!("npc-{index}"),
@@ -709,7 +711,12 @@ fn roster(state: &State, kit: &Kit) -> El {
                     .selected
                     .as_ref()
                     .is_some_and(|selected| selected.id == npc.id),
-                move |s| s.report(move |s| s.select(index)),
+                move |s| {
+                    s.request_workspace_action(workspace::Action::Open {
+                        destination: workspace::Destination::npc(npc_id.clone()),
+                        pane_id: None,
+                    })
+                },
             ));
         }
     }
@@ -2008,7 +2015,7 @@ fn shell_bar(state: &State, kit: &Kit) -> El {
         Button::new(label)
             .variant(ButtonVariant::Ghost)
             .pressed(state.shell_mode == mode)
-            .disabled(!state.shell_mode_allowed())
+            .disabled(!state.mode_navigation_allowed())
             .on_press_tx(move |s: &mut State, tx| s.set_shell_mode(mode, tx))
             .build(kit)
             .key(key)
@@ -2069,7 +2076,9 @@ fn shell_bar(state: &State, kit: &Kit) -> El {
                 key,
                 label,
                 false,
-                available && scope.is_some(),
+                available
+                    && (scope.is_some()
+                        || state.draft_dirty() && state.draft_navigation_prompt_available()),
                 move |s| s.gm_shell_nav(scope.as_ref(), direction),
             ));
         }
@@ -2613,6 +2622,9 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         } else {
             panel
         });
+    }
+    if let Some(draft) = state.draft_transition_view(&kit) {
+        layout = layout.child(draft);
     }
     if let Some(banner) = pending_banner(state, &kit) {
         layout = layout.child(if state.busy() || state.dialog_pending() {

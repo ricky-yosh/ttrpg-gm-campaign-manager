@@ -30,7 +30,7 @@ fn button(kit: &Kit, key: &str, label: &str, primary: bool, enabled: bool, actio
         .disabled(!enabled)
         .on_press(move |state: &mut State| {
             let command = action.clone();
-            state.report(move |state| state.workspace_action(command))
+            state.request_workspace_action(command)
         })
         .build(kit)
         .key(key)
@@ -2515,12 +2515,12 @@ fn pane(
         .on_tear_out(move |state, event, tx| state.dock_release(pane_id, event, tx))
         .on_select(|state, tab, _| {
             if let Some(tab_id) = parse_tab(tab) {
-                state.report(move |state| state.workspace_action(Action::Focus { tab_id }));
+                state.request_workspace_action(Action::Focus { tab_id });
             }
         })
         .on_close(|state, tab, _| {
             if let Some(tab_id) = parse_tab(tab) {
-                state.report(move |state| state.workspace_action(Action::Close { tab_id }));
+                state.request_workspace_action(Action::Close { tab_id });
             }
         })
         .on_reorder(move |state, reorder, _| {

@@ -1266,6 +1266,7 @@ pub struct Model {
     note_backlinks: Option<(RecordScope, ConnectionPage)>,
     note_spotlight_preview: Option<crate::note_spotlight_ui::Preview>,
     comparison_result: Option<crate::visible_records::Cache>,
+    navigation_read_ack: bool,
     pub(crate) scene_directory: Option<scene_editor::Directory>,
     scene_verified: Option<scene_editor::Accepted>,
     scene_ack: Option<scene_editor::VerifiedAck>,
@@ -1354,6 +1355,7 @@ impl Model {
             note_backlinks: None,
             note_spotlight_preview: None,
             comparison_result: None,
+            navigation_read_ack: false,
             scene_directory: None,
             scene_verified: None,
             scene_ack: None,
@@ -1442,6 +1444,7 @@ impl Model {
             note_backlinks: self.note_backlinks.clone(),
             note_spotlight_preview: self.note_spotlight_preview.clone(),
             comparison_result: None,
+            navigation_read_ack: false,
             scene_directory: self.scene_directory.clone(),
             scene_verified: self.scene_verified.clone(),
             scene_ack: None,
@@ -2126,6 +2129,7 @@ impl Model {
         }
     }
 
+    #[cfg(any(test, feature = "development-fixture"))]
     pub fn select(&mut self, index: usize) -> Result<(), String> {
         if self.draft_dirty() {
             return Err("Apply or discard the current record draft first.".into());
@@ -8674,10 +8678,13 @@ pub struct State {
     palette_epoch: u64,
     stale_palette_text: TextEdit,
     navigation_attempt: Option<nav::Scope>,
+    navigation_read_pending: Option<(crate::host_worker::Ticket, nav::Scope)>,
     file_picker: FilePicker,
     pub(crate) recovery_view: RecoveryView,
     pub(crate) show_recovery: bool,
     show_note_mentions: bool,
+    draft_transition: Option<crate::draft_navigation::Transition>,
+    draft_transition_epoch: u64,
     show_note_spotlight: bool,
     note_spotlight_epoch: u64,
     mention_panel_epoch: u64,
@@ -9325,10 +9332,13 @@ impl State {
             palette_epoch: 0,
             stale_palette_text: TextEdit::new("").with_input_budget(rune::InputBudget::chars(512)),
             navigation_attempt: None,
+            navigation_read_pending: None,
             file_picker: FilePicker::default(),
             recovery_view: RecoveryView::default(),
             show_recovery: false,
             show_note_mentions: false,
+            draft_transition: None,
+            draft_transition_epoch: 0,
             show_note_spotlight: false,
             note_spotlight_epoch: 0,
             mention_panel_epoch: 0,
@@ -11536,6 +11546,7 @@ impl State {
                     && model.note_media_result.is_none()
                     && model.image_job_reply.is_none()
                     && model.comparison_result.is_none()
+                    && !model.navigation_read_ack
                     && !model.auto_recovery_ack
                 {
                     model.refresh_record_controls()
@@ -11766,6 +11777,7 @@ impl State {
         self.start_owned_worker(intent);
     }
     fn retire_submission_tickets(&mut self) {
+        self.navigation_read_pending = None;
         self.deferred_gm_navigation = None;
         self.decoration_pending = None;
         self.decoration_preview_pending = None;
@@ -18628,6 +18640,9 @@ impl State {
         })
     }
     pub fn blocked(&self) -> bool {
+        self.operational_blocked() || self.draft_transition.is_some()
+    }
+    fn operational_blocked(&self) -> bool {
         self.busy()
             || self.dialog_pending()
             || self.failed
@@ -18645,6 +18660,7 @@ impl State {
             && (self.heartbeat_pending.is_none()
                 && self.directory_checkpoint_pending.is_none()
                 && self.auto_recovery_pending.is_none()
+                && self.draft_transition.as_ref().is_none_or(|t| t.waiting())
                 && !matches!(
                     self.note_media_pending,
                     Some(NoteMediaPending::Render(_) | NoteMediaPending::Artwork(_))
@@ -19248,7 +19264,11 @@ impl State {
         &mut self,
         action: impl FnOnce(&mut Model) -> Result<(), String> + Send + 'static,
     ) {
-        if self.busy() || self.palette.is_some() || self.settings.is_some() {
+        if self.busy()
+            || self.palette.is_some()
+            || self.settings.is_some()
+            || self.draft_transition.is_some()
+        {
             return;
         }
         if let Err(error) = self.submit(Box::new(action), false) {
@@ -19907,6 +19927,11 @@ impl State {
     ) {
         if let Some(scope) = scope {
             self.request_gm_navigation(scope.clone(), GmNavigation::History(direction));
+        } else if self.draft_dirty() && self.draft_navigation_prompt_available() {
+            self.request_workspace_action(WorkspaceAction::Navigate {
+                direction,
+                disposition: None,
+            });
         }
     }
     fn request_gm_navigation(&mut self, scope: GmNavigationScope, intent: GmNavigation) {
@@ -20090,13 +20115,293 @@ impl State {
             _ => {}
         }
     }
+    fn draft_transition_owner(&self) -> Option<crate::draft_navigation::Owner> {
+        Some(crate::draft_navigation::Owner {
+            host_generation: self.generation,
+            campaign_id: self.campaign.as_ref()?.id.clone(),
+            package_path: self.active_path.clone(),
+            mode_generation: self.mode_generation,
+            mount: self.workspace.as_ref().and_then(|w| {
+                w.focused_tab()
+                    .map(|t| (w.state.active_layout, w.state.working.focused_pane, t.id))
+            }),
+        })
+    }
+    fn draft_transition_current(&self, t: &crate::draft_navigation::Transition) -> bool {
+        let Some(mut current) = self.draft_transition_owner() else {
+            return false;
+        };
+        if t.owner.package_path.is_none()
+            && matches!(
+                t.phase,
+                crate::draft_navigation::Phase::Saving(_) | crate::draft_navigation::Phase::Saved
+            )
+        {
+            current.package_path = None;
+        }
+        current == t.owner
+    }
+    pub(crate) fn draft_navigation_prompt_available(&self) -> bool {
+        self.shell_mode == shell::Mode::Gm
+            && self.draft_transition.is_none()
+            && !self.blocked()
+            && self.settings.is_none()
+            && self.palette.is_none()
+            && self.sidebar_drag.is_none()
+            && self.pending.is_none()
+            && self.pending_workspace.is_none()
+            && !self.show_recovery
+            && !self.show_keyboard_help
+            && !self.tab_drag_active()
+            && self.dock_gesture.is_none()
+            && self.display_pointer.is_none()
+            && !self.scroll_pending()
+            && self.draft_transition_owner().is_some()
+    }
+    fn begin_draft_transition(&mut self, intent: crate::draft_navigation::Intent) -> Option<u64> {
+        if self.draft_transition.is_some() {
+            return None;
+        }
+        let owner = self.draft_transition_owner()?;
+        self.draft_transition_epoch = self.draft_transition_epoch.wrapping_add(1);
+        let epoch = self.draft_transition_epoch;
+        self.draft_transition = Some(crate::draft_navigation::Transition {
+            epoch,
+            owner,
+            intent,
+            phase: crate::draft_navigation::Phase::Prompt,
+        });
+        self.model.status =
+            "Resolve the current draft before navigating: Save, Discard, or Cancel.".into();
+        Some(epoch)
+    }
+    pub(crate) fn request_workspace_action(&mut self, action: WorkspaceAction) {
+        if self.draft_transition.is_some()
+            || self.blocked()
+            || self.pending.is_some()
+            || self.pending_workspace.is_some()
+        {
+            return;
+        }
+        if action.may_change_focus() && self.draft_dirty() {
+            if self.draft_navigation_prompt_available() {
+                self.begin_draft_transition(crate::draft_navigation::Intent::Workspace(action));
+            }
+        } else {
+            self.report(move |m| m.workspace_action(action));
+        }
+    }
+    fn dispatch_draft_transition(&mut self, intent: crate::draft_navigation::Intent) {
+        use crate::draft_navigation::Intent;
+        match intent {
+            Intent::Workspace(action) => self.request_workspace_action(action),
+            Intent::Mode(mode) => {
+                if self.shell_mode != mode {
+                    self.toggle_shell_mode();
+                }
+            }
+            Intent::Campaign(action) => {
+                // The requested close/open/new follows a verified Save or
+                // an explicit discard. No second Save and no mutation replay.
+                self.model.pending = Some(action);
+                self.confirm_pending(Decision::Discard);
+            }
+        }
+    }
+    fn submit_draft_save_step(&mut self) -> Result<(), String> {
+        use crate::draft_navigation::Phase;
+        self.submit(Box::new(|m| {
+            let expected_path = match m.active_path.clone() {
+                Some(path) => path,
+                None => {
+                    let path = PathBuf::from(&m.save_path.text);
+                    path.parent().filter(|p| !p.as_os_str().is_empty())
+                        .unwrap_or_else(|| std::path::Path::new(".")).canonicalize().map_err(|e|e.to_string())?
+                        .join(path.file_name().ok_or("Choose a destination filename.")?)
+                }
+            };
+            let expected_id = m.campaign.as_ref().ok_or("No active campaign.")?.id.clone();
+            let expected_revision = m.revision.checked_add(1).ok_or("Campaign revision exhausted.")?;
+            m.save()?;
+            if m.active_path.as_ref() != Some(&expected_path) || m.revision != expected_revision || m.campaign_dirty
+                || !m.campaign.as_ref().is_some_and(|c| c.id == expected_id) {
+                m.host()?.require_reconcile("draft transition Save");
+                return Err("Save acknowledgement differs from expected package; reconcile without retry.".into());
+            }
+            Ok(())
+        }), false)?;
+        let ticket = self
+            .worker
+            .as_ref()
+            .and_then(|w| w.outstanding())
+            .cloned()
+            .ok_or("Missing Save worker ticket.")?;
+        if let Some(t) = &mut self.draft_transition {
+            t.phase = Phase::Saving(ticket);
+        }
+        Ok(())
+    }
+    fn confirm_draft_transition(&mut self, epoch: u64, decision: Decision) {
+        use crate::draft_navigation::{Intent, Phase};
+        let Some(t) = self
+            .draft_transition
+            .clone()
+            .filter(|t| t.epoch == epoch && matches!(t.phase, Phase::Prompt))
+        else {
+            return;
+        };
+        if matches!(decision, Decision::Cancel) {
+            self.draft_transition = None;
+            self.model.status = "Navigation canceled; working draft retained.".into();
+            return;
+        }
+        if self.operational_blocked() {
+            return;
+        }
+        if !self.draft_transition_current(&t) {
+            self.draft_transition = None;
+            self.model.status = "Navigation context changed; draft retained.".into();
+            return;
+        }
+        match decision {
+            Decision::Cancel => {
+                self.draft_transition = None;
+                self.model.status = "Navigation canceled; working draft retained.".into();
+            }
+            Decision::Discard => {
+                self.draft_transition = None;
+                if !matches!(t.intent, Intent::Campaign(_)) {
+                    self.discard_external_draft();
+                }
+                if matches!(t.intent, Intent::Campaign(_)) || !self.draft_dirty() {
+                    self.dispatch_draft_transition(t.intent);
+                }
+            }
+            Decision::Save => {
+                if let Err(e) = self.model.validate_save_target() {
+                    self.model.status = e;
+                    return;
+                }
+                match self.candidate_editor() {
+                    Ok(Some(submission)) => {
+                        if let Err(e) = self.submit(
+                            Box::new(move |m| {
+                                m.check_save_destination()?;
+                                m.apply_editor(submission)
+                            }),
+                            false,
+                        ) {
+                            self.model.status = e;
+                            return;
+                        }
+                        if let Some(ticket) =
+                            self.worker.as_ref().and_then(|w| w.outstanding()).cloned()
+                        {
+                            self.draft_transition.as_mut().unwrap().phase = Phase::Applying(ticket);
+                        }
+                    }
+                    Ok(None) => {
+                        if let Err(e) = self.submit_draft_save_step() {
+                            self.model.status = e;
+                        }
+                    }
+                    Err(e) => self.model.status = e,
+                }
+            }
+        }
+    }
+    fn poll_draft_transition(&mut self) -> bool {
+        use crate::draft_navigation::Phase;
+        let Some(t) = self.draft_transition.clone() else {
+            return false;
+        };
+        if self.failed
+            || self.reconcile_required.is_some()
+            || self.editor_conflict.is_some()
+            || self.recovery_draft.is_some()
+        {
+            self.draft_transition = None;
+            return true;
+        }
+        if self.operational_blocked() {
+            return false;
+        }
+        if !self.draft_transition_current(&t) {
+            self.draft_transition = None;
+            self.model.status="Pending navigation canceled because the accepted owner changed; no automatic replay.".into();
+            return true;
+        }
+        match t.phase {
+            Phase::Applied => {
+                if self.draft_dirty() {
+                    self.draft_transition.as_mut().unwrap().phase = Phase::Prompt;
+                    self.model.status =
+                        "Applied record but local input changed; review again before Save.".into();
+                    return true;
+                }
+                if let Err(error) = self.submit_draft_save_step() {
+                    self.draft_transition.as_mut().unwrap().phase = Phase::Prompt;
+                    self.model.status = error;
+                }
+                true
+            }
+            Phase::Saved => {
+                if self.draft_dirty() || self.campaign_dirty || self.active_path.is_none() {
+                    self.draft_transition.as_mut().unwrap().phase = Phase::Prompt;
+                    self.model.status =
+                        "Save did not leave a clean verified package; navigation held.".into();
+                    return true;
+                }
+                self.draft_transition = None;
+                self.dispatch_draft_transition(t.intent);
+                true
+            }
+            _ => false,
+        }
+    }
+    pub(crate) fn draft_transition_view(&self, kit: &rune_kit::Kit) -> Option<rune::El> {
+        let t = self.draft_transition.as_ref()?;
+        let waiting = t.waiting();
+        let epoch = t.epoch;
+        let control = |key: &str, label: &str, decision: Decision, primary: bool| {
+            rune_kit::Button::new(label)
+                .variant(if primary {
+                    rune_kit::ButtonVariant::Contrast
+                } else {
+                    rune_kit::ButtonVariant::Ghost
+                })
+                .disabled(
+                    waiting
+                        || (!matches!(decision, Decision::Cancel) && self.operational_blocked()),
+                )
+                .on_press(move |s: &mut State| s.confirm_draft_transition(epoch, decision))
+                .build(kit)
+                .key(key)
+        };
+        Some(rune::row().key("draft-navigation-confirmation").w_full().gap(8.).padding(8.).center_y()
+            .fill(crate::tint("#433329"))
+            .child(crate::muted(if waiting{"Saving current draft; navigation waits for verified acknowledgements."}else if matches!(t.intent, crate::draft_navigation::Intent::Campaign(_)) {"Unsaved changes. Save and continue, discard working campaign changes, or cancel."}else{"Unsaved local draft. Save and continue, discard the local draft, or cancel. Accepted campaign changes are not silently discarded."}).grow(1.))
+            .child(control("draft-nav-save","Save and continue",Decision::Save,true))
+            .child(control("draft-nav-discard","Discard and continue",Decision::Discard,false))
+            .child(control("draft-nav-cancel","Cancel",Decision::Cancel,false)))
+    }
+    pub(crate) fn mode_navigation_allowed(&self) -> bool {
+        self.draft_transition.is_none()
+            && (self.shell_mode_allowed()
+                || self.draft_dirty() && self.draft_navigation_prompt_available())
+    }
     pub(crate) fn shell_mode_allowed(&self) -> bool {
         self.settings.is_none()
             && self.palette.is_none()
             && self.sidebar_drag.is_none()
             && self.directory_scroll.borrow().is_empty()
             && self.shell_interaction_gate(
-                !self.blocked() || self.comparison_read_only() && !self.workspace_input_blocked(),
+                !self.blocked()
+                    || self.navigation_read_only()
+                    || (self.comparison_read_only()
+                        || self.elapsed_heartbeat_only()
+                        || self.auto_recovery_pending.is_some())
+                        && !self.workspace_input_blocked(),
             )
     }
     fn shell_interaction_allowed(&self) -> bool {
@@ -20156,7 +20461,11 @@ impl State {
         }
     }
     pub(crate) fn set_shell_mode(&mut self, mode: shell::Mode, tx: &mut Tx) {
-        if self.shell_mode != mode && self.shell_mode_allowed() {
+        if self.shell_mode != mode && self.draft_dirty() && self.mode_navigation_allowed() {
+            self.begin_draft_transition(crate::draft_navigation::Intent::Mode(mode));
+            return;
+        }
+        if self.shell_mode != mode && self.shell_mode_allowed() && self.draft_transition.is_none() {
             self.toggle_shell_mode();
             tx.focus_when_shown(
                 match mode {
@@ -20206,12 +20515,46 @@ impl State {
         let Some(scope) = self.nav_scope() else {
             return;
         };
-        self.navigation_attempt = Some(scope.clone());
-        if let Err(e) =
-            self.submit_inner(Box::new(move |m| m.refresh_navigation(scope)), false, false)
-        {
-            self.model.status = e;
+        if self.model.pending_camera.is_some() || self.scroll_pending() {
+            return;
         }
+        self.navigation_attempt = Some(scope.clone());
+        let read_scope = scope.clone();
+        let guard = self.guard();
+        let task = Task {
+            model: self.model.snapshot(),
+            operation: Box::new(move |m| {
+                m.refresh_navigation(read_scope)?;
+                m.navigation_read_ack = true;
+                Ok(())
+            }),
+            stopping: false,
+            submitted_preview: self.model.preview_mode,
+        };
+        if let Some(worker) = self.worker.as_mut() {
+            match worker.submit(guard, task) {
+                Ok(ticket) => {
+                    self.navigation_read_pending = Some((ticket, scope));
+                }
+                Err(_) => self.model.status = "Presenter history read unavailable.".into(),
+            }
+        }
+    }
+    fn navigation_read_only(&self) -> bool {
+        self.navigation_read_pending
+            .as_ref()
+            .is_some_and(|(ticket, _)| {
+                self.worker.as_ref().and_then(|w| w.outstanding()) == Some(ticket)
+            })
+            && !self.starting
+            && self.projector_start.is_none()
+            && !self.failed
+            && !self.stop_requested
+            && !self.dialog_pending()
+            && self.reconcile_required.is_none()
+            && self.editor_conflict.is_none()
+            && self.recovery_draft.is_none()
+            && self.retired_host_texts.is_empty()
     }
     pub(crate) fn nav_event(&mut self, event: nav::Event) {
         let Some(scope) = self.nav_scope() else {
@@ -20951,7 +21294,8 @@ impl State {
             return false;
         }
         let gm = self.shell_mode == shell::Mode::Gm;
-        let passive = self.comparison_read_only() && !self.workspace_input_blocked();
+        let passive = (self.comparison_read_only() && !self.workspace_input_blocked())
+            || self.navigation_read_only();
         let elapsed = self.elapsed_heartbeat_only() && !self.workspace_input_blocked();
         let context = shell::Context {
             mode: self.shell_mode,
@@ -21022,7 +21366,12 @@ impl State {
         if elapsed
             && !matches!(
                 action,
-                A::Search | A::LayoutSwitcher | A::CloseSurface | A::GmBack | A::GmForward
+                A::Search
+                    | A::LayoutSwitcher
+                    | A::CloseSurface
+                    | A::GmBack
+                    | A::GmForward
+                    | A::ToggleMode
             )
         {
             // Only typed GM history navigation may be deferred; no other host command.
@@ -21065,11 +21414,11 @@ impl State {
                     .and_then(|w| w.focused_tab())
                     .map(|t| t.id)
                 {
-                    self.report(move |m| m.workspace_action(WorkspaceAction::Close { tab_id: id }));
+                    self.request_workspace_action(WorkspaceAction::Close { tab_id: id });
                 }
             }
             A::ReopenGmTab => {
-                self.report(|m| m.workspace_action(WorkspaceAction::Reopen { disposition: None }))
+                self.request_workspace_action(WorkspaceAction::Reopen { disposition: None })
             }
             A::GmBack | A::GmForward => {
                 let direction = if action == A::GmBack {
@@ -21894,17 +22243,6 @@ impl State {
             self.model.status="Cancel this prompt and Apply or Discard the prepared Location atlas draft before Save.".into();
             return;
         }
-        if matches!(decision, Decision::Save)
-            && (self.dossier.is_dirty()
-                || self.item_editor.is_dirty()
-                || self.thread_editor.is_dirty()
-                || !self.npc_artwork_slots.is_empty())
-        {
-            self.model.status =
-                "Cancel this prompt and apply or cancel the whole dossier draft before Save."
-                    .into();
-            return;
-        }
         if matches!(decision, Decision::Save) && self.map_tools.is_dirty() {
             self.model.status = "Confirm or cancel the display-tool draft before saving.".into();
             return;
@@ -21955,6 +22293,38 @@ impl State {
             self.request_stop();
             return;
         }
+        if matches!(decision, Decision::Save) && self.draft_dirty() {
+            // Temporarily dismount the old campaign prompt so all ordinary
+            // record owners can construct their exact editing candidate.
+            // Validation failure restores the unchanged pending intent.
+            if let Some(action) = self.model.pending.take() {
+                if let Err(error) = self
+                    .model
+                    .validate_save_target()
+                    .and_then(|()| self.candidate_editor().map(|_| ()))
+                {
+                    self.model.pending = Some(action);
+                    self.model.status = error;
+                    return;
+                }
+                if let Some(epoch) = self.begin_draft_transition(
+                    crate::draft_navigation::Intent::Campaign(action.clone()),
+                ) {
+                    self.confirm_draft_transition(epoch, Decision::Save);
+                    if self
+                        .draft_transition
+                        .as_ref()
+                        .is_some_and(|t| matches!(t.phase, crate::draft_navigation::Phase::Prompt))
+                    {
+                        self.draft_transition = None;
+                        self.model.pending = Some(action);
+                    }
+                } else {
+                    self.model.pending = Some(action);
+                }
+            }
+            return;
+        }
         let submission = if matches!(decision, Decision::Save) {
             if let Err(error) = self.model.validate_save_target() {
                 self.model.status = error;
@@ -21981,6 +22351,10 @@ impl State {
         });
     }
     pub fn request_exit(&mut self, quit: bool) -> bool {
+        if self.draft_transition.is_some() {
+            self.model.status = "Resolve the pending draft navigation before closing.".into();
+            return false;
+        }
         self.note_copy_epoch.revoke();
         self.deferred_gm_navigation = None;
         // Settings is local display only, not an exit confirmation. Native
@@ -22476,8 +22850,10 @@ impl State {
     }
 
     fn fail_closed(&mut self, error: String) {
+        self.navigation_read_pending = None;
         self.note_copy_epoch.revoke();
         self.deferred_gm_navigation = None;
+        self.draft_transition = None;
         self.visible_records.clear();
         self.comparison_pending = None;
         self.clear_image_local();
@@ -22536,6 +22912,43 @@ impl State {
         }
     }
     fn adopt(&mut self, ticket: crate::host_worker::Ticket, mut outcome: Outcome) {
+        if let Some(transition) = self.draft_transition.as_mut() {
+            transition.observe(
+                &ticket,
+                outcome.error.is_none()
+                    && outcome.uncertain.is_none()
+                    && outcome.unavailable.is_none()
+                    && outcome.unrecognized_ack.is_none(),
+            );
+        }
+        if let Some((expected, scope)) = self.navigation_read_pending.take() {
+            if expected != ticket
+                || outcome.uncertain.is_some()
+                || outcome.unavailable.is_some()
+                || outcome.unrecognized_ack.is_some()
+            {
+                self.fail_closed("Presenter history read receipt uncertain or unmatched.".into());
+                return;
+            }
+            if self.shell_mode == shell::Mode::Presenter
+                && self.nav_scope().as_ref() == Some(&scope)
+                && self.guard() == ticket.guard
+            {
+                if outcome.error.is_none() && outcome.model.navigation_read_ack {
+                    self.model.presenter_navigation = outcome.model.presenter_navigation.take();
+                } else if let Some(error) = outcome.error {
+                    self.model.status = error;
+                }
+            }
+            if self.stop_requested {
+                self.submit_stop();
+            } else if let Some(decision) = self.deferred_confirm.take() {
+                self.confirm_pending(decision);
+            } else if let Some(quit) = self.deferred_exit.take() {
+                self.request_exit(quit);
+            }
+            return;
+        }
         if let Some(attempt) = self.comparison_pending.take() {
             self.adopt_comparison(attempt, ticket, outcome);
             return;
@@ -24173,6 +24586,9 @@ impl State {
         {
             return changed;
         }
+        if self.poll_draft_transition() {
+            return true;
+        }
         if self.poll_auto_recovery(tx) {
             return true;
         }
@@ -24234,6 +24650,8 @@ impl State {
             }
         }
         if self.nav_admission().allowed()
+            && !self.scroll_pending()
+            && self.model.pending_camera.is_none()
             && self.current_navigation().is_none()
             && self
                 .nav_scope()
@@ -25625,9 +26043,15 @@ mod tests {
         settle_inventory(&mut rt);
         rt.state.save_with_draft();
         assert!(rt.state.status.contains("whole dossier draft before Save"));
+        rt.state.model.save_path = TextEdit::new("/tmp/synthetic-not-written.campaign");
         rt.state.model.pending = Some(PendingAction::Close);
         rt.state.confirm_pending(Decision::Save);
-        assert!(rt.state.status.contains("Cancel this prompt"));
+        assert!(
+            rt.state.status.contains("Host worker unavailable"),
+            "{}",
+            rt.state.status
+        );
+        assert!(rt.state.model.pending.is_some());
         rt.state.confirm_pending(Decision::Cancel);
         assert!(rt.state.thread_editing() && rt.state.thread_editor.is_dirty());
         let candidate = rt.state.candidate_editor().unwrap().unwrap();
@@ -25724,9 +26148,15 @@ mod tests {
         rt.state.save_with_draft();
         assert!(rt.state.status.contains("whole dossier draft before Save"));
         assert_eq!(rt.state.revision, before);
+        rt.state.model.save_path = TextEdit::new("/tmp/synthetic-not-written.campaign");
         rt.state.model.pending = Some(PendingAction::Close);
         rt.state.confirm_pending(Decision::Save);
-        assert!(rt.state.status.contains("Cancel this prompt"));
+        assert!(
+            rt.state.status.contains("Host worker unavailable"),
+            "{}",
+            rt.state.status
+        );
+        assert!(rt.state.model.pending.is_some());
         assert_eq!(rt.state.revision, before);
         assert!(rt.state.model.pending.is_some() && rt.state.item_editor.is_dirty());
         rt.state.confirm_pending(Decision::Cancel);

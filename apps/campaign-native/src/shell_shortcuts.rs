@@ -285,7 +285,20 @@ fn route_with(platform: KeyPlatform, c: Context, matches: impl Fn(Chord) -> bool
             Route::Pass
         };
     };
-    if c.blocked || c.dirty || c.dragging || c.repeat || !available(&c, binding.action) {
+    let draft_navigation = matches!(
+        binding.action,
+        Action::CloseGmTab
+            | Action::ReopenGmTab
+            | Action::GmBack
+            | Action::GmForward
+            | Action::ToggleMode
+    );
+    if c.blocked
+        || c.dirty && !draft_navigation
+        || c.dragging
+        || c.repeat
+        || !available(&c, binding.action)
+    {
         return Route::Suppressed;
     }
     Route::Dispatch(binding.action)
@@ -498,7 +511,6 @@ mod tests {
             assert_eq!(route(&event, KeyPlatform::Linux, ctx), Route::Pass);
         }
         for ctx in [
-            Context { dirty: true, ..c },
             Context { blocked: true, ..c },
             Context {
                 dragging: true,
@@ -512,6 +524,10 @@ mod tests {
         ] {
             assert_eq!(route(&event, KeyPlatform::Linux, ctx), Route::Suppressed);
         }
+        assert_eq!(
+            route(&event, KeyPlatform::Linux, Context { dirty: true, ..c }),
+            Route::Dispatch(Action::CloseGmTab)
+        );
         let drag = Context {
             dragging: true,
             ..c
