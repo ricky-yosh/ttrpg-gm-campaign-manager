@@ -744,7 +744,7 @@ revision and the corresponding payload-free state event, never the
 presentation/authoring revision. It is persisted immediately for a saved
 package, even while Presenter is paused or campaign authoring is dirty;
 verified Save Copy and fresh package Open preserve it without restoring or
-starting player output. Native sidebar controls are a separate milestone.
+starting player output. Native sidebar controls have separate [Linux interaction proof](native-sidebar-proof.md).
 
 ```json
 {"method":"workspace.apply","params":{"campaignId":"campaign-id","expectedWorkspaceRevision":1,"action":{"kind":"setPresenterSidebar","open":false,"width":320}}}

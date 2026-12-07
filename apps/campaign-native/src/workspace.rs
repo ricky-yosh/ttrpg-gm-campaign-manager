@@ -283,10 +283,42 @@ impl Node {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Sidebar {
     pub open: bool,
+    #[serde(deserialize_with = "sidebar_width")]
     pub width: f64,
+}
+fn sidebar_width<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    let width = f64::deserialize(d)?;
+    if (200.0..=400.0).contains(&width) {
+        Ok(width)
+    } else {
+        Err(serde::de::Error::custom("Sidebar width outside 200–400."))
+    }
+}
+impl Default for Sidebar {
+    fn default() -> Self {
+        Self {
+            open: true,
+            width: 256.,
+        }
+    }
+}
+impl Sidebar {
+    pub(crate) fn valid(self) -> bool {
+        (200.0..=400.0).contains(&self.width)
+    }
+}
+fn optional_sidebar<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Sidebar>, D::Error> {
+    let sidebar = Sidebar::deserialize(d)?;
+    if sidebar == Sidebar::default() {
+        return Err(serde::de::Error::custom(
+            "Default Presenter sidebar must be omitted.",
+        ));
+    }
+    Ok(Some(sidebar))
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -309,6 +341,16 @@ pub struct WorkspaceState {
     pub active_layout: Id,
     pub layouts: Vec<Layout>,
     pub working: Arrangement,
+    #[serde(default, deserialize_with = "optional_sidebar")]
+    pub presenter_sidebar: Option<Sidebar>,
+}
+impl WorkspaceState {
+    pub(crate) fn sidebar(&self, mode: crate::shell_shortcuts::Mode) -> Sidebar {
+        match mode {
+            crate::shell_shortcuts::Mode::Gm => self.working.sidebar,
+            crate::shell_shortcuts::Mode::Presenter => self.presenter_sidebar.unwrap_or_default(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -390,6 +432,10 @@ pub enum Action {
         open: bool,
         width: f64,
     },
+    SetPresenterSidebar {
+        open: bool,
+        width: f64,
+    },
     Navigate {
         direction: Direction,
         disposition: Option<Disposition>,
@@ -423,6 +469,7 @@ impl Action {
             Self::Resize { .. }
                 | Self::SetPosition { .. }
                 | Self::SetSidebar { .. }
+                | Self::SetPresenterSidebar { .. }
                 | Self::SaveLayout {}
                 | Self::RenameLayout { .. }
         )

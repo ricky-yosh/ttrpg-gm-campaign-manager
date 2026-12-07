@@ -11,8 +11,7 @@ use crate::{
     thread_editor::thread_view,
     tint,
     workspace::{
-        Action, Axis, Destination, Direction, DirectoryKind, Disposition, Id, Node, RecordKind,
-        Side, Tab,
+        Action, Axis, Destination, DirectoryKind, Disposition, Id, Node, RecordKind, Side, Tab,
     },
 };
 use rune::{El, ScrollSpec, col, el, row, text, tok::type_};
@@ -40,7 +39,6 @@ fn button(kit: &Kit, key: &str, label: &str, primary: bool, enabled: bool, actio
 pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
     let status = state.workspace.as_ref()?;
     let active = status.state.active_layout;
-    let arrangement = &status.state.working;
     let mut layouts = row().gap(4.0).center_y().scroll_x();
     for layout in &status.state.layouts {
         layouts = layouts.child(button(
@@ -82,48 +80,11 @@ pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
                 .scroll_x()
                 .child(button(
                     kit,
-                    "workspace-back",
-                    "Back",
-                    false,
-                    status.can_go_back,
-                    Action::Navigate {
-                        direction: Direction::Back,
-                        disposition: None,
-                    },
-                ))
-                .child(button(
-                    kit,
-                    "workspace-forward",
-                    "Forward",
-                    false,
-                    status.can_go_forward,
-                    Action::Navigate {
-                        direction: Direction::Forward,
-                        disposition: None,
-                    },
-                ))
-                .child(button(
-                    kit,
                     "workspace-reopen",
                     "Reopen closed tab",
                     false,
                     true,
                     Action::Reopen { disposition: None },
-                ))
-                .child(button(
-                    kit,
-                    "workspace-sidebar",
-                    if arrangement.sidebar.open {
-                        "Hide sidebar"
-                    } else {
-                        "Show sidebar"
-                    },
-                    false,
-                    true,
-                    Action::SetSidebar {
-                        open: !arrangement.sidebar.open,
-                        width: arrangement.sidebar.width,
-                    },
                 ))
                 .child(button(
                     kit,

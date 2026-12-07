@@ -81,8 +81,10 @@ use crate::{
     thread_editor::{ThreadEditor, ThreadLinkIndex, ThreadLinkTarget, ThreadSubmission},
     thread_origin_view::{OriginCatalog, OriginInspection, SessionChoice},
     workspace::{
-        Action as WorkspaceAction, Destination, Disposition, Id, RecordKind, Tab, WorkspaceStatus,
+        Action as WorkspaceAction, Destination, Disposition, Id, RecordKind, Sidebar, Tab,
+        WorkspaceStatus,
     },
+    workspace_sidebar as sidebar,
 };
 use crate::{note_image_authoring as note_media, note_image_rendering as note_raster};
 use rune::{App, AppHandle, AppSpec, Pixels, TextEdit, Tx, Waker, WindowHandle, WindowSpec};
@@ -845,6 +847,7 @@ pub struct Model {
     heartbeat_ack: Option<crate::presenter_heartbeat::Ack>,
     camera_ack: Option<WorkspaceStatus>,
     pub workspace: Option<WorkspaceStatus>,
+    presenter_sidebar_support: Option<bool>,
     pub layout_name: TextEdit,
     pub pending_workspace: Option<WorkspaceAction>,
     pending_resize: Option<PendingResize>,
@@ -919,6 +922,7 @@ impl Model {
             heartbeat_ack: None,
             camera_ack: None,
             workspace: None,
+            presenter_sidebar_support: None,
             layout_name: TextEdit::new(""),
             pending_workspace: None,
             pending_resize: None,
@@ -993,6 +997,7 @@ impl Model {
             heartbeat_ack: None,
             camera_ack: None,
             workspace: self.workspace.clone(),
+            presenter_sidebar_support: self.presenter_sidebar_support,
             layout_name: self.layout_name.clone(),
             pending_workspace: self.pending_workspace.clone(),
             pending_resize: self.pending_resize.clone(),
@@ -5185,6 +5190,58 @@ impl Model {
         Ok(())
     }
 
+    fn apply_sidebar(&mut self, scope: sidebar::Scope, preference: Sidebar) -> Result<(), String> {
+        let prior = self
+            .workspace
+            .clone()
+            .ok_or("Workspace snapshot unavailable.")?;
+        if !scope.matches(&prior)
+            || self.campaign.as_ref().map(|c| c.id.as_str()) != Some(scope.campaign_id.as_str())
+            || self.revision != scope.campaign_revision
+            || self.active_path != scope.path
+        {
+            return Err("Sidebar campaign scope changed.".into());
+        }
+        if scope.mode == shell::Mode::Presenter {
+            let supported = self.host()?.supports_presenter_sidebar()?;
+            self.presenter_sidebar_support = Some(supported);
+            if !supported {
+                return Err("This host does not support independent Presenter sidebar preferences; default retained.".into());
+            }
+        }
+        let before: serde_json::Value = self
+            .host()?
+            .call("workspace.status", serde_json::json!({}))?;
+        let expected = scope.expected(&before, preference)?;
+        let ack = self
+            .host()?
+            .sidebar_apply_raw(&prior, scope.action(preference))?;
+        let result = (|| {
+            if ack != expected {
+                return Err("Unexpected sidebar checkpoint acknowledgement.".to_owned());
+            }
+            let fresh: serde_json::Value = self
+                .host()?
+                .call("workspace.status", serde_json::json!({}))?;
+            if fresh != ack {
+                return Err("Sidebar checkpoint readback mismatch.".into());
+            }
+            serde_json::from_value::<WorkspaceStatus>(fresh)
+                .map_err(|_| "Unsupported sidebar checkpoint result.".into())
+        })();
+        match result {
+            Ok(updated) => {
+                self.workspace = Some(updated);
+                self.status = "Sidebar preference checkpointed; player output unchanged.".into();
+                Ok(())
+            }
+            Err(error) => {
+                self.host()?
+                    .require_reconcile("workspace.apply sidebar checkpoint");
+                Err(error)
+            }
+        }
+    }
     fn apply_workspace(&mut self, action: WorkspaceAction) -> Result<(), String> {
         let id = self
             .campaign
@@ -6313,6 +6370,7 @@ pub struct State {
     dock_measurements: HashMap<Id, ([f32; 4], f32)>,
     pub(crate) shell_mode: shell::Mode,
     mode_generation: u64,
+    sidebar_drag: Option<sidebar::DragState>,
     pub(crate) show_keyboard_help: bool,
     pub(crate) palette: Option<palette::Palette>,
     palette_epoch: u64,
@@ -6488,6 +6546,7 @@ impl State {
             dock_measurements: HashMap::new(),
             shell_mode: shell::Mode::Gm,
             mode_generation: 1,
+            sidebar_drag: None,
             show_keyboard_help: false,
             palette: None,
             palette_epoch: 0,
@@ -12392,6 +12451,7 @@ impl State {
             .submit(guard, task)
         {
             Ok(_) => {
+                self.sidebar_drag = None;
                 if checkpoint_scroll && !stopping && !self.reconciling {
                     self.catalog_scrolls.borrow_mut().clear();
                 }
@@ -13001,8 +13061,138 @@ impl State {
             self.submit_tabs(request);
         }
     }
+    pub(crate) fn gm_shell_nav_scope(&self) -> Option<palette::Scope> {
+        if !self.shell_mode_allowed() || self.show_keyboard_help {
+            return None;
+        }
+        self.palette_scope()
+    }
+    pub(crate) fn gm_shell_nav(
+        &mut self,
+        scope: Option<&palette::Scope>,
+        direction: crate::workspace::Direction,
+    ) {
+        if scope.is_none() || self.gm_shell_nav_scope().as_ref() != scope {
+            return;
+        }
+        let available = self.workspace.as_ref().is_some_and(|w| match direction {
+            crate::workspace::Direction::Back => w.can_go_back,
+            crate::workspace::Direction::Forward => w.can_go_forward,
+        });
+        if !available {
+            return;
+        }
+        self.report(move |m| {
+            m.workspace_action(WorkspaceAction::Navigate {
+                direction,
+                disposition: None,
+            })
+        });
+    }
+    pub(crate) fn sidebar_preference(&self) -> Sidebar {
+        self.workspace
+            .as_ref()
+            .map_or_else(Sidebar::default, |w| w.state.sidebar(self.shell_mode))
+    }
+    pub(crate) fn sidebar_width(&self) -> f32 {
+        self.sidebar_drag
+            .as_ref()
+            .filter(|d| self.sidebar_scope().as_ref() == Some(&d.scope))
+            .map_or(self.sidebar_preference().width as f32, |d| d.width as f32)
+    }
+    fn sidebar_environment_allowed(&self) -> bool {
+        self.shell_interaction_allowed()
+            && self.palette.is_none()
+            && !self.show_keyboard_help
+            && self.model.pending_resize.is_none()
+            && self.model.pending_camera.is_none()
+            && self.catalog_scrolls.borrow().is_empty()
+            && self
+                .camera_queue
+                .as_ref()
+                .is_none_or(|q| q.remaining(Instant::now()).is_none())
+            && (self.shell_mode != shell::Mode::Presenter
+                || self.presenter_sidebar_support != Some(false))
+    }
+    pub(crate) fn sidebar_scope(&self) -> Option<sidebar::Scope> {
+        if !self.sidebar_environment_allowed() {
+            return None;
+        }
+        let c = self.campaign.as_ref()?;
+        let w = self.workspace.as_ref()?;
+        (c.id == w.campaign_id).then(|| sidebar::Scope {
+            host_generation: self.generation,
+            mode_generation: self.mode_generation,
+            mode: self.shell_mode,
+            campaign_id: c.id.clone(),
+            campaign_revision: self.revision,
+            path: self.active_path.clone(),
+            workspace_revision: w.workspace_revision,
+            active_layout: w.state.active_layout,
+            preference: w.state.sidebar(self.shell_mode),
+        })
+    }
+    pub(crate) fn change_sidebar(&mut self, scope: Option<&sidebar::Scope>, preference: Sidebar) {
+        if self.sidebar_drag.is_some()
+            || !preference.valid()
+            || scope.is_none()
+            || self.sidebar_scope().as_ref() != scope
+        {
+            return;
+        }
+        let scope = scope.expect("current").clone();
+        if scope.preference == preference {
+            return;
+        }
+        if let Err(error) = self.submit_inner(
+            Box::new(move |m| m.apply_sidebar(scope, preference)),
+            false,
+            false,
+        ) {
+            self.model.status = error;
+        }
+    }
+    pub(crate) fn sidebar_drag(&mut self, scope: Option<&sidebar::Scope>, drag: &mut rune::Drag) {
+        let Some(id) = sidebar::gesture_id(drag) else {
+            return;
+        };
+        let current = self.sidebar_scope();
+        if scope.is_none() || current.as_ref() != scope || drag.cancelled() {
+            if self.sidebar_drag.as_ref().is_some_and(|d| d.id == id) {
+                self.sidebar_drag = None;
+            }
+            return;
+        }
+        let scope = scope.expect("current");
+        match drag.phase {
+            rune::Phase::Down if scope.preference.open => {
+                self.sidebar_drag = Some(sidebar::DragState::new(scope.clone(), id))
+            }
+            rune::Phase::Move | rune::Phase::Up => {
+                if !self
+                    .sidebar_drag
+                    .as_ref()
+                    .is_some_and(|d| d.id == id && &d.scope == scope)
+                {
+                    return;
+                }
+                let Some(mut gesture) = self.sidebar_drag.take() else {
+                    return;
+                };
+                let Some(proposal) = gesture.proposal(drag.dx) else {
+                    return;
+                };
+                if drag.phase == rune::Phase::Up {
+                    self.change_sidebar(Some(scope), proposal);
+                } else {
+                    self.sidebar_drag = Some(gesture);
+                }
+            }
+            _ => {}
+        }
+    }
     pub(crate) fn shell_mode_allowed(&self) -> bool {
-        self.palette.is_none() && self.shell_interaction_allowed()
+        self.palette.is_none() && self.sidebar_drag.is_none() && self.shell_interaction_allowed()
     }
     fn shell_interaction_allowed(&self) -> bool {
         !self.blocked()
@@ -13070,7 +13260,7 @@ impl State {
     pub(crate) fn nav_admission(&self) -> nav::Admission {
         nav::Admission {
             presenter_mode: self.shell_mode == shell::Mode::Presenter,
-            blocked: !self.presenter_ready(),
+            blocked: !self.presenter_ready() || self.sidebar_drag.is_some(),
             dirty: self.draft_dirty()
                 || self.pending.is_some()
                 || self.pending_workspace.is_some()
@@ -13185,6 +13375,7 @@ impl State {
     }
     fn palette_environment_allowed(&self) -> bool {
         self.shell_interaction_allowed()
+            && self.sidebar_drag.is_none()
             && !self.show_keyboard_help
             && self.model.pending_resize.is_none()
             && self.model.pending_camera.is_none()
@@ -13685,6 +13876,7 @@ impl State {
             dirty: self.draft_dirty(),
             blocked: self.blocked(),
             dragging: self.display_pointer.is_some()
+                || self.sidebar_drag.is_some()
                 || self.tab_drag_active()
                 || self.dock_gesture.is_some(),
             text_focused: false,
@@ -14335,6 +14527,7 @@ impl State {
         }
     }
     fn request_stop(&mut self) {
+        self.sidebar_drag = None;
         self.cancel_docking();
         if let Some(map) = self.model.active_map.as_mut() {
             map.canvas.cancel_pan();
@@ -16037,6 +16230,14 @@ impl State {
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         self.model.workspace_clock = now;
         let mut changed = self.check_projector(tx);
+        if self
+            .sidebar_drag
+            .as_ref()
+            .is_some_and(|d| self.sidebar_scope().as_ref() != Some(&d.scope))
+        {
+            self.sidebar_drag = None;
+            changed = true;
+        }
         if self.poll_palette(now, tx) {
             changed = true;
         }
@@ -16205,7 +16406,11 @@ impl State {
         changed |= self.process_note_media(tx);
         // The worker wake callback schedules adoption when ready; do not
         // poll continuously or keep idle native windows drawing.
+        // Like docking and display pointer claims, a sidebar resize is
+        // local until release. Defer background serial checkpoints during
+        // that claim; the release wakes this loop and timers remain due.
         if self.busy()
+            || self.sidebar_drag.is_some()
             || self.display_pointer.is_some()
             || self.dock_gesture.is_some()
             || self.tab_drag_active()
@@ -18203,6 +18408,63 @@ mod tests {
         ui.toggle_shell_mode();
         assert_eq!(ui.shell_mode, shell::Mode::Presenter);
         assert!(!ui.dock_allowed());
+    }
+    #[test]
+    fn sidebar_scope_rejects_stale_mode_and_dirty_text_and_uses_independent_default() {
+        let mut ui = npc_editor_fixture();
+        assert_eq!(ui.sidebar_preference().width, 240.);
+        ui.model.workspace.as_mut().unwrap().can_go_back = true;
+        let first_nav = ui.gm_shell_nav_scope().expect("GM navigation ready");
+        let status = ui.status.clone();
+        ui.model.active_path = Some("/synthetic/new.campaign".into());
+        ui.gm_shell_nav(Some(&first_nav), crate::workspace::Direction::Back);
+        assert_eq!(
+            ui.status, status,
+            "same revision and mode but different path cannot dispatch"
+        );
+        ui.model.active_path = None;
+        ui.model.campaign.as_mut().unwrap().id = "new-campaign".into();
+        ui.model.workspace.as_mut().unwrap().campaign_id = "new-campaign".into();
+        ui.gm_shell_nav(Some(&first_nav), crate::workspace::Direction::Back);
+        assert_eq!(
+            ui.status, status,
+            "same revision and mode but different campaign cannot dispatch"
+        );
+        ui.model.campaign.as_mut().unwrap().id = "campaign".into();
+        ui.model.workspace.as_mut().unwrap().campaign_id = "campaign".into();
+        let gm = ui.sidebar_scope().expect("GM sidebar ready");
+        ui.sidebar_drag = Some(sidebar::DragState::new(gm.clone(), 1));
+        assert!(!ui.shell_mode_allowed());
+        assert!(!ui.palette_allowed());
+        ui.sidebar_drag = None;
+        ui.toggle_shell_mode();
+        assert_eq!(ui.sidebar_preference(), Sidebar::default());
+        let current = ui
+            .sidebar_scope()
+            .expect("Presenter default supported pending discovery");
+        assert_ne!(current, gm);
+        let status = ui.status.clone();
+        ui.change_sidebar(
+            Some(&gm),
+            Sidebar {
+                open: false,
+                width: 240.,
+            },
+        );
+        assert_eq!(ui.status, status);
+        assert!(!ui.busy());
+        ui.presenter_sidebar_support = Some(false);
+        assert!(ui.sidebar_scope().is_none());
+        assert_eq!(ui.sidebar_preference(), Sidebar::default());
+        ui.toggle_shell_mode();
+        assert_eq!(ui.sidebar_preference().width, 240.);
+        assert!(
+            ui.sidebar_scope().is_some(),
+            "old host GM action unaffected"
+        );
+        ui.model.description.text = "retained private edit".into();
+        assert!(ui.sidebar_scope().is_none());
+        assert!(!ui.shell_mode_allowed());
     }
     #[test]
     fn shell_modes_readiness_and_late_private_draft_stay_local() {

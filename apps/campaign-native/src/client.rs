@@ -33,6 +33,7 @@ pub struct Client {
     unrecognized_ack: Option<String>,
     rejection: Option<RpcError>,
     unavailable: Option<String>,
+    presenter_sidebar_support: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -739,6 +740,7 @@ impl Client {
             unrecognized_ack: None,
             rejection: None,
             unavailable: None,
+            presenter_sidebar_support: None,
         })
     }
 
@@ -752,6 +754,7 @@ impl Client {
             unrecognized_ack: None,
             rejection: None,
             unavailable: None,
+            presenter_sidebar_support: None,
         }
     }
 
@@ -1441,6 +1444,32 @@ impl Client {
         )
     }
 
+    /// Capability discovery is lazy on explicit sidebar action and cached
+    /// only within this owned host process. Missing/malformed support never
+    /// authorizes an unknown workspace action.
+    pub(crate) fn supports_presenter_sidebar(&mut self) -> Result<bool, String> {
+        if let Some(supported) = self.presenter_sidebar_support {
+            return Ok(supported);
+        }
+        let described: Value = self.call("system.describe", json!({}))?;
+        let supported = crate::workspace_sidebar::supported(&described);
+        self.presenter_sidebar_support = Some(supported);
+        Ok(supported)
+    }
+    pub(crate) fn sidebar_apply_raw(
+        &mut self,
+        status: &WorkspaceStatus,
+        action: WorkspaceAction,
+    ) -> Result<Value, String> {
+        self.call(
+            "workspace.apply",
+            WorkspaceInput {
+                campaign_id: &status.campaign_id,
+                expected_workspace_revision: status.workspace_revision,
+                action,
+            },
+        )
+    }
     pub fn workspace_apply(
         &mut self,
         status: &WorkspaceStatus,

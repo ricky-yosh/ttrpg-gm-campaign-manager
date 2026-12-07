@@ -6,7 +6,7 @@ use crate::{
     client::{Playback, PresenterStatus, PublicBaseFrame, PublicFrame, StageSelection},
     presenter_tabs::{Tab, Tabs, Viewport},
 };
-use rune::{El, col, row, text};
+use rune::{El, col, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -547,6 +547,32 @@ fn generic_label(s: &StageSelection) -> &'static str {
         StageSelection::Map { .. } => "Map",
     }
 }
+/// Shared shell navigation uses the same scoped event and admission as the
+/// detailed recent-tab list.
+pub(crate) fn navigation_button<S: 'static>(
+    snapshot: Option<&Snapshot>,
+    kit: &Kit,
+    key: &str,
+    label: &str,
+    admission: Admission,
+    action: Action,
+    on_event: fn(&mut S, Event),
+) -> El {
+    let event = snapshot.map(|s| Event {
+        before: Arc::new(s.clone()),
+        action: action.clone(),
+    });
+    Button::new(label)
+        .variant(ButtonVariant::Ghost)
+        .disabled(!admission.allowed() || snapshot.is_none_or(|s| !s.enabled(&action)))
+        .on_press(move |state: &mut S| {
+            if let Some(event) = &event {
+                on_event(state, event.clone());
+            }
+        })
+        .build(kit)
+        .key(key)
+}
 /// Visible only in explicit local GM Presenter mode. Name labels come from
 /// the saved GM catalog, never from a player window.
 pub(crate) fn view<S: 'static>(
@@ -562,42 +588,15 @@ pub(crate) fn view<S: 'static>(
         return result;
     }
     let shared = snapshot.map(|s| Arc::new(s.clone()));
-    let commands = [
-        (
-            "back",
-            "Back",
-            Action::Navigate {
-                direction: Direction::Back,
-            },
-        ),
-        (
-            "forward",
-            "Forward",
-            Action::Navigate {
-                direction: Direction::Forward,
-            },
-        ),
-        ("reopen", "Reopen latest", Action::Reopen { tab_id: None }),
-    ];
-    let mut controls = row().gap(6.).flex_wrap();
-    for (key, name, action) in commands {
-        let event = shared.as_ref().map(|s| Event {
-            before: Arc::clone(s),
-            action: action.clone(),
-        });
-        let button = Button::new(name)
-            .variant(ButtonVariant::Ghost)
-            .disabled(!admission.allowed() || snapshot.is_none_or(|s| !s.enabled(&action)))
-            .on_press(move |state: &mut S| {
-                if let Some(event) = &event {
-                    on_event(state, event.clone());
-                }
-            })
-            .build(kit)
-            .key(format!("{prefix}-{key}"));
-        controls = controls.child(button);
-    }
-    result = result.child(controls);
+    result = result.child(navigation_button(
+        snapshot,
+        kit,
+        &format!("{prefix}-reopen"),
+        "Reopen latest",
+        admission,
+        Action::Reopen { tab_id: None },
+        on_event,
+    ));
     let Some(snapshot) = snapshot else {
         return result.child(text(
             "Presenter navigation unavailable; refresh saved checkpoint.",
@@ -897,17 +896,36 @@ mod tests {
             }
         }
         fn body(f: &Fixture, _: &mut rune::Cx<Fixture>) -> El {
-            view(
+            let kit = Kit::neutral(true);
+            let admission = Admission {
+                presenter_mode: f.mode,
+                ..admission()
+            };
+            let mut panel = col();
+            if f.mode {
+                for (key, label, direction) in [
+                    ("presenter-nav-back", "Back", Direction::Back),
+                    ("presenter-nav-forward", "Forward", Direction::Forward),
+                ] {
+                    panel = panel.child(navigation_button(
+                        Some(&f.snapshot),
+                        &kit,
+                        key,
+                        label,
+                        admission,
+                        Action::Navigate { direction },
+                        event,
+                    ));
+                }
+            }
+            panel.child(view(
                 Some(&f.snapshot),
-                &Kit::neutral(true),
+                &kit,
                 "presenter-nav",
-                Admission {
-                    presenter_mode: f.mode,
-                    ..admission()
-                },
+                admission,
                 |_| None,
                 event,
-            )
+            ))
         }
         let mut rt = rune::Runtime::new(
             Fixture {

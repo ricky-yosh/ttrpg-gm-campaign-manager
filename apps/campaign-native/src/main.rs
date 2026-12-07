@@ -54,6 +54,7 @@ mod thread_editor;
 mod thread_origin_view;
 mod workspace;
 mod workspace_docking;
+mod workspace_sidebar;
 mod workspace_view;
 
 use client::{Playback, PresenterAction, PublicBaseFrame, PublicFrame, StageSelection};
@@ -694,14 +695,13 @@ fn roster(state: &State, kit: &Kit) -> El {
     }
     col()
         .key("roster")
-        .w(state.workspace.as_ref().map_or(220.0, |workspace| {
-            workspace.state.working.sidebar.width as f32
-        }))
+        .w(state.sidebar_width())
         .h_full()
         .min_h(0.0)
         .padding(16.0)
         .gap(12.0)
         .fill(tint("#172128"))
+        .child(sidebar_width_buttons(state, kit))
         .child(heading("Characters"))
         .child(
             col()
@@ -1134,19 +1134,6 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
         PreviewMode::Live => ("LIVE • checkpoint", status.map(|s| &s.live)),
         PreviewMode::Next => ("NEXT • staged", status.map(|s| &s.next)),
     };
-    let label = if state.output_cleared_pending_stop() {
-        "Output cleared • Stop unconfirmed"
-    } else {
-        match status {
-            None => "No Presenter state",
-            Some(s) => match s.status {
-                Playback::Stopped if s.checkpoint_paused => "Stopped • paused checkpoint",
-                Playback::Stopped => "Stopped • saved checkpoint",
-                Playback::Live => "Live",
-                Playback::Paused => "Paused • Live held",
-            },
-        }
-    };
     let action = |key: &str, label: &str, primary: bool, action| {
         enabled_action_button(
             kit,
@@ -1288,7 +1275,6 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
             .padding(6.)
             .center_y()
             .flex_wrap()
-            .child(muted(label).key("presenter-status"))
             .child(stage_button(
                 kit,
                 stage_key,
@@ -1306,18 +1292,7 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
                 "Stage blank",
                 false,
                 state.stage_intent(StageSelection::Blank {}),
-            ))
-            .child(action("play", "Play", true, PresenterAction::Play))
-            .child(action("pause", "Pause", false, PresenterAction::Pause))
-            .child(action("resume", "Resume", false, PresenterAction::Resume))
-            .child(action("stop", "Stop", false, PresenterAction::Stop))
-            .child(
-                muted(format!(
-                    "Checkpoint elapsed: {} s",
-                    status.map(|s| s.elapsed_ms / 1000).unwrap_or(0)
-                ))
-                .key("presenter-elapsed"),
-            );
+            ));
     }
     let mut body = col()
         .w_full()
@@ -1335,14 +1310,6 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
                     false,
                     State::toggle_output_controls,
                 )),
-        )
-        .child(muted(label).key("presenter-status"))
-        .child(
-            muted(format!(
-                "Checkpoint elapsed: {} s",
-                status.map(|s| s.elapsed_ms / 1000).unwrap_or(0)
-            ))
-            .key("presenter-elapsed"),
         )
         .child(
             row()
@@ -1390,15 +1357,6 @@ fn presenter_panel(state: &State, kit: &Kit) -> El {
                     false,
                     state.stage_intent(StageSelection::Inventory {}),
                 )),
-        )
-        .child(
-            row()
-                .w_full()
-                .gap(6.0)
-                .child(action("play", "Play", true, PresenterAction::Play))
-                .child(action("pause", "Pause", false, PresenterAction::Pause))
-                .child(action("resume", "Resume", false, PresenterAction::Resume))
-                .child(action("stop", "Stop", false, PresenterAction::Stop)),
         )
         .child(
             row()
@@ -1639,14 +1597,67 @@ fn presenter_sources(state: &State, kit: &Kit) -> El {
     }
     col()
         .key("presenter-sidebar")
-        .w(250.)
+        .w(state.sidebar_width())
+        .fill(tint("#172128"))
         .h_full()
         .min_h(0.)
         .padding(12.)
         .scroll(ScrollSpec::default())
+        .child(sidebar_width_buttons(state, kit))
         .child(list)
 }
+fn sidebar_width_buttons(state: &State, kit: &Kit) -> El {
+    let preference = state.sidebar_preference();
+    let prefix = if state.shell_mode == shell_shortcuts::Mode::Gm {
+        "gm"
+    } else {
+        "presenter"
+    };
+    let button = |suffix: &str, label: &str, delta: f64| {
+        let scope = state.sidebar_scope();
+        let proposal = workspace::Sidebar {
+            open: preference.open,
+            width: (preference.width + delta).clamp(200., 400.),
+        };
+        enabled_action_button(
+            kit,
+            &format!("{prefix}-sidebar-{suffix}"),
+            label,
+            false,
+            scope.is_some() && preference != proposal,
+            move |s| s.change_sidebar(scope.as_ref(), proposal),
+        )
+    };
+    row()
+        .key(format!("{prefix}-sidebar-width-controls"))
+        .gap(4.)
+        .center_y()
+        .child(button("narrower", "Narrower", -24.))
+        .child(button("wider", "Wider", 24.))
+}
+fn sidebar_handle(state: &State) -> El {
+    let scope = state.sidebar_scope();
+    let prefix = if state.shell_mode == shell_shortcuts::Mode::Gm {
+        "gm"
+    } else {
+        "presenter"
+    };
+    let handle = rune::el()
+        .key(format!("{prefix}-sidebar-resize"))
+        .label("Resize sidebar")
+        .w(6.)
+        .h_full()
+        .fill(tint("#34454e"));
+    if scope.is_some() {
+        handle
+            .pointer_buttons([rune::PointerButton::Primary])
+            .on_drag(move |s: &mut State, drag, _| s.sidebar_drag(scope.as_ref(), drag))
+    } else {
+        handle.inert()
+    }
+}
 fn shell_bar(state: &State, kit: &Kit) -> El {
+    let gm = state.shell_mode == shell_shortcuts::Mode::Gm;
     let mode_button = |mode, key, label| {
         Button::new(label)
             .variant(ButtonVariant::Ghost)
@@ -1656,12 +1667,152 @@ fn shell_bar(state: &State, kit: &Kit) -> El {
             .build(kit)
             .key(key)
     };
-    row()
-        .key("shell-mode-bar")
-        .w_full()
-        .padding(6.)
-        .gap(6.)
+    let sidebar_scope = state.sidebar_scope();
+    let sidebar = state.sidebar_preference();
+    let mut left = row()
+        .key("shell-nav-cluster")
+        .w(0.)
+        .grow(1.)
+        .min_w(0.)
+        .gap(4.)
         .center_y()
+        .flex_wrap()
+        .child(enabled_action_button(
+            kit,
+            if gm {
+                "workspace-sidebar"
+            } else {
+                "presenter-sidebar-toggle"
+            },
+            if sidebar.open {
+                "Hide sidebar"
+            } else {
+                "Show sidebar"
+            },
+            false,
+            sidebar_scope.is_some(),
+            move |s| {
+                s.change_sidebar(
+                    sidebar_scope.as_ref(),
+                    workspace::Sidebar {
+                        open: !sidebar.open,
+                        width: sidebar.width,
+                    },
+                )
+            },
+        ));
+    if gm {
+        let ws = state.workspace.as_ref();
+        for (key, label, direction, available) in [
+            (
+                "workspace-back",
+                "Back",
+                workspace::Direction::Back,
+                ws.is_some_and(|w| w.can_go_back),
+            ),
+            (
+                "workspace-forward",
+                "Forward",
+                workspace::Direction::Forward,
+                ws.is_some_and(|w| w.can_go_forward),
+            ),
+        ] {
+            let scope = state.gm_shell_nav_scope();
+            left = left.child(enabled_action_button(
+                kit,
+                key,
+                label,
+                false,
+                available && scope.is_some(),
+                move |s| s.gm_shell_nav(scope.as_ref(), direction),
+            ));
+        }
+        left = left.child(
+            Button::new(
+                ws.and_then(|w| {
+                    w.state
+                        .layouts
+                        .iter()
+                        .find(|l| l.id == w.state.active_layout)
+                        .map(|l| {
+                            format!(
+                                "{}{} ⌄",
+                                l.name.chars().take(20).collect::<String>(),
+                                if w.layout_dirty { " *" } else { "" }
+                            )
+                        })
+                })
+                .unwrap_or_else(|| "Layouts ⌄".into()),
+            )
+            .variant(ButtonVariant::Ghost)
+            .disabled(!state.palette_allowed())
+            .on_press_tx(|s: &mut State, tx| s.open_palette(command_palette::Kind::Layout, tx))
+            .build(kit)
+            .key("layout-switcher-open"),
+        );
+    } else {
+        for (key, label, direction) in [
+            (
+                "presenter-nav-back",
+                "Back",
+                presenter_navigation::Direction::Back,
+            ),
+            (
+                "presenter-nav-forward",
+                "Forward",
+                presenter_navigation::Direction::Forward,
+            ),
+        ] {
+            left = left.child(presenter_navigation::navigation_button(
+                state.current_navigation(),
+                kit,
+                key,
+                label,
+                state.nav_admission(),
+                presenter_navigation::Action::Navigate { direction },
+                State::nav_event,
+            ));
+        }
+    }
+    let center = Button::new("Search…")
+        .variant(ButtonVariant::Ghost)
+        .disabled(!state.palette_allowed())
+        .on_press_tx(|s: &mut State, tx| s.open_palette(command_palette::Kind::Search, tx))
+        .build(kit)
+        .key("command-search-open");
+    let status = state.presenter.as_ref();
+    let label = if state.output_cleared_pending_stop() {
+        "Output cleared • Stop unconfirmed"
+    } else {
+        match status {
+            None => "No Presenter state",
+            Some(s) => match s.status {
+                Playback::Stopped if s.checkpoint_paused => "Stopped • paused checkpoint",
+                Playback::Stopped => "Stopped • saved checkpoint",
+                Playback::Live => "Live",
+                Playback::Paused => "Paused • Live held",
+            },
+        }
+    };
+    let action = |key, label, primary, action| {
+        enabled_action_button(
+            kit,
+            key,
+            label,
+            primary,
+            state.presenter_action_enabled(action),
+            move |s| s.present(action),
+        )
+    };
+    let right = row()
+        .key("shell-presentation-cluster")
+        .w(0.)
+        .grow(1.)
+        .min_w(0.)
+        .gap(4.)
+        .center_y()
+        .flex_wrap()
+        .justify_end()
         .child(mode_button(
             shell_shortcuts::Mode::Gm,
             "shell-mode-gm",
@@ -1672,6 +1823,18 @@ fn shell_bar(state: &State, kit: &Kit) -> El {
             "shell-mode-presenter",
             "Presenter workspace",
         ))
+        .child(action("play", "Play", true, PresenterAction::Play))
+        .child(action("pause", "Pause", false, PresenterAction::Pause))
+        .child(action("resume", "Resume", false, PresenterAction::Resume))
+        .child(action("stop", "Stop", false, PresenterAction::Stop))
+        .child(muted(label).key("presenter-status"))
+        .child(
+            muted(format!(
+                "Checkpoint elapsed: {} s",
+                status.map(|s| s.elapsed_ms / 1000).unwrap_or(0)
+            ))
+            .key("presenter-elapsed"),
+        )
         .child(enabled_action_button(
             kit,
             "keyboard-help-open",
@@ -1679,41 +1842,16 @@ fn shell_bar(state: &State, kit: &Kit) -> El {
             false,
             state.shell_mode_allowed() || state.show_keyboard_help,
             State::toggle_keyboard_help,
-        ))
-        .child(
-            Button::new("Search…")
-                .variant(ButtonVariant::Ghost)
-                .disabled(!state.palette_allowed())
-                .on_press_tx(|s: &mut State, tx| s.open_palette(command_palette::Kind::Search, tx))
-                .build(kit)
-                .key("command-search-open"),
-        )
-        .child(
-            Button::new(
-                state
-                    .workspace
-                    .as_ref()
-                    .and_then(|w| {
-                        w.state
-                            .layouts
-                            .iter()
-                            .find(|l| l.id == w.state.active_layout)
-                            .map(|l| {
-                                format!(
-                                    "{}{} ⌄",
-                                    l.name.chars().take(32).collect::<String>(),
-                                    if w.layout_dirty { " *" } else { "" }
-                                )
-                            })
-                    })
-                    .unwrap_or_else(|| "Layouts ⌄".into()),
-            )
-            .variant(ButtonVariant::Ghost)
-            .disabled(!state.palette_allowed())
-            .on_press_tx(|s: &mut State, tx| s.open_palette(command_palette::Kind::Layout, tx))
-            .build(kit)
-            .key("layout-switcher-open"),
-        )
+        ));
+    row()
+        .key("shell-mode-bar")
+        .w_full()
+        .padding(6.)
+        .gap(6.)
+        .center_y()
+        .child(left)
+        .child(center)
+        .child(right)
 }
 fn keyboard_help(state: &State, kit: &Kit) -> El {
     let mut panel = col()
@@ -2281,16 +2419,14 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
     }
     let mut body = row().key("workspace").w_full().grow(1.).min_h(0.);
     if gm {
-        if state
-            .workspace
-            .as_ref()
-            .is_none_or(|w| w.state.working.sidebar.open)
-        {
-            body = body.child(if state.blocked() {
-                roster(state, &kit).inert()
-            } else {
-                roster(state, &kit)
-            });
+        if state.sidebar_preference().open {
+            body = body
+                .child(if state.blocked() {
+                    roster(state, &kit).inert()
+                } else {
+                    roster(state, &kit)
+                })
+                .child(sidebar_handle(state));
         }
         body = body.child(if state.editor_conflict.is_some() {
             let recovery = workspace_view::recovery_editor(state, &kit);
@@ -2305,9 +2441,12 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
             workspace_view::workspace(state, &kit)
         });
     } else {
-        body = body
-            .child(presenter_sources(state, &kit))
-            .child(presenter_panel(state, &kit));
+        if state.sidebar_preference().open {
+            body = body
+                .child(presenter_sources(state, &kit))
+                .child(sidebar_handle(state));
+        }
+        body = body.child(presenter_panel(state, &kit));
     }
     layout.child(body).child(
         row()
