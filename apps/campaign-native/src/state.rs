@@ -397,6 +397,11 @@ enum EditorTarget {
     Dossier { kind: DossierKind, id: String },
     Inventory,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RecoveryEditorExclusion {
+    NpcName,
+    Dossier,
+}
 impl EditorTarget {
     fn is_archived(&self, campaign: &CampaignOverview) -> bool {
         match self {
@@ -12130,9 +12135,9 @@ impl State {
         ]
     }
     fn record_editor_dirty(&self) -> bool {
-        self.record_editor_dirty_except_npc_name() || self.npc_name_dirty()
+        self.record_editor_dirty_excluding(None)
     }
-    fn record_editor_dirty_except_npc_name(&self) -> bool {
+    fn record_editor_dirty_excluding(&self, excluded: Option<RecoveryEditorExclusion>) -> bool {
         self.decoration_dirty()
             || self.compound_dirty()
             || self.marker_dirty()
@@ -12142,7 +12147,7 @@ impl State {
             || self.faction_dirty()
             || self.public_card_dirty()
             || self.session_places_dirty()
-            || self.other_record_editor_dirty_except_npc_name()
+            || self.other_record_editor_dirty_excluding(excluded)
     }
     pub(crate) fn relationship_dirty(&self) -> bool {
         self.relationship_draft
@@ -12418,18 +12423,19 @@ impl State {
         self.model.status = "Detached private note input discarded explicitly.".into();
     }
     fn other_record_editor_dirty(&self) -> bool {
-        self.other_record_editor_dirty_except_npc_name() || self.npc_name_dirty()
+        self.other_record_editor_dirty_excluding(None)
     }
-    fn other_record_editor_dirty_except_npc_name(&self) -> bool {
+    fn other_record_editor_dirty_excluding(&self, excluded: Option<RecoveryEditorExclusion>) -> bool {
         self.detached_notes().next().is_some()
             || self.stale_session_editor.stale_beat_title_dirty()
-            || self.dossier.is_dirty()
+            || (excluded != Some(RecoveryEditorExclusion::Dossier) && self.dossier.is_dirty())
             || self.stale_dossier.is_dirty()
             || self.inventory_editor.is_dirty()
             || self.stale_inventory.is_dirty()
             || self.npc_notes.is_dirty()
             || !self.npc_artwork_slots.is_empty()
             || self.npc_reference_dirty_except_name()
+            || (excluded != Some(RecoveryEditorExclusion::NpcName) && self.npc_name_dirty())
             || self.session_editor.is_dirty()
             || self.scene_editor.is_dirty()
             || self.thread_editor.is_dirty()
@@ -24812,6 +24818,9 @@ impl State {
         if let Some(fields) = self.capture_npc_text_recovery() {
             return fields;
         }
+        if let Some(fields) = self.capture_dossier_recovery() {
+            return fields;
+        }
         let mut fields = Vec::new();
         let owner = self
             .loaded_editor
@@ -24843,6 +24852,12 @@ impl State {
         }
         for (name, value, preedit) in self.retained_dossier_fields() {
             add(name, value, preedit);
+        }
+        if let Some(parent) = self.dossier.retained_parent() {
+            add("Dossier parent choice", parent, None);
+        }
+        if let Some(parent) = self.stale_dossier.retained_parent() {
+            add("Detached dossier parent choice", parent, None);
         }
         for (name, value, preedit) in self
             .retained_inventory_fields()

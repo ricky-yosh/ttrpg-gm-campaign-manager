@@ -4,6 +4,7 @@
 Pass exact sibling campaign-native path and new evidence directory.
 Works with default-off optimized release and normal development binary.
 Use --npc-text-rehydrate to verify explicit local NPC text rehydration;
+use --dossier-rehydrate location or faction for exact dossier text/parent recovery;
 the default path keeps the existing mixed/private-note review/discard proof.
 """
 from importlib.util import spec_from_file_location, module_from_spec
@@ -12,7 +13,7 @@ spec = spec_from_file_location("sibling_proof", Path(__file__).with_name("verify
 common = module_from_spec(spec)
 spec.loader.exec_module(common)
 from gi.repository import Gio, GLib
-import argparse, json, os, select, subprocess, tempfile, time
+import argparse, copy, json, os, select, subprocess, tempfile, time
 import signal
 
 A, ACTION, COMPONENT, TEXT = common.A, common.ACTION, common.COMPONENT, common.TEXT
@@ -25,11 +26,51 @@ FIRST_NPC = "Synthetic Rook"
 FIRST_PUBLIC = "A trusted guide."
 FIRST_NOTE = "PRIVATE first saved clue"
 
+def seed_dossier(host, env, package, kind, cwd):
+    """Create only a disposable package, with exact accepted owner and workspace."""
+    with subprocess.Popen([host,"serve"],env=env,cwd=cwd,stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE,text=True) as p:
+        revision=serial=0
+        def call(method,**params):
+            nonlocal revision,serial
+            serial+=1
+            p.stdin.write(json.dumps(dict(jsonrpc="2.0",id=serial,method=method,params=params))+"\n")
+            p.stdin.flush()
+            assert select.select([p.stdout],[],[],30)[0],method
+            reply=json.loads(p.stdout.readline())
+            assert reply["id"]==serial and "result" in reply,reply
+            result=reply["result"]
+            if isinstance(result,dict):revision=result.get("revision",revision)
+            return result
+        def edit(method,**params):return call(method,expectedRevision=revision,**params)
+        cid=edit("campaign.new",name="Synthetic dossier recovery")["campaign"]["id"]
+        parent=None
+        if kind=="location":
+            old_parent=edit("location.create",name="Synthetic old parent")["location"]
+            parent=edit("location.create",name="Synthetic new parent")["location"]
+            record=edit("location.create",name="Synthetic dossier",parentId=old_parent["id"])["location"]
+            record.update(publicDescription="Old public place",gmNotes="PRIVATE saved clue",tags=["old tag"])
+        else:
+            record=edit("faction.create",name="Synthetic dossier")["faction"]
+            record.update(description="Old public faction",gmNotes="PRIVATE saved clue")
+        record=edit(kind+".update",**{kind:record})[kind]
+        edit("campaign.save",path=str(package))
+        ws=call("workspace.status")
+        for action in (dict(kind="open",destination=dict(kind="record",recordKind=kind,recordId=record["id"])),
+                       dict(kind="saveLayout")):
+            ws=call("workspace.apply",campaignId=cid,expectedWorkspaceRevision=ws["workspaceRevision"],action=action)
+        baseline=call("campaign.inspect")["campaign"]
+        p.stdin.close()
+        assert p.wait(timeout=15)==0
+        return baseline,record,parent
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("native", type=Path)
     parser.add_argument("evidence", type=Path)
-    parser.add_argument("--npc-text-rehydrate", action="store_true")
+    modes=parser.add_mutually_exclusive_group()
+    modes.add_argument("--npc-text-rehydrate", action="store_true")
+    modes.add_argument("--dossier-rehydrate", choices=("location","faction"))
     args = parser.parse_args()
     native = args.native.absolute()
     host = native.with_name("campaign")
@@ -41,7 +82,7 @@ def main():
     hashes = {str(p):digest(p) for p in (native,host)}
     package = out/"synthetic.campaign"
     processes, logs = [], []
-    report = dict(candidate=hashes, script=digest(Path(__file__)), helper=digest(Path(common.__file__)), launches=[], scope="private X11, no host proxy; not physical display certification", npcTextRehydrate=args.npc_text_rehydrate)
+    report = dict(candidate=hashes, script=digest(Path(__file__)), helper=digest(Path(common.__file__)), launches=[], scope="private X11, no host proxy; not physical display certification", npcTextRehydrate=args.npc_text_rehydrate, dossierRehydrate=args.dossier_rehydrate)
     # Tool paths belong to verifier only; no inherited app debug or workload flags.
     env = {k:v for k,v in os.environ.items() if not k.startswith("CAMPAIGN_")}
     for key in ("DISPLAY","WAYLAND_DISPLAY","WAYLAND_SOCKET","XAUTHORITY","AT_SPI_BUS_ADDRESS",
@@ -218,6 +259,133 @@ def main():
                     try:return not os.path.samefile(f"/proc/{child}/exe",host)
                     except FileNotFoundError:return True
                 wait(child_gone,"sibling host exited")
+
+            if args.dossier_rehydrate:
+                kind=args.dossier_rehydrate
+                # One independently seeded saved A, one explicit unsaved B
+                # authoring edit, then exact still-local C dossier fields.
+                baseline,record,parent=seed_dossier(host,env,package,kind,private/"caller")
+                store("baseline",baseline)
+                plural="locations" if kind=="location" else "factions"
+                public_key="publicDescription" if kind=="location" else "description"
+                accepted_public="Accepted B public description"
+                local_name="Recovered synthetic dossier"
+                local_note="PRIVATE unapplied dossier clue"
+                reviewed_note=local_note+" (reviewed)"
+                local_tags="draft tag"
+                accepted_records=copy.deepcopy(baseline[plural])
+                owner=next(r for r in accepted_records if r["id"]==record["id"])
+                owner[public_key]=accepted_public
+                def dossier_read():
+                    return enabled("dossier-edit") and not keyed("dossier-name")
+                def source_readback(label):
+                    opened,inspected,status,live=rpc(host,env,[
+                        ("campaign.open",dict(path=str(package),expectedRevision=0)),
+                        ("campaign.inspect",{}),("presentation.status",{}),("presentation.live",{})])
+                    assert opened==inspected and opened["campaign"]==baseline
+                    assert status["status"]=="stopped" and live is None
+                    store(label,dict(campaign=inspected,status=status,live=live))
+                p,gm_wid,gm,native_ref=start("saved-dossier",True)
+                click("open-campaign")
+                wait(lambda:dossier_read() and text_present("Synthetic dossier"),"seeded exact dossier page")
+                click("dossier-edit")
+                replace("dossier-public-description",accepted_public)
+                click("dossier-apply")
+                wait(lambda:dossier_read() and text_present(accepted_public),"B accepted but unsaved")
+                assert value("dirty-indicator")=="UNSAVED CHANGES"
+                click("dossier-edit")
+                replace("dossier-name",local_name)
+                replace("dossier-gm-notes",local_note)
+                if parent:
+                    replace("dossier-tags",local_tags)
+                    click("dossier-parent-option-"+parent["id"])
+                    wait(lambda:value("dossier-parent-label")=="Draft parent: Synthetic new parent","exact new parent draft")
+                state_dir=private/"state"/"ttrpg-gm-campaign-manager-recovery-v1"
+                def checkpoint(note,cid=None):
+                    for candidate in state_dir.glob("auto-*.campaign-recovery.json"):
+                        try:payload=json.loads(candidate.read_text())["data"]
+                        except (OSError,ValueError):continue
+                        fields=payload.get("draftFields",[])
+                        if not fields or fields[-1][0]!="Native dossier text draft recovery v1":
+                            continue
+                        envelope=json.loads(fields[-1][1])
+                        values={row["field"]:row["input"] for row in envelope["fields"]}
+                        if values.get("name")!=local_name or values.get("gmNotes")!=note:
+                            continue
+                        if cid is not None and payload["campaign"]["id"]==cid:
+                            continue
+                        assert envelope["kind"]==kind and envelope["id"]==record["id"]
+                        if parent:
+                            if values.get("tags")!=local_tags or envelope["parent"] is None:
+                                continue
+                            assert envelope["parent"]==dict(baseline=record["parentId"],input=parent["id"])
+                        else:
+                            assert envelope["parent"] is None
+                        assert payload["campaign"][plural]==accepted_records
+                        assert local_name not in json.dumps(payload["campaign"]) and local_note not in json.dumps(payload["campaign"])
+                        return candidate,payload
+                    return None
+                snapshot,payload=wait(lambda:checkpoint(local_note),"complete separate B and C dossier checkpoint")
+                snapshot_digest=digest(snapshot)
+                original_id=payload["campaign"]["id"]
+                store("captured-checkpoint",payload)
+                capture(gm_wid,"unapplied-dossier")
+                child=report["launches"][-1]["sibling"]["pid"]
+                os.kill(child,signal.SIGKILL)
+                p.kill();p.wait(timeout=10)
+                wait(lambda:not window("Campaign Manager"),"abrupt termination")
+                source_readback("unchanged-source")
+                assert digest(snapshot)==snapshot_digest
+                p,gm_wid,gm,native_ref=start("dossier-recovery-discovery")
+                wait(lambda:enabled("toggle-recovery"),"empty recovery controls")
+                click("toggle-recovery")
+                click("recovery-auto-list")
+                wait(lambda:enabled("recovery-auto-0"),"discovered automatic snapshot")
+                click("recovery-auto-0")
+                click("recovery-inspect")
+                wait(lambda:enabled("recovery-arm"),"verified recovery inspection")
+                click("recovery-arm");click("recovery-confirm")
+                wait(lambda:enabled("restore-dossier-text-draft"),"exact dossier recovery offer")
+                assert not enabled("save-campaign") and not keyed("restore-npc-text-draft")
+                capture(gm_wid,"retained-dossier-review")
+                click("restore-dossier-text-draft")
+                wait(lambda:not keyed("retired-host-texts") and exact_input("dossier-name",local_name)
+                     and exact_input("dossier-gm-notes",local_note)
+                     and exact_input("dossier-public-description",accepted_public),"exact local dossier rehydration")
+                if parent:
+                    assert exact_input("dossier-tags",local_tags)
+                    assert value("dossier-parent-label")=="Draft parent: Synthetic new parent"
+                detached=out/"restored.campaign"
+                assert not detached.exists() and not window("Player preview")
+                capture(gm_wid,"rehydrated-dossier")
+                replace("dossier-gm-notes",reviewed_note)
+                _,detached_payload=wait(lambda:checkpoint(reviewed_note,original_id),"reviewed local C still separate from unchanged B")
+                store("rehydrated-checkpoint",detached_payload)
+                click("dossier-apply")
+                wait(lambda:dossier_read() and text_present(local_name) and text_present(reviewed_note),"explicit dossier Apply")
+                assert value("dirty-indicator")=="UNSAVED CHANGES" and not detached.exists() and not window("Player preview")
+                capture(gm_wid,"applied-dossier-before-save")
+                replace("save-path",str(detached));click("save-campaign")
+                wait(lambda:detached.is_dir() and value("dirty-indicator")=="NATIVE RUNE","explicit detached Save")
+                close(p,gm_wid)
+                expected=copy.deepcopy(accepted_records)
+                owner=next(r for r in expected if r["id"]==record["id"])
+                owner.update(name=local_name,gmNotes=reviewed_note)
+                if parent:owner.update(parentId=parent["id"],tags=[local_tags])
+                restored,status,live,public=rpc(host,env,[
+                    ("campaign.open",dict(path=str(detached),expectedRevision=0)),
+                    ("presentation.status",{}),("presentation.live",{}),
+                    ("presentation."+kind,{kind+"Id":record["id"]})])
+                assert restored["campaign"]["id"]!=original_id and restored["campaign"][plural]==expected
+                assert status["status"]=="stopped" and live is None
+                assert public==dict(kind=kind,name=local_name,description=accepted_public,imageUrl=None),public
+                assert local_note not in json.dumps(public)
+                store("detached-readback",dict(campaign=restored,status=status,live=live,public=public))
+                source_readback("source-final")
+                assert digest(snapshot)==snapshot_digest
+                report["passed"]=True
+                print("PASS: exact detached "+kind+" draft rehydration, explicit Apply/Save, unchanged source and private notes absent from public card")
+                return
 
             p,gm_wid,gm,native_ref = start("blank")
             wait(lambda:enabled("new-campaign"),"empty ordinary app")

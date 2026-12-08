@@ -1773,6 +1773,7 @@ fn actual_dossier_ime_preedit_blocks_candidate_and_artwork_open() {
     settle_inventory(&mut runtime);
     assert!(runtime.state.dossier.has_composition());
     assert!(runtime.state.draft_dirty() && runtime.state.candidate_editor().is_err());
+    assert!(runtime.state.capture_dossier_recovery().is_none());
     runtime
         .state
         .open_dossier_artwork(&scope, artwork::Slot::LocationBanner);
@@ -4225,6 +4226,11 @@ fn npc_reference_fixture() -> State {
 fn recovered_npc_text_fixture(fields: Vec<(String, String)>) -> State {
     let mut ui = npc_reference_fixture();
     ui.npc_edit_scope = None;
+    mark_recovered_text_review(&mut ui, fields);
+    ui
+}
+
+fn mark_recovered_text_review(ui: &mut State, fields: Vec<(String, String)>) {
     ui.model.campaign_dirty = true;
     ui.model.workspace.as_mut().unwrap().persisted = false;
     ui.model.presenter = Some(serde_json::from_value(serde_json::json!({
@@ -4234,7 +4240,122 @@ fn recovered_npc_text_fixture(fields: Vec<(String, String)>) -> State {
     })).unwrap());
     ui.recovered_review_campaign = Some("campaign".into());
     ui.retired_host_texts = fields;
+}
+
+fn dossier_recovery_fixture() -> State {
+    use serde_json::json;
+    let mut ui = State::new();
+    ui.starting = false;
+    ui.model.revision = 7;
+    ui.model.campaign = Some(serde_json::from_value(json!({
+        "id":"campaign","name":"Fixture","npcs":[],
+        "locations":[{"id":"harbor","name":"Harbor","parentId":null}]
+    })).unwrap());
+    ui.model.workspace = Some(serde_json::from_value(json!({
+        "campaignId":"campaign","workspaceRevision":1,"persisted":true,"layoutDirty":false,
+        "canGoBack":false,"canGoForward":false,
+        "state":{"activeLayout":1,"layouts":[{"id":1,"name":"Default"}],
+            "working":{"focusedPane":2,"sidebar":{"open":true,"width":240},
+                "tree":{"kind":"pane","id":2,"activeTab":3,"tabs":[{"id":3,
+                    "destination":{"kind":"record","recordKind":"location","recordId":"harbor"},"position":{}}]}}}
+    })).unwrap());
+    ui.model.editor_record = Some(AcceptedEditor {
+        campaign_id: "campaign".into(),
+        revision: 7,
+        target: EditorTarget::Dossier { kind:DossierKind::Location, id:"harbor".into() },
+        record: json!({
+            "id":"harbor","name":"Harbor","parentId":null,"locationType":"",
+            "publicDescription":"Public place","gmNotes":"PRIVATE unchanged","image":null,
+            "gmReference":{"opaque":{"retain":true}},"associatedNpcs":[],"associatedFactions":[]
+        }),
+        item_fields: None,
+        origin_inspection: None,
+        places_inspection: None,
+        public_card_inspection: None,
+    });
+    ui.sync_editors(false).unwrap();
+    let scope = ui.focused_record_scope().unwrap();
+    ui.model.lifecycle_panel = Some(LifecyclePanel::new(
+        scope.clone(),
+        LifecycleRecordResponse {
+            revision: scope.revision,
+            record: crate::record_lifecycle_view::LifecycleSummary {
+                target: scope.target, name:"Harbor".into(), name_truncated:false, status:RecordStatus::Active,
+            },
+        },
+    ).unwrap());
     ui
+}
+
+fn captured_dossier_name_fields(name: &str) -> Vec<(String, String)> {
+    let mut source = dossier_recovery_fixture();
+    let scope = source.dossier_page_scope().unwrap();
+    source.begin_dossier_edit(&scope);
+    let epoch = source.dossier.epoch().unwrap();
+    source.dossier.test_name_input(epoch).replace_text(name);
+    source.recovery_buffer_fields()
+}
+
+#[test]
+fn exact_dossier_recovery_rehydrates_local_owner_under_fresh_edit_epoch() {
+    let fields = captured_dossier_name_fields("  New Harbor  ");
+    assert_eq!(fields.len(), 2);
+    assert_eq!(fields[0].1, "  New Harbor  ");
+    assert!(State::is_dossier_recovery_metadata(&fields[1].0));
+    assert!(!fields[1].1.contains("PRIVATE unchanged"));
+    let mut ui = dossier_recovery_fixture();
+    mark_recovered_text_review(&mut ui, fields);
+    assert!(ui.npc_text_recovery_offer().is_none());
+    let accepted = ui.loaded_editor.clone().unwrap();
+    let epoch = ui.dossier.epoch().unwrap();
+    let offer = ui.dossier_recovery_offer().expect("exact detached dossier offer");
+    ui.restore_dossier_draft(&offer);
+    assert!(ui.retired_host_texts.is_empty() && ui.recovered_review_campaign.is_none());
+    assert!(ui.dossier_editing() && ui.draft_dirty() && !ui.blocked());
+    assert_ne!(ui.dossier.epoch().unwrap(), epoch);
+    assert_eq!(ui.loaded_editor.as_ref(), Some(&accepted));
+    assert_eq!(ui.revision, 7);
+    assert_eq!(ui.workspace.as_ref().unwrap().workspace_revision, 1);
+    assert_eq!(ui.presenter.as_ref().unwrap().presentation_revision, 7);
+    assert_eq!(ui.presenter.as_ref().unwrap().live, PublicFrame::Base(crate::client::PublicBaseFrame::Blank {}));
+    assert!(ui.player_window.is_none() && ui.model.saved_sources.is_none());
+    assert!(ui.campaign_dirty && ui.active_path.is_none());
+    let Some(EditorSubmission::Dossier(candidate)) = ui.candidate_editor().unwrap() else {
+        panic!("ordinary explicit Apply candidate unavailable");
+    };
+    let mut expected = accepted.record.clone();
+    expected["name"] = serde_json::json!("  New Harbor  ");
+    assert_eq!(candidate.record, expected);
+    assert_eq!(candidate.original, accepted.record);
+    let scope = ui.dossier_page_scope().unwrap();
+    ui.cancel_dossier_edit(&scope);
+    assert!(!ui.dossier_editing() && !ui.draft_dirty());
+    assert_eq!(ui.loaded_editor.as_ref(), Some(&accepted));
+    assert!(ui.campaign_dirty);
+}
+
+#[test]
+fn dossier_recovery_rejects_stale_digest_and_mixed_review_without_consuming_it() {
+    let fields = captured_dossier_name_fields("");
+    let replacement = captured_dossier_name_fields("Replacement");
+    let mut ui = dossier_recovery_fixture();
+    mark_recovered_text_review(&mut ui, fields);
+    let stale = ui.dossier_recovery_offer().unwrap();
+    ui.retired_host_texts = replacement.clone();
+    ui.restore_dossier_draft(&stale);
+    assert!(!ui.dossier_editing());
+    assert_eq!(ui.retired_host_texts, replacement);
+    let fresh = ui.dossier_recovery_offer().unwrap();
+    ui.retired_host_texts.insert(0, ("Other draft".into(),"PRIVATE extra".into()));
+    let mixed = ui.retired_host_texts.clone();
+    assert!(ui.dossier_recovery_offer().is_none());
+    ui.restore_dossier_draft(&fresh);
+    assert_eq!(ui.retired_host_texts, mixed);
+    assert!(!ui.dossier_editing());
+    ui.retired_host_texts = replacement.iter().map(|(label, value)| {
+        (label.replace("harbor","wrong"),value.replace("harbor","wrong"))
+    }).collect();
+    assert!(ui.dossier_recovery_offer().is_none());
 }
 
 #[test]

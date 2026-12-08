@@ -111,3 +111,13 @@ the name or reaching recovery. The original failure is retained at
 `6afcae5134f33832ef531b11ea6d31d9b37c27c7084b4cb8a1e99c43f982da3f`.
 It does not qualify that separate current journey or invalidate the completed
 text-only rehydration journey; no submitted action was retried.
+
+The later [second combined pair](native-dossier-recovery-proof.md) passed
+the default/manual private-note recovery journey independently, including
+explicit discard of retained C, a detached B-only save, no NPC text-only
+restoration offer for the private-note C, and unchanged original data.
+`/tmp/native-parity-manual-recovery-fallback-rechecked/report.json` SHA-256
+`128e98a87ff47af81aafb84fc805a24797f9a66518b2aae417726c98aedbde29`.
+The original and final source readbacks are byte-identical, SHA-256
+`1d0adcd6c4be61fac06fe3f2c8a81d531cc86c9add6b895e643da25a6828af2b`.
+This superseding actual receipt is separate from the earlier failed run.

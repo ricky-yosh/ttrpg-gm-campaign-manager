@@ -5,7 +5,7 @@
 
 use rune::{El, InputBudget, TextEdit, col, color::hex, row, text, text_input, tok::type_};
 use rune_kit::{Button, ButtonVariant, Kit};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -17,7 +17,8 @@ const MAX_FIELD_CHARS: usize = 16_384;
 const MAX_PARENT_OPTIONS: usize = 60;
 static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) enum DossierKind {
     Location,
     Faction,
@@ -168,7 +169,8 @@ impl DossierIndex {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 enum Field {
     Name,
     PublicDescription,
@@ -180,6 +182,9 @@ enum Field {
     CurrentSituation,
     Secrets,
 }
+
+mod recovery;
+pub(crate) use recovery::DossierRecovery;
 
 impl Field {
     fn key(self) -> &'static str {
