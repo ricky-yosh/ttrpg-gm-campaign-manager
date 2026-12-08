@@ -156,3 +156,20 @@ The original failed case remains a baseline failure.
   `9bd1f4b0eceb53ad869974064c166268b38a106fc87e6b3bdd5a482a40bb4efc`;
   wire SHA-256 `17a1a7f02d41984e07df224e2ae87c72a21fcfb5fab171ce98c6fcf1cebe0f46`.
   Neither original failed run is reclassified as passing.
+
+- Fresh parity baseline image-jobs Stop-during-Start sampled the already
+  acknowledged stopped footer, losing the earlier pending-clear witness:
+  the proxy's fixed three-second wall delay did not bind Rune simulated
+  frame time under concurrent rendering. The corrected verifier holds the
+  exact successful Start response until the early tree proves
+  `Player cleared immediately. Waiting for authoritative Stop…` and the
+  retained wire still ends in Start delayed with zero Start ACKs or Stop
+  requests. Only then does it release the response and assert one exact
+  authoritative Stop before any job result, unchanged saved package and
+  null Live. On the second parity pair (host `647603ea…`, native
+  `33daafd7…`) this focused actual scripted Stop case passed in
+  `/tmp/native-parity-image-job-stop-gated`. Held wire SHA-256
+  `15e6fb143b2337aead009996be08d4cfa468a036a32879822ede9ad1a224b537`;
+  early tree `bf2eb047ea95cd2c6e7c08067173da8d4e7ca06895b604105f3141e2810b42b5`;
+  final wire `caf6dfa4966d5779bce046e5607275b4078f48e1e0699e2a67a900a534297d12`.
+  The original baseline failure remains retained.

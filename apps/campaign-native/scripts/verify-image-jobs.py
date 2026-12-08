@@ -35,7 +35,15 @@ def proxy():
                 ):
                     delayed = True
                     log.write(json.dumps({"method": method, "phase": "delayed"})+"\n")
-                    time.sleep(3)
+                    if mode=="stop-start":
+                        release=Path(os.environ["IMAGE_JOB_RELEASE"])
+                        deadline=time.monotonic()+22
+                        while not release.exists():
+                            if time.monotonic()>=deadline:
+                                raise AssertionError("Held synthetic image Start exceeded verifier budget")
+                            time.sleep(.025)
+                    else:
+                        time.sleep(3)
                 if mode == "bad-start" and method == "operation.start" and "result" in row:
                     row["result"]["operation"]["hostEpoch"] = "00000000-0000-0000-0000-000000000001"
                     response = json.dumps(row)+"\n"
@@ -115,11 +123,49 @@ def capture(mode):
     env=dict(os.environ,CAMPAIGN_HOST=str(Path(__file__).resolve()),
              CAMPAIGN_REAL_HOST=str(host),IMAGE_JOB_PROXY_MODE=mode,IMAGE_JOB_WIRE=str(wire))
     env.pop("CAMPAIGN_DEVELOPMENT_FIXTURE_PATH",None)
+    args=[binary,"--realtime","--window","gm","--size","1700x1600","--scale","1","--fps","30",
+          "--script",str(script),"--at",str(t+12.5),"--tree-at",f"{t+7.6},{t+8.4}",
+          "--snap",str(out/(mode+".png")),"--tree",str(out/(mode+".json"))]
     with (out/(mode+".log")).open("w") as log:
-        subprocess.run([binary,"--realtime","--window","gm","--size","1700x1600","--scale","1","--fps","30",
-                        "--script",str(script),"--at",str(t+12.5),"--tree-at",f"{t+7.6},{t+8.4}",
-                        "--snap",str(out/(mode+".png")),"--tree",str(out/(mode+".json"))],
-                       env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
+        if mode=="stop-start":
+            # Simulated Rune frame time and wall-clock proxy sleep can
+            # diverge under software rendering. Hold the exact successful
+            # Start reply until the actual early tree proves immediate Stop
+            # clearance while the serial host still has no Stop request.
+            release=work/"release-start"
+            sample=out/"stop-start.0.json"
+            assert not release.exists() and not sample.exists()
+            env["IMAGE_JOB_RELEASE"]=str(release)
+            with subprocess.Popen(args,env=env,stdout=log,stderr=subprocess.STDOUT) as native:
+                deadline=time.monotonic()+240
+                held_at=None
+                try:
+                    while time.monotonic()<deadline:
+                        rows=[json.loads(line) for line in wire.read_text().splitlines() if line.endswith("}")] if wire.exists() else []
+                        if rows and rows[-1]==dict(method="operation.start",phase="delayed"):
+                            if held_at is None:held_at=time.monotonic()
+                            assert time.monotonic()-held_at<20,"held Start verifier budget exceeded"
+                            if sample.exists():
+                                try:observed=json.loads(sample.read_text())
+                                except json.JSONDecodeError:continue
+                                assert any("Player cleared immediately. Waiting for authoritative Stop" in (x.get("text")or"") for x in observed["elements"]), "early tree lacks immediate Stop clearance"
+                                assert not any(r["method"]=="operation.start" and r["phase"]=="ack" or
+                                               r["method"]=="presentation.stop" and r["phase"]=="sent" for r in rows)
+                                (out/"stop-start-held-wire.jsonl").write_text("".join(json.dumps(r)+"\n" for r in rows))
+                                release.touch(exist_ok=False)
+                                break
+                        assert native.poll() is None,"native exited before held Start sample"
+                        time.sleep(.025)
+                    else:raise AssertionError("No held Start sample")
+                    assert native.wait(timeout=240)==0
+                finally:
+                    release.touch()
+                    if native.poll() is None:
+                        native.terminate()
+                        try:native.wait(timeout=5)
+                        except subprocess.TimeoutExpired:native.kill();native.wait()
+        else:
+            subprocess.run(args,env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
     trace=[json.loads(line) for line in wire.read_text().splitlines()]
     final=json.loads((out/(mode+".json")).read_text())
     opened, maps, live = rpc([("campaign.open",{"path":str(package),"expectedRevision":0}),("map.list",{}),("presentation.live",{})])
