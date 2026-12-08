@@ -2,6 +2,7 @@
 """Actual item dossier read/edit, compound receipt, separate projection and Undo; private synthetic X11 only."""
 import hashlib, json, os, select, subprocess, sys, tempfile, time
 from pathlib import Path
+from compact_evidence import capture_full_readback, exact_result
 if os.environ.get("CAMPAIGN_ITEM_PAGE_PROXY"):
     with subprocess.Popen([os.environ["CAMPAIGN_REAL_HOST"],"serve"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as child, open(os.environ["CAMPAIGN_ITEM_PAGE_WIRE"],"w",buffering=1) as log:
         try:
@@ -12,7 +13,8 @@ if os.environ.get("CAMPAIGN_ITEM_PAGE_PROXY"):
                 response=child.stdout.readline()
                 if not response:break
                 row=json.loads(response)
-                log.write(json.dumps(dict(method=req["method"],phase="ack",ok="result" in row,result=row.get("result")))+"\n")
+                log.write(json.dumps(dict(method=req["method"],phase="ack",ok="result" in row,result=row.get("result"),
+                    **capture_full_readback(child, req, row, ('campaign.save',))))+"\n")
                 sys.stdout.write(response);sys.stdout.flush()
         finally:
             child.stdin.close()
@@ -467,7 +469,7 @@ i=calls.index("item.update")
 assert calls[i-1]=="campaign.inspect" and calls[i+1:i+3]==["item.get","campaign.inspect"],calls
 assert wire[2*(i+1)+1]["result"]["item"]==updated
 new_items=[updated if x["id"]==updated["id"] else x for x in BASELINE["items"]]
-save_rows=[r["result"]["campaign"] for r in wire if r["phase"]=="ack" and r["method"]=="campaign.save"]
+save_rows=[exact_result(r)["campaign"] for r in wire if r["phase"]=="ack" and r["method"]=="campaign.save"]
 assert save_rows[0]==dict(BASELINE,items=new_items,itemFields=FIELDS+newfield,updatedAt=save_rows[0]["updatedAt"])
 assert save_rows[1]==dict(BASELINE,updatedAt=save_rows[1]["updatedAt"])
 states=[r["result"] for r in wire if r["phase"]=="ack" and r["method"]=="presentation.status" and r["result"]["status"]=="paused"]

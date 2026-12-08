@@ -27,6 +27,9 @@ use std::{
     process::Command,
 };
 
+mod overview;
+use overview::{OverviewState, SummaryMapList};
+
 pub struct Client {
     transport: Transport,
     uncertain: Option<String>,
@@ -36,9 +39,22 @@ pub struct Client {
     presenter_sidebar_support: Option<bool>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum OverviewView {
+    Overview,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum SummaryView {
+    Summary,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct NewCampaign<'a> {
+    response_view: OverviewView,
     name: &'a str,
     expected_revision: u64,
     discard_changes: bool,
@@ -47,6 +63,7 @@ struct NewCampaign<'a> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct OpenCampaign<'a> {
+    response_view: OverviewView,
     path: &'a Path,
     expected_revision: u64,
     discard_changes: bool,
@@ -55,6 +72,7 @@ struct OpenCampaign<'a> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SaveCampaign<'a> {
+    response_view: OverviewView,
     expected_revision: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     path: Option<&'a Path>,
@@ -1007,7 +1025,11 @@ impl Client {
     }
 
     pub fn inspect(&mut self) -> Result<CampaignState, String> {
-        self.call("campaign.inspect", json!({}))
+        self.call::<_, OverviewState>(
+            "campaign.inspect",
+            json!({"responseView":OverviewView::Overview}),
+        )
+        .map(Into::into)
     }
 
     pub fn new_campaign(
@@ -1016,14 +1038,16 @@ impl Client {
         revision: u64,
         discard_changes: bool,
     ) -> Result<CampaignState, String> {
-        self.call(
+        self.call::<_, OverviewState>(
             "campaign.new",
             NewCampaign {
+                response_view: OverviewView::Overview,
                 name,
                 expected_revision: revision,
                 discard_changes,
             },
         )
+        .map(Into::into)
     }
 
     pub fn open_campaign(
@@ -1032,14 +1056,16 @@ impl Client {
         revision: u64,
         discard_changes: bool,
     ) -> Result<CampaignState, String> {
-        self.call(
+        self.call::<_, OverviewState>(
             "campaign.open",
             OpenCampaign {
+                response_view: OverviewView::Overview,
                 path,
                 expected_revision: revision,
                 discard_changes,
             },
         )
+        .map(Into::into)
     }
 
     pub(crate) fn close_campaign(
@@ -1073,13 +1099,15 @@ impl Client {
         path: Option<&Path>,
         revision: u64,
     ) -> Result<CampaignState, String> {
-        self.call(
+        self.call::<_, OverviewState>(
             "campaign.save",
             SaveCampaign {
+                response_view: OverviewView::Overview,
                 path,
                 expected_revision: revision,
             },
         )
+        .map(Into::into)
     }
 
     pub fn save_copy(&mut self, path: &Path, revision: u64) -> Result<CampaignCopy, String> {
@@ -1423,7 +1451,8 @@ impl Client {
         self.call(MapUpdateSubmission::METHOD, &candidate.params)
     }
     pub fn map_list(&mut self) -> Result<MapList, String> {
-        self.call("map.list", json!({}))
+        self.call::<_, SummaryMapList>("map.list", json!({"responseView":SummaryView::Summary}))
+            .map(Into::into)
     }
 
     pub fn map(&mut self, map_id: &str) -> Result<MapResponse, String> {
@@ -1660,6 +1689,49 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn compact_response_requires_view_and_marks_unrecognized_mutation() {
+        for wrong in [
+            json!({"revision":0,"dirty":false,"path":null,"campaign":null}),
+            json!({"view":"summary","revision":0,"dirty":false,"path":null,"campaign":null}),
+            json!({"view":"overview","revision":0,"dirty":false,"path":null}),
+            json!({"view":"overview","revision":0,"dirty":false,"path":null,
+                "campaign":{"id":"missing-collections","name":"Synthetic","npcs":[]}}),
+        ] {
+            for mutation in [false, true] {
+                let method = if mutation {
+                    "campaign.new"
+                } else {
+                    "campaign.inspect"
+                };
+                let script = format!(
+                    "IFS= read -r line; case \"$line\" in *'\"responseView\":\"overview\"'*) ;; *) exit 91;; esac; printf '%s\n' '{}'\n",
+                    json!({"jsonrpc":"2.0","id":1,"result":wrong})
+                );
+                let mut client = Client::scripted_test_host(&script);
+                let result = if mutation {
+                    client.new_campaign("Synthetic", 0, false)
+                } else {
+                    client.inspect()
+                };
+                assert!(result.is_err(), "{method}: {wrong}");
+                assert_eq!(
+                    client.take_unrecognized_ack().as_deref(),
+                    mutation.then_some(method)
+                );
+            }
+        }
+        let mut client = Client::scripted_test_host(
+            r#"IFS= read -r line
+case "$line" in *'"responseView":"summary"'*) ;; *) exit 91;; esac
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"view":"overview","revision":0,"maps":[]}}'
+"#,
+        );
+        assert!(client.map_list().is_err());
+        assert!(client.take_unrecognized_ack().is_none());
     }
 
     #[test]

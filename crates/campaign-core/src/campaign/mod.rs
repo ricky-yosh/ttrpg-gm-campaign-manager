@@ -20,6 +20,7 @@ use items::{CampaignItem, ItemFieldDefinition};
 mod migrations;
 mod note_image_spotlight;
 mod note_mentions;
+mod overview;
 pub mod presentation;
 mod presenter;
 mod record_connections;

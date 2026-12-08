@@ -2,6 +2,7 @@
 """Actual private connected-session browsing, synthetic X11 only."""
 import hashlib, json, os, select, subprocess, sys, tempfile, time
 from pathlib import Path
+from compact_evidence import capture_full_readback, exact_result
 if os.environ.get("CAMPAIGN_CONNECTED_PROXY"):
     with subprocess.Popen([os.environ["CAMPAIGN_REAL_HOST"],"serve"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as child, open(os.environ["CAMPAIGN_CONNECTED_WIRE"],"w",buffering=1) as log:
         try:
@@ -20,7 +21,8 @@ if os.environ.get("CAMPAIGN_CONNECTED_PROXY"):
                         assert time.monotonic()<deadline,"heartbeat release timed out"
                         time.sleep(.025)
                     arm.unlink()
-                log.write(json.dumps(dict(method=req["method"],phase="ack",ok="result" in row,result=row.get("result")))+"\n")
+                log.write(json.dumps(dict(method=req["method"],phase="ack",ok="result" in row,result=row.get("result"),
+                    **capture_full_readback(child, req, row, ('campaign.open',))))+"\n")
                 sys.stdout.write(response);sys.stdout.flush()
         finally:
             child.stdin.close()
@@ -99,7 +101,7 @@ if AUDIT_ONLY:
     measurements=json.loads((OUT/"measurements.json").read_text())
     assert {k:measurements[k] for k in HASHES}==HASHES
     IDS,TABS,VISITS=[measurements[k] for k in ("ids","tabs","visits")]
-    BASELINE=next(r["result"]["campaign"] for r in map(json.loads,WIRE.read_text().splitlines()) if r["phase"]=="ack" and r["method"]=="campaign.open")
+    BASELINE=next(exact_result(r)["campaign"] for r in map(json.loads,WIRE.read_text().splitlines()) if r["phase"]=="ack" and r["method"]=="campaign.open")
     CID=BASELINE["id"]
 else:
     CID,TABS,BASELINE,IDS,VISITS=seed()

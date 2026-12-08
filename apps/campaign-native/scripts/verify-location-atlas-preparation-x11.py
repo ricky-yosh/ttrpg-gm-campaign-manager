@@ -2,6 +2,7 @@
 """Actual fictional Location atlas preparation: scoped import, attachment draft, and unarmed new-pin handoff."""
 import base64, hashlib, io, json, os, select, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
+from compact_evidence import capture_full_readback, exact_result
 if os.environ.get("CAMPAIGN_DOSSIER_ART_PROXY"):
     with subprocess.Popen([os.environ["CAMPAIGN_REAL_HOST"],"serve"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as child, open(os.environ["CAMPAIGN_DOSSIER_ART_WIRE"],"w",buffering=1) as log:
         try:
@@ -12,7 +13,8 @@ if os.environ.get("CAMPAIGN_DOSSIER_ART_PROXY"):
                 response=child.stdout.readline()
                 if not response:break
                 row=json.loads(response)
-                log.write(json.dumps(dict(method=req["method"],phase="ack",ok="result" in row,result=row.get("result")))+"\n")
+                log.write(json.dumps(dict(method=req["method"],phase="ack",ok="result" in row,result=row.get("result"),
+                    **capture_full_readback(child, req, row, ('campaign.open', 'campaign.inspect'))))+"\n")
                 sys.stdout.write(response);sys.stdout.flush()
         finally:
             child.stdin.close()
@@ -82,7 +84,7 @@ if AUDIT_ONLY:
     evidence=json.loads((OUT/"measurements.json").read_text())
     assert {k:evidence[k] for k in HASHES}==HASHES
     IDS=evidence["ids"];TABS=evidence["tabs"]
-    BASELINE=next(r["result"]["campaign"] for r in map(json.loads,WIRE.read_text().splitlines())
+    BASELINE=next(exact_result(r)["campaign"] for r in map(json.loads,WIRE.read_text().splitlines())
                   if r["phase"]=="ack" and r["method"]=="campaign.open")
     CID=BASELINE["id"]
 else:
@@ -423,7 +425,7 @@ description=json.loads(subprocess.check_output([HOST,"run"],input=json.dumps(dic
 mutations=[q["method"] for q,a in pairs if q["method"] in description["mutations"]]
 assert set(mutations)<={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat","map.update","map.create","history.undo","history.redo","campaign.save","operation.start","operation.takeResult","recovery.autoCheckpoint"},mutations
 for m,n in (("campaign.open",1),("presentation.stage",1),("presentation.play",1),("presentation.pause",1),("presentation.stop",1),("map.update",1),("map.create",1),("history.undo",1),("history.redo",1),("campaign.save",2),("operation.start",1),("operation.takeResult",1)):assert mutations.count(m)==n,(m,mutations)
-base=next(a["result"]["campaign"] for q,a in pairs if q["method"]=="campaign.open")
+base=next(exact_result(a)["campaign"] for q,a in pairs if q["method"]=="campaign.open")
 before=next(m for m in base["maps"] if m["id"]==IDS["map-b"])
 q,a=next((q,a) for q,a in pairs if q["method"]=="map.update")
 updated=a["result"]["map"];expected=dict(before,locationIds=before["locationIds"]+[IDS["owner"]])
@@ -466,14 +468,14 @@ for i,(q,a) in enumerate(pairs):
 # no unrelated change. Save may canonicalize newly imported managed image.
 def inspect_after(method):
     i=next(i for i,(q,a) in enumerate(pairs) if q["method"]==method)
-    return next(a["result"]["campaign"] for q,a in pairs[i+1:] if q["method"]=="campaign.inspect")
+    return next(exact_result(a)["campaign"] for q,a in pairs[i+1:] if q["method"]=="campaign.inspect")
 undo=inspect_after("history.undo");redo=inspect_after("history.redo")
 assert next(m for m in undo["maps"] if m["id"]==IDS["map-b"])==before
 assert next(m for m in redo["maps"] if m["id"]==IDS["map-b"])==updated
 assert undo==dict(base,updatedAt=undo["updatedAt"])
 assert redo==dict(base,updatedAt=redo["updatedAt"],maps=[updated if m["id"]==IDS["map-b"] else m for m in base["maps"]])
 opened=fresh[1]["result"]["campaign"]
-final=next(a["result"]["campaign"] for q,a in reversed(pairs) if q["method"]=="campaign.inspect")
+final=next(exact_result(a)["campaign"] for q,a in reversed(pairs) if q["method"]=="campaign.inspect")
 assert opened==final
 old_maps=[m for m in opened["maps"] if m["id"]!=created["id"]]
 assert old_maps==[updated if m["id"]==IDS["map-b"] else m for m in base["maps"]]

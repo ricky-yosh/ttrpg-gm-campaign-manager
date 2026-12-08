@@ -192,6 +192,17 @@ def main():
             malformed = copy.deepcopy(empty_inspect)
             del malformed["path"]
             c.reject("campaign.inspect", malformed)
+            assert c.call("campaign.inspect", responseView="full") == empty_inspect
+            compact_empty = c.call("campaign.inspect", responseView="overview")
+            assert compact_empty == dict(empty_inspect, view="overview")
+            malformed = dict(compact_empty, view="summary")
+            c.reject("campaign.inspect", malformed)
+            malformed = dict(compact_empty, view="full")
+            c.reject("campaign.inspect", malformed)
+            for method, bad in (("campaign.inspect", "summary"), ("map.list", "overview")):
+                validator = Draft202012Validator(c.inputs[method], registry=Registry(retrieve=no_retrieval))
+                for invalid in ({"responseView": bad}, {"responseView": None}, {"invented": True}):
+                    assert not validator.is_valid(invalid), (method, invalid)
             empty = c.call("campaign.close", expectedRevision=0)
             assert empty == {"revision": 0, "dirty": False, "path": None, "campaign": None}
             malformed = copy.deepcopy(empty)
@@ -640,6 +651,33 @@ def main():
             c.reject("history.redo", malformed)
 
             aggregate = c.call("campaign.inspect")["campaign"]
+            compact = c.call("campaign.inspect", responseView="overview")
+            assert compact["view"] == "overview" and compact["revision"] == rev
+            overview = compact["campaign"]
+            assert overview["npcs"] == aggregate["npcs"]
+            assert overview["recordLifecycle"] == aggregate["recordLifecycle"]
+            assert overview["maps"] == [
+                dict(id=m["id"], name=m["name"], locationIds=m["locationIds"],
+                     pins=[{key: pin[key] for key in ("id", "label", "locationId")} for pin in m["pins"]])
+                for m in aggregate["maps"]]
+            assert overview["scenes"] == [
+                {key:s[key] for key in ("id", "gmName", "publicTitle", "width", "height")}
+                for s in aggregate.get("scenes", [])]
+            malformed = copy.deepcopy(compact)
+            malformed["campaign"].pop("maps")
+            c.reject("campaign.inspect", malformed)
+            malformed = copy.deepcopy(compact)
+            malformed["campaign"]["maps"][0]["image"] = aggregate["maps"][0]["image"]
+            c.reject("campaign.inspect", malformed)
+            summary = c.call("map.list", responseView="summary")
+            assert summary == dict(view="summary", revision=rev, maps=[
+                {key:m[key] for key in ("id","name","kind","width","height")}
+                for m in c.call("map.list")["maps"]])
+            malformed = copy.deepcopy(summary)
+            malformed["maps"][0]["image"] = aggregate["maps"][0]["image"]
+            c.reject("map.list", malformed)
+            malformed = dict(summary, view="overview")
+            c.reject("map.list", malformed)
             record_cases = [
                 ("npc", "npcs", "npc", "npcId", npc, aggregate["npcs"][0]),
                 ("location", "locations", "location", "locationId", location["location"]["id"], aggregate["locations"][0]),
@@ -1174,7 +1212,29 @@ def main():
             assert restored["campaign"]["id"] != saved["campaign"]["id"]
             assert restored["campaign"]["npcs"][0]["notes"] == raw_notes
             assert restored["campaign"]["npcs"][0]["presentation"]["statblock"]["data"] == raw_statblock
-            c.call("campaign.close", expectedRevision=restored["revision"], discardChanges=True)
+            closed = c.call("campaign.close", expectedRevision=restored["revision"], discardChanges=True)
+            # Explicit compact lifecycle branches must retain acknowledgement
+            # identity and revision, never become the only persistence source.
+            compact_package = str(directory / "compact.campaign")
+            created = c.call("campaign.new", name="Compact synthetic lifecycle",
+                             expectedRevision=closed["revision"], responseView="overview")
+            assert created == c.call("campaign.inspect", responseView="overview")
+            assert created["view"] == "overview" and created["dirty"] and created["path"] is None
+            saved_compact = c.call("campaign.save", path=compact_package,
+                                   expectedRevision=created["revision"], responseView="overview")
+            assert saved_compact == c.call("campaign.inspect", responseView="overview")
+            assert not saved_compact["dirty"] and saved_compact["path"] == str(Path(compact_package).resolve())
+            closed = c.call("campaign.close", expectedRevision=saved_compact["revision"])
+            reopened = c.call("campaign.open", path=compact_package,
+                              expectedRevision=closed["revision"], responseView="overview")
+            assert reopened == c.call("campaign.inspect", responseView="overview")
+            assert reopened["campaign"] == saved_compact["campaign"]
+            closed = c.call("campaign.close", expectedRevision=reopened["revision"])
+            recovered = c.call("recovery.restore", path=draft_path, expectedRevision=closed["revision"],
+                               expectedIntegritySha256=draft["integritySha256"], responseView="overview")
+            assert recovered == c.call("campaign.inspect", responseView="overview")
+            assert recovered["campaign"]["npcs"][0]["notes"] == raw_notes and recovered["dirty"]
+            c.call("campaign.close", expectedRevision=recovered["revision"], discardChanges=True)
             assert c.seen == EXPECTED, EXPECTED - c.seen
             print(f"Validated {c.validated} actual successful CLI results against all {len(c.seen)} advertised Draft 2020-12 schemas (local-only).")
         finally:

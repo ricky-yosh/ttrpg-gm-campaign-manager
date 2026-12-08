@@ -2,6 +2,7 @@
 """Actual shared party inventory read/edit, saved projection and Undo; private synthetic X11 only."""
 import hashlib, json, os, select, subprocess, sys, tempfile, time
 from pathlib import Path
+from compact_evidence import capture_full_readback, exact_result
 if os.environ.get("CAMPAIGN_INVENTORY_PROXY"):
     with subprocess.Popen([os.environ["CAMPAIGN_REAL_HOST"],"serve"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as child, open(os.environ["CAMPAIGN_INVENTORY_WIRE"],"w",buffering=1) as log:
         try:
@@ -12,7 +13,8 @@ if os.environ.get("CAMPAIGN_INVENTORY_PROXY"):
                 response=child.stdout.readline()
                 if not response:break
                 row=json.loads(response)
-                log.write(json.dumps(dict(method=req["method"],phase="ack",ok="result" in row,result=row.get("result")))+"\n")
+                log.write(json.dumps(dict(method=req["method"],phase="ack",ok="result" in row,result=row.get("result"),
+                    **capture_full_readback(child, req, row, ('campaign.save',))))+"\n")
                 sys.stdout.write(response);sys.stdout.flush()
         finally:
             child.stdin.close()
@@ -441,7 +443,7 @@ assert calls[i-1]=="campaign.inspect" and calls[i+1:i+3]==["inventory.get","camp
 base=dict(kind="inventory",inventory=ORIGINAL);new=dict(kind="inventory",inventory=expected)
 states=[r["result"] for r in wire if r["phase"]=="ack" and r["method"]=="presentation.status" and r["result"]["status"]=="paused"]
 assert states and all(r["live"]==base and r["next"] in (base,new) for r in states) and any(r["next"]==new for r in states),states
-save_rows=[r["result"]["campaign"] for r in wire if r["phase"]=="ack" and r["method"]=="campaign.save"]
+save_rows=[exact_result(r)["campaign"] for r in wire if r["phase"]=="ack" and r["method"]=="campaign.save"]
 assert [r["inventory"] for r in save_rows]==[expected,ORIGINAL]
 assert all(r==dict(BASELINE,inventory=w,updatedAt=r["updatedAt"]) for r,w in zip(save_rows,(expected,ORIGINAL)))
 for r in sent:

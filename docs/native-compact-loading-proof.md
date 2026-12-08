@@ -1,0 +1,72 @@
+# Compact GM campaign loading
+
+## Contract
+
+The native GUI explicitly selects `responseView: "overview"` on
+`campaign.new/open/save/inspect` and `recovery.restore`, and
+`responseView: "summary"` on `map.list`. Ordinary CLI/RPC requests omit
+the selector and retain their historical full aggregate (explicit `"full"`
+is also supported). Compact results are strictly tagged and have separate
+typed schemas. The native client rejects missing nested required fields,
+missing nullable keys, unexpected row fields, and malformed acknowledgements;
+uncertain mutation results require reconciliation, never retry or silent
+empty metadata. The full ordinary output and exact raw comparison/record
+reads remain available.
+
+The overview includes the exact native registry fields used for private
+record/relationship/workspace navigation. Full NPC raw notes and presentation
+are deliberately retained for the existing private NPC editor. Map overview
+and summaries omit the inline artwork, fog and other unneeded map data;
+individual `map.get` remains exact and image-bearing. Other private
+record details use their existing typed queries. No campaign schema,
+stored assets, general CLI default, historical raw record or public
+Presenter projection is changed. This is not a player-safe API exposure.
+
+## Reproducible synthetic benchmark
+
+`python scripts/benchmark-campaign-loading.py /path/to/campaign /tmp/new-evidence`
+creates a new disposable 11-map fixture sharing one valid image asset,
+opens it in independent host processes for full and compact views,
+and verifies exact full map identities/images and null player Live.
+The script rejects evidence within campaign directories and verifies the
+host hash at every phase boundary. Open timing is a one-shot observation;
+Inspect and map.list use warm repeated medians. This is not a physical
+hardware latency or memory budget.
+
+Pinned debug host SHA-256
+`91fc7ef244b06934ea88e83d14d435a140f51f92e9664d70bcfaf2d61b51e225`,
+report `/tmp/parity-loading-current-fixed/report.json` SHA-256
+`f3d497a6298034cc30c9290c0312bd1989ecb15f4670ad458f765096e6fcde3d`.
+Observed under concurrent synthetic test/compiler load:
+
+| Operation | Full bytes | Compact bytes | Full wire ms | Compact wire ms |
+|---|---:|---:|---:|---:|
+| Open | 142,757,360 | 2,113 | 20,111.54 | 11,824.09 |
+| Inspect (median) | 142,757,360 | 2,113 | 9,719.76 | 9.60 |
+| map.list (median) | 142,756,134 | 1,341 | 12,748.60 | 4.19 |
+
+The map-heavy fixture eliminates over 99.998% of serialized bytes on
+these compact paths. Debug wall-clock timings depend on contention.
+This does not mean all campaign media is lazy: the storage layer still
+hydrates accepted aggregate records, NPCs retain full raw content, and
+specific exact raw readbacks intentionally transfer full records.
+A separate clean optimized benchmark and representative owner-copy
+qualification remain required for release performance.
+
+## Verification boundaries
+
+Core tests verify explicit view selection, strict discriminated output
+schemas, invalid selector rejection before mutation, archived map identity,
+exact ordinary full media and on-demand queries. The independently reviewed
+native DTO tests exercise missing/excess nested field rejection and
+uncertain mutation acknowledgement reconciliation. The 141-method actual
+output consumer validated 369 successful replies including compact
+lifecycle branches.
+
+Historical GUI verifier paths that assert full campaign equality keep the
+actual compact acknowledgement separately and issue an explicit read-only
+full Inspect against the same confirmed revision for their existing exact
+raw assertions. The helper compares exact JSON types, identities, scope and
+projection, checks the response id, and does not replay any mutation or
+invent an acknowledgement. This additional verifier-only query is not part
+of the native application's performance path.

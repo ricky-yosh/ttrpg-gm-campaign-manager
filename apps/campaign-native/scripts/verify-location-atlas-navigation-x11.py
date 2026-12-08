@@ -2,6 +2,7 @@
 """Actual exact private Location atlas and saved pin navigation, private synthetic X11."""
 import base64, hashlib, io, json, os, select, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
+from compact_evidence import capture_full_readback, exact_result
 if os.environ.get("CAMPAIGN_DOSSIER_ART_PROXY"):
     with subprocess.Popen([os.environ["CAMPAIGN_REAL_HOST"],"serve"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as child, open(os.environ["CAMPAIGN_DOSSIER_ART_WIRE"],"w",buffering=1) as log:
         try:
@@ -12,7 +13,8 @@ if os.environ.get("CAMPAIGN_DOSSIER_ART_PROXY"):
                 response=child.stdout.readline()
                 if not response:break
                 row=json.loads(response)
-                log.write(json.dumps(dict(method=req["method"],phase="ack",ok="result" in row,result=row.get("result")))+"\n")
+                log.write(json.dumps(dict(method=req["method"],phase="ack",ok="result" in row,result=row.get("result"),
+                    **capture_full_readback(child, req, row, ('campaign.open',))))+"\n")
                 sys.stdout.write(response);sys.stdout.flush()
         finally:
             child.stdin.close()
@@ -90,7 +92,7 @@ if AUDIT_ONLY:
     evidence=json.loads((OUT/"measurements.json").read_text())
     assert {k:evidence[k] for k in HASHES}==HASHES
     IDS=evidence["ids"];TABS=evidence["tabs"]
-    BASELINE=next(r["result"]["campaign"] for r in map(json.loads,WIRE.read_text().splitlines())
+    BASELINE=next(exact_result(r)["campaign"] for r in map(json.loads,WIRE.read_text().splitlines())
                   if r["phase"]=="ack" and r["method"]=="campaign.open" and r["result"]["campaign"] is not None)
     CID=BASELINE["id"]
 else:
@@ -418,7 +420,7 @@ if not AUDIT_ONLY:proof()
 requests=[("campaign.open",dict(path=str(PACKAGE),expectedRevision=0)),("campaign.inspect",{}),("workspace.status",{}),("presentation.status",{}),("presentation.live",{})]
 rows=[json.loads(x) for x in subprocess.check_output([HOST,"run"],text=True,input="".join(json.dumps(dict(method=m,params=p))+"\n" for m,p in requests)).splitlines()]
 assert all("result" in row for row in rows),rows
-assert rows[1]["result"]["campaign"]==next(r["result"]["campaign"] for r in map(json.loads,WIRE.read_text().splitlines()) if r["phase"]=="ack" and r["method"]=="campaign.open")
+assert rows[1]["result"]["campaign"]==next(exact_result(r)["campaign"] for r in map(json.loads,WIRE.read_text().splitlines()) if r["phase"]=="ack" and r["method"]=="campaign.open")
 assert rows[3]["result"]["status"]=="stopped" and rows[4]["result"] is None
 wire=[json.loads(l) for l in WIRE.read_text().splitlines()]
 assert len(wire)%2==0

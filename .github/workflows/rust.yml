@@ -62,6 +62,7 @@ jobs:
         run: |
           python3 -m unittest discover -s scripts -p 'test_*.py'
           python3 scripts/check-doc-links.py
+          python3 apps/campaign-native/scripts/test_compact_evidence.py
           for test in scripts/test-*.py; do
             python3 "$test"
           done
