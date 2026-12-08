@@ -47,6 +47,7 @@ if os.environ.get("CAMPAIGN_COMPARISON_PROXY"):
     sys.exit()
 
 from gi.repository import Gio, GLib
+from presenter_mode_proof import return_gm_after_play
 
 APP = Path(__file__).resolve().parent.parent
 HOST = Path(os.environ.get("CAMPAIGN_HOST", APP.parent.parent / "target/debug/campaign")).resolve()
@@ -361,7 +362,7 @@ def proof():
             # Disjoint real X11 window geometry prevents an occluding GM window
             # from appearing in a player capture after a focus change.
             xdo("windowmove",player_wid,1720,30)
-            xdo("windowactivate","--sync",gm_wid);click("pause");wait(lambda:wire_count("presentation.pause")==1);held_capture("held-before")
+            xdo("windowactivate","--sync",gm_wid);return_gm_after_play(access,gm_ref);click("pause");wait(lambda:wire_count("presentation.pause")==1);held_capture("held-before")
             action_click(f"focus-pane-{SP}",dict(kind="focus",tabId=ST))
             # Query is delayed at the relay, not simulated. Quick Capture is
             # locally editable while the pure background host read is in flight.

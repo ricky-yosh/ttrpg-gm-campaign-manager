@@ -19,6 +19,7 @@ if os.environ.get("CAMPAIGN_DOSSIER_ART_PROXY"):
     sys.exit()
 
 from gi.repository import Gio, GLib
+from presenter_mode_proof import return_gm_after_play
 from PIL import Image, ImageChops
 
 APP = Path(__file__).resolve().parent.parent
@@ -383,6 +384,7 @@ def proof():
                 click("play");wait(lambda:wire_count("presentation.play")==i+1)
                 player_wid=wait(lambda:window("Player preview"));xdo("windowmove",player_wid,1700,30)
                 xdo("windowactivate","--sync",gm_wid)
+                return_gm_after_play(access,gm_ref)
                 # Stop retains a paused checkpoint. The second Play intentionally
                 # restores it; Resume publishes the separately staged faction.
                 if i:

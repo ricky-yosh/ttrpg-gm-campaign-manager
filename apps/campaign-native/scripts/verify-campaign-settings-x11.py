@@ -43,6 +43,7 @@ if os.environ.get("CAMPAIGN_SETTINGS_PROXY"):
     sys.exit()
 
 from gi.repository import Gio, GLib
+from presenter_mode_proof import return_gm_after_play
 
 APP = Path(__file__).resolve().parent.parent
 HOST = Path(os.environ.get("CAMPAIGN_HOST", APP.parent.parent / "target/debug/campaign")).resolve()
@@ -382,6 +383,7 @@ def proof():
             player_ref=wait(lambda:native_windows(access,app_ref).get("Player preview"))
             xdo("windowmove",player_wid,1720,30)
             xdo("windowactivate","--sync",gm_wid)
+            return_gm_after_play(access,gm_ref)
             click("pause")
             wait(lambda:wire_count("presentation.pause")==1 and enabled("settings-open"))
             held_capture("held-before")

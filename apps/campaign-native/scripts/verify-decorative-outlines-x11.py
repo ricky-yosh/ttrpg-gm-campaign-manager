@@ -273,6 +273,8 @@ with tempfile.TemporaryDirectory(prefix="campaign-outlines-x11-") as private:
         desk.action("stage-map","Stage saved map","presentation.stage")
         desk.action("play","Play","presentation.play")
         desk.action("pause","Pause","presentation.pause")
+        from presenter_mode_proof import return_gm_after_play
+        return_gm_after_play(desk.c,desk.gm_ref)
         before=photo(desk,"Player preview","player-before",lambda t:text_has(t,"Paper illustration"))
         assert mid not in json.dumps(before) and legacy["id"] not in json.dumps(before)
         desk.action("map-decorations","Private outlines","template.list")

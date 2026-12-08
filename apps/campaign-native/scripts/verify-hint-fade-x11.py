@@ -21,6 +21,7 @@ if os.environ.get("CAMPAIGN_HINT_FADE_PROXY"):
     sys.exit()
 
 from gi.repository import Gio, GLib
+from presenter_mode_proof import wait_mode
 from PIL import ImageGrab, ImageChops, ImageStat
 APP=Path(__file__).resolve().parent.parent
 HOST=Path(os.environ.get("CAMPAIGN_HOST", APP.parent.parent/"target/debug/campaign")).resolve()
@@ -297,7 +298,7 @@ def proof():
                 assert all(EDITABLE not in row["states"] and FOCUSABLE not in row["states"] and not row.get("actions") for row in rows if row["id"].startswith("public-hint")),rows
             wait(lambda:any(row["name"]=="Public Guide" for row in player_rows())
                  and any(row["name"]=="Unknown" for row in player_rows()))
-            click("shell-mode-presenter");wait(lambda:enabled("presenter-compose-mode"))
+            wait_mode(access,gm_ref,"presenter");wait(lambda:enabled("presenter-compose-mode"))
             click("presenter-compose-mode");wait(lambda:enabled("presenter-layer-show-hint"))
             info=run(env,"xwininfo","-id",player_wid)
             def field(name):return int(re.search(name+r":\s+(-?\d+)",info).group(1))

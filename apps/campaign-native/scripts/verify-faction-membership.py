@@ -254,6 +254,8 @@ def run_full_x11(package):
             player_ref=common.wait(lambda:window_ref("Player preview"),"player accessibility window")
             xdo("windowmove",player_wid,2000,30);xdo("windowactivate","--sync",gm_wid)
             act("pause","presentation.pause")
+            from presenter_mode_proof import return_gm_after_play
+            return_gm_after_play(access,gm_ref)
             common.wait(lambda:any(r["id"]=="public-name" and r["name"]=="Guide" for r in common.tree(access,player_ref)),"held public guide")
             shot(player_wid,"full-held-before")
 
@@ -350,6 +352,7 @@ def sent(w,m):return [x for x in w if x["phase"]=="sent"and x["method"]==m]
 def ack(w,m):return [x for x in w if x["phase"]=="ack"and x["method"]==m]
 def journey(package):
     e=opening(package);tap(e,4.3,"stage-npc");tap(e,5.6,"play");tap(e,7.0,"pause")
+    tap(e,7.7,"shell-mode-gm")  # explicit GM authoring after automatic Presenter entry
     npc_phase(e,8.3)
     tap(e,12.5,"save-campaign");tap(e,13.2,"workspace-factions");tap(e,13.6,"draft-nav-cancel") # dirty guarded, no implicit apply
     tap(e,14.0,"faction-affiliation-apply")

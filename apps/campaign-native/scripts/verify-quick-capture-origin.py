@@ -95,6 +95,7 @@ def readback():
     return [r["result"] for r in rows]
 e=opening()
 tap(e,3.2,"play")
+tap(e,4.05,"shell-mode-gm")  # exact same private editor after automatic Presenter entry
 tap(e,4.5,"session-capture-text")
 # Extend the literal typing interval across the real delayed second
 # heartbeat; the original multiple distinct busy-prefix assertion remains.

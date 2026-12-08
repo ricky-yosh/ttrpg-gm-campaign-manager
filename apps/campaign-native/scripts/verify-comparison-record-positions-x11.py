@@ -27,6 +27,7 @@ if os.environ.get("CAMPAIGN_COMPARISON_SCROLL_PROXY"):
     sys.exit()
 
 from gi.repository import Gio, GLib
+from presenter_mode_proof import return_gm_after_play
 from PIL import Image, ImageChops
 
 APP = Path(__file__).resolve().parent.parent
@@ -349,6 +350,7 @@ def proof():
             rpc_click("stage-npc","presentation.stage");rpc_click("play","presentation.play")
             player_wid=wait(lambda:window("Player preview"))
             xdo("windowmove",player_wid,2000,30);xdo("windowactivate","--sync",gm_wid)
+            return_gm_after_play(access,gm_ref)
             rpc_click("pause","presentation.pause")
             capture(player_wid,"held-before")
             points.update({SP:extents(f"t-tab-{ST}"),TP:extents(f"t-tab-{TT}"),QP:extents(f"t-tab-{QT}")})

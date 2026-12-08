@@ -107,3 +107,18 @@ automatic Presenter entry when their purpose is private authoring; no
 test-only product behavior is introduced. This standalone proof does not
 establish a new full-suite pass, visual halo/timer parity, native Wayland,
 mixed-DPI or physically connected projector acceptance.
+
+The adapted existing shell-mode and exact sibling lifecycle verifiers also
+passed on the second parity pair (same exact executable digests above).
+Shell-mode wire `/tmp/native-parity-d7-shell-modes/wire.jsonl` SHA-256
+`f130295c9d2f0221fe3d2ba722d308682ca9ffd7b09337759bf452ad98c2ddf6`;
+both held PNGs SHA-256
+`f32dbef3ee568874a283e32eab1e2f2071a3ee340ae9c9a4175d442eabd6d240`.
+Exact saved-only lifecycle report
+`/tmp/native-parity-d7-lifecycle/report.json` SHA-256
+`588af8ab7b5ddb4454781314f55bf6225a850f783b5b5ae9b50f9188982c218e`.
+The direct X11 helper observes exact mutually exclusive pressed mode
+states, admits one complete enabled Action and waits for the deliberate
+GM return. Timed scripted legacy journeys were adapted with explicit
+mode taps; those taps are not individually new automatic-mode proofs.
+The full current-suite rerun is still required.

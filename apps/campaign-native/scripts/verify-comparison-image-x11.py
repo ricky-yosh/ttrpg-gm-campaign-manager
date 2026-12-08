@@ -27,6 +27,7 @@ if os.environ.get("CAMPAIGN_COMPARISON_IMAGE_PROXY"):
     sys.exit()
 
 from gi.repository import Gio, GLib
+from presenter_mode_proof import return_gm_after_play, wait_mode
 from PIL import Image, ImageChops, ImageDraw
 
 APP=Path(__file__).resolve().parent.parent
@@ -381,7 +382,9 @@ def proof():
             physical_transport("play");wait(lambda:wire_count("presentation.play")==1)
             player_wid=wait(lambda:window("Player preview"));xdo("windowmove",player_wid,2000,30);xdo("windowactivate","--sync",gm_wid)
             ready_transport_after("presentation.play","Player window showing the restored Live frame.","pause")
+            wait_mode(access,gm_ref,"presenter")
             physical_transport("pause");wait(lambda:wire_count("presentation.pause")==1)
+            return_gm_after_play(access,gm_ref)
             capture(player_wid,"held-before")
             screenshot("initial")
             assert all(color_count(crop("initial"),c)>1000 for c in PRIMARY)

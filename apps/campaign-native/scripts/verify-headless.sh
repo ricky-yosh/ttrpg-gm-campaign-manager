@@ -123,15 +123,17 @@ capture() {
     "$binary" --realtime --window "$window" "${args[@]}" --scale 1 --script "$replay" --at "$time" \
     --snap "$out/$name.png" --tree "$out/$name.json"
 }
-capture paused-private-gm gm 3.7
-capture paused-gm gm 4.15
-capture paused-player player 4.15
-capture paused-live-gm gm 4.65
-capture discarded-gm gm 5.45
-capture resumed-player player 7.15
-capture closed-gm gm 7.8
-capture reset-gm gm 8.5
-capture stopped-blank-gm gm 9.8
+capture paused-private-gm gm 4.35
+capture paused-gm gm 4.80
+capture paused-player player 4.80
+capture paused-live-gm gm 5.30
+capture discarded-gm gm 6.10
+capture resumed-player player 7.80
+capture closed-gm gm 8.45
+capture closed-checkpoint gm 9.10
+capture reset-gm gm 9.85
+capture stopped-gm gm 11.05
+capture stopped-blank-gm gm 11.6
 
 # Open the paused checkpoint as an ordinary application session and explicitly
 # Play it; no fixture seeding or private GM documents enter the player window.
@@ -241,6 +243,8 @@ assert "Discarded Next" in names["status"], names
 closed, names = tree("closed-gm")
 assert names["presenter-status"] == "Stopped • saved checkpoint", names
 assert "Player window closed. Presentation stopped" in names["status"], names
+assert "gm-preview-description" not in names, names
+closed_checkpoint, names = tree("closed-checkpoint")
 assert names["preview-mode"] == "LIVE • checkpoint", names
 assert names["gm-preview-description"] == next_, names
 reset, names = tree("reset-gm")
@@ -249,9 +253,11 @@ assert names["preview-mode"] == "LIVE • checkpoint", names
 assert names["gm-preview-name"] == "Blank screen", names
 assert "Presenter reset" in names["status"], names
 
-stopped, names = tree("stopped-blank-gm")
+stopped, names = tree("stopped-gm")
 assert names["presenter-status"] == "Stopped • saved checkpoint", names
-assert names["gm-preview-name"] == "Blank screen", names
 assert "Presentation stopped" in names["status"], names
+assert "gm-preview-name" not in names, names
+_, names = tree("stopped-blank-gm")
+assert names["gm-preview-name"] == "Blank screen", names
 print(f"Native lifecycle and Presenter verified: {out}")
 PY

@@ -106,7 +106,7 @@ def readback(pkg,ids):
     r=[json.loads(l)for l in subprocess.check_output([host,"run"],input=raw,text=True).splitlines()]
     assert all("result"in x for x in r),r;return [x["result"]for x in r]
 def journey(package):
-    e=opening(package);tap(e,4.3,"stage-npc");tap(e,5.6,"play");tap(e,7.0,"pause")
+    e=opening(package);tap(e,4.3,"stage-npc");tap(e,5.6,"play");tap(e,7.0,"pause");tap(e,7.7,"shell-mode-gm")
     tap(e,8.3,"relationship-open");replace(e,9.3,"relationship-label-1","  PRIVATE_MISSING_NPC é  ")
     tap(e,11.0,"relationship-remove-0");tap(e,12.1,"relationship-add-0")
     replace(e,13.2,"relationship-label-1","  PRIVATE_WITNESS é  ")
@@ -133,13 +133,20 @@ def journey(package):
     replace(e,62.0,"relationship-label-3","  PRIVATE_PADDED_ITEM é  ")
     replace(e,64.0,"relationship-label-1","  PRIVATE_SESSION_MISSING  ")
     tap(e,66.0,"relationship-apply");tap(e,68.0,"relationship-back");tap(e,69.0,"save-campaign");tap(e,71.0,"relationship-open")
+    # Allow the acknowledged directory navigation to render before attempting
+    # the exact row; additional captures below independently require readiness.
+    for event in e:
+        original=event["t"]
+        event["t"] += sum(2.5 for boundary in (25.5,39.5,57.5) if original >= boundary)
     return e
 work,pkg,ids=seed("full")
-tree,wire=run("full",work,journey(pkg),73,"10.8,18.8,20.8,22.8,34.8,36.8,52.8,54.8,65.8,67.8")
+tree,wire=run("full",work,journey(pkg),80.5,"10.8,18.8,20.8,22.8,26.8,37.3,39.3,43.3,57.8,59.8,63.8,73.3,75.3")
 assert has(at("full",0),"Archived · historical link")
 assert has(at("full",0),"Unavailable · historical link retained")
 assert "draft" in visible(at("full",2),"status").lower()
-for checkpoint in (3,5,7,9):
+for checkpoint,key in ((4,"directory-2-dossier-0"),(7,"directory-2-story-0"),(10,"directory-2-story-0")):
+    assert any(x.get("key")==key and not x.get("exiting",False) for x in at("full",checkpoint)["elements"]),at("full",checkpoint)
+for checkpoint in (3,6,9,12):
     assert "Private relationship links applied" in visible(at("full",checkpoint),"status")
 assert has(tree,"Archived · historical link") and has(tree,"Unavailable · historical link retained")
 for method in ("npc.update","location.update","thread.update","session.update","campaign.save"):

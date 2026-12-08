@@ -21,6 +21,7 @@ if os.environ.get("CAMPAIGN_DOSSIER_ART_PROXY"):
     sys.exit()
 
 from gi.repository import Gio, GLib
+from presenter_mode_proof import return_gm_after_play
 from PIL import Image, ImageChops
 
 APP = Path(__file__).resolve().parent.parent
@@ -348,7 +349,7 @@ def proof():
             click("stage-npc");wait(lambda:wire_count("presentation.stage")==1)
             click("play");wait(lambda:wire_count("presentation.play")==1)
             player=wait(lambda:window("Player preview"));xdo("windowmove",player,1700,30)
-            xdo("windowactivate","--sync",gm_wid);click("pause");wait(lambda:wire_count("presentation.pause")==1)
+            xdo("windowactivate","--sync",gm_wid);return_gm_after_play(access,gm_ref);click("pause");wait(lambda:wire_count("presentation.pause")==1)
             capture(player,"held-before")
             search_dir=dict(kind="directory",directory="search")
             navigate(f"t-tab-{TABS['search']}",search_dir)

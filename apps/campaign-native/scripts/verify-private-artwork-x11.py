@@ -10,6 +10,7 @@ spec = spec_from_file_location("sibling_proof", Path(__file__).with_name("verify
 common = module_from_spec(spec)
 spec.loader.exec_module(common)
 from gi.repository import Gio, GLib
+from presenter_mode_proof import return_gm_after_play
 import argparse, base64, io, json, os, select, subprocess, tempfile, time
 from PIL import Image, ImageChops
 
@@ -260,6 +261,7 @@ def main():
             click("stage-faction");click("play")
             player=wait(lambda:window("Player preview"),"player window")
             xdo("windowmove",player,2000,30);xdo("windowactivate","--sync",gm_wid)
+            return_gm_after_play(access,gm)
             click("pause")
             measure(player,"faction-held-before",["guild"],["private","center","edge","portrait"])
             click("dossier-edit")

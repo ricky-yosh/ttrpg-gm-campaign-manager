@@ -11,6 +11,7 @@ spec = spec_from_file_location("sibling_proof", Path(__file__).with_name("verify
 common = module_from_spec(spec)
 spec.loader.exec_module(common)
 from gi.repository import Gio, GLib
+from presenter_mode_proof import return_gm_after_play
 import argparse, json, os, select, subprocess, tempfile, time
 
 A, ACTION, COMPONENT, TEXT = common.A, common.ACTION, common.COMPONENT, common.TEXT
@@ -298,6 +299,7 @@ def main():
             player_ref = wait(lambda:native_ref("Player preview"),"player AT-SPI window")
             xdo("windowmove",player,2000,30)
             xdo("windowactivate","--sync",gm_wid)
+            return_gm_after_play(access,gm)
             wait(lambda:PUBLIC in public_content() and NAME in public_content(),"initial public card")
             click("pause")
             wait(lambda:enabled("resume") and not enabled("pause"),"paused control state")

@@ -22,14 +22,21 @@
       "hold": 0.03
     },
     {
-      "t": 0.8,
+      "t": 1.05,
+      "window": "gm",
+      "type": "tap",
+      "key": "shell-mode-gm",
+      "hold": 0.03
+    },
+    {
+      "t": 1.65,
       "window": "gm",
       "type": "tap",
       "key": "split-right-2",
       "hold": 0.03
     },
     {
-      "t": 1.05,
+      "t": 1.9,
       "window": "gm",
       "type": "drag",
       "key": "split-handle-6",
@@ -37,182 +44,189 @@
       "dur": 0.35
     },
     {
-      "t": 1.8,
+      "t": 2.65,
       "window": "gm",
       "type": "tap",
       "key": "t-tab-3",
       "hold": 0.03
     },
     {
-      "t": 2.05,
+      "t": 2.9,
       "window": "gm",
       "type": "tap",
       "key": "workspace-back",
       "hold": 0.03
     },
     {
-      "t": 2.3,
+      "t": 3.15,
       "window": "gm",
       "type": "tap",
       "key": "workspace-forward",
       "hold": 0.03
     },
     {
-      "t": 2.425,
+      "t": 3.275,
       "window": "gm",
       "type": "tap",
       "key": "npc-edit",
       "hold": 0.03
     },
     {
-      "t": 2.55,
+      "t": 3.4,
       "window": "gm",
       "type": "tap",
       "key": "description-field",
       "hold": 0.03
     },
     {
-      "t": 2.7,
+      "t": 3.55,
       "window": "gm",
       "type": "key",
       "name": "a",
       "cmd": true
     },
     {
-      "t": 2.83,
+      "t": 3.68,
       "window": "gm",
       "type": "type",
       "text": "Draft must remain",
       "every": 0.015
     },
     {
-      "t": 3.3,
+      "t": 4.15,
       "window": "gm",
       "type": "tap",
       "key": "t-tab-4",
       "hold": 0.03
     },
     {
-      "t": 3.7,
+      "t": 4.55,
       "window": "gm",
       "type": "tap",
-      "key": "discard",
-      "hold": 0.03
-    },
-    {
-      "t": 3.95,
-      "window": "gm",
-      "type": "tap",
-      "key": "t-tab-4",
-      "hold": 0.03
-    },
-    {
-      "t": 4.2,
-      "window": "gm",
-      "type": "tap",
-      "key": "close-tab-4",
-      "hold": 0.03
-    },
-    {
-      "t": 4.5,
-      "window": "gm",
-      "type": "tap",
-      "key": "workspace-reopen",
+      "key": "draft-nav-discard",
       "hold": 0.03
     },
     {
       "t": 4.8,
       "window": "gm",
       "type": "tap",
-      "key": "split-down-2",
+      "key": "t-tab-4",
       "hold": 0.03
     },
     {
-      "t": 5.15,
+      "t": 5.05,
       "window": "gm",
       "type": "tap",
-      "key": "save-layout",
+      "key": "close-tab-4",
       "hold": 0.03
     },
     {
       "t": 5.35,
       "window": "gm",
       "type": "tap",
+      "key": "workspace-reopen",
+      "hold": 0.03
+    },
+    {
+      "t": 5.65,
+      "window": "gm",
+      "type": "tap",
+      "key": "split-down-2",
+      "hold": 0.03
+    },
+    {
+      "t": 6.0,
+      "window": "gm",
+      "type": "tap",
+      "key": "save-layout",
+      "hold": 0.03
+    },
+    {
+      "t": 6.2,
+      "window": "gm",
+      "type": "tap",
       "key": "layout-confirm-confirm",
       "hold": 0.03
     },
     {
-      "t": 5.6,
+      "t": 6.45,
       "window": "gm",
       "type": "tap",
       "key": "layout-name",
       "hold": 0.03
     },
     {
-      "t": 5.78,
+      "t": 6.63,
       "window": "gm",
       "type": "type",
       "text": "Session Run",
       "every": 0.025
     },
     {
-      "t": 6.2,
+      "t": 7.05,
       "window": "gm",
       "type": "tap",
       "key": "save-layout-as",
       "hold": 0.03
     },
     {
-      "t": 6.55,
+      "t": 7.4,
       "window": "gm",
       "type": "tap",
       "key": "t-tab-3",
       "hold": 0.03
     },
     {
-      "t": 6.85,
+      "t": 7.7,
       "window": "gm",
       "type": "tap",
       "key": "layout-1",
       "hold": 0.03
     },
     {
-      "t": 7.3,
+      "t": 8.15,
       "window": "gm",
       "type": "tap",
       "key": "layout-pending-cancel",
       "hold": 0.03
     },
     {
-      "t": 7.6,
+      "t": 8.45,
       "window": "gm",
       "type": "tap",
       "key": "layout-1",
       "hold": 0.03
     },
     {
-      "t": 7.9,
+      "t": 8.75,
       "window": "gm",
       "type": "tap",
       "key": "layout-pending-save",
       "hold": 0.03
     },
     {
-      "t": 8.25,
+      "t": 9.1,
       "window": "gm",
       "type": "tap",
       "key": "layout-9",
       "hold": 0.03
     },
     {
-      "t": 8.55,
+      "t": 9.4,
       "window": "gm",
       "type": "tap",
       "key": "workspace-sidebar",
       "hold": 0.03
     },
     {
-      "t": 9.2,
+      "t": 10.05,
+      "window": "gm",
+      "type": "tap",
+      "key": "shell-mode-presenter",
+      "hold": 0.03
+    },
+    {
+      "t": 10.65,
       "window": "gm",
       "type": "tap",
       "key": "stop",

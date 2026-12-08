@@ -22,6 +22,7 @@ if os.environ.get("CAMPAIGN_NONFOCUS_DIRECTORY_PROXY"):
     sys.exit()
 
 from gi.repository import Gio, GLib
+from presenter_mode_proof import return_gm_after_play
 from PIL import Image, ImageChops
 
 APP = Path(__file__).resolve().parent.parent
@@ -358,6 +359,7 @@ def proof():
             rpc_click("play","presentation.play")
             player_wid=wait(lambda:window("Player preview"))
             xdo("windowmove",player_wid,2000,30);xdo("windowactivate","--sync",gm_wid)
+            return_gm_after_play(access,gm_ref)
             rpc_click("pause","presentation.pause")
             capture(player_wid,"held-before")
             screenshot("initial")

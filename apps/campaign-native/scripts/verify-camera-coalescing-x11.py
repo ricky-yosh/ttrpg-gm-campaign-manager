@@ -233,6 +233,11 @@ def main():
         click(gm,PLAY);assert wait(lambda:event("presentation.play","ack"),"Play")["ok"]
         player=wait(lambda:window("Player preview"),"actual player window")
         xdo("windowsize",player,820,800);xdo("windowmove",player,1550,40);xdo("windowfocus",gm)
+        # Accepted stopped Play enters Presenter. The documented keyboard
+        # shortcut explicitly returns to the exact private map before the
+        # existing wheel/pan and sticky Stop journey.
+        xdo("key","ctrl+alt+p")
+        wait(artwork_visible,"GM map artwork restored after automatic Presenter entry")
         time.sleep(.7);save("player-before-stop",ImageGrab.grab(bbox=(1550,40,2370,840),xdisplay=env["DISPLAY"]))
         # Read the real current Live shell button position before the timed
         # camera hold; status-dependent wrap can change the old fixed point.

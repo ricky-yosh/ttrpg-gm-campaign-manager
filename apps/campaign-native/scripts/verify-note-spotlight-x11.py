@@ -10,6 +10,7 @@ spec = spec_from_file_location("sibling_proof", Path(__file__).with_name("verify
 common = module_from_spec(spec)
 spec.loader.exec_module(common)
 from gi.repository import Gio, GLib
+from presenter_mode_proof import return_gm_after_play, wait_mode
 import argparse, base64, io, json, os, select, subprocess, tempfile, time
 from PIL import Image, ImageChops
 
@@ -239,6 +240,7 @@ def main():
             click("stage-blank");click("play")
             player=wait(lambda:window("Player preview"),"player window")
             xdo("windowmove",player,2000,30);xdo("windowactivate","--sync",gm_wid)
+            return_gm_after_play(access,gm)
             click("pause")
             measure(player,"held-blank-before",False)
             click("note-spotlight-toggle")
@@ -273,10 +275,12 @@ def main():
             click("play")
             player=wait(lambda:window("Player preview"),"restored player window")
             xdo("windowmove",player,2000,30);xdo("windowactivate","--sync",gm_wid)
+            wait_mode(access,gm,"presenter")
             measure(player,"restored-held-image",True)
             click("resume")
             measure(player,"resume-cleared",False)
             click("stop");wait(lambda:not window("Player preview"),"clean player stopped")
+            wait_mode(access,gm,"gm")
             close(p,gm_wid)
             final,checkpoint=rpc(host,env,[("campaign.open",dict(path=str(package),expectedRevision=0)),("presentation.status",{})])
             assert final["campaign"]==before and "spotlight" not in checkpoint["live"] and "spotlight" not in checkpoint["next"]

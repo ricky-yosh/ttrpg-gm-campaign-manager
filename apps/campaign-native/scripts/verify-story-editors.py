@@ -99,6 +99,14 @@ def capture(name,window,checkpoint,full):
         tap(t+35.5,"new-story-title");select_all(t+35.65);type_at(t+35.8,"Extra thread")
         tap(t+37.5,"create-story");tap(t+39.5,"save-campaign")
         tap(t+43,"workspace-threads");tap(t+44,"directory-2-story-0")
+        # Reserve a separate mode transition after stopped Play, without
+        # shortening any of the existing authoring action/ack intervals.
+        for event in events:
+            if event["t"]>=t+10:
+                event["t"]+=1.5
+        tap(t+10,"shell-mode-gm")
+        events.sort(key=lambda event:event["t"])
+        checkpoint+=1.5
     script=work/f"{name}.json";script.write_text(json.dumps(dict(events=events)))
     environment=dict(os.environ,CAMPAIGN_HOST=str(proxy),CAMPAIGN_REAL_HOST=host,
         CAMPAIGN_WORKER_TEST_MODE="pass-through",CAMPAIGN_WORKER_TEST_LOG=str(out/f"{name}-wire.jsonl"))
