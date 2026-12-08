@@ -5,7 +5,7 @@
     "shadcn/no-raw-colors": "error",
     "shadcn/no-unknown-classes": [
       "error",
-      { "allow": ["container", "logo", "row", "vite", "react", "tauri"] }
+      { "allow": ["container", "row"] }
     ],
     "shadcn/no-restyle": ["error", { "allow": ["layout"] }]
   },
