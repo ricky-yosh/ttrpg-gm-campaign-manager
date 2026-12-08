@@ -2487,7 +2487,7 @@ fn pane_record_content(
                         col().w_full().gap(4.)
                             .child(action_button(kit,"session-places-open","Planned places / recorded visits",false,State::toggle_session_places)
                                 .disabled(state.draft_dirty()||state.blocked()||state.session_places_catalog.is_none()))
-                            .child(session_read_view(&state.session_editor,kit,"session",State::session_lens,State::capture_session_note,State::edit_session_mode,State::discard_capture,|field|state.mention_navigation(field))).child(session_nav_cards(state,kit))
+                            .child(session_read_view(&state.session_editor,kit,"session",State::session_lens,State::capture_session_note,State::edit_session_mode,State::discard_capture,|field|state.mention_navigation(field),state.session_beat_read_allowed(),State::read_session_beat)).child(session_nav_cards(state,kit))
                     }
                 }else{
                     public_card_record_panel(state,kit,||{

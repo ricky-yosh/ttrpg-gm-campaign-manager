@@ -13980,7 +13980,14 @@ impl State {
                 {
                     let cache = Arc::new(images);
                     for scope in scopes {
-                        if let Some(editor) = self.note_editors_mut(&scope.owner) {
+                        if matches!(&scope.owner, note_media::Owner::SessionBeat { .. }) {
+                            // A read-mode beat exposes only cache installation,
+                            // never the mutable image-authoring editor lens.
+                            if self.note_owner_matches(&scope.owner) {
+                                self.session_editor
+                                    .install_beat_render_cache(&scope, Arc::clone(&cache));
+                            }
+                        } else if let Some(editor) = self.note_editors_mut(&scope.owner) {
                             editor.install_image_cache(&scope, Arc::clone(&cache));
                         }
                     }
@@ -15682,6 +15689,53 @@ impl State {
             Err(error) => self.model.status = error,
         }
     }
+    pub(crate) fn session_beat_read_allowed(&self) -> bool {
+        self.local_edit_entry_allowed()
+            && self.private_note_mount_allowed()
+            && !self.session_editor.editing()
+            && self.loaded_editor.as_ref().is_some_and(|record| {
+                self.model.editor_record.as_ref() == Some(record)
+                    && self.model.focused_editor_target().as_ref() == Some(&record.target)
+                    && self.revision == record.revision
+                    && matches!(&record.target, EditorTarget::Session { id } if
+                    self.session_editor.beat_scope().is_some_and(|scope|
+                        scope.host_generation == self.generation
+                            && scope.package_path == self.active_path
+                            && scope.campaign_id == record.campaign_id
+                            && scope.session_id == *id
+                            && scope.revision == record.revision
+                            && self.model.workspace.as_ref().and_then(|w| {
+                                w.focused_tab().map(|tab| (
+                                    w.state.active_layout,
+                                    w.state.working.focused_pane,
+                                    tab.id,
+                                ))
+                            }) == Some(scope.mount)
+                    ))
+                    && self.campaign.as_ref().is_some_and(|campaign| {
+                        campaign.id == record.campaign_id && !record.target.is_archived(campaign)
+                    })
+            })
+    }
+    pub(crate) fn read_session_beat(
+        &mut self,
+        epoch: u64,
+        guard: crate::session_beats_view::Guard,
+        event: crate::session_beats_view::ReadEvent,
+    ) {
+        if !self.session_beat_read_allowed()
+            || self.session_editor.beat_scope() != Some(&guard.scope)
+        {
+            return;
+        }
+        match self.session_editor.read_beat_event(epoch, guard, event) {
+            Ok(()) => {
+                self.editor_generation = self.editor_generation.wrapping_add(1);
+            }
+            Err(error) => self.model.status = error,
+        }
+    }
+
     pub fn session_lens(&mut self) -> &mut SessionEditor {
         self.editor_generation = self.editor_generation.wrapping_add(1);
         if self.show_session_places || self.show_relationships {

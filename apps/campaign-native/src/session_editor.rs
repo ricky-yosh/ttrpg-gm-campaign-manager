@@ -691,16 +691,12 @@ impl SessionEditor {
     pub(crate) fn image_notes_mut(&mut self, index: usize) -> Option<&mut RichNotesEditor> {
         self.draft.as_mut()?.notes.get_mut(index)
     }
+    // Selected accepted read-mode notes may render private artwork and
+    // navigate mentions, but never acquire a mutable authoring lens.
     pub(crate) fn beat_image_selection(&self) -> Option<(&str, u64)> {
-        if !self.editing {
-            return None;
-        }
         self.draft.as_ref()?.beats.as_ref()?.image_selection()
     }
     pub(crate) fn beat_image_notes(&self, id: &str, nonce: u64) -> Option<&RichNotesEditor> {
-        if !self.editing {
-            return None;
-        }
         self.draft.as_ref()?.beats.as_ref()?.image_notes(id, nonce)
     }
     pub(crate) fn beat_image_notes_mut(
@@ -716,6 +712,45 @@ impl SessionEditor {
             .beats
             .as_mut()?
             .image_notes_mut(id, nonce)
+    }
+    /// Install only a worker-produced raster cache for the exact currently
+    /// selected beat. Read mode must not expose a mutable authoring lens.
+    pub(crate) fn install_beat_render_cache(
+        &mut self,
+        scope: &crate::note_image_authoring::Scope,
+        cache: std::sync::Arc<crate::note_image_rendering::PrivateNoteImages>,
+    ) -> bool {
+        let crate::note_image_authoring::Owner::SessionBeat {
+            record_id,
+            beat_id,
+            selection_epoch,
+        } = &scope.owner
+        else {
+            return false;
+        };
+        let Some(draft) = self.draft.as_mut() else {
+            return false;
+        };
+        let Some(beats) = draft.beats.as_mut() else {
+            return false;
+        };
+        let owner = beats.scope();
+        if owner.session_id != *record_id
+            || owner.campaign_id != scope.campaign_id
+            || owner.revision != scope.revision
+            || owner.host_generation != scope.host_generation
+            || owner.package_path != scope.path
+        {
+            return false;
+        }
+        let Some(note) = beats.image_notes_mut(beat_id, *selection_epoch) else {
+            return false;
+        };
+        if note.image_scope(scope.clone()) != *scope {
+            return false;
+        }
+        note.install_image_cache(scope, cache);
+        true
     }
     pub(crate) fn beat_image_preflight(
         &self,
@@ -850,6 +885,26 @@ impl SessionEditor {
             }
         }
     }
+    pub(crate) fn read_beat_event(
+        &mut self,
+        epoch: u64,
+        guard: beats::Guard,
+        event: beats::ReadEvent,
+    ) -> Result<(), String> {
+        if self.editing || self.capture_dirty() || self.is_dirty() || !self.matches(epoch) {
+            return Err("Exact clean accepted Session required for beat browsing.".into());
+        }
+        let d = self.draft.as_mut().ok_or("Session unavailable.")?;
+        let b = d
+            .beats
+            .as_mut()
+            .ok_or("Accepted beat browser unavailable.")?;
+        let scope = b.scope().clone();
+        let result = b.read_event(&scope, &guard, event);
+        d.beat_error = result.as_ref().err().cloned();
+        result
+    }
+
     pub(crate) fn beat_event(
         &mut self,
         guard: beats::Guard,
@@ -987,6 +1042,8 @@ pub(crate) fn session_read_view<S: 'static>(
     edit: fn(&mut S),
     discard: fn(&mut S),
     mention_navigation: impl Fn(&str) -> Option<crate::rich_notes_view::MentionNavigation<S>>,
+    beat_admission: bool,
+    read_beat: fn(&mut S, u64, beats::Guard, beats::ReadEvent),
 ) -> El {
     let Some(d) = &editor.draft else {
         return muted("Select a game session.");
@@ -1021,12 +1078,28 @@ pub(crate) fn session_read_view<S: 'static>(
     }
     let accepted_beats = d.original["beats"].as_array().expect("accepted beats");
     panel = panel.child(heading(format!("Planned beats ({})", accepted_beats.len())));
-    for beat in accepted_beats.iter().take(MAX_VISIBLE_BEATS) {
-        panel = panel.child(muted(format!(
-            "{} · {}",
-            read_excerpt(beat["title"].as_str().unwrap_or("")),
-            beat["status"].as_str().unwrap_or("")
-        )));
+    if let Some(beats) = &d.beats {
+        panel = panel.child(beats::read_view(
+            beats,
+            kit,
+            &format!("{prefix}-read-beats"),
+            beat_admission,
+            move |s, g, event| read_beat(s, epoch, g, event),
+            mention_navigation("beatNotes"),
+        ));
+    } else {
+        // Existing oversized/opaque accepted records retain the bounded
+        // title/status summary rather than silently losing their display.
+        for beat in accepted_beats.iter().take(MAX_VISIBLE_BEATS) {
+            panel = panel.child(muted(format!(
+                "{} · {}",
+                read_excerpt(beat["title"].as_str().unwrap_or("")),
+                beat["status"].as_str().unwrap_or("")
+            )));
+        }
+    }
+    if let Some(error) = &d.beat_error {
+        panel = panel.child(muted(error));
     }
     panel.child(muted(format!(
         "{} recorded visits and {} references retained unchanged.",
@@ -1444,6 +1517,150 @@ PRIVATE_CAPTURE_CANARY"}]}));
         assert!(editor.capture_candidate("campaign-1", 9).is_err());
     }
     #[test]
+    fn accepted_beat_read_events_never_mount_mutable_input_and_revoke_on_mode_change() {
+        let mut editor = editor();
+        let draft = editor.draft.as_ref().unwrap();
+        let epoch = draft.epoch;
+        let guard = draft.beats.as_ref().unwrap().guard();
+        editor
+            .read_beat_event(
+                epoch,
+                guard.clone(),
+                beats::ReadEvent::Select("beat-b".into()),
+            )
+            .unwrap();
+        assert!(!editor.is_dirty());
+        let (id, nonce) = editor.beat_image_selection().unwrap();
+        let id = id.to_owned();
+        assert_eq!(id, "beat-b");
+        assert_eq!(
+            editor
+                .beat_image_notes(&id, nonce)
+                .unwrap()
+                .document()
+                .as_value(),
+            &fixture()["beats"][1]["notes"]
+        );
+        assert!(editor.beat_image_notes_mut(&id, nonce).is_none());
+        assert!(
+            editor
+                .read_beat_event(
+                    epoch,
+                    guard.clone(),
+                    beats::ReadEvent::Select("beat-a".into())
+                )
+                .is_err()
+        );
+        assert_eq!(
+            editor.candidate("campaign-1", 8).unwrap().session,
+            fixture()
+        );
+        editor.set_editing(true).unwrap();
+        assert!(editor.beat_image_selection().is_none());
+        assert!(
+            editor
+                .read_beat_event(epoch, guard, beats::ReadEvent::Select("beat-a".into()))
+                .is_err()
+        );
+        assert!(!editor.is_dirty());
+    }
+
+    #[test]
+    fn accepted_beat_read_raster_install_is_exact_and_does_not_admit_mutable_notes() {
+        use crate::{note_image_authoring as media, note_image_rendering as raster};
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let mut raw = fixture();
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            24,
+            16,
+            image::Rgba([201, 23, 174, 255]),
+        ))
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+        let url = format!(
+            "data:image/png;base64,{}",
+            STANDARD.encode(bytes.into_inner())
+        );
+        raw["beats"][0]["notes"] = json!([{"type":"img","url":url,"children":[{"text":""}]}]);
+        let mut editor = SessionEditor::default();
+        editor.open("campaign-1".into(), 8, raw.clone()).unwrap();
+        editor.mount_beats(1, None, (1, 2, 3), vec![]);
+        let draft = editor.draft.as_ref().unwrap();
+        editor
+            .read_beat_event(
+                draft.epoch,
+                draft.beats.as_ref().unwrap().guard(),
+                beats::ReadEvent::Select("beat-a".into()),
+            )
+            .unwrap();
+        let (id, nonce) = editor.beat_image_selection().unwrap();
+        let id = id.to_owned();
+        let scope = editor
+            .beat_image_notes(&id, nonce)
+            .unwrap()
+            .image_scope(media::Scope {
+                host_generation: 1,
+                campaign_id: "campaign-1".into(),
+                path: None,
+                revision: 8,
+                owner: media::Owner::SessionBeat {
+                    record_id: "session-1".into(),
+                    beat_id: id.clone(),
+                    selection_epoch: nonce,
+                },
+                editor_epoch: 0,
+                structure_epoch: 0,
+            });
+        editor.bind_beat_images(Some(scope.clone()));
+        let request = editor
+            .beat_image_notes(&id, nonce)
+            .unwrap()
+            .image_render_request()
+            .unwrap();
+        let cache = std::sync::Arc::new(raster::PrivateNoteImages::prepare(vec![request]).unwrap());
+        let mut stale = scope.clone();
+        if let media::Owner::SessionBeat {
+            selection_epoch, ..
+        } = &mut stale.owner
+        {
+            *selection_epoch += 1;
+        }
+        assert!(!editor.install_beat_render_cache(&stale, cache.clone()));
+        stale = scope.clone();
+        stale.revision += 1;
+        assert!(!editor.install_beat_render_cache(&stale, cache.clone()));
+        stale = scope.clone();
+        stale.editor_epoch += 1;
+        assert!(!editor.install_beat_render_cache(&stale, cache.clone()));
+        assert!(editor.install_beat_render_cache(&scope, cache));
+        assert!(editor.beat_image_notes_mut(&id, nonce).is_none());
+        assert!(!editor.is_dirty());
+        assert_eq!(editor.candidate("campaign-1", 8).unwrap().session, raw);
+        fn read_image(s: &Fixture, _: &mut Cx<Fixture>) -> El {
+            beats::read_view(
+                s.editor.draft.as_ref().unwrap().beats.as_ref().unwrap(),
+                &Kit::neutral(true),
+                "beat-read",
+                true,
+                |_: &mut Fixture, _, _| {},
+                None,
+            )
+        }
+        let mut rt = Runtime::new(
+            Fixture { editor },
+            read_image,
+            (1000., 800.),
+            Env::new(true, 1.),
+        );
+        settle(&mut rt);
+        assert!(
+            rt.find("beat-read-notes-image-0").is_some(),
+            "exact read-only raster rendered"
+        );
+    }
+
+    #[test]
     fn rune_read_capture_retains_composition_and_literal_text() {
         fn read(s: &Fixture, _: &mut Cx<Fixture>) -> El {
             session_read_view(
@@ -1457,6 +1674,10 @@ PRIVATE_CAPTURE_CANARY"}]}));
                 },
                 |s| s.editor.discard_capture(),
                 |_| None,
+                !s.editor.capture_dirty() && !s.editor.is_dirty(),
+                |s, epoch, g, event| {
+                    s.editor.read_beat_event(epoch, g, event).unwrap();
+                },
             )
         }
         let mut rt = Runtime::new(
@@ -1467,6 +1688,12 @@ PRIVATE_CAPTURE_CANARY"}]}));
         );
         settle(&mut rt);
         assert!(rt.find("session-title").is_none());
+        tap(&mut rt, "session-read-beats-row-1");
+        assert_eq!(rt.state.editor.beat_image_selection().unwrap().0, "beat-b");
+        assert!(rt.find("session-beats-title").is_none());
+        assert!(!rt.state.editor.is_dirty());
+        tap(&mut rt, "session-read-beats-row-1");
+        assert!(rt.state.editor.beat_image_selection().is_none());
         tap(&mut rt, "session-capture-text");
         rt.paste("Private note");
         settle(&mut rt);
