@@ -2722,10 +2722,14 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         );
     }
     if !state.retired_host_texts.is_empty() {
+        let npc_recovery = state.npc_text_recovery_offer();
         let mut drafts = col()
             .padding(8.)
             .child(muted("Retained local text (copy before explicit discard)"));
         for (index, (label, value)) in state.retired_host_texts.iter().enumerate() {
+            if npc_recovery.is_some() && State::is_npc_text_recovery_metadata(label) {
+                continue;
+            }
             let preview: String = value.chars().take(2048).collect();
             drafts = drafts
                 .child(muted(label.clone()))
@@ -2761,20 +2765,29 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                     );
             }
         }
+        let mut review = col()
+            .key("retired-host-texts")
+            .child(drafts.max_h(170.).scroll(ScrollSpec::default()));
+        if let Some(offer) = npc_recovery {
+            review = review.child(action_button(
+                &kit,
+                "restore-npc-text-draft",
+                "Restore NPC text draft",
+                true,
+                move |s| s.restore_npc_text_draft(&offer),
+            ));
+        }
         layout = layout.child(
-            col()
-                .key("retired-host-texts")
-                .child(drafts.max_h(170.).scroll(ScrollSpec::default()))
-                .child(
-                    action_button(
-                        &kit,
-                        "discard-retired-host-text",
-                        "Discard retained text",
-                        false,
-                        State::discard_retired_host_texts,
-                    )
-                    .disabled(state.busy()),
-                ),
+            review.child(
+                action_button(
+                    &kit,
+                    "discard-retired-host-text",
+                    "Discard retained text",
+                    false,
+                    State::discard_retired_host_texts,
+                )
+                .disabled(state.busy()),
+            ),
         );
     }
     if state.can_reconcile() {

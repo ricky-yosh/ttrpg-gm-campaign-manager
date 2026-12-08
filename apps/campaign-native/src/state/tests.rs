@@ -4147,6 +4147,209 @@ fn npc_reference_fixture() -> State {
     ui.sync_editors(false).unwrap();
     ui
 }
+
+fn recovered_npc_text_fixture(fields: Vec<(String, String)>) -> State {
+    let mut ui = npc_reference_fixture();
+    ui.npc_edit_scope = None;
+    ui.model.campaign_dirty = true;
+    ui.model.workspace.as_mut().unwrap().persisted = false;
+    ui.model.presenter = Some(serde_json::from_value(serde_json::json!({
+        "campaignId":"campaign","presentationRevision":7,"status":"stopped",
+        "checkpointPaused":false,"elapsedMs":0,"liveSelection":{"kind":"blank"},
+        "nextSelection":{"kind":"blank"},"live":{"kind":"blank"},"next":{"kind":"blank"}
+    })).unwrap());
+    ui.recovered_review_campaign = Some("campaign".into());
+    ui.retired_host_texts = fields;
+    ui
+}
+
+#[test]
+fn exact_npc_text_crash_recovery_rehydrates_only_local_fields() {
+    let mut original = npc_reference_fixture();
+    let scope = original.npc_reference_scope().unwrap();
+    original.begin_npc_edit(&scope);
+    let raw_name = "  Recovered Name  ";
+    let raw_description = "Recovered description\nSecond line.";
+    original
+        .npc_name_draft
+        .as_mut()
+        .unwrap()
+        .edit_mut()
+        .unwrap()
+        .replace_text(raw_name);
+    original.model.description.replace_text(raw_description);
+    let fields = original.recovery_buffer_fields();
+    assert_eq!(fields.len(), 3);
+    assert_eq!(fields[0].1, raw_description);
+    assert_eq!(fields[1].1, raw_name);
+    assert!(State::is_npc_text_recovery_metadata(&fields[2].0));
+    assert!(!fields[2].1.contains("PRIVATE_OLD"));
+    let mut ui = recovered_npc_text_fixture(fields);
+    assert!(ui.blocked() && ui.draft_dirty());
+    let accepted = ui.model.editor_record.clone().unwrap();
+    let revision = ui.revision;
+    let workspace_revision = ui.workspace.as_ref().unwrap().workspace_revision;
+    let presentation_revision = ui.presenter.as_ref().unwrap().presentation_revision;
+    let offer = ui.npc_text_recovery_offer().expect("exact text recovery offer");
+    ui.restore_npc_text_draft(&offer);
+    assert!(ui.retired_host_texts.is_empty() && ui.recovered_review_campaign.is_none());
+    assert!(ui.npc_editing() && ui.draft_dirty() && !ui.blocked());
+    assert_eq!(ui.npc_name_input().unwrap().text, raw_name);
+    assert_eq!(ui.description.text, raw_description);
+    assert!(ui.npc_text_recovery_offer().is_none());
+    assert_eq!(ui.model.editor_record.as_ref(), Some(&accepted));
+    assert_eq!(ui.revision, revision);
+    assert_eq!(ui.workspace.as_ref().unwrap().workspace_revision, workspace_revision);
+    let presenter = ui.presenter.as_ref().unwrap();
+    assert_eq!(presenter.presentation_revision, presentation_revision);
+    assert_eq!(presenter.live, PublicFrame::Base(crate::client::PublicBaseFrame::Blank {}));
+    assert!(ui.model.saved_sources.is_none() && ui.player_window.is_none());
+    assert_eq!(ui.model.active_path, None);
+    assert!(ui.model.campaign_dirty);
+    let Some(EditorSubmission::Npc(candidate)) = ui.candidate_editor().unwrap() else {
+        panic!("ordinary explicit Apply candidate unavailable");
+    };
+    assert_eq!(candidate.name_input, raw_name);
+    let proposed = candidate.expected_record().unwrap();
+    assert_eq!(proposed["name"], "Recovered Name");
+    assert_eq!(proposed["presentation"]["playerDescription"], raw_description);
+    assert_eq!(proposed["notes"], accepted.record["notes"]);
+    assert_eq!(proposed["presentation"]["gmReference"], accepted.record["presentation"]["gmReference"]);
+    // Cancel must still be the ordinary editor-local discard; accepted B is
+    // untouched and remains unsaved, as it was before rehydration.
+    let scope = ui.npc_reference_scope().unwrap();
+    ui.cancel_npc_edit(&scope);
+    assert!(!ui.npc_editing() && !ui.draft_dirty());
+    assert_eq!(ui.model.editor_record.as_ref(), Some(&accepted));
+    assert!(ui.model.campaign_dirty);
+}
+
+fn captured_npc_name_fields(raw_name: &str) -> Vec<(String, String)> {
+    let mut original = npc_reference_fixture();
+    let scope = original.npc_reference_scope().unwrap();
+    original.begin_npc_edit(&scope);
+    original.npc_name_draft.as_mut().unwrap().edit_mut().unwrap().replace_text(raw_name);
+    original.recovery_buffer_fields()
+}
+
+#[test]
+fn npc_text_recovery_rejects_stale_generation_and_preserves_empty_input() {
+    // Empty intermediate name is a real local draft, even though ordinary
+    // Apply is not valid. Restore preserves it exactly, not an inferred name.
+    let fields = captured_npc_name_fields("");
+    assert_eq!(fields.len(), 2);
+    assert_eq!(fields[0].1, "");
+    let mut ui = recovered_npc_text_fixture(fields.clone());
+    let offer = ui.npc_text_recovery_offer().unwrap();
+    ui.editor_generation += 1;
+    ui.restore_npc_text_draft(&offer);
+    assert_eq!(ui.retired_host_texts, fields);
+    assert!(!ui.npc_editing());
+    let offer = ui.npc_text_recovery_offer().unwrap();
+    ui.restore_npc_text_draft(&offer);
+    assert!(ui.npc_editing());
+    assert_eq!(ui.npc_name_input().unwrap().text, "");
+    assert!(ui.candidate_editor().is_err());
+}
+
+fn assert_npc_text_recovery_unqualified(
+    fields: Vec<(String, String)>,
+    change: impl FnOnce(&mut State),
+) {
+    // Keep only one large State fixture live per helper invocation. The
+    // native application's many mounted editor buffers must not exhaust the
+    // default Rust test-thread stack just to exercise independent cases.
+    let mut ui = recovered_npc_text_fixture(fields.clone());
+    change(&mut ui);
+    assert!(ui.npc_text_recovery_offer().is_none());
+    assert_eq!(ui.retired_host_texts, fields);
+}
+
+#[test]
+fn npc_text_recovery_rejects_unqualified_review_and_owner() {
+    let fields = captured_npc_name_fields("");
+    let mut extra = fields.clone();
+    extra.insert(0, ("Detached other draft".into(), "PRIVATE_OTHER".into()));
+    let mut changed_value = fields.clone();
+    changed_value[0].1 = "mismatched review text".into();
+    let mut malformed = fields.clone();
+    malformed[1].1 = malformed[1].1.replace("\"version\":1", "\"version\":9");
+    for bad in [extra, changed_value, malformed, fields[..1].to_vec()] {
+        assert_npc_text_recovery_unqualified(bad, |_| {});
+    }
+    assert_npc_text_recovery_unqualified(fields.clone(), |ui| {
+        ui.recovered_review_campaign = Some("older-fork".into());
+    });
+    let wrong_owner = fields
+        .iter()
+        .map(|(label, value)| (label.replace("npc-1", "npc-2"), value.replace("npc-1", "npc-2")))
+        .collect();
+    assert_npc_text_recovery_unqualified(wrong_owner, |_| {});
+    assert_npc_text_recovery_unqualified(fields.clone(), |ui| {
+        let selected = ui.model.selected.as_mut().unwrap();
+        selected.name = "Changed accepted name".into();
+        let changed = serde_json::to_value(selected).unwrap();
+        ui.model.editor_record.as_mut().unwrap().record = changed.clone();
+        ui.loaded_editor.as_mut().unwrap().record = changed;
+    });
+    assert_npc_text_recovery_unqualified(fields.clone(), |ui| {
+        let selected = ui.model.selected.as_mut().unwrap();
+        selected.presentation["playerDescription"] = serde_json::json!("Changed baseline");
+        let changed = serde_json::to_value(selected).unwrap();
+        ui.model.editor_record.as_mut().unwrap().record = changed.clone();
+        ui.loaded_editor.as_mut().unwrap().record = changed;
+        ui.model.description.replace_text("Changed baseline");
+    });
+    assert_npc_text_recovery_unqualified(fields, |ui| {
+        ui.show_keyboard_help = true;
+    });
+}
+
+#[test]
+fn npc_text_recovery_rejects_replacement_digest() {
+    let fields = captured_npc_name_fields("");
+    let replacement = captured_npc_name_fields("Replacement");
+    let mut changed_review = recovered_npc_text_fixture(fields);
+    let stale_offer = changed_review.npc_text_recovery_offer().unwrap();
+    changed_review.retired_host_texts = replacement.clone();
+    assert!(changed_review.npc_text_recovery_offer().is_some());
+    changed_review.restore_npc_text_draft(&stale_offer);
+    assert_eq!(changed_review.retired_host_texts, replacement);
+    assert!(!changed_review.npc_editing());
+}
+
+#[test]
+fn npc_text_recovery_does_not_consume_mixed_or_composing_drafts() {
+    let mut rt = rune::Runtime::new(
+        npc_reference_fixture(),
+        npc_test_view,
+        (1500., 2200.),
+        rune::Env::new(true, 1.),
+    );
+    settle_inventory(&mut rt);
+    let scope = rt.state.npc_reference_scope().unwrap();
+    rt.state.begin_npc_edit(&scope);
+    rt.invalidate();
+    settle_inventory(&mut rt);
+    let (x, y) = rt.find("npc-identity-name").expect("explicit name field");
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle_inventory(&mut rt);
+    rt.ime(rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+    settle_inventory(&mut rt);
+    let fields = rt.state.recovery_buffer_fields();
+    assert!(fields.iter().any(|(label, value)| label.contains("composition") && value == "未確定"));
+    assert!(!fields.iter().any(|(label, _)| State::is_npc_text_recovery_metadata(label)));
+    rt.ime(rune::Ime::Commit("確定".into()));
+    settle_inventory(&mut rt);
+    rt.state.stale_description.replace_text("Detached previous input");
+    assert!(rt.state.capture_npc_text_recovery().is_none());
+    rt.state.npc_name_draft.as_mut().unwrap().edit_mut().unwrap().replace_text("");
+    let fields = rt.state.recovery_buffer_fields();
+    assert!(fields.iter().any(|(label, value)| label.ends_with(": NPC name") && value.is_empty()));
+    assert!(!fields.iter().any(|(label, _)| State::is_npc_text_recovery_metadata(label)));
+}
 #[test]
 fn npc_page_artwork_staged_slots_share_one_exact_owner_candidate() {
     use artwork::Slot;

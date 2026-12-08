@@ -12070,6 +12070,9 @@ impl State {
         ]
     }
     fn record_editor_dirty(&self) -> bool {
+        self.record_editor_dirty_except_npc_name() || self.npc_name_dirty()
+    }
+    fn record_editor_dirty_except_npc_name(&self) -> bool {
         self.decoration_dirty()
             || self.compound_dirty()
             || self.marker_dirty()
@@ -12079,7 +12082,7 @@ impl State {
             || self.faction_dirty()
             || self.public_card_dirty()
             || self.session_places_dirty()
-            || self.other_record_editor_dirty()
+            || self.other_record_editor_dirty_except_npc_name()
     }
     pub(crate) fn relationship_dirty(&self) -> bool {
         self.relationship_draft
@@ -12355,6 +12358,9 @@ impl State {
         self.model.status = "Detached private note input discarded explicitly.".into();
     }
     fn other_record_editor_dirty(&self) -> bool {
+        self.other_record_editor_dirty_except_npc_name() || self.npc_name_dirty()
+    }
+    fn other_record_editor_dirty_except_npc_name(&self) -> bool {
         self.detached_notes().next().is_some()
             || self.stale_session_editor.stale_beat_title_dirty()
             || self.dossier.is_dirty()
@@ -12363,7 +12369,7 @@ impl State {
             || self.stale_inventory.is_dirty()
             || self.npc_notes.is_dirty()
             || !self.npc_artwork_slots.is_empty()
-            || self.npc_reference_dirty()
+            || self.npc_reference_dirty_except_name()
             || self.session_editor.is_dirty()
             || self.scene_editor.is_dirty()
             || self.thread_editor.is_dirty()
@@ -12384,10 +12390,15 @@ impl State {
         self.model.campaign_dirty || self.draft_dirty() || self.recovery_draft.is_some()
     }
     pub(crate) fn npc_reference_dirty(&self) -> bool {
+        self.npc_reference_dirty_except_name() || self.npc_name_dirty()
+    }
+    fn npc_name_dirty(&self) -> bool {
+        self.npc_name_draft.as_ref().is_some_and(NameDraft::dirty)
+    }
+    fn npc_reference_dirty_except_name(&self) -> bool {
         self.npc_reference
             .as_ref()
             .is_some_and(PrivateReferenceDraft::is_dirty)
-            || self.npc_name_draft.as_ref().is_some_and(NameDraft::dirty)
             || !self.npc_focal_edits.is_empty()
             || self.npc_reference_detached_dirty()
     }
@@ -24679,6 +24690,9 @@ impl State {
         if !self.draft_dirty() {
             return vec![];
         }
+        if let Some(fields) = self.capture_npc_text_recovery() {
+            return fields;
+        }
         let mut fields = Vec::new();
         let owner = self
             .loaded_editor
@@ -24698,8 +24712,8 @@ impl State {
                 self.model.description.preedit().map(|(s, _)| s),
             );
         }
-        for (value, preedit) in self.retained_npc_name() {
-            if !value.is_empty() || preedit.is_some() {
+        for (index, (value, preedit)) in self.retained_npc_name().into_iter().enumerate() {
+            if (index == 0 && self.npc_name_dirty()) || !value.is_empty() || preedit.is_some() {
                 add("NPC name", value, preedit);
             }
         }
@@ -25254,3 +25268,4 @@ impl State {
 
 #[cfg(test)]
 mod tests;
+mod recovery_draft;

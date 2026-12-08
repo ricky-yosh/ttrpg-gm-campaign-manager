@@ -3,6 +3,8 @@
 
 Pass exact sibling campaign-native path and new evidence directory.
 Works with default-off optimized release and normal development binary.
+Use --npc-text-rehydrate to verify explicit local NPC text rehydration;
+the default path keeps the existing mixed/private-note review/discard proof.
 """
 from importlib.util import spec_from_file_location, module_from_spec
 from pathlib import Path
@@ -27,6 +29,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("native", type=Path)
     parser.add_argument("evidence", type=Path)
+    parser.add_argument("--npc-text-rehydrate", action="store_true")
     args = parser.parse_args()
     native = args.native.absolute()
     host = native.with_name("campaign")
@@ -38,7 +41,7 @@ def main():
     hashes = {str(p):digest(p) for p in (native,host)}
     package = out/"synthetic.campaign"
     processes, logs = [], []
-    report = dict(candidate=hashes, script=digest(Path(__file__)), helper=digest(Path(common.__file__)), launches=[], scope="private X11, no host proxy; not physical display certification")
+    report = dict(candidate=hashes, script=digest(Path(__file__)), helper=digest(Path(common.__file__)), launches=[], scope="private X11, no host proxy; not physical display certification", npcTextRehydrate=args.npc_text_rehydrate)
     # Tool paths belong to verifier only; no inherited app debug or workload flags.
     env = {k:v for k,v in os.environ.items() if not k.startswith("CAMPAIGN_")}
     for key in ("DISPLAY","WAYLAND_DISPLAY","WAYLAND_SOCKET","XAUTHORITY","AT_SPI_BUS_ADDRESS",
@@ -154,14 +157,22 @@ def main():
             def text_present(text):
                 return any(r["name"]==text for r in rows())
             def click(key):
-                # Two enabled observations, then exactly one action. Never retry the action.
-                ref = wait(lambda:keyed(key) if enabled(key) else None,key+" enabled")
+                # Observe the entire enabled click interface before dispatch.
+                # Remount during observation is retryable; dispatch is not.
+                wait(lambda:keyed(key) if enabled(key) else None,key+" enabled")
                 time.sleep(.18)
-                ref = wait(lambda:keyed(key) if enabled(key) else None,key+" admitted")
-                actions = [call(access,ref,ACTION,"GetName",GLib.Variant("(i)",(i,)))[0]
-                           for i in range(props(access,ref,ACTION)["NActions"])]
-                assert "click" in actions,(key,actions)
-                assert call(access,ref,ACTION,"DoAction",GLib.Variant("(i)",(actions.index("click"),)))[0],key
+                def admitted():
+                    ref = keyed(key)
+                    if not ref or ENABLED not in states(access,ref):
+                        return None
+                    actions = [call(access,ref,ACTION,"GetName",GLib.Variant("(i)",(i,)))[0]
+                               for i in range(props(access,ref,ACTION)["NActions"])]
+                    return (ref,actions.index("click")) if "click" in actions else None
+                ref,index = wait(admitted,key+" enabled click interface")
+                assert call(access,ref,ACTION,"DoAction",GLib.Variant("(i)",(index,)))[0],key
+            def exact_input(key, text):
+                ref = keyed(key)
+                return ref and EDITABLE in states(access,ref) and call(access,ref,TEXT,"GetText",GLib.Variant("(ii)",(0,-1)))[0]==text
             def replace(key,text):
                 ref = wait(lambda:keyed(key) if enabled(key) else None,key)
                 assert EDITABLE in states(access,ref)
@@ -244,7 +255,13 @@ def main():
             wait(lambda:value("dirty-indicator")=="UNSAVED CHANGES" and read_mode(),"accepted dirty authoring")
             click("npc-edit")
             local_note="PRIVATE unapplied C after accepted B"
-            replace("npc-notes-leaf-0-c0",local_note)
+            local_name="Synthetic recovered NPC"
+            reviewed_description=local_note+" (reviewed)"
+            if args.npc_text_rehydrate:
+                replace("npc-identity-name",local_name)
+                replace("description-field",local_note)
+            else:
+                replace("npc-notes-leaf-0-c0",local_note)
             state_dir = private/"state"/"ttrpg-gm-campaign-manager-recovery-v1"
             def candidates():
                 return list(state_dir.glob("auto-*.campaign-recovery.json"))
@@ -257,6 +274,14 @@ def main():
                     if any(local_note in field[1] for field in payload.get("draftFields",[])):
                         assert "Synthetic unsaved recovery NPC" in json.dumps(payload["campaign"])
                         assert local_note not in json.dumps(payload["campaign"])
+                        if args.npc_text_rehydrate:
+                            fields=payload["draftFields"]
+                            if len(fields)!=3 or fields[-1][0]!="Native NPC text draft recovery v1":
+                                continue
+                            envelope=json.loads(fields[-1][1])
+                            if envelope["nameInput"]!=local_name or envelope["descriptionInput"]!=local_note:
+                                continue
+                            assert local_name not in json.dumps(payload["campaign"])
                         return candidate
                 return None
             snapshot = wait(recovered_npc_exists,"immutable automatic snapshot")
@@ -297,9 +322,42 @@ def main():
                 return None
             recovered_again=wait(detached_candidate,"automatic detached review recheckpoint retains C")
             store("review-recheckpoint",json.loads(recovered_again.read_text()))
-            click("discard-retired-host-text")
-            wait(lambda:not keyed("retired-host-texts"),"explicit discard of C review")
             detached=out/"restored.campaign"
+            if args.npc_text_rehydrate:
+                # Rehydrate only the verified, exact complete text draft.
+                wait(lambda:enabled("restore-npc-text-draft"),"explicit NPC text draft offer")
+                click("restore-npc-text-draft")
+                wait(lambda:not keyed("retired-host-texts") and exact_input("npc-identity-name",local_name)
+                     and exact_input("description-field",local_note),"exact local fields rehydrated")
+                assert not window("Player preview") and not detached.exists()
+                capture(gm_wid,"rehydrated-local-fields")
+                # A further local edit must checkpoint C separately, without
+                # implicitly accepting it into B or publishing a player frame.
+                replace("description-field",reviewed_description)
+                def rehydrated_checkpoint():
+                    for candidate in candidates():
+                        try: payload=json.loads(candidate.read_text())["data"]
+                        except (OSError,ValueError):continue
+                        fields=payload.get("draftFields",[])
+                        if payload["campaign"]["id"]==original_id or not any(value==reviewed_description for _,value in fields):
+                            continue
+                        assert payload["campaign"]["npcs"]==json.loads(snapshot.read_text())["data"]["campaign"]["npcs"]
+                        assert len(fields)==3 and fields[-1][0]=="Native NPC text draft recovery v1"
+                        envelope=json.loads(fields[-1][1])
+                        assert envelope["nameInput"]==local_name and envelope["descriptionInput"]==reviewed_description
+                        assert local_name not in json.dumps(payload["campaign"]) and local_note not in json.dumps(payload["campaign"])
+                        return payload
+                    return None
+                store("rehydrated-checkpoint",wait(rehydrated_checkpoint,"edited C remains separate from exact B"))
+                click("apply")
+                wait(lambda:read_mode() and text_present(local_name) and text_present(reviewed_description),"explicit Apply accepted recovered fields")
+                assert value("dirty-indicator")=="UNSAVED CHANGES" and not detached.exists()
+                assert not window("Player preview")
+                capture(gm_wid,"applied-before-save")
+            else:
+                assert not keyed("restore-npc-text-draft"),"mixed/private-note C is not qualified for text-only rehydration"
+                click("discard-retired-host-text")
+                wait(lambda:not keyed("retired-host-texts"),"explicit discard of C review")
             replace("save-path",str(detached))
             click("save-campaign")
             wait(lambda:detached.is_dir() and value("dirty-indicator")=="NATIVE RUNE","explicit detached save")
@@ -308,9 +366,20 @@ def main():
             restored,history=rpc(host,env,[("campaign.open",dict(path=str(detached),expectedRevision=0)),("history.status",{})])
             whole=restored["campaign"]
             assert whole["id"] != baseline["id"]
-            assert [npc["name"] for npc in whole["npcs"]]==[FIRST_NPC,"Synthetic unsaved recovery NPC"],whole
             assert whole["npcs"][0]==baseline["npcs"][0]
-            assert local_note not in json.dumps(whole)
+            if args.npc_text_rehydrate:
+                expected=json.loads(snapshot.read_text())["data"]["campaign"]["npcs"]
+                expected[1]["name"]=local_name
+                expected[1]["presentation"]["playerDescription"]=reviewed_description
+                assert whole["npcs"]==expected
+                opened,status,live,public=rpc(host,env,[("campaign.open",dict(path=str(detached),expectedRevision=0)),
+                    ("presentation.status",{}),("presentation.live",{}),("presentation.npc",dict(npcId=expected[1]["id"]))])
+                assert opened==restored and status["status"]=="stopped" and live is None
+                assert public==dict(kind="npc",name=local_name,description=reviewed_description,portraitUrl=None)
+                store("detached-public-readback",dict(status=status,live=live,public=public))
+            else:
+                assert [npc["name"] for npc in whole["npcs"]]==[FIRST_NPC,"Synthetic unsaved recovery NPC"],whole
+                assert local_note not in json.dumps(whole)
             assert digest(snapshot)==snapshot_digest
             assert readback("source-final",FIRST_PUBLIC,FIRST_NOTE)==baseline
             store("detached-readback",dict(campaign=restored,history=history))
@@ -334,7 +403,8 @@ def main():
             report["images"] = {p.name:digest(p) for p in sorted(out.glob("*.png"))}
             store("report",report)
             assert report["candidateAfter"]==hashes
-    print("PASS: actual automatic recovery after abrupt exit, explicit detached restoration, unchanged original source")
+    print("PASS: actual automatic recovery after abrupt exit, explicit detached restoration, unchanged original source"
+          + ("; exact local NPC text rehydration with separate Apply and Save" if args.npc_text_rehydrate else ""))
 
 
 if __name__ == "__main__":
