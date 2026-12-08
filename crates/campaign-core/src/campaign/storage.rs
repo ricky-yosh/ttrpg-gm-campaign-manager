@@ -644,7 +644,7 @@ impl Storage {
         let mut scenes = std::mem::take(&mut campaign.scenes);
         scene::hydrate_library(&mut scenes, &self.folder)?;
         let mut value = serde_json::to_value(campaign).map_err(|e| e.to_string())?;
-        transform_images(&mut value, &self.folder, false)?;
+        assets::hydrate_storage_images(&mut value, &self.folder)?;
         let mut campaign: Campaign = serde_json::from_value(value).map_err(|e| e.to_string())?;
         campaign.scenes = scenes;
         Ok(campaign)

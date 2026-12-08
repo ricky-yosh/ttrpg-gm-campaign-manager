@@ -70,3 +70,36 @@ raw assertions. The helper compares exact JSON types, identities, scope and
 projection, checks the response id, and does not replay any mutation or
 invent an acknowledgement. This additional verifier-only query is not part
 of the native application's performance path.
+
+## Repeated managed-asset hydration
+
+Storage load now also caches only repeated verified managed image data URLs
+within one GM document hydration traversal. A prepass tracks at most 4096
+canonical managed references and visits at most one million JSON nodes;
+an incomplete scan falls back to ordinary verified loading. At most 32 MiB
+of retained string capacity is cached, only for known duplicates, and the
+last reference consumes/drops the cached value. Unique and over-budget
+references still follow the previous canonical path, hash, read and encode
+procedure. Every subsequent load starts with an empty cache. No save,
+legacy, scene or player-facing hydration path is changed. The accepted
+campaign still owns full hydrated data; this is not in-memory deduplication
+of all image strings.
+
+Focused cache bounds/read-count tests and the actual storage/package
+regression pass, including repeated and unique image exactness, preserved
+opaque notes, missing/corrupt asset rejection, identical-content symlink
+escape rejection and restored fresh reopen. Independent source review
+confirmed the per-load scope and fallback semantics.
+
+A second controlled synthetic comparison used the same copied 11-map
+package with three alternating independent compact Open trials. Exact
+pre-cache host `91fc7ef244b06934ea88e83d14d435a140f51f92e9664d70bcfaf2d61b51e225`;
+cached host `647603eab6e113dff1515f3a6cbe1c221b37db5b5475df9da17c27b9335e00c9`.
+Report `/tmp/parity-loading-cache-comparison/report.json` SHA-256
+`d111e1648184fd1352e2d9c3773ccd0579200bfb4e286c959d10ecf39dbe7818`.
+Median Open wire observation decreased from 5,196.15 ms to 2,139.00 ms
+(58.8% lower in this concurrent debug environment); both 2,116-byte compact
+results matched exactly, as did full 11-map artwork hashes and on-demand
+map readbacks, null Live, and source DB/asset bytes. The deterministic
+read-count regression is the stable performance constraint; the timing is
+not a portable release budget.
