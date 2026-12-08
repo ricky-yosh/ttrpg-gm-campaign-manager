@@ -1,0 +1,6143 @@
+use super::*;
+
+#[test]
+fn actual_rune_player_hint_draws_only_public_subtree_and_holds_last_pixels() {
+    let frame: PublicFrame = serde_json::from_value(serde_json::json!({
+        "kind":"composition","base":{"kind":"blank"},
+        "spotlight":null,"presence":null,
+        "hint":{"views":["inventory","characters"],"current":"inventory"}
+    }))
+    .unwrap();
+    let drawn = Arc::new(AtomicU32::new(f32::NAN.to_bits()));
+    let mut player = PlayerWindow {
+        drawn_hint_alpha: Some(drawn.clone()),
+        ..Default::default()
+    };
+    player.adopt_projection(
+        Some(frame.clone()),
+        None,
+        PublicCardImages::default(),
+        HintTarget::Held(240),
+    );
+    let mut rt = rune::Runtime::new(
+        player,
+        crate::player_view,
+        (900., 700.),
+        rune::Env::new(true, 1.),
+    );
+    for _ in 0..20 {
+        rt.frame(1. / 60.);
+    }
+    PlayerWindow::record_drawn(&rt);
+    assert_eq!(rt.state.drawn_hint(), Some(0.5));
+    let element = |rt: &rune::Runtime<PlayerWindow>, key: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+            .unwrap()
+    };
+    assert_eq!(element(&rt, "public-hint-Inventory").opacity, 0.5);
+    assert_eq!(element(&rt, "public-stage").opacity, 1.);
+    assert!(!element(&rt, "public-hint-Inventory").focusable);
+    rt.state.adopt_projection(
+        Some(frame),
+        None,
+        PublicCardImages::default(),
+        HintTarget::Held(4000),
+    );
+    rt.invalidate();
+    for _ in 0..20 {
+        rt.frame(1. / 60.);
+    }
+    PlayerWindow::record_drawn(&rt);
+    assert_eq!(rt.state.drawn_hint(), Some(0.5));
+    rt.state
+        .adopt_projection(None, None, PublicCardImages::default(), HintTarget::Absent);
+    rt.invalidate();
+    rt.frame(1. / 60.);
+    PlayerWindow::record_drawn(&rt);
+    assert_eq!(rt.state.drawn_hint(), Some(0.));
+    assert!(
+        rt.elements()
+            .iter()
+            .all(|e| e.key.as_deref() != Some("public-hint"))
+    );
+    rt.state.clear();
+    assert_eq!(rt.state.hint_opacity(), 0.);
+}
+
+#[test]
+fn launch_candidate_prefill_requires_verified_initial_empty_host_and_never_restarts() {
+    use crate::launch_candidate;
+    fn candidate() -> launch_candidate::Candidate {
+        launch_candidate::parse(&["/synthetic/ exact 旅 %.campaign".into()], None, false)
+            .unwrap()
+            .unwrap()
+    }
+    fn empty_ack(sequence: u64) -> Model {
+        let mut model = Model::empty();
+        model.host_baseline_ack = Some(reconciliation::Baseline {
+            cursor: reconciliation::Cursor {
+                host_epoch: "00000000-0000-0000-0000-000000000001".into(),
+                sequence,
+            },
+            state: reconciliation::Vector::default(),
+        });
+        model
+    }
+    let mut ui = State::with_launch_candidate(Some(candidate()));
+    assert!(ui.open_path.text.is_empty() && ui.starting && ui.campaign.is_none());
+    ui.adopt_fresh_snapshot(success_outcome(empty_ack(0)));
+    assert_eq!(ui.open_path.text, "/synthetic/ exact 旅 %.campaign");
+    assert!(ui.campaign.is_none() && ui.active_path.is_none() && ui.model.player.is_none());
+    assert!(
+        !ui.starting
+            && ui.launch_candidate.is_none()
+            && ui.model.host.is_none()
+            && ui.worker.is_none()
+    );
+
+    let mut rejected = State::with_launch_candidate(Some(candidate()));
+    rejected.adopt_fresh_snapshot(success_outcome(empty_ack(1)));
+    assert!(rejected.failed && rejected.open_path.text.is_empty());
+    assert!(rejected.launch_candidate.is_some());
+    // Explicit replacement starts empty, not a replay/prefill of the
+    // initial failed launch selection.
+    rejected.generation = 2;
+    rejected.failed = false;
+    rejected.adopt_fresh_snapshot(success_outcome(empty_ack(0)));
+    assert!(rejected.launch_candidate.is_none() && rejected.open_path.text.is_empty());
+    assert!(rejected.campaign.is_none() && rejected.active_path.is_none());
+}
+
+#[test]
+fn verified_host_check_row_is_stable_but_blocked_during_worker_and_recovery() {
+    let mut ui = State::new();
+    assert!(!ui.host_check_visible() && !ui.can_check_host());
+    ui.starting = false;
+    ui.host_baseline = Some(reconciliation::Baseline {
+        cursor: reconciliation::Cursor {
+            host_epoch: "00000000-0000-0000-0000-000000000001".into(),
+            sequence: 0,
+        },
+        state: reconciliation::Vector::default(),
+    });
+    assert!(ui.host_check_visible() && ui.can_check_host());
+    // Starting is part of the exact busy guard; ordinary outstanding
+    // worker RPCs use the same guard, including elapsed-only checkpoints.
+    ui.starting = true;
+    assert!(ui.busy() && ui.host_check_visible() && !ui.can_check_host());
+    ui.check_host_state(); // rejected before any worker/host access
+    ui.starting = false;
+    ui.failed = true;
+    assert!(ui.host_check_visible() && !ui.can_check_host());
+    ui.check_host_state();
+    ui.failed = false;
+    assert!(ui.host_check_visible() && ui.can_check_host());
+}
+
+#[test]
+fn fresh_replacement_keeps_local_text_and_rejects_nonempty_or_reused_epoch() {
+    fn baseline(epoch: &str) -> reconciliation::Baseline {
+        reconciliation::Baseline {
+            cursor: reconciliation::Cursor {
+                host_epoch: epoch.into(),
+                sequence: 0,
+            },
+            state: reconciliation::Vector::default(),
+        }
+    }
+    fn completion(model: Model) -> Outcome {
+        Outcome {
+            model,
+            error: None,
+            uncertain: None,
+            unavailable: None,
+            unrecognized_ack: None,
+            rejection: None,
+            stopping: false,
+            submitted_preview: PreviewMode::Live,
+        }
+    }
+    let mut ui = State::new();
+    ui.generation = 2;
+    ui.host_baseline = Some(baseline("00000000-0000-0000-0000-000000000001"));
+    ui.model.active_path = Some(PathBuf::from("/synthetic/prior.campaign"));
+    ui.model.revision = 9;
+    ui.model.description = TextEdit::new("retained composition text");
+    ui.stale_description = TextEdit::new("detached exact text");
+    ui.recovery_draft = Some("retained description".into());
+    let mut invalid = Model::empty();
+    invalid.host_baseline_ack = ui.host_baseline.clone();
+    ui.adopt_fresh_snapshot(completion(invalid));
+    assert!(ui.failed);
+    assert_eq!(ui.revision, 9);
+    // Only the verified replacement completion may replace the old model.
+    ui.failed = false;
+    ui.starting = true;
+    let mut fresh = Model::empty();
+    fresh.host_baseline_ack = Some(baseline("00000000-0000-0000-0000-000000000002"));
+    ui.adopt_fresh_snapshot(completion(fresh));
+    assert!(!ui.starting && !ui.failed);
+    assert!(ui.campaign.is_none() && ui.active_path.is_none() && ui.presenter.is_none());
+    assert!(
+        ui.retired_host_notice
+            .as_ref()
+            .unwrap()
+            .contains("/synthetic/prior.campaign")
+    );
+    assert!(
+        ui.retired_host_texts
+            .iter()
+            .any(|(_, s)| s == "detached exact text")
+    );
+    assert!(ui.blocked());
+}
+
+#[test]
+fn projector_disconnect_revokes_pending_generation_and_requires_explicit_reselection() {
+    let target = Monitor {
+        id: MonitorId::X11Crtc(1),
+        origin: (0, 0),
+        size: (1600, 1000),
+        scale: 1.0,
+    };
+    let mut ui = State::new();
+    ui.starting = false;
+    ui.output_displays = vec![DisplayChoice {
+        monitor: target.clone(),
+        name: "Synthetic".into(),
+        primary: true,
+    }];
+    ui.output_policy
+        .choose_projector(target.clone(), std::slice::from_ref(&target))
+        .unwrap();
+    let ticket = ui
+        .output_policy
+        .start(std::slice::from_ref(&target))
+        .unwrap();
+    ui.output_ticket = Some(ticket);
+    ui.projector_start = Some(ProjectorStart {
+        ticket,
+        guard: ui.guard(),
+        startup: Startup::new(target.clone(), Instant::now()).unwrap(),
+    });
+    assert!(ui.busy() && ui.blocked());
+    ui.display_event(vec![], Some(target.id));
+    assert!(ui.stop_requested);
+    assert!(ui.projector_start.is_none() && ui.output_ticket.is_none());
+    assert_eq!(ui.output_policy.output(), &Output::Unavailable);
+    assert_eq!(ui.output_policy.publication(ticket), OutputDecision::Stale);
+    ui.display_event(
+        vec![DisplayChoice {
+            monitor: target,
+            name: "Synthetic".into(),
+            primary: true,
+        }],
+        None,
+    );
+    assert_eq!(ui.output_policy.output(), &Output::Unavailable);
+}
+#[test]
+fn player_projector_gate_is_blank_until_both_placement_and_pixels_and_revoke_clears() {
+    let valid = Arc::new(AtomicBool::new(true));
+    let authorized = Arc::new(AtomicBool::new(false));
+    let published = Arc::new(AtomicBool::new(false));
+    let mut player = PlayerWindow {
+        projector_target: Some(Monitor {
+            id: MonitorId::X11Crtc(1),
+            origin: (0, 0),
+            size: (1600, 1000),
+            scale: 1.0,
+        }),
+        output_valid: Some(valid.clone()),
+        output_authorized: Some(authorized.clone()),
+        output_published: Some(published.clone()),
+        ..Default::default()
+    };
+    assert!(player.projector_blank());
+    authorized.store(true, Ordering::Release);
+    assert!(player.projector_blank());
+    player.frame = Some(PublicFrame::Base(crate::client::PublicBaseFrame::Blank {}));
+    published.store(true, Ordering::Release);
+    assert!(!player.projector_blank());
+    player.clear();
+    assert!(player.projector_blank() && player.frame.is_none());
+    assert!(
+        !valid.load(Ordering::Acquire)
+            && !authorized.load(Ordering::Acquire)
+            && !published.load(Ordering::Acquire)
+    );
+}
+
+#[test]
+fn heartbeat_needs_accepted_projection_and_adopts_elapsed_only() {
+    use serde_json::json;
+    let mut ui = State::new();
+    ui.model.campaign =
+        Some(serde_json::from_value(json!({"id":"c","name":"Fixture","npcs":[]})).unwrap());
+    ui.model.presenter=Some(serde_json::from_value(json!({
+        "campaignId":"c","presentationRevision":4,"status":"paused","checkpointPaused":true,"elapsedMs":100,
+        "liveSelection":{"kind":"blank"},"nextSelection":{"kind":"inventory"},
+        "live":{"kind":"blank"},"next":{"kind":"inventory","inventory":{"gold":0,"entries":[]}}
+    })).unwrap());
+    ui.model.player = Some(PlayerProjection::default());
+    assert!(!ui.model.has_accepted_player_frame());
+    ui.model.player.as_mut().unwrap().frame =
+        Some(PublicFrame::Base(crate::client::PublicBaseFrame::Blank {}));
+    assert!(ui.model.has_accepted_player_frame());
+    let start = Instant::now();
+    ui.heartbeat.sync(
+        Some((
+            crate::presenter_heartbeat::Guard {
+                host_generation: ui.generation,
+                campaign_id: "c".into(),
+                presentation_revision: 4,
+            },
+            100,
+        )),
+        start,
+    );
+    let attempt = ui
+        .heartbeat
+        .take_due(start + Duration::from_secs(5))
+        .unwrap();
+    ui.heartbeat_pending = Some(HeartbeatPending {
+        ticket: crate::host_worker::Ticket {
+            id: 1,
+            guard: ui.guard(),
+        },
+        attempt: attempt.clone(),
+        path: ui.active_path.clone(),
+        mode_generation: ui.mode_generation,
+    });
+    ui.stop_requested = true;
+    assert!(ui.workspace_input_blocked());
+    ui.stop_requested = false;
+    ui.editor_conflict = Some("Retained synthetic draft".into());
+    assert!(ui.workspace_input_blocked());
+    ui.editor_conflict = None;
+    ui.heartbeat_pending = None;
+    let mut outcome = success_outcome(Model::empty());
+    outcome.model.heartbeat_ack = Some(
+        serde_json::from_value(
+            json!({"campaignId":"c","presentationRevision":4,"checkpointed":true,"elapsedMs":5100}),
+        )
+        .unwrap(),
+    );
+    let frame = ui.model.player.as_ref().unwrap().frame.clone();
+    let prior_next = ui.model.presenter.as_ref().unwrap().next.clone();
+    let prior_status = ui.model.status.clone();
+    let guard = ui.guard();
+    ui.model.description = TextEdit::new("Late local input");
+    ui.editor_generation = ui.editor_generation.wrapping_add(1);
+    ui.adopt_heartbeat(
+        attempt,
+        crate::host_worker::Ticket { id: 1, guard },
+        outcome,
+    );
+    assert_eq!(ui.model.presenter.as_ref().unwrap().elapsed_ms, 5100);
+    assert_eq!(ui.model.description.text, "Late local input");
+    assert_eq!(ui.model.presenter.as_ref().unwrap().next, prior_next);
+    assert_eq!(ui.model.player.as_ref().unwrap().frame, frame);
+    assert_eq!(ui.model.status, prior_status);
+    ui.model.blank_player();
+    assert!(!ui.model.has_accepted_player_frame());
+}
+
+#[test]
+fn saved_scene_catalog_retains_exact_saved_identity_and_blocks_unsaved_archived_stage() {
+    use serde_json::json;
+    let snapshot = |dirty: bool, archived: bool, id: &str, name: &str| {
+        serde_json::from_value::<CampaignState>(json!({
+            "revision":3,"dirty":dirty,"path":"/tmp/fixture.campaign","campaign":{
+                "id":"c","name":"Fixture","npcs":[],"scenes":[{"id":id,"gmName":name,"publicTitle":null,"width":4,"height":4,"image":{"type":"img","url":"fixture"}}],
+                "recordLifecycle":{"archived":if archived{json!([{"kind":"scene","id":id}])}else{json!([])}}
+            }
+        })).unwrap()
+    };
+    let mut model = Model::empty();
+    model.accept_snapshot(snapshot(true, false, "new", "Unsaved"), true);
+    assert!(model.saved_scene_sources().is_none());
+    let sel = StageSelection::Scene {
+        scene_id: "new".into(),
+    };
+    assert!(
+        model
+            .stage(sel.clone())
+            .unwrap_err()
+            .contains("saved Scene")
+    );
+    model.accept_snapshot(snapshot(false, false, "new", "Saved GM name"), false);
+    assert_eq!(
+        model.saved_scene_sources().unwrap()[0].gm_name,
+        "Saved GM name"
+    );
+    model.accept_snapshot(snapshot(true, false, "new", "Changed GM name"), false);
+    assert_eq!(
+        model.saved_scene_sources().unwrap()[0].gm_name,
+        "Saved GM name"
+    );
+    model.accept_snapshot(snapshot(true, true, "new", "Changed"), false);
+    assert!(model.stage(sel.clone()).unwrap_err().contains("archived"));
+    model.accept_snapshot(snapshot(false, true, "new", "Changed"), false);
+    assert!(model.saved_scene_sources().unwrap().is_empty());
+}
+
+#[test]
+fn scene_draft_guards_save_and_picker_scope() {
+    let mut state = State::new();
+    state.scene_editor.begin("c", 3, None).unwrap();
+    assert!(state.external_dirty() && state.candidate_editor().is_err());
+    let guard = state.picker_guard();
+    assert!(guard.editor_target.as_ref().unwrap().starts_with("scene:"));
+    state.scene_editor.discard();
+    state.scene_editor.begin("c", 3, None).unwrap();
+    assert_ne!(guard, state.picker_guard());
+    state.scene_editor.discard();
+    assert!(!state.external_dirty());
+}
+
+#[test]
+fn explicit_card_saved_registry_never_uses_private_names_or_working_reveal() {
+    use serde_json::json;
+    let snapshot = |dirty: bool, revealed: bool, title: &str, archived: bool| {
+        serde_json::from_value::<CampaignState>(json!({
+            "revision":3,"dirty":dirty,"path":"/tmp/synthetic.campaign","campaign":{
+                "id":"c","name":"Synthetic","npcs":[],
+                "items":[{"id":"same","name":"PRIVATE_ITEM","publicCard":{"title":title,"description":"Public","revealed":revealed}},
+                  {"id":"hidden","name":"PRIVATE_HIDDEN"}],
+                "threads":[{"id":"same","title":"PRIVATE_THREAD","publicCard":{"title":"Public thread","description":"","revealed":true}}],
+                "recordLifecycle":{"archived":if archived{json!([{"kind":"item","id":"same"}])}else{json!([])}}
+            }
+        })).unwrap()
+    };
+    let item = cards::Target {
+        kind: cards::Kind::Item,
+        id: "same".into(),
+    };
+    let thread = cards::Target {
+        kind: cards::Kind::Thread,
+        id: "same".into(),
+    };
+    let mut m = Model::empty();
+    m.accept_snapshot(snapshot(true, true, "Working only", false), true);
+    assert!(m.saved_card_title(&item).is_none() && m.saved_card_title(&thread).is_none());
+    m.accept_snapshot(snapshot(false, true, "Saved item", false), false);
+    assert_eq!(m.saved_card_title(&item), Some("Saved item"));
+    assert_eq!(m.saved_card_title(&thread), Some("Public thread"));
+    assert!(
+        !m.saved_presenter_sources()
+            .unwrap()
+            .iter()
+            .any(|s| s.name.contains("PRIVATE"))
+    );
+    m.accept_snapshot(snapshot(true, false, "Working text", false), false);
+    assert_eq!(m.saved_card_title(&item), Some("Saved item"));
+    m.accept_snapshot(snapshot(true, true, "Working text", true), false);
+    assert!(m.saved_card_title(&item).is_none());
+    m.accept_snapshot(snapshot(false, false, "Hidden saved", false), false);
+    assert!(m.saved_card_title(&item).is_none());
+    assert!(
+        m.stage(StageSelection::Item {
+            item_id: "same".into()
+        })
+        .unwrap_err()
+        .contains("saved record")
+    );
+    assert!(
+        m.validate_layer_sources(&LayerAction::SetSpotlight {
+            selection: SpotlightSelection::Item {
+                item_id: "same".into()
+            }
+        })
+        .is_err()
+    );
+}
+#[test]
+fn creature_catalog_mount_guards_late_input_and_explicit_save_boundary() {
+    use creatures::{FormEvent, FormField, FormKind};
+    use serde_json::json;
+    let mut ui = State::new();
+    ui.starting = false;
+    ui.model.campaign =
+        Some(serde_json::from_value(json!({"id":"c","name":"Synthetic","npcs":[]})).unwrap());
+    ui.model.revision = 7;
+    ui.model.active_path = Some("/tmp/synthetic.campaign".into());
+    ui.model.workspace=Some(serde_json::from_value(json!({
+        "campaignId":"c","workspaceRevision":1,"persisted":true,"layoutDirty":false,"canGoBack":false,"canGoForward":false,
+        "state":{"activeLayout":1,"layouts":[{"id":1,"name":"Default"}],"working":{"focusedPane":2,"sidebar":{"open":true,"width":240},
+            "tree":{"kind":"pane","id":2,"activeTab":3,"tabs":[{"id":3,"destination":{"kind":"directory","directory":"characters"},"position":{}}]}}}
+    })).unwrap());
+    let mount = ui.model.creature_mount().unwrap();
+    let registry =
+        creatures::Registry::new("c".into(), 7, vec![], vec![], vec![], Default::default())
+            .unwrap();
+    ui.model.creature_loaded = Some((mount, registry));
+    ui.sync_creature_composer();
+    let first = ui.creature_view_data().unwrap().0.guard();
+    ui.creature_event(first.clone(), FormEvent::Open(FormKind::NewDefinition));
+    let form = ui.creature_view_data().unwrap().0.guard();
+    assert_ne!(first, form);
+    ui.creature_input(&form, FormField::Name).text = "Fictional paper fox".into();
+    assert!(ui.draft_dirty() && ui.candidate_editor().is_err());
+    ui.creature_input(&first, FormField::Name).text = "Detached text".into();
+    assert_eq!(ui.detached_creature_input().0, "Detached text");
+    assert_eq!(
+        ui.creature_view_data().unwrap().0.retained()[2].0,
+        "Fictional paper fox"
+    );
+    ui.discard_detached_creature_input();
+    ui.creature_event(form, FormEvent::Cancel);
+    assert!(!ui.draft_dirty());
+    ui.close_creatures();
+    assert!(ui.creature_view_data().is_none());
+}
+
+fn public_card_fixture() -> State {
+    use serde_json::json;
+    let mut ui = State::new();
+    ui.starting = false;
+    ui.model.campaign = Some(
+        serde_json::from_value(json!({"id":"c","name":"Synthetic","npcs":[],
+        "items":[{"id":"item","name":"PRIVATE_ITEM"}]}))
+        .unwrap(),
+    );
+    ui.model.revision = 7;
+    ui.model.active_path = Some("/tmp/synthetic.campaign".into());
+    ui.model.workspace=Some(serde_json::from_value(json!({
+        "campaignId":"c","workspaceRevision":1,"persisted":true,"layoutDirty":false,"canGoBack":false,"canGoForward":false,
+        "state":{"activeLayout":1,"layouts":[{"id":1,"name":"Default"}],"working":{"focusedPane":2,"sidebar":{"open":true,"width":240},
+            "tree":{"kind":"pane","id":2,"activeTab":3,"tabs":[{"id":3,"destination":{"kind":"record","recordKind":"item","recordId":"item"},"position":{}}]}}}
+    })).unwrap());
+    let raw = json!({"id":"item","name":"PRIVATE_ITEM","description":"PRIVATE_DESCRIPTION","gmNotes":"PRIVATE_NOTE","values":{},"image":null});
+    ui.model.editor_record = Some(AcceptedEditor {
+        campaign_id: "c".into(),
+        target: EditorTarget::Item { id: "item".into() },
+        revision: 7,
+        record: raw,
+        item_fields: Some(json!([])),
+        origin_inspection: None,
+        places_inspection: None,
+        public_card_inspection: Some(
+            serde_json::from_value(
+                json!({"revision":7,"target":{"kind":"item","id":"item"},"publicCard":null}),
+            )
+            .unwrap(),
+        ),
+    });
+    ui.sync_editors(false).unwrap();
+    ui.toggle_public_card();
+    assert!(ui.show_public_card);
+    ui
+}
+#[test]
+fn artwork_state_dirty_and_late_callback_guards() {
+    let mut ui = public_card_fixture();
+    ui.open_artwork(artwork::Slot::ItemImage);
+    let old = ui.artwork_editor.guard().unwrap().clone();
+    assert!(ui.artwork_lens().choose_path(&old, "candidate.png".into()));
+    assert!(ui.artwork_dirty() && ui.candidate_editor().unwrap_err().contains("artwork"));
+    ui.save_with_draft();
+    assert!(ui.status.contains("artwork"));
+    assert_eq!(
+        ui.artwork_editor.retained_path().unwrap().0,
+        "candidate.png"
+    );
+    ui.open_artwork(artwork::Slot::ItemImage);
+    assert_eq!(ui.artwork_editor.guard(), Some(&old));
+    ui.discard_artwork();
+    assert!(!ui.artwork_dirty());
+    ui.open_artwork(artwork::Slot::ItemImage);
+    assert!(!ui.artwork_lens().choose_path(&old, "late.png".into()));
+    let active = ui.artwork_editor.guard().unwrap().clone();
+    ui.model.active_path = Some("/tmp/another.campaign".into());
+    assert!(ui.artwork_lens().guard().is_none());
+    assert!(!ui.artwork_lens().choose_path(&active, "wrong.png".into()));
+    ui.artwork_input_lens().path_field(&active, false).text = "late retained.png".into();
+    assert!(ui.detect_late_artwork());
+    assert!(ui.editor_conflict.is_some() && ui.artwork_dirty());
+    ui.discard_external_draft();
+    assert!(!ui.artwork_dirty() && ui.editor_conflict.is_none());
+}
+#[test]
+fn public_card_state_dynamic_guard_dirty_save_and_stale_input() {
+    let mut ui = public_card_fixture();
+    let g = ui.public_card_editor.as_ref().unwrap().guard();
+    ui.public_card_input(&g, CardField::Title)
+        .replace_text("Explicit title");
+    assert!(
+        ui.public_card_dirty()
+            && ui
+                .candidate_editor()
+                .unwrap_err()
+                .contains("separate public card")
+    );
+    ui.toggle_public_card();
+    assert!(ui.show_public_card);
+    ui.stop_requested = true;
+    ui.public_card_event(g.clone(), CardAction::Cancel);
+    assert!(ui.public_card_dirty());
+    ui.stop_requested = false;
+    ui.public_card_event(g.clone(), CardAction::Cancel);
+    assert!(!ui.public_card_dirty());
+    ui.toggle_public_card();
+    assert!(!ui.show_public_card);
+    ui.toggle_public_card();
+    assert!(ui.show_public_card);
+    ui.public_card_input(&g, CardField::Title)
+        .replace_text("Late detached text");
+    assert_eq!(
+        ui.public_card_editor
+            .as_ref()
+            .unwrap()
+            .text(CardField::Title),
+        ""
+    );
+    assert_eq!(ui.retained_card_input().0, "Late detached text");
+    assert!(ui.public_card_dirty());
+    ui.discard_external_draft();
+    assert!(!ui.public_card_dirty());
+}
+
+#[test]
+fn saved_presenter_catalog_retains_saved_identity_until_acknowledged_save_and_revokes_archive() {
+    use serde_json::json;
+    let snapshot = |dirty: bool, archived: bool, path: Option<&str>, name: &str| {
+        serde_json::from_value::<CampaignState>(json!({
+            "revision":3,"dirty":dirty,"path":path,
+            "campaign":{"id":"fixture","name":"Fixture",
+                "npcs":[{"id":"npc","name":name,"notes":[],"presentation":{}}],
+                "locations":[],"factions":[],
+                "recordLifecycle":{"archived":if archived {json!([{"kind":"npc","id":"npc"}])}else{json!([])}}
+            }
+        })).unwrap()
+    };
+    let mut model = Model::empty();
+    model.accept_snapshot(snapshot(true, false, None, "Unsaved"), true);
+    assert!(model.saved_presenter_sources().is_none());
+    model.accept_snapshot(
+        snapshot(false, false, Some("/tmp/fixture.campaign"), "Saved"),
+        false,
+    );
+    assert_eq!(model.saved_presenter_sources().unwrap()[0].name, "Saved");
+    model.accept_snapshot(
+        snapshot(true, true, Some("/tmp/fixture.campaign"), "Unsaved rename"),
+        false,
+    );
+    assert_eq!(
+        model.saved_presenter_sources().unwrap()[0].name,
+        "Saved",
+        "unsaved archive/rename must not change saved choices"
+    );
+    let action = LayerAction::SetSpotlight {
+        selection: SpotlightSelection::Npc {
+            npc_id: "npc".into(),
+        },
+    };
+    assert!(model.validate_layer_sources(&action).is_ok());
+    model.accept_snapshot(
+        snapshot(false, true, Some("/tmp/fixture.campaign"), "Saved archive"),
+        false,
+    );
+    assert!(model.saved_presenter_sources().unwrap().is_empty());
+    assert!(model.validate_layer_sources(&action).is_err());
+    assert!(
+        model
+            .validate_layer_sources(&LayerAction::DismissSpotlight {})
+            .is_ok()
+    );
+}
+
+fn inventory_editor_fixture() -> State {
+    use serde_json::json;
+    let mut ui = State::new();
+    ui.starting = false;
+    ui.model.campaign = Some(CampaignOverview {
+        id: "campaign".into(),
+        name: "Synthetic".into(),
+        statblock_field_set: None,
+        npcs: vec![],
+        locations: vec![],
+        factions: vec![],
+        record_lifecycle: Default::default(),
+        sessions: vec![],
+        threads: vec![],
+        items: vec![],
+        maps: vec![],
+        creature_definitions: vec![],
+        creature_instances: vec![],
+        scenes: vec![],
+    });
+    ui.model.revision = 7;
+    ui.model.workspace=Some(serde_json::from_value(json!({
+        "campaignId":"campaign","workspaceRevision":1,"persisted":true,"layoutDirty":false,"canGoBack":false,"canGoForward":false,
+        "state":{"activeLayout":1,"layouts":[{"id":1,"name":"Default"}],"working":{"focusedPane":2,"sidebar":{"open":true,"width":240},
+            "tree":{"kind":"pane","id":2,"activeTab":3,"tabs":[{"id":3,"destination":{"kind":"inventory"},"position":{}}]}}}
+    })).unwrap());
+    ui.model.editor_record = Some(AcceptedEditor {
+        campaign_id: "campaign".into(),
+        target: EditorTarget::Inventory,
+        revision: 7,
+        record: json!({"gold":7,"entries":[]}),
+        item_fields: None,
+        origin_inspection: None,
+        places_inspection: None,
+        public_card_inspection: None,
+    });
+    ui.sync_editors(false).unwrap();
+    ui
+}
+
+fn session_place_fixture() -> State {
+    use serde_json::json;
+    let mut ui = State::new();
+    ui.starting = false;
+    ui.model.campaign=Some(serde_json::from_value(json!({
+        "id":"campaign","name":"Synthetic","npcs":[],"locations":[{"id":"loc","name":"Quay","parentId":null}],
+        "sessions":[{"id":"session","title":"Market","beats":[]}],"maps":[]
+    })).unwrap());
+    ui.model.revision = 7;
+    ui.model.workspace=Some(serde_json::from_value(json!({
+        "campaignId":"campaign","workspaceRevision":1,"persisted":true,"layoutDirty":false,"canGoBack":false,"canGoForward":false,
+        "state":{"activeLayout":1,"layouts":[{"id":1,"name":"Default"}],"working":{"focusedPane":2,"sidebar":{"open":true,"width":240},
+            "tree":{"kind":"pane","id":2,"activeTab":3,"tabs":[{"id":3,"destination":{"kind":"record","recordKind":"session","recordId":"session"},"position":{}}]}}}
+    })).unwrap());
+    let note = json!([{"type":"p","children":[{"text":""}]}]);
+    let raw = json!({"id":"session","title":"Market","number":1,"date":"","previous":false,
+        "whereLeftOff":note,"prep":note,"happened":note,"summary":note,"beats":[],"visits":[],"links":[]});
+    ui.model.editor_record = Some(AcceptedEditor {
+        campaign_id: "campaign".into(),
+        target: EditorTarget::Session {
+            id: "session".into(),
+        },
+        revision: 7,
+        record: raw,
+        item_fields: None,
+        origin_inspection: None,
+        places_inspection: Some(
+            serde_json::from_value(
+                json!({"revision":7,"sessionId":"session","planned":[],"visits":[]}),
+            )
+            .unwrap(),
+        ),
+        public_card_inspection: None,
+    });
+    ui.sync_editors(false).unwrap();
+    ui.toggle_session_places();
+    assert!(ui.show_session_places);
+    ui
+}
+#[test]
+fn session_ack_preserves_exact_retained_link_identity_and_label() {
+    let mut ui = session_place_fixture();
+    let mut record = ui.model.editor_record.clone().unwrap();
+    record.record["links"] =
+        serde_json::json!([{"kind":"npc","targetId":" exact ","label":"  historical  "}]);
+    ui.session_editor.clear().unwrap();
+    ui.session_editor
+        .open(
+            record.campaign_id.clone(),
+            record.revision,
+            record.record.clone(),
+        )
+        .unwrap();
+    let submitted = EditorSubmission::Session(
+        ui.session_editor
+            .candidate(&record.campaign_id, record.revision)
+            .unwrap(),
+    );
+    assert!(submitted.matches_ack(&record));
+    record.revision += 1;
+    assert!(!submitted.matches_ack(&record));
+    record.revision -= 1;
+    record.record["links"][0]["label"] = serde_json::json!("historical");
+    assert!(!submitted.matches_ack(&record));
+}
+fn relationship_fixture() -> (State, RecordTarget) {
+    let mut ui = session_place_fixture();
+    ui.toggle_session_places();
+    assert!(!ui.show_session_places);
+    ui.toggle_relationship();
+    assert!(ui.show_relationships && ui.relationship_scope().is_some());
+    let target = RecordTarget::new(LifecycleKind::Location, "loc").unwrap();
+    let kind = ui
+        .relationship_draft
+        .as_ref()
+        .unwrap()
+        .test_kind_event(LifecycleKind::Location);
+    ui.relationship_event(kind);
+    let add = ui
+        .relationship_draft
+        .as_ref()
+        .unwrap()
+        .test_add_event(target.clone());
+    ui.relationship_event(add);
+    let (draft, admitted) = ui.relationship_lens();
+    assert!(admitted);
+    draft.test_label_input(&target, admitted).text = "  Private link é  ".into();
+    assert!(ui.relationship_dirty() && ui.candidate_editor().is_err());
+    (ui, target)
+}
+#[test]
+fn detached_relationship_input_after_hidden_panel_can_be_recovered() {
+    let (mut ui, target) = relationship_fixture();
+    ui.discard_relationship();
+    assert!(!ui.show_relationships);
+    let (draft, admitted) = ui.relationship_lens();
+    assert!(!admitted);
+    draft.test_label_input(&target, admitted).text = "Detached private relation".into();
+    assert!(ui.detect_late_relationship());
+    assert!(ui.relationship_dirty() && ui.editor_conflict.is_some());
+    assert!(
+        ui.retained_relationship_labels()
+            .iter()
+            .any(|row| row.1 == "Detached private relation")
+    );
+    ui.discard_external_draft();
+    assert!(!ui.relationship_dirty() && ui.editor_conflict.is_none());
+}
+#[test]
+fn relationship_mode_guard_and_verified_ack_preserve_late_private_input() {
+    for late in [false, true] {
+        let (mut ui, target) = relationship_fixture();
+        let original = ui.loaded_editor.clone().unwrap();
+        let scope = ui.relationship_scope().unwrap();
+        let sent = ui
+            .relationship_draft
+            .as_ref()
+            .unwrap()
+            .submission(
+                &scope,
+                ui.relationship_index.as_ref().unwrap(),
+                &original.record,
+            )
+            .unwrap()
+            .unwrap();
+        ui.toggle_relationship();
+        assert!(ui.show_relationships, "dirty draft blocks leaving");
+        ui.toggle_session_places();
+        assert!(!ui.show_session_places);
+        let ticket = crate::host_worker::Ticket {
+            id: 1,
+            guard: ui.guard(),
+        };
+        ui.relationship_pending = Some(sent.clone());
+        if late {
+            ui.starting = true;
+            let (draft, admitted) = ui.relationship_lens();
+            assert!(!admitted);
+            draft.test_label_input(&target, admitted).text = "Late retained private value".into();
+            ui.starting = false;
+        }
+        let mut model = ui.model.snapshot();
+        model.revision = sent.revision();
+        model.campaign_dirty = true;
+        let mut accepted = original;
+        accepted.revision = sent.revision();
+        accepted.record = sent.expected_record().clone();
+        accepted.places_inspection = Some(serde_json::from_value(serde_json::json!({"revision":accepted.revision,"sessionId":"session","planned":[],"visits":[]})).unwrap());
+        model.editor_record = Some(accepted.clone());
+        model.relationship_ack = Some((sent, true));
+        ui.adopt(ticket, success_outcome(model));
+        assert_eq!(ui.model.editor_record.as_ref(), Some(&accepted));
+        assert!(ui.model.campaign_dirty);
+        if late {
+            assert!(
+                ui.editor_conflict.is_some()
+                    && ui.reconcile_required.is_some()
+                    && ui.relationship_dirty()
+            );
+            assert!(
+                ui.retained_relationship_labels()
+                    .iter()
+                    .any(|(_, text, _)| *text == "Late retained private value")
+            );
+        } else {
+            assert!(
+                ui.editor_conflict.is_none() && !ui.relationship_dirty() && ui.show_relationships
+            );
+            assert_eq!(ui.loaded_editor.as_ref(), Some(&accepted));
+            assert!(ui.relationship_scope().is_some());
+        }
+    }
+}
+#[test]
+fn fresh_host_retires_missing_old_relationship_ack_but_keeps_its_draft() {
+    let (mut ui, _) = relationship_fixture();
+    let original = ui.loaded_editor.clone().unwrap();
+    let scope = ui.relationship_scope().unwrap();
+    ui.relationship_pending = ui
+        .relationship_draft
+        .as_ref()
+        .unwrap()
+        .submission(
+            &scope,
+            ui.relationship_index.as_ref().unwrap(),
+            &original.record,
+        )
+        .unwrap();
+    assert!(ui.relationship_pending.is_some());
+    ui.fail_closed("old worker exited without completion".into());
+    ui.generation = 2;
+    ui.failed = false;
+    let mut fresh = Model::empty();
+    fresh.host_baseline_ack = Some(reconciliation::Baseline {
+        cursor: reconciliation::Cursor {
+            host_epoch: "00000000-0000-0000-0000-000000000002".into(),
+            sequence: 0,
+        },
+        state: reconciliation::Vector::default(),
+    });
+    ui.adopt_fresh_snapshot(success_outcome(fresh));
+    assert!(ui.relationship_pending.is_none());
+    assert!(ui.relationship_dirty() && ui.editor_conflict.is_some());
+    assert!(
+        ui.retained_relationship_labels()
+            .iter()
+            .any(|(_, text, _)| *text == "  Private link é  ")
+    );
+}
+
+#[test]
+fn relationship_missing_ack_requires_reconcile_without_clearing_draft() {
+    let (mut ui, _) = relationship_fixture();
+    let original = ui.loaded_editor.clone().unwrap();
+    let scope = ui.relationship_scope().unwrap();
+    let sent = ui
+        .relationship_draft
+        .as_ref()
+        .unwrap()
+        .submission(
+            &scope,
+            ui.relationship_index.as_ref().unwrap(),
+            &original.record,
+        )
+        .unwrap()
+        .unwrap();
+    ui.relationship_pending = Some(sent);
+    let ticket = crate::host_worker::Ticket {
+        id: 1,
+        guard: ui.guard(),
+    };
+    let model = ui.model.snapshot();
+    ui.adopt(ticket, success_outcome(model));
+    assert!(
+        ui.editor_conflict.is_some() && ui.reconcile_required.is_some() && ui.relationship_dirty()
+    );
+    assert!(
+        ui.retained_relationship_labels()
+            .iter()
+            .any(|(_, text, _)| *text == "  Private link é  ")
+    );
+}
+#[test]
+fn session_place_mode_dynamic_callbacks_and_dirty_guards() {
+    let mut ui = session_place_fixture();
+    let catalog = ui.session_places_catalog.clone().unwrap();
+    let initial = ui.session_places.as_ref().unwrap().guard();
+    ui.starting = true;
+    ui.session_places_event(
+        &initial,
+        &catalog,
+        PlaceEvent::Begin(places::FormKind::NewVisit),
+    );
+    assert!(!ui.session_places_dirty());
+    ui.starting = false;
+    ui.session_places_event(
+        &initial,
+        &catalog,
+        PlaceEvent::Begin(places::FormKind::NewVisit),
+    );
+    assert!(ui.draft_dirty() && ui.candidate_editor().is_err());
+    let current = ui.session_places.as_ref().unwrap().guard();
+    ui.session_places_input(&initial, PlaceInput::Note).text = "stale".into();
+    assert_eq!(
+        ui.session_places.as_ref().unwrap().retained_note(),
+        Some("")
+    );
+    let version = ui.editor_generation;
+    ui.session_places_input(&current, PlaceInput::Note).text = "Private literal".into();
+    assert_ne!(ui.editor_generation, version);
+    assert_eq!(
+        ui.session_places.as_ref().unwrap().retained_note(),
+        Some("Private literal")
+    );
+    ui.toggle_session_places();
+    assert!(ui.show_session_places);
+    ui.stop_requested = true;
+    ui.session_places_input(&current, PlaceInput::Note).text = "blocked".into();
+    ui.session_places_event(&current, &catalog, PlaceEvent::Cancel);
+    assert_eq!(
+        ui.session_places.as_ref().unwrap().retained_note(),
+        Some("Private literal")
+    );
+    ui.stop_requested = false;
+    ui.session_places_event(&current, &catalog, PlaceEvent::Cancel);
+    assert!(!ui.session_places_dirty());
+    let old = ui.session_places.as_ref().unwrap().guard();
+    ui.toggle_session_places();
+    assert!(!ui.show_session_places);
+    ui.toggle_session_places();
+    assert!(ui.show_session_places);
+    ui.session_places_event(
+        &old,
+        &catalog,
+        PlaceEvent::Begin(places::FormKind::NewVisit),
+    );
+    assert!(!ui.session_places_dirty());
+    let new = ui.session_places.as_ref().unwrap().guard();
+    assert_ne!(old, new);
+    let new_catalog = ui.session_places_catalog.clone().unwrap();
+    ui.session_places_event(
+        &new,
+        &catalog,
+        PlaceEvent::Begin(places::FormKind::NewVisit),
+    );
+    assert!(!ui.session_places_dirty());
+    ui.session_places_event(
+        &new,
+        &new_catalog,
+        PlaceEvent::Begin(places::FormKind::NewVisit),
+    );
+    assert!(ui.session_places_dirty());
+    ui.discard_external_draft();
+    assert!(!ui.session_places_dirty() && !ui.show_session_places);
+}
+
+#[test]
+fn session_place_authorized_close_discard_and_late_input_are_distinct() {
+    for late in [false, true] {
+        let mut ui = session_place_fixture();
+        ui.model.active_path = Some(PathBuf::from("/tmp/synthetic-old.campaign"));
+        let cat = ui.session_places_catalog.clone().unwrap();
+        let guard = ui.session_places.as_ref().unwrap().guard();
+        ui.session_places_event(&guard, &cat, PlaceEvent::Begin(places::FormKind::NewVisit));
+        let current = ui.session_places.as_ref().unwrap().guard();
+        ui.session_places_input(&current, PlaceInput::Note).text = "Private draft".into();
+        ui.submitted_editor_generation = ui.editor_generation;
+        let ticket = crate::host_worker::Ticket {
+            id: 1,
+            guard: ui.guard(),
+        };
+        if late {
+            ui.session_places_input(&current, PlaceInput::Note).text = "Late private draft".into();
+        }
+        let mut model = Model::empty();
+        model.revision = 8;
+        model.editor_discarded = true;
+        ui.adopt(ticket, success_outcome(model));
+        if late {
+            assert!(ui.editor_conflict.is_some() && ui.session_places_dirty());
+            assert_eq!(
+                ui.session_places.as_ref().unwrap().retained_note(),
+                Some("Late private draft")
+            );
+        } else {
+            assert!(
+                ui.editor_conflict.is_none()
+                    && !ui.session_places_dirty()
+                    && !ui.show_session_places
+            );
+        }
+    }
+}
+
+// The real serial worker has an outstanding ticket, but the test
+// operation has no host or persistence side effects.
+fn hold_test_worker(ui: &mut State) -> std::sync::mpsc::Sender<()> {
+    let (release, wait) = std::sync::mpsc::channel();
+    let (wake, events) = std::sync::mpsc::channel();
+    let mut worker = Worker::start(
+        || Ok(()),
+        move |_, task: Task| {
+            wait.recv().expect("test releases worker");
+            Ok(success_outcome(task.model))
+        },
+        move || {
+            let _ = wake.send(());
+        },
+    )
+    .unwrap();
+    events.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(matches!(worker.poll().unwrap(), Some(Event::Ready)));
+    worker
+        .submit(
+            ui.guard(),
+            Task {
+                model: ui.model.snapshot(),
+                operation: Box::new(|_| Ok(())),
+                stopping: false,
+                submitted_preview: ui.preview_mode,
+            },
+        )
+        .unwrap();
+    ui.worker = Some(worker);
+    release
+}
+fn release_test_worker(ui: &mut State, release: std::sync::mpsc::Sender<()>) {
+    release.send(()).unwrap();
+    let worker = ui.worker.as_mut().unwrap();
+    worker.shutdown();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while worker.try_join().is_none() {
+        assert!(Instant::now() < deadline, "test worker did not join");
+        std::thread::yield_now();
+    }
+    ui.worker = None;
+}
+#[test]
+fn busy_preview_is_local_only_with_exact_scope_and_fail_closed_guards() {
+    use serde_json::json;
+    let mut ui = State::new();
+    ui.starting = false;
+    ui.shell_mode = shell::Mode::Presenter;
+    ui.model.campaign = Some(
+        serde_json::from_value(json!({
+            "id":"c","name":"Synthetic","npcs":[]
+        }))
+        .unwrap(),
+    );
+    ui.model.active_path = Some("/synthetic/preview.campaign".into());
+    ui.model.revision = 2;
+    ui.model.presenter = Some(
+        serde_json::from_value(json!({
+            "campaignId":"c","presentationRevision":3,"status":"stopped",
+            "checkpointPaused":false,"elapsedMs":0,
+            "liveSelection":{"kind":"blank"},"nextSelection":{"kind":"blank"},
+            "live":{"kind":"blank"},"next":{"kind":"blank"}
+        }))
+        .unwrap(),
+    );
+    let release = hold_test_worker(&mut ui);
+    let scope = ui.presenter_local_preview_scope().unwrap();
+    assert!(ui.busy() && !ui.presenter_ready());
+    assert!(!ui.presenter_action_enabled(PresenterAction::Play));
+    let outstanding = ui.worker.as_ref().unwrap().outstanding().cloned().unwrap();
+    fn view(s: &State, _: &mut rune::Cx<State>) -> rune::El {
+        crate::presenter_view_choice(
+            s,
+            &rune_kit::Kit::neutral(true),
+            "test-view-next",
+            "View Next",
+            PreviewMode::Next,
+        )
+    }
+    let mut rt = rune::Runtime::new(ui, view, (600., 400.), rune::Env::new(true, 1.));
+    settle_inventory(&mut rt);
+    let (x, y) = rt.find("test-view-next").expect("preview control");
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle_inventory(&mut rt);
+    assert_eq!(rt.state.preview_mode, PreviewMode::Next);
+    assert_eq!(
+        rt.state.worker.as_ref().unwrap().outstanding(),
+        Some(&outstanding)
+    );
+    assert!(rt.state.model.player.is_none());
+    assert_eq!(
+        rt.state.presenter_local_preview_scope().as_ref(),
+        Some(&scope)
+    );
+    rt.state
+        .model
+        .presenter
+        .as_mut()
+        .unwrap()
+        .presentation_revision += 1;
+    assert_ne!(
+        rt.state.presenter_local_preview_scope().as_ref(),
+        Some(&scope)
+    );
+    rt.update(|s, tx| s.set_preview_selection(PreviewMode::Live, Some(&scope), tx));
+    assert_eq!(rt.state.preview_mode, PreviewMode::Next);
+    rt.state
+        .model
+        .presenter
+        .as_mut()
+        .unwrap()
+        .presentation_revision -= 1;
+    rt.state.model.active_path = Some("/synthetic/other.campaign".into());
+    assert_ne!(
+        rt.state.presenter_local_preview_scope().as_ref(),
+        Some(&scope)
+    );
+    rt.state.model.active_path = Some("/synthetic/preview.campaign".into());
+    rt.state.generation += 1;
+    assert_ne!(
+        rt.state.presenter_local_preview_scope().as_ref(),
+        Some(&scope)
+    );
+    rt.state.generation -= 1;
+    rt.state.mode_generation += 1;
+    assert_ne!(
+        rt.state.presenter_local_preview_scope().as_ref(),
+        Some(&scope)
+    );
+    rt.state.mode_generation -= 1;
+    rt.state.stop_requested = true;
+    assert!(rt.state.presenter_local_preview_scope().is_none());
+    rt.state.stop_requested = false;
+    rt.state.reconcile_required = Some("uncertain".into());
+    assert!(rt.state.presenter_local_preview_scope().is_none());
+    rt.state.reconcile_required = None;
+    rt.state.failed = true;
+    assert!(rt.state.presenter_local_preview_scope().is_none());
+    rt.state.failed = false;
+    rt.state.starting = true;
+    assert!(rt.state.presenter_local_preview_scope().is_none());
+    rt.state.starting = false;
+    release_test_worker(&mut rt.state, release);
+    // Same accepted package/playback retains the local Next selection;
+    // an unrelated path with the same campaign ID may not inherit it.
+    let mut same = rt.state.model.snapshot();
+    same.preview_mode = PreviewMode::Live;
+    rt.state.adopt(outstanding, success_outcome(same));
+    assert_eq!(rt.state.preview_mode, PreviewMode::Next);
+    let ticket = crate::host_worker::Ticket {
+        id: 2,
+        guard: rt.state.guard(),
+    };
+    let mut other = rt.state.model.snapshot();
+    other.active_path = Some("/synthetic/other.campaign".into());
+    other.preview_mode = PreviewMode::Live;
+    rt.state.adopt(ticket, success_outcome(other));
+    assert_eq!(rt.state.preview_mode, PreviewMode::Live);
+}
+#[test]
+fn stop_is_admitted_for_accepted_initial_open_worker_not_idle_empty_host() {
+    let mut ui = State::new();
+    ui.starting = false;
+    assert!(ui.campaign.is_none() && ui.active_path.is_none());
+    assert!(!ui.presenter_action_enabled(PresenterAction::Stop));
+    let release = hold_test_worker(&mut ui);
+    assert!(ui.presenter_action_enabled(PresenterAction::Stop));
+    let ticket = ui.worker.as_ref().unwrap().outstanding().cloned().unwrap();
+    ui.present(PresenterAction::Stop);
+    assert!(ui.stop_requested && ui.model.player.is_none() && ui.player_window.is_none());
+    assert_eq!(ui.worker.as_ref().unwrap().outstanding(), Some(&ticket));
+    release_test_worker(&mut ui, release);
+    // A known rejected initial Open leaves no campaign. The existing
+    // guarded Stop reducer must succeed without even a host connection.
+    assert!(ui.model.host.is_none() && ui.model.stop_if_active().is_ok());
+}
+
+fn inventory_test_view(state: &State, _: &mut rune::Cx<State>) -> rune::El {
+    let scope = state.inventory_page_scope();
+    let begin = scope.clone();
+    let apply = scope.clone();
+    let cancel = scope;
+    crate::inventory_editor::inventory_view(
+        &state.inventory_editor,
+        &rune_kit::Kit::neutral(true),
+        "test-inventory",
+        crate::inventory_editor::PageView {
+            editing: state.inventory_editing(),
+            edit_entry: true,
+            enabled: true,
+            lens: State::inventory_lens,
+            begin: Box::new(move |s: &mut State| {
+                if let Some(scope) = begin.as_ref() {
+                    s.begin_inventory_edit(scope)
+                }
+            }),
+            apply: Box::new(move |s: &mut State| {
+                if let Some(scope) = apply.as_ref() {
+                    s.apply_inventory_edit(scope)
+                }
+            }),
+            discard: Box::new(move |s: &mut State| {
+                if let Some(scope) = cancel.as_ref() {
+                    s.cancel_inventory_edit(scope)
+                }
+            }),
+            undo: Box::new(|_| {}),
+            redo: Box::new(|_| {}),
+        },
+    )
+}
+fn settle_inventory(runtime: &mut rune::Runtime<State>) {
+    for _ in 0..300 {
+        if !runtime.frame(1. / 60.) && !runtime.has_pending_input() {
+            return;
+        }
+    }
+    panic!("inventory test UI did not settle");
+}
+fn type_inventory(runtime: &mut rune::Runtime<State>, text: &str) {
+    if !runtime.state.inventory_editing() {
+        let scope = runtime
+            .state
+            .inventory_page_scope()
+            .expect("accepted inventory scope");
+        runtime.state.begin_inventory_edit(&scope);
+        runtime.invalidate();
+        settle_inventory(runtime);
+    }
+    let (x, y) = runtime.find("test-inventory-gold").expect("gold field");
+    runtime.pointer_move(x, y);
+    runtime.pointer_down(x, y);
+    runtime.pointer_up(x, y);
+    settle_inventory(runtime);
+    runtime.paste(text);
+    settle_inventory(runtime);
+}
+fn success_outcome(model: Model) -> Outcome {
+    Outcome {
+        model,
+        error: None,
+        uncertain: None,
+        unavailable: None,
+        unrecognized_ack: None,
+        rejection: None,
+        stopping: false,
+        submitted_preview: PreviewMode::Live,
+    }
+}
+
+#[test]
+fn thread_page_owner_ime_stale_and_compound_receipt() {
+    let mut model = Model::connect();
+    model.campaign_name = TextEdit::new("Synthetic thread dossier");
+    model.request_new().unwrap();
+    model
+        .create_story(RecordKind::Thread, "Synthetic thread".into())
+        .unwrap();
+    model.refresh_record_controls().unwrap();
+    let original = model.editor_record.clone().unwrap();
+    let mut ui = State::new();
+    ui.starting = false;
+    ui.model = model;
+    ui.sync_editors(false).unwrap();
+    let read = ui.thread_page_scope().unwrap();
+    assert!(!ui.thread_editing() && !ui.note_structure_allowed());
+    let lease = ui.note_copy_epoch.issue();
+    ui.begin_thread_edit(&read);
+    assert!(ui.thread_editing() && ui.note_structure_allowed() && !lease.current());
+    let old = ui.thread_page_scope().unwrap();
+    ui.revoke_thread_callbacks();
+    ui.cancel_thread_edit(&old);
+    assert!(ui.thread_editing() && ui.thread_page_scope().as_ref() != Some(&old));
+    fn view(s: &State, _: &mut rune::Cx<State>) -> rune::El {
+        crate::thread_editor::thread_view(
+            &s.thread_editor,
+            &s.thread_index(),
+            &rune_kit::Kit::neutral(true),
+            "thread",
+            State::thread_lens,
+            crate::rich_notes_view::OwnerActions {
+                apply: State::apply_thread_current,
+                discard: State::cancel_thread_current,
+                note_admission: State::note_structure_allowed,
+            },
+            crate::thread_editor::ThreadAdmission {
+                commit_allowed: !s.blocked(),
+                input_allowed: !s.workspace_input_blocked(),
+                wide: false,
+            },
+        )
+    }
+    let mut rt = rune::Runtime::new(ui, view, (1100., 1500.), rune::Env::new(true, 1.));
+    settle_inventory(&mut rt);
+    let (x, y) = rt.find("thread-title").unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle_inventory(&mut rt);
+    rt.ime(rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+    settle_inventory(&mut rt);
+    assert!(rt.state.draft_dirty() && rt.state.candidate_editor().is_err());
+    assert!(
+        rt.state
+            .retained_thread_fields()
+            .iter()
+            .any(|(_, _, p)| p.as_deref() == Some("未確定"))
+    );
+    rt.ime(rune::Ime::Commit("確定".into()));
+    settle_inventory(&mut rt);
+    rt.state.save_with_draft();
+    assert!(rt.state.status.contains("whole dossier draft before Save"));
+    rt.state.model.save_path = TextEdit::new("/tmp/synthetic-not-written.campaign");
+    rt.state.model.pending = Some(PendingAction::Close);
+    rt.state.confirm_pending(Decision::Save);
+    assert!(
+        rt.state.status.contains("Host worker unavailable"),
+        "{}",
+        rt.state.status
+    );
+    assert!(rt.state.model.pending.is_some());
+    rt.state.confirm_pending(Decision::Cancel);
+    assert!(rt.state.thread_editing() && rt.state.thread_editor.is_dirty());
+    let candidate = rt.state.candidate_editor().unwrap().unwrap();
+    let ui = &mut rt.state;
+    ui.model.apply_editor(candidate).unwrap();
+    let ack = ui.model.editor_ack.take().unwrap();
+    let scope = ui.thread_edit_scope.clone().unwrap();
+    ui.accept_editor_ack(ack, "", scope.path.as_ref(), Some(scope.mount))
+        .unwrap();
+    assert!(!ui.thread_editor.is_dirty() && !ui.thread_editing());
+    let rev = ui.revision;
+    let _: serde_json::Value = ui.model.host().unwrap().history_step_for_test(false, rev);
+    assert_eq!(
+        ui.model
+            .host()
+            .unwrap()
+            .thread(original.target.id().unwrap())
+            .unwrap()
+            .record,
+        original.record
+    );
+}
+#[test]
+fn item_connected_scope_survives_render_but_revokes_on_edit_and_reselect() {
+    use crate::workspace::Action;
+    let mut model = Model::connect();
+    model.campaign_name = TextEdit::new("Synthetic item connections");
+    model.request_new().unwrap();
+    model
+        .create_story(RecordKind::Item, "Twin item".into())
+        .unwrap();
+    let first = model
+        .editor_record
+        .as_ref()
+        .unwrap()
+        .target
+        .id()
+        .unwrap()
+        .to_owned();
+    model
+        .create_story(RecordKind::Item, "Twin item".into())
+        .unwrap();
+    let second = model
+        .editor_record
+        .as_ref()
+        .unwrap()
+        .target
+        .id()
+        .unwrap()
+        .to_owned();
+    let destination = |record_id: String| Destination::Record {
+        record_kind: RecordKind::Item,
+        record_id,
+    };
+    model
+        .workspace_action(Action::Open {
+            destination: destination(first.clone()),
+            pane_id: None,
+        })
+        .unwrap();
+    model.refresh_record_controls().unwrap();
+    let mut ui = State::new();
+    ui.starting = false;
+    ui.model = model;
+    ui.sync_editors(false).unwrap();
+
+    let scope = ui.connected_scope().expect("accepted Item browser scope");
+    assert_eq!(scope.owner.target.id, first);
+    assert_eq!(scope.pane_epoch, ui.item_page_scope().unwrap().editor_epoch);
+    ui.model.load_connected(scope.clone()).unwrap();
+    for _ in 0..3 {
+        // Item is not in the ordinary scroll mount list. Its browser
+        // remains stable regardless of those unrelated render epochs.
+        ui.begin_directory_scroll_render();
+        assert_eq!(ui.connected_scope().as_ref(), Some(&scope));
+        assert!(ui.connected_cache(&scope).is_some());
+    }
+
+    ui.begin_item_edit(&ui.item_page_scope().unwrap());
+    assert!(ui.item_editing() && ui.connected_scope().is_none());
+    ui.cancel_item_edit(&ui.item_page_scope().unwrap());
+    let canceled = ui.connected_scope().expect("read mode after Cancel");
+    assert_ne!(canceled, scope);
+    assert!(ui.connected_cache(&canceled).is_none());
+
+    ui.model
+        .workspace_action(Action::Open {
+            destination: destination(second),
+            pane_id: None,
+        })
+        .unwrap();
+    ui.model.refresh_record_controls().unwrap();
+    ui.sync_editors(false).unwrap();
+    assert_ne!(ui.connected_scope().unwrap().owner.target.id, first);
+    ui.model
+        .workspace_action(Action::Open {
+            destination: destination(first),
+            pane_id: None,
+        })
+        .unwrap();
+    ui.model.refresh_record_controls().unwrap();
+    ui.sync_editors(false).unwrap();
+    let reselected = ui.connected_scope().unwrap();
+    assert_ne!(reselected.pane_epoch, scope.pane_epoch);
+    assert_ne!(reselected, canceled);
+    assert!(ui.connected_cache(&reselected).is_none());
+}
+
+#[test]
+fn item_compound_edit_is_one_undoable_host_mutation_and_rejects_wrong_defs() {
+    use crate::workspace::{Action, DirectoryKind};
+    let mut model = Model::connect();
+    model.campaign_name = TextEdit::new("Synthetic item history");
+    model.request_new().unwrap();
+    model
+        .workspace_action(Action::Open {
+            destination: Destination::Directory {
+                directory: DirectoryKind::Items,
+            },
+            pane_id: None,
+        })
+        .unwrap();
+    model
+        .create_story(RecordKind::Item, "Lantern".into())
+        .unwrap();
+    model.refresh_record_controls().unwrap();
+    let original = model.editor_record.clone().unwrap();
+    let mut ui = State::new();
+    ui.starting = false;
+    ui.model = model;
+    ui.sync_editors(false).unwrap();
+    let scope = ui.item_page_scope().expect("accepted item scope");
+    ui.begin_item_edit(&scope);
+    let old = ui.item_page_scope().unwrap();
+    ui.revoke_item_callbacks();
+    assert!(ui.item_editing() && ui.item_page_scope().as_ref() != Some(&old));
+    ui.cancel_item_edit(&old);
+    assert!(ui.item_editing());
+    fn view(s: &State, _: &mut rune::Cx<State>) -> rune::El {
+        crate::item_editor::item_view(
+            &s.item_editor,
+            &rune_kit::Kit::neutral(true),
+            "item",
+            State::item_lens,
+            State::apply_external_draft,
+            State::discard_external_draft,
+            !s.blocked(),
+        )
+    }
+    let mut rt = rune::Runtime::new(ui, view, (850., 1050.), rune::Env::new(true, 1.));
+    settle_inventory(&mut rt);
+    let (x, y) = rt.find("item-description").unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle_inventory(&mut rt);
+    rt.ime(rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+    settle_inventory(&mut rt);
+    assert!(rt.state.draft_dirty() && rt.state.candidate_editor().is_err());
+    assert!(
+        rt.state
+            .retained_item_fields()
+            .iter()
+            .any(|(_, _, p)| p.as_deref() == Some("未確定"))
+    );
+    rt.ime(rune::Ime::Commit("確定".into()));
+    settle_inventory(&mut rt);
+    type_npc(&mut rt, "item-new-label", "Charged");
+    fn tap(rt: &mut rune::Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle_inventory(rt);
+    }
+    tap(&mut rt, "item-new-kind-checkbox");
+    tap(&mut rt, "item-stage");
+    tap(&mut rt, "item-field-0-set");
+    let before = rt.state.revision;
+    rt.state.save_with_draft();
+    assert!(rt.state.status.contains("whole dossier draft before Save"));
+    assert_eq!(rt.state.revision, before);
+    rt.state.model.save_path = TextEdit::new("/tmp/synthetic-not-written.campaign");
+    rt.state.model.pending = Some(PendingAction::Close);
+    rt.state.confirm_pending(Decision::Save);
+    assert!(
+        rt.state.status.contains("Host worker unavailable"),
+        "{}",
+        rt.state.status
+    );
+    assert!(rt.state.model.pending.is_some());
+    assert_eq!(rt.state.revision, before);
+    assert!(rt.state.model.pending.is_some() && rt.state.item_editor.is_dirty());
+    rt.state.confirm_pending(Decision::Cancel);
+    assert!(rt.state.item_editing() && rt.state.item_editor.is_dirty());
+    let submission = rt.state.candidate_editor().unwrap().unwrap();
+    let EditorSubmission::Item(item) = &submission else {
+        panic!("item candidate")
+    };
+    let params = item.params();
+    assert_eq!(params["newFields"][0]["label"], "Charged");
+    assert_eq!(params["item"]["values"]["native-field-1"], false);
+    let ui = &mut rt.state;
+    let mut fake = original.clone();
+    fake.revision += 1;
+    fake.record = params["item"].clone();
+    assert!(!submission.matches_ack(&fake));
+    ui.model.apply_editor(submission).unwrap();
+    let ack = ui.model.editor_ack.take().unwrap();
+    let scope = ui.item_edit_scope.clone().unwrap();
+    ui.accept_editor_ack(ack, "", scope.path.as_ref(), Some(scope.mount))
+        .unwrap();
+    assert!(!ui.item_editor.is_dirty() && !ui.item_editing());
+    let rev = ui.revision;
+    let _: serde_json::Value = ui.model.host().unwrap().history_step_for_test(false, rev);
+    let restored = ui
+        .model
+        .host()
+        .unwrap()
+        .item(original.target.id().unwrap())
+        .unwrap();
+    assert_eq!(restored.record, original.record);
+    let list = ui.model.host().unwrap().item_catalog().unwrap();
+    assert!(list.item_fields.is_empty());
+    let _: serde_json::Value = ui
+        .model
+        .host()
+        .unwrap()
+        .history_step_for_test(true, restored.revision);
+    let item = ui
+        .model
+        .host()
+        .unwrap()
+        .item(original.target.id().unwrap())
+        .unwrap();
+    assert_eq!(item.record, params["item"]);
+    assert_eq!(
+        serde_json::to_value(ui.model.host().unwrap().item_catalog().unwrap().item_fields).unwrap(),
+        params["newFields"]
+    );
+    assert!(ui.model.stage_selected().is_err());
+}
+#[test]
+fn ordinary_record_scroll_keeps_dirty_input_and_rejects_specialized_remounts() {
+    let mut model = Model::connect();
+    model.campaign_name = TextEdit::new("Synthetic editor positions");
+    model.request_new().unwrap();
+    model.npc_name = TextEdit::new("Guide");
+    model.create_npc().unwrap();
+    model.refresh_record_controls().unwrap();
+    let mut ui = State::new();
+    ui.starting = false;
+    ui.model = model;
+    ui.sync_editors(false).unwrap();
+    let mut event = rune::ScrollPos::default();
+    event.offset = [0., 270.];
+    event.max = [0., 700.];
+    event.source = rune::ScrollSource::Direct;
+    ui.begin_directory_scroll_render();
+    let w = ui.workspace.as_ref().unwrap();
+    let pane = w.state.working.focused_pane;
+    let tab = w.focused_tab().unwrap().clone();
+    let (scope, key, _, _) = ui.directory_scroll_view(pane, &tab).unwrap();
+    let observe = ui.directory_scroll_observer(scope.clone());
+    observe(event);
+    ui.toggle_relationship();
+    assert!(!ui.show_relationships);
+    assert!(!ui.directory_scroll.borrow().is_empty());
+    let sent = ui.directory_scroll.borrow_mut().remove(&pane).unwrap();
+    let prior = ui.workspace.as_ref().unwrap().clone();
+    let guard = ui.guard();
+    let ack = sent.apply(&prior, ui.model.host().unwrap()).unwrap();
+    let rev = ui.revision;
+    // A local edit racing the serial checkpoint must not be overwritten.
+    let scope = ui.npc_reference_scope().unwrap();
+    ui.begin_npc_edit(&scope);
+    ui.npc_description_lens(ui.npc_epoch()).text = "Uncommitted local text".into();
+    let mut outcome_model = Model::empty();
+    outcome_model.workspace = Some(ack);
+    ui.adopt_directory_checkpoint(
+        sent,
+        crate::host_worker::Ticket { id: 1, guard },
+        success_outcome(outcome_model),
+    );
+    assert_eq!(ui.revision, rev);
+    assert_eq!(ui.description.text, "Uncommitted local text");
+    assert!(ui.draft_dirty());
+    let tab = ui
+        .workspace
+        .as_ref()
+        .unwrap()
+        .focused_tab()
+        .unwrap()
+        .clone();
+    let (scope, after_key, _, y) = ui.directory_scroll_view(pane, &tab).unwrap();
+    assert_eq!((&after_key, y), (&key, 270.));
+    let stale = ui.directory_scroll_observer(scope.clone());
+    // Neither content-size changes nor caret-follow/programmatic motion
+    // may replace the user's remembered position.
+    event.offset[1] = 20.;
+    for source in [
+        rune::ScrollSource::None,
+        rune::ScrollSource::Programmatic,
+        rune::ScrollSource::EdgeReturn,
+    ] {
+        event.source = source;
+        stale(event);
+        assert!(ui.directory_scroll.borrow().is_empty());
+    }
+    ui.show_relationships = true;
+    ui.begin_directory_scroll_render();
+    assert!(ui.directory_scroll_view(pane, &tab).is_none());
+    assert!(!ui.directory_scope_current(&scope));
+    ui.show_relationships = false;
+    ui.begin_directory_scroll_render();
+    let (fresh, fresh_key, _, y) = ui.directory_scroll_view(pane, &tab).unwrap();
+    assert_ne!(scope, fresh);
+    assert_ne!(fresh_key, after_key);
+    assert_eq!(y, 270.);
+    let fresh = ui.directory_scroll_observer(fresh);
+    event.source = rune::ScrollSource::Direct;
+    stale(event);
+    assert!(ui.directory_scroll.borrow().is_empty());
+    fresh(event);
+    assert_eq!(
+        ui.directory_scroll
+            .borrow()
+            .get(&pane)
+            .unwrap()
+            .desired
+            .scroll()
+            .unwrap()
+            .1,
+        20.
+    );
+    ui.directory_scroll.borrow_mut().clear();
+    // A top-level replacement view invalidates the active registry
+    // even when the host and focused tab are unchanged.
+    ui.invalidate_directory_scroll_mount();
+    fresh(event);
+    assert!(ui.directory_scroll.borrow().is_empty());
+    ui.begin_directory_scroll_render();
+    let (scope, _, _, _) = ui.directory_scroll_view(pane, &tab).unwrap();
+    let remounted = ui.directory_scroll_observer(scope);
+    fresh(event);
+    assert!(ui.directory_scroll.borrow().is_empty());
+    remounted(event);
+    assert!(!ui.directory_scroll.borrow().is_empty());
+}
+
+fn dossier_test_view(state: &State, _: &mut rune::Cx<State>) -> rune::El {
+    crate::location_faction::dossier_view(
+        &state.dossier,
+        &state.dossier_index(),
+        &rune_kit::Kit::neutral(true),
+        "dossier",
+        crate::location_faction::PageView {
+            editing: state.dossier_editing(),
+            edit_entry: true,
+            enabled: true,
+            wide: true,
+            banner: None,
+            image: None,
+            controls: rune::col(),
+            navigation: None,
+            lens: State::dossier_lens,
+            begin: Box::new(|_| {}),
+            apply: Box::new(|_| {}),
+            discard: Box::new(|_| {}),
+            undo: Box::new(|_| {}),
+            redo: Box::new(|_| {}),
+        },
+    )
+}
+#[test]
+fn actual_dossier_ime_preedit_blocks_candidate_and_artwork_open() {
+    let mut model = Model::connect();
+    model.campaign_name = TextEdit::new("Synthetic dossier composition");
+    model.request_new().unwrap();
+    model
+        .create_dossier(DossierKind::Location, "Synthetic place".into())
+        .unwrap();
+    model.refresh_record_controls().unwrap();
+    let mut ui = State::new();
+    ui.starting = false;
+    ui.model = model;
+    ui.sync_editors(false).unwrap();
+    let scope = ui.dossier_page_scope().unwrap();
+    ui.begin_dossier_edit(&scope);
+    let scope = ui.dossier_page_scope().unwrap();
+    let mut runtime = rune::Runtime::new(
+        ui,
+        dossier_test_view,
+        (1400., 1400.),
+        rune::Env::new(true, 1.),
+    );
+    settle_inventory(&mut runtime);
+    let (x, y) = runtime.find("dossier-name").unwrap();
+    runtime.pointer_move(x, y);
+    runtime.pointer_down(x, y);
+    runtime.pointer_up(x, y);
+    settle_inventory(&mut runtime);
+    runtime.ime(rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+    settle_inventory(&mut runtime);
+    assert!(runtime.state.dossier.has_composition());
+    assert!(runtime.state.draft_dirty() && runtime.state.candidate_editor().is_err());
+    runtime
+        .state
+        .open_dossier_artwork(&scope, artwork::Slot::LocationBanner);
+    assert!(runtime.state.artwork_editor.guard().is_none());
+    assert!(
+        runtime
+            .state
+            .retained_dossier_fields()
+            .any(|(_, _, composition)| composition == Some("未確定"))
+    );
+    runtime.ime(rune::Ime::Commit("確定".into()));
+    settle_inventory(&mut runtime);
+    assert!(!runtime.state.dossier.has_composition());
+    assert!(runtime.state.candidate_editor().unwrap().is_some());
+}
+#[test]
+fn location_atlas_import_handoff_is_explicit_local_and_rejects_stale_receipt() {
+    let mut model = Model::connect();
+    model.campaign_name = TextEdit::new("Synthetic location atlas");
+    model.request_new().unwrap();
+    model
+        .create_dossier(DossierKind::Location, "Twin harbor".into())
+        .unwrap();
+    model.refresh_record_controls().unwrap();
+    let mut ui = State::new();
+    ui.starting = false;
+    ui.model = model;
+    ui.sync_editors(false).unwrap();
+    let owner = ui.dossier_page_scope().unwrap();
+    let epoch = ui.location_link_epoch(&owner);
+    let request = hierarchy::PrepareAtlasRequest {
+        owner: owner.clone(),
+        pane_epoch: epoch,
+        chooser_epoch: ui.atlas_choice_epoch(),
+        action: hierarchy::PrepareAtlas::Import,
+    };
+    assert!(ui.location_atlas_prepare_current(&request));
+    ui.toggle_atlas_choices(&request);
+    assert!(ui.atlas_choices_visible(&owner, epoch));
+    assert!(!ui.location_atlas_prepare_current(&request));
+    let mut latest = request.clone();
+    latest.chooser_epoch = ui.atlas_choice_epoch();
+    ui.toggle_atlas_choices(&latest);
+    assert!(!ui.atlas_choices_visible(&owner, epoch));
+    latest.chooser_epoch = ui.atlas_choice_epoch();
+    ui.toggle_atlas_choices(&latest);
+    assert!(ui.atlas_choices_visible(&owner, epoch));
+    assert!(!ui.location_atlas_prepare_current(&request));
+    ui.begin_dossier_edit(&owner);
+    assert!(!ui.location_atlas_prepare_current(&request));
+    let scope = ui.dossier_page_scope().unwrap();
+    ui.cancel_dossier_edit(&scope);
+    let owner = ui.dossier_page_scope().unwrap();
+    let request = hierarchy::PrepareAtlasRequest {
+        pane_epoch: ui.location_link_epoch(&owner),
+        chooser_epoch: ui.atlas_choice_epoch(),
+        owner,
+        action: hierarchy::PrepareAtlas::Import,
+    };
+    let revision = ui.revision;
+    ui.submitted_editor_generation = ui.editor_generation;
+    ui.model.prepare_location_atlas(request).unwrap();
+    let receipt = ui.model.atlas_prepared.take().unwrap();
+    ui.sync_editors(false).unwrap();
+    let mut stale = receipt.clone();
+    stale.mount.2 += 1;
+    assert!(ui.adopt_atlas_preparation(stale).is_err());
+    assert!(!ui.map_create.is_dirty());
+    ui.stop_requested = true;
+    assert!(ui.adopt_atlas_preparation(receipt.clone()).is_err());
+    ui.stop_requested = false;
+    ui.adopt_atlas_preparation(receipt).unwrap();
+    assert!(ui.map_create.is_dirty() && ui.model.maps_focused());
+    assert_eq!(ui.revision, revision);
+    assert!(ui.campaign.as_ref().unwrap().maps.is_empty());
+    ui.discard_map_creation();
+    assert!(!ui.map_create.is_dirty());
+    assert_eq!(ui.revision, revision);
+}
+
+#[test]
+fn explicit_dossier_owner_draft_artwork_and_stale_scope_guards() {
+    let mut model = Model::connect();
+    model.campaign_name = TextEdit::new("Synthetic dossier edit");
+    model.request_new().unwrap();
+    model
+        .create_dossier(DossierKind::Location, "Synthetic place".into())
+        .unwrap();
+    model.refresh_record_controls().unwrap();
+    let mut ui = State::new();
+    ui.starting = false;
+    ui.model = model;
+    ui.sync_editors(false).unwrap();
+    let scope = ui.dossier_page_scope().unwrap();
+    assert!(!ui.dossier_editing());
+    ui.open_dossier_artwork(&scope, artwork::Slot::LocationBanner);
+    assert!(ui.artwork_editor.guard().is_none());
+    ui.begin_dossier_edit(&scope);
+    let status = ui.status.clone();
+    ui.dossier_history(&scope, false);
+    assert_eq!(ui.status, status);
+    let scope = ui.dossier_page_scope().unwrap();
+    assert!(ui.dossier_editing());
+    ui.dossier_history(&scope, true);
+    assert_eq!(ui.status, status);
+    ui.dossier_lens()
+        .test_name_input(scope.editor_epoch)
+        .replace_text("Changed place");
+    assert!(ui.draft_dirty());
+    ui.open_dossier_artwork(&scope, artwork::Slot::LocationBanner);
+    let guard = ui.artwork_editor.guard().unwrap().clone();
+    assert!(ui.artwork_guard_current(&guard));
+    ui.model.pending = Some(PendingAction::Close);
+    assert!(!ui.artwork_guard_current(&guard));
+    ui.model.pending = None;
+    ui.stop_requested = true;
+    assert!(!ui.artwork_guard_current(&guard));
+    ui.stop_requested = false;
+    assert!(ui.artwork_guard_current(&guard));
+    ui.discard_artwork();
+    assert!(ui.dossier_editing());
+    let Some(EditorSubmission::Dossier(s)) = ui.candidate_editor().unwrap() else {
+        panic!("expected whole dossier")
+    };
+    assert_eq!(s.record["name"], "Changed place");
+    assert_eq!(s.scope.as_ref(), Some(&scope));
+    ui.save_with_draft();
+    assert!(ui.status.contains("before Save"));
+    ui.cancel_dossier_edit(&scope);
+    assert!(!ui.dossier_editing() && !ui.draft_dirty());
+    ui.dossier_lens()
+        .test_name_input(scope.editor_epoch)
+        .replace_text("Stale input");
+    assert!(ui.detect_late_dossier());
+    assert!(ui.draft_dirty() && ui.candidate_editor().is_err());
+    assert!(
+        ui.retained_dossier_fields()
+            .any(|(_, value, _)| value == "Stale input")
+    );
+    ui.discard_external_draft();
+    assert!(!ui.draft_dirty());
+}
+
+#[test]
+fn hierarchy_background_mount_remains_navigable_beside_catalog_without_scroll_checkpoint() {
+    use crate::workspace::{Action, Axis, DirectoryKind, Side};
+    let mut model = Model::connect();
+    model.campaign_name = TextEdit::new("Synthetic hierarchy background");
+    model.request_new().unwrap();
+    model
+        .create_dossier(DossierKind::Location, "Synthetic place".into())
+        .unwrap();
+    let id = model.campaign.as_ref().unwrap().locations[0].id.clone();
+    model
+        .workspace_action(Action::Open {
+            destination: Destination::Directory {
+                directory: DirectoryKind::Locations,
+            },
+            pane_id: None,
+        })
+        .unwrap();
+    let pane = model.workspace.as_ref().unwrap().state.working.focused_pane;
+    let location_tab = model.workspace.as_ref().unwrap().focused_tab().unwrap().id;
+    model
+        .workspace_action(Action::Open {
+            destination: Destination::Directory {
+                directory: DirectoryKind::Items,
+            },
+            pane_id: None,
+        })
+        .unwrap();
+    let item_tab = model.workspace.as_ref().unwrap().focused_tab().unwrap().id;
+    model
+        .workspace_action(Action::Split {
+            tab_id: item_tab,
+            target_pane_id: pane,
+            axis: Axis::Horizontal,
+            side: Side::After,
+        })
+        .unwrap();
+    let mut ui = State::new();
+    ui.starting = false;
+    ui.model = model;
+    ui.sync_editors(false).unwrap();
+    ui.begin_directory_scroll_render();
+    let tab = ui
+        .workspace
+        .as_ref()
+        .unwrap()
+        .state
+        .working
+        .tree
+        .active_tab(pane)
+        .unwrap()
+        .clone();
+    assert_eq!(tab.id, location_tab);
+    assert!(ui.directory_scroll_view(pane, &tab).is_none());
+    let scope = ui
+        .hierarchy_scope(pane, &tab, hierarchy::Kind::Location)
+        .unwrap();
+    assert!(!scope.focused);
+    ui.model.open_hierarchy_record(scope, id.clone()).unwrap();
+    assert_eq!(
+        ui.workspace.as_ref().unwrap().state.working.focused_pane,
+        pane
+    );
+    assert_eq!(
+        ui.model.focused_editor_target(),
+        Some(EditorTarget::Dossier {
+            kind: DossierKind::Location,
+            id
+        })
+    );
+}
+
+#[test]
+fn hierarchy_directory_scope_admits_exact_registry_and_local_filter_only() {
+    let mut model = Model::connect();
+    model.campaign_name = TextEdit::new("Synthetic hierarchy directory");
+    model.request_new().unwrap();
+    model
+        .create_dossier(DossierKind::Location, "Synthetic place".into())
+        .unwrap();
+    let id = model.campaign.as_ref().unwrap().locations[0].id.clone();
+    model
+        .workspace_action(WorkspaceAction::Open {
+            destination: Destination::Directory {
+                directory: crate::workspace::DirectoryKind::Locations,
+            },
+            pane_id: None,
+        })
+        .unwrap();
+    let mut ui = State::new();
+    ui.starting = false;
+    ui.model = model;
+    ui.sync_editors(false).unwrap();
+    ui.begin_directory_scroll_render();
+    let w = ui.workspace.as_ref().unwrap();
+    let pane = w.state.working.focused_pane;
+    let tab = w.focused_tab().unwrap().clone();
+    let scope = ui
+        .hierarchy_scope(pane, &tab, hierarchy::Kind::Location)
+        .unwrap();
+    let revision = ui.revision;
+    let work = ui.workspace.as_ref().unwrap().workspace_revision;
+    ui.hierarchy_search_lens(&scope).replace_text("Synthetic");
+    assert!(!ui.hierarchy_scope_current(&scope, false));
+    assert!(ui.hierarchy_scope_current(&scope, true));
+    assert_eq!(
+        ui.hierarchy_browser(hierarchy::Kind::Location).search.text,
+        "Synthetic"
+    );
+    assert_eq!(ui.revision, revision);
+    assert_eq!(ui.workspace.as_ref().unwrap().workspace_revision, work);
+    assert!(
+        ui.model
+            .open_hierarchy_record(scope.clone(), "missing".into())
+            .is_err()
+    );
+    assert_eq!(ui.workspace.as_ref().unwrap().workspace_revision, work);
+    ui.model
+        .open_hierarchy_record(scope.clone(), id.clone())
+        .unwrap();
+    ui.sync_editors(false).unwrap();
+    ui.begin_directory_scroll_render();
+    assert_eq!(
+        ui.model.focused_editor_target(),
+        Some(EditorTarget::Dossier {
+            kind: DossierKind::Location,
+            id
+        })
+    );
+    ui.hierarchy_search_lens(&scope).replace_text("stale");
+    assert_eq!(
+        ui.hierarchy_browser(hierarchy::Kind::Location).search.text,
+        "Synthetic"
+    );
+    assert_eq!(ui.revision, revision);
+    assert!(
+        ui.model
+            .open_hierarchy_record(scope, "missing".into())
+            .is_err()
+    );
+}
+
+#[test]
+fn session_navigation_exact_read_scope_and_stale_epoch_are_fail_closed() {
+    let mut model = Model::connect();
+    model.campaign_name = TextEdit::new("Synthetic Session navigation");
+    model.request_new().unwrap();
+    model
+        .create_story(RecordKind::Session, "Synthetic source".into())
+        .unwrap();
+    model.refresh_record_controls().unwrap();
+    let mut ui = State::new();
+    ui.starting = false;
+    ui.model = model;
+    ui.sync_editors(false).unwrap();
+    ui.begin_directory_scroll_render();
+    let scope = ui.session_nav_scope().unwrap();
+    let revision = ui.revision;
+    let workspace = ui.workspace.as_ref().unwrap().workspace_revision;
+    ui.model.load_session_nav(scope.clone()).unwrap();
+    assert!(ui.session_nav_cache(&scope).is_some());
+    assert!(ui.session_nav_scope_current(&scope));
+    assert_eq!(ui.revision, revision);
+    assert_eq!(ui.workspace.as_ref().unwrap().workspace_revision, workspace);
+    ui.show_faction_panel = true;
+    assert!(!ui.session_nav_scope_current(&scope));
+    ui.show_faction_panel = false;
+    ui.show_public_card = true;
+    assert!(!ui.session_nav_scope_current(&scope));
+    ui.show_public_card = false;
+    ui.directory_pane_epochs.borrow_mut().remove(&scope.mount.1);
+    assert!(!ui.session_nav_scope_current(&scope));
+    assert!(
+        !ui.directory_pane_epochs
+            .borrow()
+            .contains_key(&scope.mount.1)
+    );
+    ui.load_session_nav(&scope);
+    assert!(
+        !ui.directory_pane_epochs
+            .borrow()
+            .contains_key(&scope.mount.1)
+    );
+    assert_eq!(ui.revision, revision);
+    assert_eq!(ui.workspace.as_ref().unwrap().workspace_revision, workspace);
+}
+
+#[test]
+fn story_directory_local_filter_scope_and_retired_mount_never_open_wrong_row() {
+    let mut model = Model::connect();
+    model.campaign_name = TextEdit::new("Synthetic story directory");
+    model.request_new().unwrap();
+    model
+        .create_story(RecordKind::Session, "Synthetic session".into())
+        .unwrap();
+    let id = model.campaign.as_ref().unwrap().sessions[0].id.clone();
+    model
+        .workspace_action(WorkspaceAction::Open {
+            destination: Destination::Directory {
+                directory: crate::workspace::DirectoryKind::Sessions,
+            },
+            pane_id: None,
+        })
+        .unwrap();
+    let mut ui = State::new();
+    ui.starting = false;
+    ui.model = model;
+    ui.sync_editors(false).unwrap();
+    ui.begin_directory_scroll_render();
+    let w = ui.workspace.as_ref().unwrap();
+    let pane = w.state.working.focused_pane;
+    let tab = w.focused_tab().unwrap().clone();
+    let scope = ui
+        .story_scope(pane, &tab, story_browser::Kind::Sessions)
+        .unwrap();
+    let rev = ui.revision;
+    let wr = scope.workspace_revision;
+    ui.story_search_lens(&scope).replace_text("No match");
+    assert!(!ui.story_scope_current(&scope, false));
+    assert!(!ui.story_open(&scope, &id));
+    let no_match = ui
+        .story_scope(pane, &tab, story_browser::Kind::Sessions)
+        .unwrap();
+    assert!(
+        ui.model
+            .open_story_directory_record(no_match.clone(), id.clone())
+            .is_err()
+    );
+    assert_eq!(ui.workspace.as_ref().unwrap().workspace_revision, wr);
+    ui.story_search_lens(&no_match).replace_text("Synthetic");
+    let current = ui
+        .story_scope(pane, &tab, story_browser::Kind::Sessions)
+        .unwrap();
+    assert!(
+        ui.model
+            .open_story_directory_record(current.clone(), id.clone())
+            .is_ok()
+    );
+    ui.sync_editors(false).unwrap();
+    ui.begin_directory_scroll_render();
+    assert_eq!(ui.revision, rev);
+    assert_eq!(
+        ui.model.focused_editor_target(),
+        Some(EditorTarget::Session { id: id.clone() })
+    );
+    ui.story_search_lens(&current).replace_text("stale input");
+    assert_eq!(
+        ui.story_browser(story_browser::Kind::Sessions).search.text,
+        "Synthetic"
+    );
+    assert!(ui.model.open_story_directory_record(current, id).is_err());
+    assert_eq!(ui.revision, rev);
+}
+
+#[test]
+fn story_directory_title_preedit_rejects_retained_resolved_toggle() {
+    let mut model = Model::connect();
+    model.campaign_name = TextEdit::new("Synthetic thread directory");
+    model.request_new().unwrap();
+    model
+        .create_story(RecordKind::Thread, "Synthetic thread".into())
+        .unwrap();
+    model
+        .workspace_action(WorkspaceAction::Open {
+            destination: Destination::Directory {
+                directory: crate::workspace::DirectoryKind::Threads,
+            },
+            pane_id: None,
+        })
+        .unwrap();
+    let mut ui = State::new();
+    ui.starting = false;
+    ui.model = model;
+    ui.sync_editors(false).unwrap();
+    let mut rt = rune::Runtime::new(ui, crate::view, (1360., 1000.), rune::Env::new(true, 1.));
+    settle_inventory(&mut rt);
+    let w = rt.state.workspace.as_ref().unwrap();
+    let pane = w.state.working.focused_pane;
+    let tab = w.focused_tab().unwrap().clone();
+    let scope = rt
+        .state
+        .story_scope(pane, &tab, story_browser::Kind::Threads)
+        .unwrap();
+    let (x, y) = rt.find("new-story-title").unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle_inventory(&mut rt);
+    rt.ime(rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+    settle_inventory(&mut rt);
+    assert!(rt.state.new_story_title.is_composing());
+    rt.state.story_toggle_resolved(&scope);
+    assert!(
+        !rt.state
+            .story_browser(story_browser::Kind::Threads)
+            .resolved_open
+    );
+    assert!(rt.state.new_story_title.is_composing());
+    rt.ime(rune::Ime::Commit("確定".into()));
+    settle_inventory(&mut rt);
+    assert_eq!(rt.state.new_story_title.text, "確定");
+    rt.state.story_toggle_resolved(&scope);
+    assert!(
+        rt.state
+            .story_browser(story_browser::Kind::Threads)
+            .resolved_open
+    );
+}
+
+#[test]
+fn ordinary_story_and_dossier_scroll_admission_is_focused_and_active() {
+    let mut model = Model::connect();
+    model.campaign_name = TextEdit::new("Synthetic editor positions");
+    model.request_new().unwrap();
+    let mut ui = State::new();
+    ui.starting = false;
+    for kind in [
+        RecordKind::Session,
+        RecordKind::Thread,
+        RecordKind::Location,
+        RecordKind::Faction,
+    ] {
+        match kind {
+            RecordKind::Session | RecordKind::Thread => {
+                model.create_story(kind, "Synthetic notes".into()).unwrap()
+            }
+            RecordKind::Location => model
+                .create_dossier(DossierKind::Location, "Synthetic place".into())
+                .unwrap(),
+            RecordKind::Faction => model
+                .create_dossier(DossierKind::Faction, "Synthetic association".into())
+                .unwrap(),
+            _ => unreachable!(),
+        }
+        model.refresh_record_controls().unwrap();
+        ui.model = model;
+        ui.sync_editors(false).unwrap();
+        ui.begin_directory_scroll_render();
+        let w = ui.workspace.as_ref().unwrap();
+        let tab = w.focused_tab().unwrap();
+        let pane = w.state.working.focused_pane;
+        assert!(ui.directory_scroll_view(pane, tab).is_some(), "{kind:?}");
+        assert!(ui.directory_scroll_view(pane + 1000, tab).is_none());
+        model = std::mem::replace(&mut ui.model, Model::empty());
+    }
+}
+
+#[test]
+fn comparison_artwork_actual_rune_camera_only_and_exact_workspace_readback() {
+    use crate::workspace::{Action, Axis, DirectoryKind, Side};
+    let mut model = Model::connect();
+    model.campaign_name = TextEdit::new("Synthetic decorative comparison");
+    model.request_new().unwrap();
+    let image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAFklEQVR4nGOQS9nyH4T/MzCAMQPpAgBxxCGZy1uojAAAAABJRU5ErkJggg==";
+    let prepared: serde_json::Value = model
+        .host()
+        .unwrap()
+        .call(
+            "asset.prepareImage",
+            serde_json::json!({"base64":image.split_once(',').unwrap().1}),
+        )
+        .unwrap();
+    let revision = model.revision;
+    let raw: serde_json::Value = model
+        .host()
+        .unwrap()
+        .call(
+            "map.create",
+            serde_json::json!({
+                "expectedRevision":revision,"name":"Decorative artwork","kind":"City",
+                "image":{"type":"img","url":prepared["dataUrl"]},"width":4,"height":4,
+                "locationIds":[],"pins":[],"party":null
+            }),
+        )
+        .unwrap();
+    let map_id = raw["map"]["id"].as_str().unwrap().to_owned();
+    let snapshot = model.host().unwrap().inspect().unwrap();
+    model.accept_snapshot(snapshot, false);
+    model.refresh_maps().unwrap();
+    model
+        .workspace_action(Action::Open {
+            destination: Destination::Record {
+                record_kind: RecordKind::Map,
+                record_id: map_id,
+            },
+            pane_id: None,
+        })
+        .unwrap();
+    let tab = model
+        .workspace
+        .as_ref()
+        .unwrap()
+        .focused_tab()
+        .unwrap()
+        .clone();
+    let root = model.workspace.as_ref().unwrap().state.working.focused_pane;
+    let mut remembered = tab.position.clone();
+    remembered.scroll_x = 17.;
+    remembered.scroll_y = 39.;
+    remembered.filter = "opaque kept preference".into();
+    model
+        .workspace_action(Action::SetPosition {
+            tab_id: tab.id,
+            position: remembered.clone(),
+        })
+        .unwrap();
+    model
+        .workspace_action(Action::Open {
+            destination: Destination::Directory {
+                directory: DirectoryKind::Characters,
+            },
+            pane_id: None,
+        })
+        .unwrap();
+    let focused = model.workspace.as_ref().unwrap().focused_tab().unwrap().id;
+    model
+        .workspace_action(Action::Split {
+            tab_id: tab.id,
+            target_pane_id: root,
+            axis: Axis::Horizontal,
+            side: Side::After,
+        })
+        .unwrap();
+    let pane = model.workspace.as_ref().unwrap().state.working.focused_pane;
+    model
+        .workspace_action(Action::Focus { tab_id: focused })
+        .unwrap();
+    let mut ui = State::new();
+    ui.starting = false;
+    ui.model = model;
+    let tab = ui
+        .workspace
+        .as_ref()
+        .unwrap()
+        .state
+        .working
+        .tree
+        .active_tab(pane)
+        .unwrap()
+        .clone();
+    assert!(!ui.comparison_image_available(pane, &tab));
+    let wanted = ui.model.comparison_scopes(ui.generation);
+    let rev = ui.workspace.as_ref().unwrap().workspace_revision;
+    ui.visible_records
+        .refresh(ui.model.host().unwrap(), wanted, rev)
+        .unwrap();
+    assert!(ui.comparison_image_available(pane, &tab));
+    assert!(ui.directory_scroll_view(pane, &tab).is_none());
+    fn view(state: &State, _: &mut rune::Cx<State>) -> rune::El {
+        state.begin_directory_scroll_render();
+        let w = state.workspace.as_ref().unwrap();
+        let p = state.model.comparison_scopes(state.generation)[0].pane;
+        let tab = w.state.working.tree.active_tab(p).unwrap();
+        rune::col()
+            .w_full()
+            .h_full()
+            .child(state.visible_record_view(p, tab).unwrap_or_else(rune::el))
+    }
+    let mut rt = rune::Runtime::new(ui, view, (680., 500.), rune::Env::new(true, 1.));
+    for _ in 0..30 {
+        rt.frame(1. / 60.);
+    }
+    let scope = rt
+        .state
+        .directory_observer_scope
+        .borrow()
+        .get(&pane)
+        .unwrap()
+        .clone();
+    let key = format!(
+        "comparison-image-{}-{}-{}-{}-{}-{}-{}-{}",
+        scope.host_generation,
+        scope.mode_generation,
+        scope.mount_epoch,
+        scope.pane_epoch,
+        scope.layout_id,
+        scope.pane_id,
+        scope.tab_id,
+        scope.campaign_revision
+    );
+    let (x, y) = rt.find(&key).unwrap();
+    assert!(rt.find(&format!("{key}-pixels")).is_some());
+    assert!(rt.state.directory_scroll.borrow().is_empty());
+    // Real middle click without movement does not stage a position.
+    rt.button_down(x, y, rune::PointerButton::Middle);
+    rt.button_up(x, y, rune::PointerButton::Middle);
+    rt.frame(1. / 60.);
+    assert!(rt.state.directory_scroll.borrow().is_empty());
+    rt.wheel_event(rune::WheelEvent::new(0., 120.).at(x, y));
+    for _ in 0..10 {
+        rt.frame(1. / 60.);
+    }
+    let zoom = rt
+        .state
+        .directory_scroll
+        .borrow()
+        .get(&pane)
+        .unwrap()
+        .desired
+        .camera()
+        .unwrap();
+    assert!(zoom.zoom > 1.);
+    rt.button_down(x, y, rune::PointerButton::Middle);
+    rt.pointer_move(x + 40., y + 25.);
+    for _ in 0..3 {
+        rt.frame(1. / 60.);
+    }
+    rt.button_up(x + 40., y + 25., rune::PointerButton::Middle);
+    for _ in 0..8 {
+        rt.frame(1. / 60.);
+    }
+    let sent = rt
+        .state
+        .directory_scroll
+        .borrow_mut()
+        .remove(&pane)
+        .unwrap();
+    let camera = sent.desired.camera().unwrap();
+    assert_ne!(camera.x, zoom.x);
+    assert_eq!(camera.zoom, zoom.zoom);
+    let prior = rt.state.workspace.as_ref().unwrap().clone();
+    let guard = rt.state.guard();
+    let ack = sent.apply(&prior, rt.state.model.host().unwrap()).unwrap();
+    let mut outcome = Model::empty();
+    outcome.workspace = Some(ack);
+    rt.state.adopt_directory_checkpoint(
+        sent,
+        crate::host_worker::Ticket { id: 1, guard },
+        success_outcome(outcome),
+    );
+    let after = rt.state.workspace.as_ref().unwrap();
+    let next = after.state.working.tree.active_tab(pane).unwrap();
+    remembered.camera = Some(camera);
+    assert_eq!(next.position, remembered);
+    assert_eq!(after.state.working.focused_pane, root);
+    assert_eq!(after.focused_tab().unwrap().id, focused);
+    rt.invalidate();
+    for _ in 0..8 {
+        rt.frame(1. / 60.);
+    }
+    assert!(rt.state.directory_scroll.borrow().is_empty());
+    assert!(!rt.state.comparison_image_exact(&scope));
+    rt.state.visible_records.clear();
+    rt.invalidate();
+    rt.frame(1. / 60.);
+    assert!(rt.state.directory_scroll.borrow().is_empty());
+    assert!(!rt.state.comparison_image_available(pane, &tab));
+}
+
+#[test]
+fn comparison_scroll_requires_exact_cache_and_effective_visual_motion() {
+    use crate::workspace::{Action, Axis, DirectoryKind, Side};
+    let mut model = Model::connect();
+    model.campaign_name = TextEdit::new("Synthetic comparison scroll");
+    model.request_new().unwrap();
+    model
+        .create_story(RecordKind::Session, "Synthetic session".into())
+        .unwrap();
+    let tab = model
+        .workspace
+        .as_ref()
+        .unwrap()
+        .focused_tab()
+        .unwrap()
+        .clone();
+    let focus = model.workspace.as_ref().unwrap().state.working.focused_pane;
+    let mut remembered = tab.position.clone();
+    remembered.scroll_x = 17.;
+    remembered.scroll_y = 10_000.;
+    remembered.filter = "retained preference".into();
+    model
+        .workspace_action(Action::SetPosition {
+            tab_id: tab.id,
+            position: remembered.clone(),
+        })
+        .unwrap();
+    model
+        .workspace_action(Action::Open {
+            destination: Destination::Directory {
+                directory: DirectoryKind::Characters,
+            },
+            pane_id: None,
+        })
+        .unwrap();
+    let focused_id = model.workspace.as_ref().unwrap().focused_tab().unwrap().id;
+    model
+        .workspace_action(Action::Split {
+            tab_id: tab.id,
+            target_pane_id: focus,
+            axis: Axis::Horizontal,
+            side: Side::After,
+        })
+        .unwrap();
+    let pane = model.workspace.as_ref().unwrap().state.working.focused_pane;
+    model
+        .workspace_action(Action::Focus { tab_id: focused_id })
+        .unwrap();
+    let mut ui = State::new();
+    ui.starting = false;
+    ui.model = model;
+    ui.begin_directory_scroll_render();
+    let tab = ui
+        .workspace
+        .as_ref()
+        .unwrap()
+        .state
+        .working
+        .tree
+        .active_tab(pane)
+        .unwrap()
+        .clone();
+    assert!(
+        ui.directory_scroll_view(pane, &tab).is_none(),
+        "Unavailable comparison must not mount preference observer"
+    );
+    let wanted = ui.model.comparison_scopes(ui.generation);
+    assert_eq!(wanted.len(), 1);
+    let rev = ui.workspace.as_ref().unwrap().workspace_revision;
+    ui.visible_records
+        .refresh(ui.model.host().unwrap(), wanted, rev)
+        .unwrap();
+    ui.begin_directory_scroll_render();
+    let (scope, key, x, y) = ui.directory_scroll_view(pane, &tab).unwrap();
+    assert!(!scope.focused);
+    assert_eq!((x, y), (17., 10_000.));
+    let observe = ui.directory_scroll_observer(scope.clone());
+    let mut pos = rune::ScrollPos::default();
+    pos.viewport = [400., 500.];
+    pos.max = [0., 150.];
+    pos.offset = [0., 150.];
+    // Restore is locally clamped, yet neither it nor a no-movement
+    // direct edge event is authorized to replace remembered y10000.
+    for source in [
+        rune::ScrollSource::None,
+        rune::ScrollSource::Programmatic,
+        rune::ScrollSource::EdgeReturn,
+        rune::ScrollSource::Direct,
+        rune::ScrollSource::Momentum,
+    ] {
+        pos.source = source;
+        observe(pos);
+        assert!(ui.directory_scroll.borrow().is_empty());
+    }
+    assert_eq!(tab.position, remembered);
+    pos.source = rune::ScrollSource::Direct;
+    pos.offset[1] = 149.8;
+    observe(pos);
+    assert!(ui.directory_scroll.borrow().is_empty());
+    pos.offset[1] = 149.;
+    observe(pos);
+    assert_eq!(
+        ui.directory_scroll
+            .borrow()
+            .get(&pane)
+            .unwrap()
+            .desired
+            .scroll()
+            .unwrap()
+            .1,
+        149.
+    );
+    ui.directory_scroll.borrow_mut().clear();
+    // Content geometry change is not meaningful movement even if
+    // the toolkit attributes the callback to a direct gesture.
+    pos.max[1] = 200.;
+    pos.offset[1] = 200.;
+    observe(pos);
+    assert!(ui.directory_scroll.borrow().is_empty());
+    pos.offset[1] = 190.;
+    observe(pos);
+    let sent = ui.directory_scroll.borrow_mut().remove(&pane).unwrap();
+    assert_eq!(sent.desired.scroll().unwrap(), (17., 190.));
+    let prior = ui.workspace.as_ref().unwrap().clone();
+    let guard = ui.guard();
+    let ack = sent.apply(&prior, ui.model.host().unwrap()).unwrap();
+    let mut outcome = Model::empty();
+    outcome.workspace = Some(ack);
+    ui.adopt_directory_checkpoint(
+        sent,
+        crate::host_worker::Ticket { id: 1, guard },
+        success_outcome(outcome),
+    );
+    assert_eq!(
+        ui.workspace.as_ref().unwrap().state.working.focused_pane,
+        focus
+    );
+    let tab = ui
+        .workspace
+        .as_ref()
+        .unwrap()
+        .state
+        .working
+        .tree
+        .active_tab(pane)
+        .unwrap()
+        .clone();
+    remembered.scroll_y = 190.;
+    assert_eq!(tab.position, remembered);
+    // Same accepted immutable cache, new workspace revision, same visual mount.
+    pos.offset[1] = 180.;
+    observe(pos);
+    assert!(ui.directory_scroll.borrow().is_empty());
+    ui.begin_directory_scroll_render();
+    let (fresh, stable, _, _) = ui.directory_scroll_view(pane, &tab).unwrap();
+    assert_ne!(fresh, scope);
+    assert_eq!(stable, key);
+    let current = ui.directory_scroll_observer(fresh);
+    pos.offset[1] = 190.;
+    current(pos);
+    assert!(ui.directory_scroll.borrow().is_empty());
+    ui.visible_records.clear();
+    ui.begin_directory_scroll_render();
+    assert!(ui.directory_scroll_view(pane, &tab).is_none());
+    pos.offset[1] = 160.;
+    current(pos);
+    assert!(ui.directory_scroll.borrow().is_empty());
+    assert!(!ui.comparison_scroll_visual.borrow().contains_key(&pane));
+}
+
+#[test]
+fn independent_nonfocused_directory_scrolls_rebase_only_verified_position() {
+    use crate::workspace::{Action, Axis, DirectoryKind, Side};
+    let mut model = Model::connect();
+    model.campaign_name = TextEdit::new("Synthetic independent directory positions");
+    model.request_new().unwrap();
+    let mut tabs = vec![];
+    for directory in [
+        DirectoryKind::Threads,
+        DirectoryKind::Characters,
+        DirectoryKind::Sessions,
+    ] {
+        model
+            .workspace_action(Action::Open {
+                destination: Destination::Directory { directory },
+                pane_id: None,
+            })
+            .unwrap();
+        tabs.push(model.workspace.as_ref().unwrap().focused_tab().unwrap().id);
+    }
+    let focus_pane = model.workspace.as_ref().unwrap().state.working.focused_pane;
+    model
+        .workspace_action(Action::Split {
+            tab_id: tabs[2],
+            target_pane_id: focus_pane,
+            axis: Axis::Horizontal,
+            side: Side::After,
+        })
+        .unwrap();
+    let session_pane = model.workspace.as_ref().unwrap().state.working.focused_pane;
+    model
+        .workspace_action(Action::Split {
+            tab_id: tabs[1],
+            target_pane_id: session_pane,
+            axis: Axis::Vertical,
+            side: Side::After,
+        })
+        .unwrap();
+    let character_pane = model.workspace.as_ref().unwrap().state.working.focused_pane;
+    model
+        .workspace_action(Action::Focus { tab_id: tabs[0] })
+        .unwrap();
+    let mut ui = State::new();
+    ui.starting = false;
+    ui.model = model;
+    ui.begin_directory_scroll_render();
+    let w = ui.workspace.as_ref().unwrap();
+    let st = w
+        .state
+        .working
+        .tree
+        .active_tab(session_pane)
+        .unwrap()
+        .clone();
+    let ct = w
+        .state
+        .working
+        .tree
+        .active_tab(character_pane)
+        .unwrap()
+        .clone();
+    let (ss, sk, _, _) = ui.directory_scroll_view(session_pane, &st).unwrap();
+    let (cs, ck, _, _) = ui.directory_scroll_view(character_pane, &ct).unwrap();
+    assert!(!ss.focused && !cs.focused && sk != ck);
+    let sobs = ui.directory_scroll_observer(ss.clone());
+    let cobs = ui.directory_scroll_observer(cs.clone());
+    let mut pos = rune::ScrollPos::default();
+    pos.source = rune::ScrollSource::Direct;
+    pos.max = [900., 900.];
+    pos.offset = [120., 240.];
+    sobs(pos);
+    pos.offset = [360., 480.];
+    cobs(pos);
+    assert_eq!(ui.directory_scroll.borrow().len(), 2);
+    let sent = ui
+        .directory_scroll
+        .borrow_mut()
+        .remove(&session_pane)
+        .unwrap();
+    let prior = ui.workspace.as_ref().unwrap().clone();
+    let guard = ui.guard();
+    let ack = sent.apply(&prior, ui.model.host().unwrap()).unwrap();
+    let mut result = Model::empty();
+    result.workspace = Some(ack);
+    ui.adopt_directory_checkpoint(
+        sent,
+        crate::host_worker::Ticket { id: 1, guard },
+        success_outcome(result),
+    );
+    assert_eq!(
+        ui.workspace.as_ref().unwrap().state.working.focused_pane,
+        focus_pane
+    );
+    let rebased = ui
+        .directory_scroll
+        .borrow()
+        .get(&character_pane)
+        .unwrap()
+        .clone();
+    assert_eq!(
+        rebased.scope.workspace_revision,
+        prior.workspace_revision + 1
+    );
+    assert_eq!(rebased.desired.scroll().unwrap(), (360., 480.));
+    pos.offset = [999., 999.];
+    cobs(pos);
+    assert_eq!(
+        ui.directory_scroll
+            .borrow()
+            .get(&character_pane)
+            .unwrap()
+            .desired
+            .scroll()
+            .unwrap()
+            .0,
+        360.
+    );
+    ui.begin_directory_scroll_render();
+    let (fresh, stable, x, y) = ui.directory_scroll_view(character_pane, &ct).unwrap();
+    assert_eq!((stable, x, y), (ck.clone(), 360., 480.));
+    assert_eq!(fresh, rebased.scope);
+    let observe = ui.directory_scroll_observer(fresh);
+    pos.offset = [400., 500.];
+    observe(pos);
+    let sent = ui
+        .directory_scroll
+        .borrow_mut()
+        .remove(&character_pane)
+        .unwrap();
+    let prior = ui.workspace.as_ref().unwrap().clone();
+    let guard = ui.guard();
+    let ack = sent.apply(&prior, ui.model.host().unwrap()).unwrap();
+    let mut result = Model::empty();
+    result.workspace = Some(ack);
+    ui.adopt_directory_checkpoint(
+        sent,
+        crate::host_worker::Ticket { id: 2, guard },
+        success_outcome(result),
+    );
+    let w = ui.workspace.as_ref().unwrap();
+    assert_eq!(w.state.working.focused_pane, focus_pane);
+    let st = w.state.working.tree.active_tab(session_pane).unwrap();
+    let ct = w.state.working.tree.active_tab(character_pane).unwrap();
+    assert_eq!((st.position.scroll_x, st.position.scroll_y), (120., 240.));
+    assert_eq!((ct.position.scroll_x, ct.position.scroll_y), (400., 500.));
+    assert!(ui.directory_scroll.borrow().is_empty());
+    assert_eq!(w.workspace_revision, prior.workspace_revision + 1);
+    let st = st.clone();
+    let ct = ct.clone();
+    ui.begin_directory_scroll_render();
+    let (ss, _, _, _) = ui.directory_scroll_view(session_pane, &st).unwrap();
+    let (cs, _, _, _) = ui.directory_scroll_view(character_pane, &ct).unwrap();
+    let sobs = ui.directory_scroll_observer(ss);
+    let cobs = ui.directory_scroll_observer(cs.clone());
+    pos.offset = [130., 250.];
+    sobs(pos);
+    pos.offset = [420., 520.];
+    cobs(pos);
+    let sent = ui
+        .directory_scroll
+        .borrow_mut()
+        .remove(&session_pane)
+        .unwrap();
+    let guard = ui.guard();
+    let mut rejection = success_outcome(Model::empty());
+    rejection.error = Some("Synthetic unchanged storage rejection".into());
+    ui.adopt_directory_checkpoint(sent, crate::host_worker::Ticket { id: 3, guard }, rejection);
+    assert_eq!(ui.directory_scroll.borrow().len(), 1);
+    assert_eq!(
+        ui.directory_scroll
+            .borrow()
+            .get(&character_pane)
+            .unwrap()
+            .scope,
+        cs
+    );
+    sobs(pos);
+    assert_eq!(ui.directory_scroll.borrow().len(), 1);
+    ui.begin_directory_scroll_render();
+    let (restored, stable, _, _) = ui.directory_scroll_view(character_pane, &ct).unwrap();
+    assert_eq!(restored, cs);
+    assert_eq!(stable, ck);
+    // A direct contradictory model switch (without the UI's preflush)
+    // must never send the stale queued ordinary directory to a catalog.
+    ui.model
+        .workspace_action(Action::Open {
+            destination: Destination::Directory {
+                directory: DirectoryKind::Items,
+            },
+            pane_id: Some(focus_pane),
+        })
+        .unwrap();
+    assert!(ui.directory_scroll_view(character_pane, &ct).is_none());
+    assert!(ui.submit_directory_checkpoint());
+    assert!(ui.directory_scroll.borrow().is_empty());
+    assert!(ui.model.status.contains("Stale directory scroll"));
+}
+
+#[test]
+fn directory_scroll_exact_tab_scope_and_position_only_checkpoint() {
+    use crate::workspace::{Action, Direction, DirectoryKind};
+    let mut model = Model::connect();
+    model.campaign_name = TextEdit::new("Synthetic directory view");
+    model.request_new().unwrap();
+    model
+        .workspace_action(Action::Open {
+            destination: Destination::Directory {
+                directory: DirectoryKind::Sessions,
+            },
+            pane_id: None,
+        })
+        .unwrap();
+    let w = model.workspace.as_ref().unwrap();
+    let tab = w.focused_tab().unwrap().clone();
+    let pane_id = w.state.working.focused_pane;
+    let mut position = tab.position.clone();
+    position.filter = "retained private filter".into();
+    position.selected_record_id = Some("retained-selection".into());
+    model
+        .workspace_action(Action::SetPosition {
+            tab_id: tab.id,
+            position: position.clone(),
+        })
+        .unwrap();
+    let mut ui = State::new();
+    ui.starting = false;
+    ui.model = model;
+    let tab = ui
+        .workspace
+        .as_ref()
+        .unwrap()
+        .focused_tab()
+        .unwrap()
+        .clone();
+    let (scope, _, x, y) = ui.directory_scroll_view(pane_id, &tab).unwrap();
+    assert_eq!((x, y), (0., 0.));
+    let stale = ui.directory_scroll_observer(scope.clone());
+    ui.directory_mount_epoch
+        .set(ui.directory_mount_epoch.get() + 1);
+    ui.begin_directory_scroll_render();
+    let (fresh_scope, _, _, _) = ui.directory_scroll_view(pane_id, &tab).unwrap();
+    let fresh = ui.directory_scroll_observer(fresh_scope.clone());
+    let mut event = rune::ScrollPos::default();
+    event.source = rune::ScrollSource::Direct;
+    event.offset = [12., 50.];
+    event.max = [200., 500.];
+    fresh(event);
+    event.offset = [100., 300.];
+    stale(event);
+    assert_eq!(
+        ui.directory_scroll.borrow().get(&pane_id).unwrap().scope,
+        fresh_scope
+    );
+    assert_eq!(
+        ui.directory_scroll
+            .borrow()
+            .get(&pane_id)
+            .unwrap()
+            .desired
+            .scroll()
+            .unwrap()
+            .1,
+        50.
+    );
+    assert!(!ui.directory_scope_current(&scope));
+    ui.directory_scroll
+        .borrow_mut()
+        .get_mut(&pane_id)
+        .unwrap()
+        .scope = scope.clone();
+    assert!(ui.submit_directory_checkpoint());
+    assert!(ui.directory_scroll.borrow().is_empty());
+    assert!(ui.model.status.contains("Stale directory scroll"));
+    ui.directory_scroll.borrow_mut().clear();
+    ui.mode_generation += 1;
+    ui.directory_observer_scope.borrow_mut().clear();
+    ui.shell_mode = shell::Mode::Presenter;
+    fresh(event);
+    assert!(ui.directory_scroll.borrow().is_empty());
+    assert!(!ui.directory_scope_current(&fresh_scope));
+    ui.shell_mode = shell::Mode::Gm;
+    ui.mode_generation += 1;
+    ui.begin_directory_scroll_render();
+    let (fresh_scope, _, _, _) = ui.directory_scroll_view(pane_id, &tab).unwrap();
+    let scope = fresh_scope;
+    let (_, key, _, _) = ui.directory_scroll_view(pane_id, &tab).unwrap();
+    let old_ws = ui.workspace.as_ref().unwrap().clone();
+    let scroll = DirectoryScroll {
+        scope: scope.clone(),
+        desired: OrdinaryPosition::Scroll { x: 24., y: 360. },
+        due: Instant::now(),
+    };
+    #[cfg(unix)]
+    let raw_before: serde_json::Value = ui
+        .model
+        .host()
+        .unwrap()
+        .call("workspace.status", serde_json::json!({}))
+        .unwrap();
+    ui.model
+        .checkpoint_directory_scroll(scroll.clone())
+        .unwrap();
+    #[cfg(unix)]
+    {
+        // A real accepted mutation followed by ordinary query rejection
+        // must not be interpreted as an unchanged validation failure.
+        let raw_ack: serde_json::Value = ui
+            .model
+            .host()
+            .unwrap()
+            .call("workspace.status", serde_json::json!({}))
+            .unwrap();
+        let script = format!(
+            "IFS= read -r line; printf '%s\n' '{}'\nIFS= read -r line; printf '%s\n' '{}'\nIFS= read -r line; printf '%s\n' '{}'\n",
+            serde_json::json!({"jsonrpc":"2.0","id":1,"result":raw_before}),
+            serde_json::json!({"jsonrpc":"2.0","id":2,"result":raw_ack}),
+            serde_json::json!({"jsonrpc":"2.0","id":3,"error":{"code":-32000,"message":"Synthetic independent read failure","data":{"code":"validation"}}})
+        );
+        let mut scripted = Client::scripted_test_host(&script);
+        assert!(scroll.apply(&old_ws, &mut scripted).is_err());
+        assert_eq!(
+            scripted.take_unrecognized_ack().as_deref(),
+            Some("workspace.apply position checkpoint readback")
+        );
+    }
+    position.scroll_x = 24.;
+    position.scroll_y = 360.;
+    let after = ui.workspace.as_ref().unwrap().clone();
+    assert_eq!(after.focused_tab().unwrap().position, position);
+    assert_eq!(after.workspace_revision, old_ws.workspace_revision + 1);
+    assert_eq!(after.can_go_back, old_ws.can_go_back);
+    assert_eq!(after.can_go_forward, old_ws.can_go_forward);
+    assert!(
+        ui.model
+            .checkpoint_directory_scroll(scroll.clone())
+            .is_err()
+    );
+    let (_, next_key, x, y) = ui
+        .directory_scroll_view(pane_id, after.focused_tab().unwrap())
+        .unwrap();
+    assert_eq!(key, next_key);
+    assert_eq!((x, y), (24., 360.));
+    ui.model
+        .workspace_action(Action::Open {
+            destination: Destination::Directory {
+                directory: DirectoryKind::Characters,
+            },
+            pane_id: None,
+        })
+        .unwrap();
+    assert!(scope.tab(&ui.model).is_none());
+    assert!(ui.model.checkpoint_directory_scroll(scroll).is_err());
+    ui.model
+        .workspace_action(Action::Navigate {
+            direction: Direction::Back,
+            disposition: None,
+        })
+        .unwrap();
+    assert_eq!(
+        ui.workspace
+            .as_ref()
+            .unwrap()
+            .focused_tab()
+            .unwrap()
+            .position,
+        position
+    );
+}
+
+#[test]
+fn catalog_search_input_survives_unrelated_ack_and_scroll_preserves_confirmation() {
+    use crate::workspace::{Action, DirectoryKind};
+    let mut model = Model::connect();
+    model.campaign_name = TextEdit::new("Synthetic catalog");
+    model.request_new().unwrap();
+    model
+        .workspace_action(Action::Open {
+            destination: Destination::Directory {
+                directory: DirectoryKind::Items,
+            },
+            pane_id: None,
+        })
+        .unwrap();
+    let w = model.workspace.as_ref().unwrap();
+    let scope = model
+        .catalog_scope(w.state.working.focused_pane, w.focused_tab().unwrap().id)
+        .unwrap();
+    model.pending_workspace = Some(Action::RevertLayout {});
+    model.status = "Confirm revert".into();
+    model
+        .checkpoint_catalog_scroll(CatalogScroll {
+            scope: scope.clone(),
+            x: 12.,
+            y: 32.,
+            due: Instant::now(),
+        })
+        .unwrap();
+    assert!(matches!(
+        model.pending_workspace,
+        Some(Action::RevertLayout {})
+    ));
+    assert_eq!(model.status, "Confirm revert");
+    assert_eq!(scope.tab(&model).unwrap().position.scroll_y, 32.);
+    let mut ui = State::new();
+    ui.starting = false;
+    ui.model = model;
+    ui.filter_scope = Some(scope.clone());
+    ui.catalog_filter = TextEdit::new("unfinished filter");
+    let guard = ui.guard();
+    let model = ui.model.snapshot();
+    ui.adopt(
+        crate::host_worker::Ticket { id: 1, guard },
+        success_outcome(model),
+    );
+    assert_eq!(ui.catalog_filter.text, "unfinished filter");
+    assert_eq!(scope.tab(&ui.model).unwrap().position.filter, "");
+    assert!(matches!(
+        ui.model.pending_workspace,
+        Some(Action::RevertLayout {})
+    ));
+}
+
+#[test]
+fn inventory_page_default_scope_composition_and_stale_input_retention() {
+    let mut rt = rune::Runtime::new(
+        inventory_editor_fixture(),
+        inventory_test_view,
+        (850., 900.),
+        rune::Env::new(true, 1.),
+    );
+    settle_inventory(&mut rt);
+    assert!(!rt.state.inventory_editing());
+    assert!(rt.find("test-inventory-edit").is_some());
+    assert!(rt.find("test-inventory-gold").is_none());
+    let read_scope = rt.state.inventory_page_scope().unwrap();
+    rt.state.begin_inventory_edit(&read_scope);
+    rt.invalidate();
+    settle_inventory(&mut rt);
+    let scope = rt.state.inventory_page_scope().unwrap();
+    assert_ne!(read_scope, scope);
+    let (x, y) = rt.find("test-inventory-gold").unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle_inventory(&mut rt);
+    rt.ime(rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+    settle_inventory(&mut rt);
+    assert!(rt.state.draft_dirty() && rt.state.candidate_editor().is_err());
+    assert!(
+        rt.state
+            .retained_inventory_fields()
+            .iter()
+            .any(|(_, _, p)| p.as_deref() == Some("未確定"))
+    );
+    // Cancel explicitly discards the active composition and returns read.
+    rt.state.cancel_inventory_edit(&scope);
+    rt.invalidate();
+    settle_inventory(&mut rt);
+    assert!(!rt.state.inventory_editing() && !rt.state.draft_dirty());
+    assert!(rt.find("test-inventory-gold").is_none());
+    let next = rt.state.inventory_page_scope().unwrap();
+    rt.state.begin_inventory_edit(&next);
+    assert!(rt.state.inventory_editing());
+    // An old exact scope cannot act on the new incarnation.
+    rt.state.cancel_inventory_edit(&scope);
+    assert!(rt.state.inventory_editing());
+    rt.invalidate();
+    settle_inventory(&mut rt);
+    type_inventory(&mut rt, "5");
+    assert!(rt.state.candidate_editor().unwrap().is_some());
+    rt.state.model.pending = Some(PendingAction::Close);
+    assert!(!rt.state.inventory_editing() && rt.state.candidate_editor().is_err());
+    assert!(matches!(
+        rt.state.candidate_editor_for_confirmation(true).unwrap(),
+        Some(EditorSubmission::Inventory(_))
+    ));
+    rt.state.confirm_pending(Decision::Cancel);
+    assert!(rt.state.inventory_editing() && rt.state.draft_dirty());
+    rt.invalidate();
+    settle_inventory(&mut rt);
+    type_inventory(&mut rt, "x");
+    rt.state.model.save_path = TextEdit::new("/tmp/synthetic-not-written.campaign");
+    rt.state.model.pending = Some(PendingAction::Close);
+    rt.state.confirm_pending(Decision::Save);
+    assert!(
+        rt.state.status.contains("Gold must be a whole number"),
+        "{}",
+        rt.state.status
+    );
+    assert!(rt.state.model.pending.is_some() && rt.state.draft_dirty());
+}
+
+#[test]
+fn inventory_confirm_save_ack_can_finish_exact_old_owner_before_switch() {
+    use serde_json::json;
+    let mut rt = rune::Runtime::new(
+        inventory_editor_fixture(),
+        inventory_test_view,
+        (850., 900.),
+        rune::Env::new(true, 1.),
+    );
+    settle_inventory(&mut rt);
+    type_inventory(&mut rt, "5");
+    let ui = &mut rt.state;
+    ui.model.pending = Some(PendingAction::Close);
+    let submission = ui.candidate_editor_for_confirmation(true).unwrap().unwrap();
+    let ack = EditorAck {
+        first_saved_path: None,
+        submission,
+        accepted: AcceptedEditor {
+            campaign_id: "campaign".into(),
+            target: EditorTarget::Inventory,
+            revision: 8,
+            record: json!({"gold":75,"entries":[]}),
+            item_fields: None,
+            origin_inspection: None,
+            places_inspection: None,
+            public_card_inspection: None,
+        },
+    };
+    let guard = ui.guard();
+    let mut model = ui.model.snapshot();
+    model.editor_ack = Some(ack);
+    model.editor_record = None;
+    model.campaign = None;
+    model.workspace = None;
+    model.pending = None;
+    model.revision = 9;
+    ui.adopt(
+        crate::host_worker::Ticket { id: 1, guard },
+        success_outcome(model),
+    );
+    assert!(ui.editor_conflict.is_none() && !ui.draft_dirty());
+    assert!(ui.inventory_editor.campaign_id().is_none());
+}
+
+#[test]
+fn editor_ack_is_adopted_even_when_followup_fails_and_stale_ack_requires_reconcile() {
+    use serde_json::json;
+    let mut rt = rune::Runtime::new(
+        inventory_editor_fixture(),
+        inventory_test_view,
+        (850., 650.),
+        rune::Env::new(true, 1.),
+    );
+    settle_inventory(&mut rt);
+    type_inventory(&mut rt, "5");
+    let ui = &mut rt.state;
+    assert!(ui.dirty());
+    assert!(ui.model.validate_save_target().is_err());
+    let submission = ui.candidate_editor().unwrap().unwrap();
+    let guard = ui.guard();
+    let mut model = ui.model.snapshot();
+    model.editor_ack = Some(EditorAck {
+        first_saved_path: None,
+        submission: submission.clone(),
+        accepted: AcceptedEditor {
+            campaign_id: "campaign".into(),
+            target: EditorTarget::Inventory,
+            revision: 8,
+            record: json!({"gold":75,"entries":[]}),
+            item_fields: None,
+            origin_inspection: None,
+            places_inspection: None,
+            public_card_inspection: None,
+        },
+    });
+    model.editor_record = Some(model.editor_ack.as_ref().unwrap().accepted.clone());
+    model.revision = 8;
+    model.campaign_dirty = true;
+    let mut outcome = success_outcome(model);
+    outcome.error = Some("Follow-up refresh failed after accepted mutation".into());
+    ui.adopt(crate::host_worker::Ticket { id: 1, guard }, outcome);
+    assert_eq!(ui.revision, 8);
+    assert!(ui.campaign_dirty);
+    assert!(!ui.external_dirty());
+    assert!(ui.status.contains("Follow-up refresh failed"));
+    rt.invalidate();
+    settle_inventory(&mut rt);
+    type_inventory(&mut rt, "6");
+    let ui = &mut rt.state;
+    let submission = ui.candidate_editor().unwrap().unwrap();
+    let guard = ui.guard();
+    let mut model = ui.model.snapshot();
+    model.editor_ack = Some(EditorAck {
+        first_saved_path: None,
+        submission,
+        accepted: AcceptedEditor {
+            campaign_id: "campaign".into(),
+            target: EditorTarget::Inventory,
+            revision: 9,
+            record: json!({"gold":0,"entries":[]}),
+            item_fields: None,
+            origin_inspection: None,
+            places_inspection: None,
+            public_card_inspection: None,
+        },
+    });
+    ui.adopt(
+        crate::host_worker::Ticket { id: 2, guard },
+        success_outcome(model),
+    );
+    assert!(ui.external_dirty());
+    assert!(ui.editor_conflict.is_some());
+    assert!(ui.reconcile_required.is_some());
+    ui.discard_external_draft();
+    assert!(ui.can_reconcile());
+}
+
+#[test]
+fn late_editor_input_after_close_submission_requires_new_discard_decision() {
+    let mut rt = rune::Runtime::new(
+        inventory_editor_fixture(),
+        inventory_test_view,
+        (850., 650.),
+        rune::Env::new(true, 1.),
+    );
+    settle_inventory(&mut rt);
+    type_inventory(&mut rt, "5");
+    let guard = rt.state.guard();
+    rt.state.submitted_editor_generation = rt.state.editor_generation;
+    let mut model = rt.state.model.snapshot();
+    model.editor_discarded = true;
+    model.exit_ready = Some(true);
+    // A retained IME/input callback can race an inert frame. Simulate it
+    // using real Rune text input, not by changing the accepted model.
+    type_inventory(&mut rt, "6");
+    rt.state.adopt(
+        crate::host_worker::Ticket { id: 1, guard },
+        success_outcome(model),
+    );
+    assert!(rt.state.external_dirty());
+    assert!(rt.state.model.exit_ready.is_none());
+    assert!(matches!(
+        rt.state.pending,
+        Some(PendingAction::Exit { quit: true })
+    ));
+}
+
+#[test]
+fn unsupported_optional_faction_catalog_does_not_block_ordinary_npc_editor() {
+    use serde_json::json;
+    let mut ui = npc_editor_fixture();
+    let mut record = ui.loaded_editor.clone().unwrap();
+    record.record["presentation"]["factions"] = json!([]);
+    let npc: NpcRecord = serde_json::from_value(record.record.clone()).unwrap();
+    ui.model.selected = Some(npc.clone());
+    ui.model.campaign.as_mut().unwrap().npcs[0] = npc;
+    ui.model.campaign.as_mut().unwrap().factions = vec![
+        serde_json::from_value(
+            json!({"id":"future","name":"Future faction","structure":{"futureHierarchy":true}}),
+        )
+        .unwrap(),
+    ];
+    ui.model.editor_record = Some(record);
+    ui.loaded_editor = None;
+    ui.sync_editors(false).unwrap();
+    assert!(ui.faction_panel.is_none());
+    assert!(ui.editor_ready(&Destination::Record {
+        record_kind: RecordKind::Npc,
+        record_id: "npc-1".into()
+    }));
+    let scope = ui.npc_reference_scope().unwrap();
+    ui.begin_npc_edit(&scope);
+    ui.description.text.push_str(" ordinary draft");
+    assert!(ui.candidate_editor().unwrap().is_some());
+}
+#[test]
+fn canonical_faction_late_input_retains_draft_after_acknowledged_mutation() {
+    use serde_json::json;
+    for late in [false, true] {
+        let mut ui = npc_editor_fixture();
+        let mut record = ui.loaded_editor.clone().unwrap();
+        record.record["presentation"]["factions"] =
+            json!([{"targetId":" faction ","label":"Member"}]);
+        let npc: NpcRecord = serde_json::from_value(record.record.clone()).unwrap();
+        ui.model.selected = Some(npc.clone());
+        ui.model.campaign.as_mut().unwrap().npcs[0] = npc;
+        ui.model.campaign.as_mut().unwrap().factions = vec![crate::client::FactionRegistryEntry {
+            id: " faction ".into(),
+            name: "Guild".into(),
+            structure: None,
+        }];
+        ui.model.editor_record = Some(record.clone());
+        ui.loaded_editor = None;
+        ui.sync_editors(false).unwrap();
+        ui.toggle_faction_panel();
+        assert!(ui.show_faction_panel);
+        let g = ui.faction_guard().unwrap();
+        let e = ui
+            .faction_panel
+            .as_ref()
+            .unwrap()
+            .event(&g, affiliations::Action::SelectFaction(" faction ".into()));
+        ui.faction_event(e);
+        let g = ui.faction_guard().unwrap();
+        let e = ui.faction_panel.as_ref().unwrap().event(
+            &g,
+            affiliations::Action::Classify(affiliations::ClassificationChoice::Member),
+        );
+        ui.faction_event(e);
+        let g = ui.faction_guard().unwrap();
+        let e = ui
+            .faction_panel
+            .as_ref()
+            .unwrap()
+            .event(&g, affiliations::Action::ApplyAffiliation);
+        ui.faction_input(&e, affiliations::Input::MemberRole).text = "submitted role".into();
+        let g = ui.faction_guard().unwrap();
+        let e = ui
+            .faction_panel
+            .as_ref()
+            .unwrap()
+            .event(&g, affiliations::Action::ApplyAffiliation);
+        let Some(affiliations::Intent::Mutation(m)) = ui
+            .faction_panel
+            .as_mut()
+            .unwrap()
+            .activate(&e, &g, ui.faction_panel_catalog.as_ref().unwrap())
+            .unwrap()
+        else {
+            panic!()
+        };
+        ui.faction_pending = Some(m.clone());
+        ui.submitted_editor_generation = ui.editor_generation;
+        let worker_guard = ui.guard();
+        let mut model = ui.model.snapshot();
+        model.revision = m.revision();
+        model.campaign_dirty = true;
+        let mut accepted = record;
+        accepted.revision = m.revision();
+        accepted.record = m.expected_record().clone();
+        let npc: NpcRecord = serde_json::from_value(accepted.record.clone()).unwrap();
+        model.selected = Some(npc.clone());
+        model.campaign.as_mut().unwrap().npcs[0] = npc;
+        model.editor_record = Some(accepted);
+        model.faction_ack = Some(FactionAck::Mutation(
+            m.clone(),
+            json!({"revision":m.revision(),"npc":m.expected_record()}),
+            true,
+        ));
+        if late {
+            ui.faction_input(&e, affiliations::Input::MemberRole)
+                .text
+                .push_str(" late");
+        } else {
+            ui.editor_generation = ui.editor_generation.wrapping_add(1);
+        }
+        ui.adopt(
+            crate::host_worker::Ticket {
+                id: 1,
+                guard: worker_guard,
+            },
+            success_outcome(model),
+        );
+        assert_eq!(ui.revision, m.revision());
+        if !late {
+            assert!(
+                !ui.draft_dirty()
+                    && ui.editor_conflict.is_none()
+                    && ui.reconcile_required.is_none()
+            );
+            assert!(
+                ui.status
+                    .contains("Private canonical faction relationship updated"),
+                "{}",
+                ui.status
+            );
+            continue;
+        }
+        assert!(ui.reconcile_required.is_some());
+        assert!(ui.editor_conflict.is_some());
+        assert!(ui.faction_dirty());
+        assert!(
+            ui.faction_panel
+                .as_ref()
+                .unwrap()
+                .retained_fields()
+                .iter()
+                .any(|(label, text, _)| *label == "Member role" && *text == "submitted role late")
+        );
+        assert!(ui.candidate_editor().is_err());
+        ui.discard_external_draft();
+        assert!(!ui.faction_dirty());
+        ui.faction_input(&e, affiliations::Input::MemberRole).text = "detached late".into();
+        assert!(ui.faction_dirty());
+        assert_eq!(ui.retained_faction_input().0, "detached late");
+    }
+}
+
+fn npc_editor_fixture() -> State {
+    use serde_json::json;
+    let mut ui = State::new();
+    ui.starting = false;
+    let npc:NpcRecord=serde_json::from_value(json!({
+        "id":"npc-1","name":"Scout","presentation":{"playerDescription":"Public"},
+        "notes":[{"type":"p","children":[{"text":"Secret","bold":true,"futureMark":{"keep":true}}]},{"type":"widget","children":[{"text":"Opaque"}]}]
+    })).unwrap();
+    ui.model.campaign = Some(CampaignOverview {
+        id: "campaign".into(),
+        name: "Synthetic".into(),
+        statblock_field_set: None,
+        npcs: vec![npc.clone()],
+        locations: vec![],
+        factions: vec![],
+        record_lifecycle: Default::default(),
+        sessions: vec![],
+        threads: vec![],
+        items: vec![],
+        maps: vec![],
+        creature_definitions: vec![],
+        creature_instances: vec![],
+        scenes: vec![],
+    });
+    ui.model.revision = 7;
+    ui.model.description = TextEdit::new(npc.public_description());
+    ui.model.selected = Some(npc.clone());
+    ui.model.workspace=Some(serde_json::from_value(json!({
+        "campaignId":"campaign","workspaceRevision":1,"persisted":true,"layoutDirty":false,"canGoBack":false,"canGoForward":false,
+        "state":{"activeLayout":1,"layouts":[{"id":1,"name":"Default"}],"working":{"focusedPane":2,"sidebar":{"open":true,"width":240},
+            "tree":{"kind":"pane","id":2,"activeTab":3,"tabs":[{"id":3,"destination":{"kind":"record","recordKind":"npc","recordId":"npc-1"},"position":{}}]}}}
+    })).unwrap());
+    ui.model.editor_record = Some(AcceptedEditor {
+        campaign_id: "campaign".into(),
+        target: EditorTarget::Npc { id: "npc-1".into() },
+        revision: 7,
+        record: serde_json::to_value(npc).unwrap(),
+        item_fields: None,
+        origin_inspection: None,
+        places_inspection: None,
+        public_card_inspection: None,
+    });
+    ui.sync_editors(false).unwrap();
+    let lifecycle_scope = ui.focused_record_scope().unwrap();
+    ui.model.lifecycle_panel = Some(
+        LifecyclePanel::new(
+            lifecycle_scope.clone(),
+            LifecycleRecordResponse {
+                revision: lifecycle_scope.revision,
+                record: crate::record_lifecycle_view::LifecycleSummary {
+                    target: lifecycle_scope.target,
+                    name: "Scout".into(),
+                    name_truncated: false,
+                    status: RecordStatus::Active,
+                },
+            },
+        )
+        .unwrap(),
+    );
+    ui.npc_edit_scope = ui.npc_reference_scope();
+    ui
+}
+#[test]
+fn campaign_settings_exact_scope_read_only_and_dirty_priority() {
+    let mut ui = npc_editor_fixture();
+    ui.model.campaign.as_mut().unwrap().statblock_field_set =
+        Some(crate::client::CampaignFieldSet {
+            id: "future exact tag".into(),
+            version: 42,
+        });
+    let mut rt = rune::Runtime::new(ui, crate::view, (1200., 900.), rune::Env::new(true, 1.));
+    settle_inventory(&mut rt);
+    let scope = rt.state.settings_scope().unwrap();
+    rt.update(|s, tx| s.open_settings(Some(&scope), tx));
+    settle_inventory(&mut rt);
+    assert_eq!(rt.presented_focus_key(), Some("settings-close"));
+    let (epoch, field) = rt.state.settings_view().unwrap();
+    assert_eq!(field.unwrap().id, "future exact tag");
+    assert_eq!(field.unwrap().version, 42);
+    assert_eq!(
+        field.unwrap().label(),
+        "Unrecognized field set (preserved as imported)"
+    );
+    assert!(rt.state.palette_scope().is_some());
+    assert!(!rt.state.palette_allowed() && !rt.state.shell_mode_allowed());
+    assert!(rt.state.current_note_scopes().is_empty());
+    assert!(
+        rt.state
+            .submit(Box::new(|_| Ok(())), false)
+            .unwrap_err()
+            .contains("Close campaign settings")
+    );
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Escape,
+        mods: rune::Mods::default(),
+    });
+    settle_inventory(&mut rt);
+    assert!(rt.state.settings_view().is_none());
+    assert_eq!(rt.presented_focus_key(), Some("settings-open"));
+
+    rt.update(|s, tx| s.open_settings(Some(&scope), tx));
+    rt.update(|s, tx| s.close_settings(epoch, tx));
+    assert!(rt.state.settings_view().is_some(), "old close is rejected");
+    rt.state
+        .model
+        .campaign
+        .as_mut()
+        .unwrap()
+        .statblock_field_set
+        .as_mut()
+        .unwrap()
+        .version += 1;
+    assert!(
+        rt.state.settings_view().is_none(),
+        "changed accepted field tag invalidates before rendering"
+    );
+    rt.state.settings = None;
+    rt.state.generation += 1;
+    rt.update(|s, tx| s.open_settings(Some(&scope), tx));
+    assert!(
+        rt.state.settings_view().is_none(),
+        "stale host trigger is rejected"
+    );
+    rt.state.shell_mode = shell::Mode::Presenter;
+    assert!(rt.state.settings_scope().is_none());
+    rt.state.shell_mode = shell::Mode::Gm;
+    rt.state
+        .model
+        .description
+        .replace_text("private dirty description");
+    assert!(rt.state.settings_scope().is_none());
+    // Native exit must close the transient settings surface before normal policy.
+    let mut ui = npc_editor_fixture();
+    let scope = ui.settings_scope().unwrap();
+    ui.settings = Some((
+        1,
+        scope,
+        ui.campaign.as_ref().unwrap().statblock_field_set.clone(),
+    ));
+    assert!(!ui.request_exit(false));
+    assert!(ui.settings.is_none());
+}
+#[test]
+fn campaign_settings_field_identity_is_exact_not_inferred_from_npc() {
+    let known = crate::client::CampaignFieldSet {
+        id: "dnd-5.5e".into(),
+        version: 1,
+    };
+    assert_eq!(known.label(), "D&D 5.5e");
+    for (id, version) in [("dnd-5.5e", 2), ("DND-5.5e", 1), (" dnd-5.5e ", 1)] {
+        let tag = crate::client::CampaignFieldSet {
+            id: id.into(),
+            version,
+        };
+        assert_ne!(tag.label(), known.label());
+    }
+}
+#[test]
+fn palette_ime_stale_controls_and_background_submission_are_isolated() {
+    let mut rt = rune::Runtime::new(
+        npc_editor_fixture(),
+        crate::view,
+        (1200., 900.),
+        rune::Env::new(true, 1.),
+    );
+    settle_inventory(&mut rt);
+    rt.update(|s, tx| s.open_palette(palette::Kind::Search, tx));
+    settle_inventory(&mut rt);
+    assert_eq!(rt.presented_focus_key(), Some("palette-input"));
+    let epoch = rt.state.palette.as_ref().expect("palette open").epoch;
+    let (x, y) = rt.find("palette-input").unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle_inventory(&mut rt);
+    rt.ime(rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+    settle_inventory(&mut rt);
+    assert!(rt.state.palette.as_ref().unwrap().field.is_composing());
+    rt.update(|s, tx| {
+        s.palette_choose(epoch, "", palette::Choice::New, tx);
+        s.close_palette(epoch, tx);
+    });
+    assert_eq!(
+        rt.state.palette.as_ref().unwrap().kind,
+        palette::Kind::Search
+    );
+    assert!(
+        rt.state
+            .submit(Box::new(|_| Ok(())), false)
+            .unwrap_err()
+            .contains("Close the command palette")
+    );
+    rt.ime(rune::Ime::Commit("確定".into()));
+    settle_inventory(&mut rt);
+    assert!(!rt.state.palette.as_ref().unwrap().field.is_composing());
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Escape,
+        mods: rune::Mods::default(),
+    });
+    settle_inventory(&mut rt);
+    assert!(rt.state.palette.is_none());
+    assert_eq!(rt.presented_focus_key(), Some("command-search-open"));
+    rt.update(|s, tx| s.open_palette(palette::Kind::Layout, tx));
+    settle_inventory(&mut rt);
+    rt.state.palette_input(epoch).replace_text("late old query");
+    assert_eq!(rt.state.palette.as_ref().unwrap().field.text, "");
+    assert_eq!(rt.state.stale_palette_text.text, "late old query");
+    rt.state
+        .model
+        .workspace
+        .as_mut()
+        .unwrap()
+        .workspace_revision += 1;
+    let current = rt.state.palette.as_ref().unwrap().epoch;
+    rt.state
+        .palette_input(current)
+        .replace_text("stale revision");
+    assert!(rt.state.palette.as_ref().unwrap().field.text.is_empty());
+}
+fn held_edit_test_setup(ui: &mut State) {
+    ui.model.active_path = Some("/synthetic/heartbeat.campaign".into());
+    ui.model.presenter=Some(serde_json::from_value(serde_json::json!({
+        "campaignId":"campaign","presentationRevision":4,"status":"paused","checkpointPaused":true,"elapsedMs":100,
+        "liveSelection":{"kind":"blank"},"nextSelection":{"kind":"blank"},
+        "live":{"kind":"blank"},"next":{"kind":"blank"}
+    })).unwrap());
+    ui.sync_editors(false).unwrap();
+}
+
+fn mark_test_elapsed(ui: &mut State) -> crate::host_worker::Ticket {
+    let ticket = ui.worker.as_ref().unwrap().outstanding().unwrap().clone();
+    let now = Instant::now();
+    ui.heartbeat.sync(
+        Some((
+            crate::presenter_heartbeat::Guard {
+                host_generation: ui.generation,
+                campaign_id: "campaign".into(),
+                presentation_revision: 4,
+            },
+            100,
+        )),
+        now,
+    );
+    let attempt = ui.heartbeat.take_due(now + Duration::from_secs(5)).unwrap();
+    ui.heartbeat_pending = Some(HeartbeatPending {
+        ticket: ticket.clone(),
+        attempt,
+        path: ui.active_path.clone(),
+        mode_generation: ui.mode_generation,
+    });
+    assert!(ui.elapsed_heartbeat_only());
+    ticket
+}
+
+#[test]
+fn automatic_recovery_only_keeps_lifecycle_text_input_mounted() {
+    let mut ui = npc_editor_fixture();
+    let release = hold_test_worker(&mut ui);
+    let ticket = ui.worker.as_ref().unwrap().outstanding().unwrap().clone();
+    assert!(ui.blocked() && !ui.lifecycle_recovery_input_only());
+    ui.auto_recovery_pending = Some(ticket.clone());
+    assert!(ui.blocked() && ui.lifecycle_recovery_input_only());
+    ui.save_path
+        .replace_text("/tmp/synthetic-keystroke.campaign");
+    ui.auto_recovery_pending.as_mut().unwrap().id += 1;
+    assert!(!ui.lifecycle_recovery_input_only());
+    ui.auto_recovery_pending = Some(ticket);
+    ui.stop_requested = true;
+    assert!(!ui.lifecycle_recovery_input_only());
+    ui.stop_requested = false;
+    ui.auto_recovery_pending = None;
+    release_test_worker(&mut ui, release);
+}
+
+#[test]
+fn exact_elapsed_local_edit_entry_admits_no_authoritative_action() {
+    let mut ui = inventory_editor_fixture();
+    held_edit_test_setup(&mut ui);
+    let scope = ui.inventory_page_scope().unwrap();
+    let release = hold_test_worker(&mut ui);
+    assert!(!ui.local_edit_entry_allowed());
+    ui.begin_inventory_edit(&scope);
+    assert!(!ui.inventory_editing());
+    let ticket = mark_test_elapsed(&mut ui);
+    assert!(ui.local_edit_entry_allowed() && ui.blocked());
+    ui.stop_requested = true;
+    ui.begin_inventory_edit(&scope);
+    assert!(!ui.inventory_editing());
+    ui.stop_requested = false;
+    ui.show_keyboard_help = true;
+    ui.begin_inventory_edit(&scope);
+    assert!(!ui.inventory_editing());
+    ui.show_keyboard_help = false;
+    let mut stale = scope.clone();
+    stale.editor_epoch += 1;
+    ui.begin_inventory_edit(&stale);
+    assert!(!ui.inventory_editing());
+    ui.begin_inventory_edit(&scope);
+    assert!(ui.inventory_editing());
+    let accepted = ui.inventory_page_scope().unwrap();
+    // Even the exact accepted local editor cannot Apply/Cancel/history
+    // while the same authoritative worker is outstanding.
+    ui.apply_inventory_edit(&accepted);
+    ui.cancel_inventory_edit(&accepted);
+    ui.inventory_history(&accepted, false);
+    assert!(ui.inventory_editing());
+    assert_eq!(ui.worker.as_ref().unwrap().outstanding(), Some(&ticket));
+    ui.heartbeat_pending = None;
+    release_test_worker(&mut ui, release);
+
+    let mut ui = npc_editor_fixture();
+    held_edit_test_setup(&mut ui);
+    ui.npc_edit_scope = None;
+    let scope = ui.npc_reference_scope().unwrap();
+    let release = hold_test_worker(&mut ui);
+    let ticket = mark_test_elapsed(&mut ui);
+    ui.begin_npc_edit(&scope);
+    assert!(ui.npc_editing());
+    ui.npc_description_scoped_lens(&scope)
+        .replace_text("PRIVATE local during checkpoint");
+    assert!(ui.draft_dirty());
+    assert!(!ui.local_edit_entry_allowed());
+    ui.apply_npc_edit(&scope);
+    assert_eq!(ui.worker.as_ref().unwrap().outstanding(), Some(&ticket));
+    assert_eq!(ui.model.description.text, "PRIVATE local during checkpoint");
+    // Passive local Cancel has exact owner admission, never sends a new
+    // task, and cannot be borrowed by a stale ticket or sticky Stop.
+    let mut stale = scope.clone();
+    stale.npc_epoch += 1;
+    ui.cancel_npc_edit(&stale);
+    assert!(ui.draft_dirty());
+    ui.stop_requested = true;
+    ui.cancel_npc_edit(&scope);
+    assert!(ui.draft_dirty());
+    ui.stop_requested = false;
+    ui.heartbeat_pending.as_mut().unwrap().ticket.id += 1;
+    ui.cancel_npc_edit(&scope);
+    assert!(ui.draft_dirty());
+    ui.heartbeat_pending.as_mut().unwrap().ticket.id -= 1;
+    assert!(ui.npc_cancel_allowed());
+    ui.discard_external_draft();
+    assert!(ui.draft_dirty(), "generic discard must remain blocked");
+    ui.cancel_npc_edit(&scope);
+    assert!(!ui.draft_dirty() && !ui.npc_editing());
+    assert_eq!(ui.worker.as_ref().unwrap().outstanding(), Some(&ticket));
+    ui.heartbeat_pending = None;
+    release_test_worker(&mut ui, release);
+}
+
+#[test]
+fn exact_elapsed_dirty_layout_choice_is_local_prompt_only() {
+    let mut ui = npc_editor_fixture();
+    held_edit_test_setup(&mut ui);
+    let w = ui.model.workspace.as_mut().unwrap();
+    w.layout_dirty = true;
+    w.state
+        .layouts
+        .push(serde_json::from_value(serde_json::json!({"id": 4, "name": "Alternate"})).unwrap());
+    let mut rt = rune::Runtime::new(ui, crate::view, (1200., 900.), rune::Env::new(true, 1.));
+    settle_inventory(&mut rt);
+    rt.update(|s, tx| s.open_palette(palette::Kind::Layout, tx));
+    settle_inventory(&mut rt);
+    let epoch = rt.state.palette.as_ref().unwrap().epoch;
+    rt.state.palette_input(epoch).replace_text("Alternate");
+    rt.update(|_, _| {});
+    settle_inventory(&mut rt);
+    let release = hold_test_worker(&mut rt.state);
+    assert!(
+        !rt.state
+            .palette_choice_allowed(epoch, &palette::Choice::Layout(4))
+    );
+    let ticket = mark_test_elapsed(&mut rt.state);
+    assert!(
+        rt.state
+            .palette_choice_allowed(epoch, &palette::Choice::Layout(4))
+    );
+    assert!(
+        !rt.state
+            .palette_choice_allowed(epoch, &palette::Choice::Layout(1))
+    );
+    assert!(
+        !rt.state
+            .palette_choice_allowed(epoch, &palette::Choice::Manage)
+    );
+    rt.state.model.workspace.as_mut().unwrap().layout_dirty = false;
+    assert!(
+        !rt.state
+            .palette_choice_allowed(epoch, &palette::Choice::Layout(4))
+    );
+    rt.state.model.workspace.as_mut().unwrap().layout_dirty = true;
+    rt.state.stop_requested = true;
+    assert!(
+        !rt.state
+            .palette_choice_allowed(epoch, &palette::Choice::Layout(4))
+    );
+    rt.state.stop_requested = false;
+    rt.update(|s, tx| s.palette_choose(epoch, "wrong filter", palette::Choice::Layout(4), tx));
+    assert!(rt.state.palette.as_ref().unwrap().confirm.is_none());
+    rt.state.heartbeat_pending.as_mut().unwrap().ticket.id += 1;
+    assert!(
+        !rt.state
+            .palette_choice_allowed(epoch, &palette::Choice::Layout(4))
+    );
+    rt.state.heartbeat_pending.as_mut().unwrap().ticket.id -= 1;
+    rt.update(|_, _| {});
+    settle_inventory(&mut rt);
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Enter,
+        mods: rune::Mods::default(),
+    });
+    settle_inventory(&mut rt);
+    let p = rt.state.palette.as_ref().unwrap();
+    assert!(p.confirm.as_ref().is_some_and(|c| matches!(
+        c.action,
+        WorkspaceAction::SwitchLayout {
+            layout_id: 4,
+            disposition: None
+        }
+    )));
+    let confirm_epoch = p.epoch;
+    rt.update(|s, tx| s.palette_confirm(confirm_epoch, Disposition::Save, tx));
+    assert!(rt.state.palette.as_ref().unwrap().confirm.is_some());
+    assert_eq!(
+        rt.state.worker.as_ref().unwrap().outstanding(),
+        Some(&ticket)
+    );
+    rt.update(|s, tx| s.palette_confirm(confirm_epoch, Disposition::KeepEditing, tx));
+    assert!(rt.state.palette.as_ref().unwrap().confirm.is_none());
+    rt.state.heartbeat_pending = None;
+    release_test_worker(&mut rt.state, release);
+}
+
+#[test]
+fn palette_trigger_retains_focus_during_exact_elapsed_worker_without_admitting_commands() {
+    use serde_json::json;
+    let mut ui = npc_editor_fixture();
+    ui.model.active_path = Some("/synthetic/heartbeat.campaign".into());
+    ui.model.presenter=Some(serde_json::from_value(json!({
+        "campaignId":"campaign","presentationRevision":4,"status":"paused","checkpointPaused":true,"elapsedMs":100,
+        "liveSelection":{"kind":"blank"},"nextSelection":{"kind":"blank"},
+        "live":{"kind":"blank"},"next":{"kind":"blank"}
+    })).unwrap());
+    let mut rt = rune::Runtime::new(ui, crate::view, (1200., 900.), rune::Env::new(true, 1.));
+    settle_inventory(&mut rt);
+    rt.update(|s, tx| s.open_palette(palette::Kind::Search, tx));
+    settle_inventory(&mut rt);
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Escape,
+        mods: rune::Mods::default(),
+    });
+    settle_inventory(&mut rt);
+    assert_eq!(rt.presented_focus_key(), Some("command-search-open"));
+
+    let release = hold_test_worker(&mut rt.state);
+    assert!(
+        !rt.state.palette_allowed(),
+        "ordinary serial worker is still blocking"
+    );
+    let ticket = rt
+        .state
+        .worker
+        .as_ref()
+        .unwrap()
+        .outstanding()
+        .unwrap()
+        .clone();
+    let now = Instant::now();
+    rt.state.heartbeat.sync(
+        Some((
+            crate::presenter_heartbeat::Guard {
+                host_generation: rt.state.generation,
+                campaign_id: "campaign".into(),
+                presentation_revision: 4,
+            },
+            100,
+        )),
+        now,
+    );
+    let attempt = rt
+        .state
+        .heartbeat
+        .take_due(now + Duration::from_secs(5))
+        .unwrap();
+    rt.state.heartbeat_pending = Some(HeartbeatPending {
+        ticket: ticket.clone(),
+        attempt,
+        path: rt.state.active_path.clone(),
+        mode_generation: rt.state.mode_generation,
+    });
+    // Force actual Rune re-render while worker stays outstanding.
+    rt.update(|_, _| {});
+    settle_inventory(&mut rt);
+    assert!(rt.state.blocked() && rt.state.elapsed_heartbeat_only());
+    assert!(rt.state.palette_allowed());
+    assert_eq!(rt.presented_focus_key(), Some("command-search-open"));
+    for _ in 0..30 {
+        rt.frame(1. / 60.);
+        assert_eq!(rt.presented_focus_key(), Some("command-search-open"));
+    }
+    // Exact elapsed-only exception cannot be borrowed by a stale ticket,
+    // stale scope, modal, dirty record, uncertainty or Stop.
+    rt.state.heartbeat_pending.as_mut().unwrap().ticket.id += 1;
+    assert!(!rt.state.palette_allowed());
+    rt.state.heartbeat_pending.as_mut().unwrap().ticket.id -= 1;
+    rt.state.model.active_path = Some("/synthetic/other.campaign".into());
+    assert!(!rt.state.palette_allowed());
+    rt.state.model.active_path = Some("/synthetic/heartbeat.campaign".into());
+    rt.state.mode_generation += 1;
+    assert!(!rt.state.palette_allowed());
+    rt.state.mode_generation -= 1;
+    rt.state
+        .model
+        .workspace
+        .as_mut()
+        .unwrap()
+        .workspace_revision += 1;
+    assert!(!rt.state.palette_allowed());
+    rt.state
+        .model
+        .workspace
+        .as_mut()
+        .unwrap()
+        .workspace_revision -= 1;
+    rt.state
+        .model
+        .presenter
+        .as_mut()
+        .unwrap()
+        .presentation_revision += 1;
+    assert!(!rt.state.palette_allowed());
+    rt.state
+        .model
+        .presenter
+        .as_mut()
+        .unwrap()
+        .presentation_revision -= 1;
+    rt.state.stop_requested = true;
+    assert!(!rt.state.palette_allowed());
+    rt.state.stop_requested = false;
+    rt.state.reconcile_required = Some("Synthetic uncertainty".into());
+    assert!(!rt.state.palette_allowed());
+    rt.state.reconcile_required = None;
+    rt.state.show_recovery = true;
+    assert!(!rt.state.palette_allowed());
+    rt.state.show_recovery = false;
+    rt.state.model.description.replace_text("Local dirty draft");
+    assert!(!rt.state.palette_allowed());
+    rt.state.model.description.replace_text("Public");
+    assert!(rt.state.palette_allowed());
+    // Actual trigger opens locally, but no query or choice may enter
+    // the serial worker until the exact heartbeat returns. The native
+    // X11 acceptance test independently exercises the global shortcut.
+    let (x, y) = rt.find("command-search-open").unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle_inventory(&mut rt);
+    assert_eq!(rt.presented_focus_key(), Some("palette-input"));
+    let epoch = rt.state.palette.as_ref().unwrap().epoch;
+    assert!(!rt.state.palette_admitted(epoch));
+    rt.update(|s, tx| {
+        s.palette_input(epoch).replace_text("new layout");
+        s.palette_choose(epoch, "new layout", palette::Choice::New, tx);
+        s.poll_palette(10.0, tx);
+        s.poll_palette(11.0, tx);
+    });
+    settle_inventory(&mut rt);
+    assert_eq!(rt.state.palette.as_ref().unwrap().field.text, "new layout");
+    assert!(rt.state.palette.as_ref().unwrap().pending.is_none());
+    assert_eq!(
+        rt.state.palette.as_ref().unwrap().kind,
+        palette::Kind::Search
+    );
+    assert_eq!(
+        rt.state.worker.as_ref().unwrap().outstanding(),
+        Some(&ticket)
+    );
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Escape,
+        mods: rune::Mods::default(),
+    });
+    settle_inventory(&mut rt);
+    assert_eq!(rt.presented_focus_key(), Some("command-search-open"));
+    assert!(rt.state.palette.is_none() && rt.state.palette_allowed());
+    rt.state.heartbeat_pending = None;
+    release_test_worker(&mut rt.state, release);
+}
+#[test]
+fn elapsed_navigation_retains_one_exact_intent_and_cancels_dirty_or_stale() {
+    use crate::workspace::Direction;
+    use serde_json::json;
+    let mut ui = npc_editor_fixture();
+    ui.model.active_path = Some("/synthetic/heartbeat.campaign".into());
+    let w = ui.model.workspace.as_mut().unwrap();
+    w.can_go_back = true;
+    w.can_go_forward = true;
+    ui.model.presenter = Some(serde_json::from_value(json!({
+        "campaignId":"campaign","presentationRevision":4,"status":"paused","checkpointPaused":true,"elapsedMs":100,
+        "liveSelection":{"kind":"blank"},"nextSelection":{"kind":"blank"},
+        "live":{"kind":"blank"},"next":{"kind":"blank"}
+    })).unwrap());
+    let idle_scope = ui.gm_shell_nav_scope().unwrap();
+    let release = hold_test_worker(&mut ui);
+    let ticket = ui.worker.as_ref().unwrap().outstanding().unwrap().clone();
+    assert!(!ui.gm_navigation_available());
+    ui.gm_shell_nav(Some(&idle_scope), Direction::Back);
+    assert!(
+        !ui.gm_navigation_pending(),
+        "ordinary worker cannot borrow the slot"
+    );
+    let now = Instant::now();
+    ui.heartbeat.sync(
+        Some((
+            crate::presenter_heartbeat::Guard {
+                host_generation: ui.generation,
+                campaign_id: "campaign".into(),
+                presentation_revision: 4,
+            },
+            100,
+        )),
+        now,
+    );
+    let attempt = ui.heartbeat.take_due(now + Duration::from_secs(5)).unwrap();
+    ui.heartbeat_pending = Some(HeartbeatPending {
+        ticket: ticket.clone(),
+        attempt: attempt.clone(),
+        path: ui.active_path.clone(),
+        mode_generation: ui.mode_generation,
+    });
+    assert!(ui.gm_navigation_available());
+    ui.gm_shell_nav(Some(&idle_scope), Direction::Back);
+    assert!(ui.gm_navigation_pending());
+    assert!(!ui.gm_navigation_available());
+    ui.gm_shell_nav(Some(&idle_scope), Direction::Forward);
+    let pending = ui.deferred_gm_navigation.as_ref().unwrap();
+    assert!(matches!(
+        pending.intent,
+        GmNavigation::History(Direction::Back)
+    ));
+    assert_eq!(pending.heartbeat_ticket, ticket);
+    assert_eq!(pending.heartbeat_attempt, attempt);
+    assert!(ui.deferred_navigation_current(pending));
+    assert!(!ui.cancel_stale_gm_navigation());
+    assert_eq!(ui.worker.as_ref().unwrap().outstanding(), Some(&ticket));
+
+    // The accepted edge and its mount are required even if the campaign
+    // revision somehow remained unchanged. Never replace an old intent.
+    ui.model.workspace.as_mut().unwrap().can_go_back = false;
+    assert!(ui.cancel_stale_gm_navigation());
+    assert!(!ui.gm_navigation_pending());
+    ui.model.workspace.as_mut().unwrap().can_go_back = true;
+    ui.gm_shell_nav(Some(&idle_scope), Direction::Back);
+    ui.model
+        .workspace
+        .as_mut()
+        .unwrap()
+        .state
+        .working
+        .focused_pane += 1;
+    assert!(ui.cancel_stale_gm_navigation());
+    ui.model
+        .workspace
+        .as_mut()
+        .unwrap()
+        .state
+        .working
+        .focused_pane -= 1;
+    ui.gm_shell_nav(Some(&idle_scope), Direction::Forward);
+    ui.model.description.replace_text("Private draft");
+    assert!(ui.cancel_stale_gm_navigation());
+    assert_eq!(ui.model.description.text, "Private draft");
+    ui.model.description.replace_text("Public");
+    ui.gm_shell_nav(Some(&idle_scope), Direction::Back);
+    assert!(ui.gm_navigation_pending());
+    ui.editor_generation = ui.editor_generation.wrapping_add(1);
+    assert!(
+        ui.cancel_stale_gm_navigation(),
+        "even clean local input incarnation changed"
+    );
+    ui.gm_shell_nav(Some(&idle_scope), Direction::Back);
+    assert!(ui.gm_navigation_pending());
+    ui.show_keyboard_help = true;
+    assert!(ui.cancel_stale_gm_navigation());
+    ui.show_keyboard_help = false;
+    ui.gm_shell_nav(Some(&idle_scope), Direction::Back);
+    assert!(ui.gm_navigation_pending());
+    ui.stop_requested = true;
+    assert!(ui.cancel_stale_gm_navigation());
+    ui.stop_requested = false;
+    ui.gm_shell_nav(Some(&idle_scope), Direction::Back);
+    assert!(ui.gm_navigation_pending());
+    ui.heartbeat_pending.as_mut().unwrap().ticket.id += 1;
+    assert!(ui.cancel_stale_gm_navigation());
+    ui.heartbeat_pending.as_mut().unwrap().ticket.id -= 1;
+    ui.gm_shell_nav(Some(&idle_scope), Direction::Back);
+    assert!(ui.gm_navigation_pending());
+    ui.request_stop();
+    assert!(!ui.gm_navigation_pending());
+    assert!(ui.stop_requested);
+    assert_eq!(ui.worker.as_ref().unwrap().outstanding(), Some(&ticket));
+    ui.heartbeat_pending = None;
+    release_test_worker(&mut ui, release);
+}
+fn npc_reference_fixture() -> State {
+    use serde_json::json;
+    let mut ui = npc_editor_fixture();
+    let reference = json!({
+        "background":"Original story","wants":"","ideals":"","bond":"","flaw":"","secrets":"PRIVATE_OLD",
+        "reaction":"","personality":"","mannerisms":"","notableActions":"","voice":"","allies":"","enemies":"","other":""
+    });
+    let record = &mut ui.model.editor_record.as_mut().unwrap().record;
+    record["presentation"] = json!({
+        "playerDescription":"Public", "banner":null, "portrait":null,
+        "gmReference":reference,"statblock":{"fieldSetId":"dnd-5.5e","fieldSetVersion":1,"tokenImage":null,
+          "data":{"alignment":"Neutral", "languages":"Old", "opaque":{"keep":[0,false,null]}}},
+        "relationships":[],"locations":[],"factions":[]
+    });
+    ui.model.selected = Some(serde_json::from_value(record.clone()).unwrap());
+    ui.loaded_editor = None;
+    ui.sync_editors(false).unwrap();
+    ui
+}
+#[test]
+fn npc_page_artwork_staged_slots_share_one_exact_owner_candidate() {
+    use artwork::Slot;
+    use serde_json::json;
+    let mut ui = npc_reference_fixture();
+    let scope = ui.npc_reference_scope().unwrap();
+    ui.open_npc_artwork(&scope, Slot::NpcBanner);
+    assert!(ui.artwork_editor.guard().is_none());
+    ui.begin_npc_edit(&scope);
+    ui.npc_description_scoped_lens(&scope)
+        .replace_text("New public description");
+    let original = ui.loaded_editor.as_ref().unwrap().record.clone();
+    let raw = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAFklEQVR4nGOQS9nyH4T/MzCAMQPpAgBxxCGZy1uojAAAAABJRU5ErkJggg==";
+    let prepared = campaign_media::prepare_image_base64(raw).unwrap();
+    let stage = |ui: &mut State, slot: Slot, cancel: bool| {
+        ui.open_npc_artwork(&scope, slot);
+        let guard = ui.artwork_editor.guard().unwrap().clone();
+        assert!(ui.artwork_guard_current(&guard));
+        assert!(ui.artwork_dirty());
+        assert!(
+            ui.artwork_editor
+                .choose_path(&guard, "synthetic.png".into())
+        );
+        let ticket = ui.artwork_editor.start_prepare(&guard).unwrap();
+        let image = artwork::Prepared::verify(
+            slot,
+            prepared.data_url.clone(),
+            prepared.width,
+            prepared.height,
+        )
+        .unwrap();
+        ui.artwork_editor
+            .complete_prepare(&ticket, &guard.scope, Ok(image))
+            .unwrap();
+        if cancel {
+            ui.discard_artwork();
+        } else {
+            ui.apply_artwork();
+        }
+        assert!(ui.artwork_editor.guard().is_none());
+        assert!(ui.npc_editing());
+        assert_eq!(ui.model.revision, scope.revision);
+        assert_eq!(ui.model.editor_record.as_ref().unwrap().record, original);
+        assert!(!ui.artwork_editor.choose_path(&guard, "stale.png".into()));
+    };
+    stage(&mut ui, Slot::NpcBanner, false);
+    stage(&mut ui, Slot::NpcPortrait, true);
+    stage(&mut ui, Slot::NpcToken, false);
+    assert_eq!(ui.npc_artwork_slots.len(), 2);
+    let Some(EditorSubmission::Npc(submission)) = ui.candidate_editor().unwrap() else {
+        panic!("expected whole NPC submission");
+    };
+    let mut expected = original.clone();
+    expected["presentation"]["playerDescription"] = json!("New public description");
+    for slot in [Slot::NpcBanner, Slot::NpcToken] {
+        *expected.pointer_mut(slot.pointer()).unwrap() =
+            json!({"type":"img","url":prepared.data_url});
+    }
+    assert_eq!(submission.expected_record().unwrap(), expected);
+    ui.save_with_draft();
+    assert!(ui.status.contains("before Save"));
+    assert_eq!(ui.npc_artwork_slots.len(), 2);
+    ui.cancel_npc_edit(&scope);
+    assert!(ui.npc_artwork_slots.is_empty());
+    assert!(!ui.draft_dirty() && !ui.npc_editing());
+    assert_eq!(ui.model.editor_record.as_ref().unwrap().record, original);
+    assert!(ui.candidate_editor().unwrap().is_none());
+}
+
+#[test]
+fn npc_artwork_open_preserves_composition_and_pending_private_note_image() {
+    use artwork::Slot;
+    let mut ui = npc_reference_fixture();
+    let scope = ui.npc_reference_scope().unwrap();
+    ui.begin_npc_edit(&scope);
+    let mut rt = rune::Runtime::new(ui, npc_test_view, (1500., 2000.), rune::Env::new(true, 1.));
+    settle_inventory(&mut rt);
+    let tap = |rt: &mut rune::Runtime<State>, key: &str| {
+        let (x, y) = rt.find(key).unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle_inventory(rt);
+    };
+    tap(&mut rt, "description-field");
+    rt.ime(rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+    settle_inventory(&mut rt);
+    assert!(rt.state.description.is_composing());
+    rt.state.open_npc_artwork(&scope, Slot::NpcBanner);
+    assert!(rt.state.artwork_editor.guard().is_none());
+    assert!(rt.state.description.is_composing());
+    rt.ime(rune::Ime::Commit("確定".into()));
+    settle_inventory(&mut rt);
+    assert!(!rt.state.description.is_composing());
+    let scopes = rt.state.current_note_scopes();
+    rt.state.refresh_note_bindings(&scopes);
+    rt.invalidate();
+    settle_inventory(&mut rt);
+    tap(&mut rt, "npc-notes-structure-toggle");
+    tap(&mut rt, "npc-notes-select-block-0");
+    tap(&mut rt, "npc-notes-image-after-0");
+    assert!(rt.state.npc_notes.image_edit_pending());
+    rt.state.open_npc_artwork(&scope, Slot::NpcPortrait);
+    assert!(rt.state.artwork_editor.guard().is_none());
+    assert!(rt.state.npc_notes.image_edit_pending());
+}
+
+#[test]
+fn npc_artwork_subeditor_rejects_changed_mount_and_retains_late_path() {
+    use artwork::Slot;
+    let mut ui = npc_reference_fixture();
+    let scope = ui.npc_reference_scope().unwrap();
+    ui.begin_npc_edit(&scope);
+    ui.open_npc_artwork(&scope, Slot::NpcPortrait);
+    let guard = ui.artwork_editor.guard().unwrap().clone();
+    assert!(ui.artwork_guard_current(&guard));
+    ui.model.pending = Some(PendingAction::Close);
+    assert!(!ui.artwork_guard_current(&guard));
+    ui.apply_artwork();
+    assert!(ui.npc_artwork_slots.is_empty());
+    ui.model.pending = None;
+    ui.stop_requested = true;
+    assert!(!ui.artwork_guard_current(&guard));
+    ui.stop_requested = false;
+    assert!(ui.artwork_guard_current(&guard));
+    ui.npc_epoch = ui.npc_epoch.wrapping_add(1);
+    assert!(!ui.artwork_guard_current(&guard));
+    assert!(ui.artwork_lens().guard().is_none());
+    ui.artwork_input_lens().path_field(&guard, false).text = "retained-stale.png".into();
+    assert!(ui.detect_late_artwork());
+    assert!(ui.candidate_editor().is_err());
+    assert!(
+        ui.artwork_late_paths()
+            .iter()
+            .any(|(path, _)| *path == "retained-stale.png")
+    );
+    ui.discard_external_draft();
+    assert!(ui.npc_artwork_subeditor.is_none());
+    assert!(!ui.draft_dirty());
+}
+
+#[test]
+fn npc_private_reference_combines_with_notes_and_description_and_ack_exactly() {
+    use crate::npc_private_reference::ReferenceField;
+    use serde_json::json;
+    let mut ui = npc_reference_fixture();
+    let scope = ui.npc_reference_scope().unwrap();
+    assert!(!ui.npc_editing());
+    ui.begin_npc_edit(&scope);
+    assert!(ui.npc_editing());
+    ui.npc_reference
+        .as_mut()
+        .unwrap()
+        .test_show_optional(crate::npc_private_reference::Section::Narrative);
+    let input = ui
+        .npc_reference
+        .as_ref()
+        .unwrap()
+        .test_narrative_input(ReferenceField::Voice);
+    ui.npc_reference_input(&input)
+        .replace_text("PRIVATE new voice");
+    ui.model.description.replace_text("New public text");
+    // Exact notes candidate may already contain local structural edits;
+    // inject a changed private leaf through the existing Rune owner view.
+    ui.dock_measurement(2, [0., 0., 1400., 2400.], 1.);
+    let mut rt = rune::Runtime::new(ui, npc_test_view, (1400., 2400.), rune::Env::new(true, 1.));
+    settle_inventory(&mut rt);
+    type_npc(&mut rt, "npc-notes-leaf-0-c0", " appended");
+    let ui = &mut rt.state;
+    assert!(ui.npc_reference_dirty() && ui.draft_dirty());
+    let submission = ui.candidate_editor().unwrap().unwrap();
+    let EditorSubmission::Npc(s) = &submission else {
+        panic!("one combined NPC candidate");
+    };
+    assert_eq!(s.description, "New public text");
+    assert_eq!(s.notes[0]["children"][0]["text"], "Secret appended");
+    let mut expected = s.original.presentation.clone();
+    expected["playerDescription"] = json!("New public text");
+    expected["gmReference"]["voice"] = json!("PRIVATE new voice");
+    assert_eq!(s.presentation, expected);
+    let mut raw = serde_json::to_value(&s.original).unwrap();
+    raw["presentation"] = expected;
+    raw["notes"] = s.notes.clone();
+    let response = AcceptedEditor {
+        campaign_id: "campaign".into(),
+        target: EditorTarget::Npc { id: "npc-1".into() },
+        revision: 8,
+        record: raw,
+        item_fields: None,
+        origin_inspection: None,
+        places_inspection: None,
+        public_card_inspection: None,
+    };
+    assert!(submission.matches_ack(&response));
+    let mut malformed = response.clone();
+    malformed.record["presentation"]["statblock"]["data"]["opaque"] = json!("bad");
+    assert!(!submission.matches_ack(&malformed));
+    let mut wrong_revision = response.clone();
+    wrong_revision.revision = 7;
+    assert!(!submission.matches_ack(&wrong_revision));
+    // A late local field after submission must not be erased by even an
+    // exact host acknowledgement. Compare the actual local candidate.
+    ui.npc_reference_input(&input)
+        .replace_text("PRIVATE late voice");
+    let ack = EditorAck {
+        first_saved_path: None,
+        submission,
+        accepted: response,
+    };
+    assert!(
+        ui.accept_editor_ack(ack, "New public text", None, None)
+            .is_err()
+    );
+    assert!(ui.npc_reference_dirty() && ui.npc_notes.is_dirty());
+    assert!(
+        ui.npc_reference
+            .as_ref()
+            .unwrap()
+            .retained_fields()
+            .any(|(label, text, _)| label == "Voice" && text == "PRIVATE late voice")
+    );
+}
+#[test]
+fn npc_private_reference_stale_package_host_hidden_input_is_detached() {
+    use crate::npc_private_reference::ReferenceField;
+    let mut ui = npc_reference_fixture();
+    let old = ui.npc_reference_scope().unwrap();
+    ui.begin_npc_edit(&old);
+    let input = ui
+        .npc_reference
+        .as_ref()
+        .unwrap()
+        .test_narrative_input(ReferenceField::Secrets);
+    // Clean first Save/path change with same owner/revision must rebind.
+    ui.model.active_path = Some("/tmp/new-synthetic.campaign".into());
+    ui.sync_editors(false).unwrap();
+    let new = ui.npc_reference_scope().unwrap();
+    assert_ne!(old, new);
+    assert_eq!(ui.npc_reference.as_ref().unwrap().scope(), &new);
+    assert!(!ui.npc_editing());
+    ui.npc_reference_input(&input)
+        .replace_text("PRIVATE detached old package");
+    assert!(ui.npc_reference_detached_dirty());
+    assert!(ui.candidate_editor().is_err());
+    assert!(ui.detect_late_reference());
+    assert!(
+        ui.retained_reference_input()
+            .iter()
+            .any(|(text, _)| *text == "PRIVATE detached old package")
+    );
+    ui.discard_external_draft();
+    assert!(!ui.npc_reference_dirty());
+    let mount_before = ui.npc_reference_scope().unwrap();
+    if let crate::workspace::Node::Pane {
+        active_tab, tabs, ..
+    } = &mut ui.model.workspace.as_mut().unwrap().state.working.tree
+    {
+        tabs[0].id = 17;
+        *active_tab = Some(17);
+    } else {
+        panic!("expected fixture pane");
+    }
+    ui.sync_editors(false).unwrap();
+    let new = ui.npc_reference_scope().unwrap();
+    assert_ne!(mount_before.mount, new.mount);
+    assert_eq!(ui.npc_reference.as_ref().unwrap().scope(), &new);
+    ui.begin_npc_edit(&new);
+    ui.npc_reference
+        .as_mut()
+        .unwrap()
+        .test_show_optional(crate::npc_private_reference::Section::Narrative);
+    let input = ui
+        .npc_reference
+        .as_ref()
+        .unwrap()
+        .test_narrative_input(ReferenceField::Voice);
+    ui.model.pending = Some(PendingAction::Close);
+    assert!(!ui.npc_reference_panel_allowed());
+    ui.model.pending = None;
+    ui.shell_mode = shell::Mode::Presenter;
+    ui.generation += 1;
+    ui.npc_reference_input(&input)
+        .replace_text("PRIVATE detached old host");
+    assert!(ui.npc_reference_detached_dirty());
+    assert!(
+        ui.npc_reference
+            .as_ref()
+            .unwrap()
+            .retained_fields()
+            .next()
+            .is_none()
+    );
+    assert!(ui.candidate_editor().is_err());
+}
+
+#[test]
+fn private_artwork_render_yields_to_explicit_clipboard_selection() {
+    use serde_json::json;
+    let mut ui = npc_editor_fixture();
+    ui.model.active_path = Some("/tmp/synthetic.campaign".into());
+    let lifecycle_scope = ui.focused_record_scope().unwrap();
+    ui.model.lifecycle_panel = Some(
+        LifecyclePanel::new(
+            lifecycle_scope.clone(),
+            LifecycleRecordResponse {
+                revision: lifecycle_scope.revision,
+                record: crate::record_lifecycle_view::LifecycleSummary {
+                    target: lifecycle_scope.target,
+                    name: "Synthetic scout".into(),
+                    name_truncated: false,
+                    status: RecordStatus::Active,
+                },
+            },
+        )
+        .unwrap(),
+    );
+    let record = ui.model.editor_record.as_mut().unwrap();
+    record.record["presentation"]["banner"] = json!({
+        "type":"img", "url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAFklEQVR4nGOQS9nyH4T/MzCAMQPpAgBxxCGZy1uojAAAAABJRU5ErkJggg=="
+    });
+    let notes = record.record["notes"].clone();
+    ui.loaded_editor = Some(record.clone());
+    assert!(ui.private_artwork_scope().is_some());
+    let scope = ui.current_note_scopes().pop().unwrap();
+    let doc = crate::rich_notes::RichNoteDocument::from_value(notes).unwrap();
+    let selection = note_media::Selection::new(
+        scope.clone(),
+        &doc,
+        crate::rich_notes::NotePath::root(0),
+        note_media::Edit::InsertAfter,
+    )
+    .unwrap();
+    let mut clipboard = note_media::Draft::new(selection);
+    let pending = clipboard.start_clipboard(&scope, &doc).unwrap();
+    ui.note_clipboard_pending = Some(Box::new(pending));
+    let (wake, events) = std::sync::mpsc::channel();
+    let mut worker = Worker::start(
+        || Ok(()),
+        |_, mut task: Task| {
+            (task.operation)(&mut task.model).unwrap();
+            Ok(success_outcome(task.model))
+        },
+        move || {
+            let _ = wake.send(());
+        },
+    )
+    .unwrap();
+    events.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(matches!(worker.poll().unwrap(), Some(Event::Ready)));
+    ui.worker = Some(worker);
+    assert!(!ui.process_artwork_render());
+    assert!(ui.worker.as_ref().unwrap().outstanding().is_none());
+    assert!(ui.artwork_render_attempt.is_none());
+    ui.note_clipboard_pending = None;
+    assert!(ui.process_artwork_render());
+    assert!(matches!(
+        ui.note_media_pending,
+        Some(NoteMediaPending::Artwork(_))
+    ));
+    events.recv_timeout(Duration::from_secs(5)).unwrap();
+    let worker = ui.worker.as_mut().unwrap();
+    let Some(Event::Completed(receipt)) = worker.poll().unwrap() else {
+        panic!("expected private artwork result")
+    };
+    ui.adopt(receipt.ticket, receipt.result.unwrap());
+    assert!(ui.artwork_render_cache.is_some());
+    let worker = ui.worker.as_mut().unwrap();
+    worker.shutdown();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while worker.try_join().is_none() {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn private_note_scope_requires_exact_active_owner_and_gm_mode() {
+    let mut ui = npc_editor_fixture();
+    ui.model.active_path = Some("/tmp/synthetic.campaign".into());
+    let lifecycle_scope = ui.focused_record_scope().unwrap();
+    let lifecycle = LifecyclePanel::new(
+        lifecycle_scope.clone(),
+        LifecycleRecordResponse {
+            revision: lifecycle_scope.revision,
+            record: crate::record_lifecycle_view::LifecycleSummary {
+                target: lifecycle_scope.target,
+                name: "Synthetic scout".into(),
+                name_truncated: false,
+                status: RecordStatus::Active,
+            },
+        },
+    )
+    .unwrap();
+    ui.model.lifecycle_panel = Some(lifecycle.clone());
+    let scopes = ui.current_note_scopes();
+    assert_eq!(scopes.len(), 1);
+    assert_eq!(scopes[0].owner.id(), "npc-1");
+    assert!(ui.note_editors(&scopes[0].owner).is_some());
+    let other = note_media::Owner::Npc {
+        record_id: "different".into(),
+    };
+    assert!(ui.note_editors(&other).is_none());
+    assert!(ui.note_editors_mut(&other).is_none());
+    assert!(ui.refresh_note_bindings(&scopes));
+    let artwork_scope = ui.artwork_scope().unwrap();
+    ui.artwork_editor
+        .begin(
+            artwork_scope,
+            artwork::Slot::NpcBanner,
+            serde_json::json!({"id":"npc-1","presentation":{"banner":null}}),
+            None,
+        )
+        .unwrap();
+    let artwork_guard = ui.artwork_editor.guard().unwrap().clone();
+    assert!(ui.current_note_scopes().is_empty());
+    assert!(!ui.note_structure_allowed());
+    assert!(ui.refresh_note_bindings(&[]));
+    assert!(ui.artwork_editor.discard(&artwork_guard));
+    assert_eq!(ui.current_note_scopes(), scopes);
+    assert!(ui.refresh_note_bindings(&scopes));
+    ui.model.lifecycle_panel = None;
+    assert!(ui.current_note_scopes().is_empty());
+    assert!(!ui.note_structure_allowed());
+    assert!(ui.refresh_note_bindings(&[]));
+    ui.model.lifecycle_panel = Some(lifecycle);
+    assert_eq!(ui.current_note_scopes(), scopes);
+    assert!(ui.refresh_note_bindings(&scopes));
+    // Modal surfaces hide the focused owner; queued note image actions
+    // and old field callbacks must not remain admitted beneath them.
+    ui.show_keyboard_help = true;
+    assert!(ui.current_note_scopes().is_empty());
+    assert!(!ui.note_structure_allowed());
+    ui.show_keyboard_help = false;
+    ui.show_recovery = true;
+    assert!(ui.current_note_scopes().is_empty());
+    assert!(!ui.note_structure_allowed());
+    ui.show_recovery = false;
+    let palette_scope = ui.palette_scope().unwrap();
+    ui.palette = Some(palette::Palette::new(
+        palette_scope,
+        1,
+        palette::Kind::Search,
+    ));
+    assert!(ui.current_note_scopes().is_empty());
+    assert!(!ui.note_structure_allowed());
+    ui.palette = None;
+    ui.model.pending = Some(PendingAction::Close);
+    assert!(ui.current_note_scopes().is_empty());
+    assert!(!ui.note_structure_allowed());
+    ui.model.pending = None;
+    ui.shell_mode = shell::Mode::Presenter;
+    assert!(ui.current_note_scopes().is_empty());
+    assert!(!ui.note_structure_allowed());
+    assert!(ui.refresh_note_bindings(&[]));
+    ui.shell_mode = shell::Mode::Gm;
+    ui.model.active_path = Some("/tmp/new-synthetic.campaign".into());
+    ui.generation += 1;
+    assert_ne!(ui.current_note_scopes(), scopes);
+}
+#[test]
+fn note_copy_authority_revokes_before_transient_modal_can_close_or_stop() {
+    let ui = npc_editor_fixture();
+    let mut rt = rune::Runtime::new(ui, crate::view, (1200., 900.), rune::Env::new(true, 1.));
+    settle_inventory(&mut rt);
+    let original = rt.state.note_copy_epoch.issue();
+    assert!(original.current());
+    // Deliberately open and close within one update, before any poll can
+    // observe the modal. An old rendered selection provider must fail.
+    rt.update(|s, tx| {
+        s.open_palette(palette::Kind::Search, tx);
+        let epoch = s.palette.as_ref().unwrap().epoch;
+        assert!(!original.current());
+        s.close_palette(epoch, tx);
+        assert!(!original.current());
+    });
+    settle_inventory(&mut rt);
+    let current = rt.state.note_copy_epoch.issue();
+    assert!(current.current() && !original.current());
+    rt.state.toggle_recovery_surface();
+    assert!(!current.current());
+    rt.state.toggle_recovery_surface();
+    let stop = rt.state.note_copy_epoch.issue();
+    rt.state.request_stop();
+    assert!(!stop.current());
+
+    // The session main-field editors survive an explicit read/edit
+    // toggle, so the shared authority must retire synchronously.
+    let mut session = session_place_fixture();
+    session.toggle_session_places();
+    assert!(!session.show_session_places && !session.session_editor.editing());
+    let read = session.note_copy_epoch.issue();
+    session.set_session_mode(true);
+    assert!(session.session_editor.editing() && !read.current());
+    let editing = session.note_copy_epoch.issue();
+    session.set_session_mode(true);
+    assert!(editing.current(), "no-op mode choice must not revoke");
+    session.set_session_mode(false);
+    assert!(!session.session_editor.editing() && !editing.current());
+}
+#[test]
+fn docking_adapter_rejects_stale_geometry_and_hidden_mode_without_host_action() {
+    let mut ui = npc_editor_fixture();
+    if let crate::workspace::Node::Pane { tabs, .. } =
+        &mut ui.model.workspace.as_mut().unwrap().state.working.tree
+    {
+        let mut other = tabs[0].clone();
+        other.id = 4;
+        other.destination = crate::workspace::Destination::Inventory {};
+        tabs.push(other);
+    } else {
+        panic!("synthetic pane");
+    }
+    assert!(ui.dock_allowed());
+    let scope = ui.dock_scope().unwrap();
+    let pane = docking::Pane {
+        id: 2,
+        body: docking::Rect {
+            x: 10.,
+            y: 100.,
+            width: 300.,
+            height: 300.,
+        },
+        tabs: vec![3, 4],
+    };
+    let sequence = ui.dock_event_sequence;
+    let status = ui.status.clone();
+    let read = || DockRead {
+        scope: scope.clone(),
+        sequence,
+        source: 2,
+        index: 1,
+        tab: 4,
+        point: Some([304., 250.]),
+        event: DockEvent::Hover,
+        remaining: 0,
+        panes: vec![pane.clone()],
+        missing: false,
+    };
+    ui.finish_dock_read(read());
+    assert!(matches!(
+        ui.docking_preview(2),
+        Some(docking::Intent::Split {
+            edge: docking::Edge::Right,
+            ..
+        })
+    ));
+    assert_eq!(ui.status, status);
+    ui.dock_measurement(2, [10., 100., 310., 300.], 1.);
+    assert!(ui.docking_preview(2).is_none());
+    let mut released = read();
+    released.event = DockEvent::Release;
+    ui.finish_dock_read(released);
+    assert_eq!(ui.status, status);
+    assert!(!ui.busy());
+    ui.toggle_shell_mode();
+    assert_eq!(ui.shell_mode, shell::Mode::Presenter);
+    assert!(!ui.dock_allowed());
+}
+#[test]
+fn sidebar_scope_rejects_stale_mode_and_dirty_text_and_uses_independent_default() {
+    let mut ui = npc_editor_fixture();
+    assert_eq!(ui.sidebar_preference().width, 240.);
+    ui.model.workspace.as_mut().unwrap().can_go_back = true;
+    let first_nav = ui.gm_shell_nav_scope().expect("GM navigation ready");
+    let status = ui.status.clone();
+    ui.model.active_path = Some("/synthetic/new.campaign".into());
+    ui.gm_shell_nav(Some(&first_nav), crate::workspace::Direction::Back);
+    assert_eq!(
+        ui.status, status,
+        "same revision and mode but different path cannot dispatch"
+    );
+    ui.model.active_path = None;
+    ui.model.campaign.as_mut().unwrap().id = "new-campaign".into();
+    ui.model.workspace.as_mut().unwrap().campaign_id = "new-campaign".into();
+    ui.gm_shell_nav(Some(&first_nav), crate::workspace::Direction::Back);
+    assert_eq!(
+        ui.status, status,
+        "same revision and mode but different campaign cannot dispatch"
+    );
+    ui.model.campaign.as_mut().unwrap().id = "campaign".into();
+    ui.model.workspace.as_mut().unwrap().campaign_id = "campaign".into();
+    let gm = ui.sidebar_scope().expect("GM sidebar ready");
+    ui.sidebar_drag = Some(sidebar::DragState::new(gm.clone(), 1));
+    assert!(!ui.shell_mode_allowed());
+    assert!(!ui.palette_allowed());
+    ui.sidebar_drag = None;
+    ui.toggle_shell_mode();
+    assert_eq!(ui.sidebar_preference(), Sidebar::default());
+    let current = ui
+        .sidebar_scope()
+        .expect("Presenter default supported pending discovery");
+    assert_ne!(current, gm);
+    let status = ui.status.clone();
+    ui.change_sidebar(
+        Some(&gm),
+        Sidebar {
+            open: false,
+            width: 240.,
+        },
+    );
+    assert_eq!(ui.status, status);
+    assert!(!ui.busy());
+    ui.presenter_sidebar_support = Some(false);
+    assert!(ui.sidebar_scope().is_none());
+    assert_eq!(ui.sidebar_preference(), Sidebar::default());
+    ui.toggle_shell_mode();
+    assert_eq!(ui.sidebar_preference().width, 240.);
+    assert!(
+        ui.sidebar_scope().is_some(),
+        "old host GM action unaffected"
+    );
+    ui.model.description.text = "retained private edit".into();
+    assert!(ui.sidebar_scope().is_none());
+    assert!(!ui.shell_mode_allowed());
+}
+#[test]
+fn shell_modes_readiness_and_late_private_draft_stay_local() {
+    use serde_json::json;
+    let mut empty = State::new();
+    empty.starting = false;
+    for a in [
+        PresenterAction::Play,
+        PresenterAction::Pause,
+        PresenterAction::Resume,
+        PresenterAction::Discard,
+        PresenterAction::New,
+        PresenterAction::Stop,
+    ] {
+        assert!(!empty.presenter_action_enabled(a));
+    }
+    let mut ui = npc_editor_fixture();
+    ui.model.active_path = Some("/tmp/synthetic.campaign".into());
+    ui.model.presenter=Some(serde_json::from_value(json!({"campaignId":"campaign","presentationRevision":7,"status":"stopped","checkpointPaused":false,"elapsedMs":0,
+        "liveSelection":{"kind":"blank"},"nextSelection":{"kind":"blank"},"live":{"kind":"blank"},"next":{"kind":"blank"}})).unwrap());
+    assert!(ui.presenter_action_enabled(PresenterAction::Play));
+    assert!(ui.presenter_action_enabled(PresenterAction::Stop));
+    assert!(!ui.presenter_action_enabled(PresenterAction::Pause));
+    assert!(!ui.presenter_action_enabled(PresenterAction::Resume));
+    let intent = ui.stage_intent(StageSelection::Blank {}).unwrap();
+    let workspace_revision = ui.workspace.as_ref().unwrap().workspace_revision;
+    let revision = ui.presenter.as_ref().unwrap().presentation_revision;
+    ui.toggle_shell_mode();
+    assert_eq!(ui.shell_mode, shell::Mode::Presenter);
+    assert_eq!(
+        ui.workspace.as_ref().unwrap().workspace_revision,
+        workspace_revision
+    );
+    assert_eq!(
+        ui.presenter.as_ref().unwrap().presentation_revision,
+        revision
+    );
+    let status = ui.status.clone();
+    ui.apply_stage_intent(intent);
+    assert_eq!(ui.status, status, "stale mode callback must not submit");
+    ui.model.description.text = "late private draft".into();
+    assert!(ui.reveal_late_gm_draft());
+    assert_eq!(ui.shell_mode, shell::Mode::Gm);
+    assert_eq!(ui.model.description.text, "late private draft");
+    assert!(!ui.shell_mode_allowed());
+    ui.toggle_shell_mode();
+    assert_eq!(ui.shell_mode, shell::Mode::Gm);
+}
+fn npc_test_view(state: &State, _: &mut rune::Cx<State>) -> rune::El {
+    let kit = rune_kit::Kit::neutral(true);
+    if state.editor_conflict.is_some() {
+        crate::workspace_view::recovery_editor(state, &kit)
+    } else {
+        crate::editor(state, &kit, 2, rune::col())
+    }
+}
+fn type_npc(runtime: &mut rune::Runtime<State>, key: &str, text: &str) {
+    let (x, y) = runtime.find(key).expect("mounted NPC field");
+    runtime.pointer_move(x, y);
+    runtime.pointer_down(x, y);
+    runtime.pointer_up(x, y);
+    settle_inventory(runtime);
+    runtime.paste(text);
+    settle_inventory(runtime);
+}
+#[test]
+fn npc_page_read_default_explicit_edit_cancel_and_pane_measurement() {
+    let mut ui = npc_reference_fixture();
+    assert!(!ui.npc_editing());
+    // Actual pane geometry, not global runtime dimensions.
+    ui.dock_measurement(2, [0., 0., 899., 2000.], 1.);
+    let mut rt = rune::Runtime::new(ui, npc_test_view, (1500., 2000.), rune::Env::new(true, 1.));
+    settle_inventory(&mut rt);
+    assert!(rt.find("npc-stacked-dossier").is_some());
+    assert!(rt.find("description-read").is_some());
+    assert!(rt.find("description-field").is_none());
+    assert!(rt.find("npc-reference-gm-background").is_none());
+    assert!(rt.find("npc-notes-structure-toggle").is_none());
+    rt.state.dock_measurement(2, [0., 0., 900., 2000.], 1.);
+    rt.invalidate();
+    settle_inventory(&mut rt);
+    assert!(rt.find("npc-wide-dossier").is_some());
+    assert!(rt.find("npc-narrative-column").is_some());
+    assert!(rt.find("npc-links-column").is_some());
+    let scope = rt.state.npc_reference_scope().unwrap();
+    rt.state.begin_npc_edit(&scope);
+    rt.invalidate();
+    settle_inventory(&mut rt);
+    assert!(rt.state.npc_editing());
+    assert!(rt.find("description-field").is_some());
+    assert!(rt.find("npc-reference-gm-background").is_some());
+    assert!(rt.find("npc-reference-stat-languages").is_some());
+    rt.state
+        .npc_description_scoped_lens(&scope)
+        .replace_text("Local edit");
+    assert!(rt.state.draft_dirty());
+    rt.state.cancel_npc_edit(&scope);
+    rt.invalidate();
+    settle_inventory(&mut rt);
+    assert!(!rt.state.npc_editing());
+    assert!(!rt.state.draft_dirty());
+    assert_eq!(rt.state.description.text, "Public");
+    // Old callback cannot target the newly opened exact owner either.
+    let next = rt.state.npc_reference_scope().unwrap();
+    assert_ne!(scope, next);
+    rt.state.begin_npc_edit(&next);
+    rt.state
+        .npc_description_scoped_lens(&scope)
+        .replace_text("Retained stale");
+    assert_eq!(rt.state.description.text, "Public");
+    assert_eq!(rt.state.stale_description.text, "Retained stale");
+}
+
+#[test]
+fn npc_name_page_draft_ime_cancel_exact_ack_and_stale_mount() {
+    let mut rt = rune::Runtime::new(
+        npc_reference_fixture(),
+        npc_test_view,
+        (1500., 2200.),
+        rune::Env::new(true, 1.),
+    );
+    settle_inventory(&mut rt);
+    assert!(rt.find("npc-identity-name").is_none());
+    let scope = rt.state.npc_reference_scope().unwrap();
+    rt.state.begin_npc_edit(&scope);
+    rt.invalidate();
+    settle_inventory(&mut rt);
+    let (x, y) = rt.find("npc-identity-name").expect("explicit name field");
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle_inventory(&mut rt);
+    rt.ime(rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+    settle_inventory(&mut rt);
+    assert!(rt.state.draft_dirty());
+    assert!(
+        rt.state
+            .candidate_editor()
+            .unwrap_err()
+            .contains("composing the NPC name")
+    );
+    rt.ime(rune::Ime::Commit("確定".into()));
+    settle_inventory(&mut rt);
+    let (mode, mount) = rt.state.npc_page_epochs(&scope);
+    rt.state
+        .npc_name_lens(&scope, mode, mount)
+        .replace_text("  Renamed guide  ");
+    rt.state
+        .npc_description_scoped_lens(&scope)
+        .replace_text("New public");
+    let submission = rt.state.candidate_editor().unwrap().unwrap();
+    let EditorSubmission::Npc(n) = &submission else {
+        panic!("NPC candidate");
+    };
+    assert_eq!(n.name, "Renamed guide");
+    assert_eq!(n.name_input, "  Renamed guide  ");
+    let expected = n.expected_record().unwrap();
+    assert_eq!(expected["name"], "Renamed guide");
+    assert_eq!(expected["presentation"]["playerDescription"], "New public");
+    assert_eq!(expected["notes"], n.original.notes);
+    assert!(n.matches_receipt(8, &expected));
+    let mut wrong = expected.clone();
+    wrong["name"] = serde_json::json!("Wrong");
+    assert!(!n.matches_receipt(8, &wrong));
+    rt.state.cancel_npc_edit(&scope);
+    assert!(!rt.state.draft_dirty());
+    assert_eq!(rt.state.npc_name_input().unwrap().text, "Scout");
+    let next = rt.state.npc_reference_scope().unwrap();
+    rt.state.begin_npc_edit(&next);
+    rt.state
+        .npc_name_lens(&scope, mode, mount)
+        .replace_text("Detached old name");
+    assert_eq!(rt.state.npc_name_input().unwrap().text, "Scout");
+    assert!(rt.state.detect_late_reference());
+    assert_eq!(rt.state.retained_npc_name()[1].0, "Detached old name");
+    assert!(rt.state.candidate_editor().is_err());
+}
+
+#[test]
+fn combined_npc_first_save_only_accepts_exact_new_package_receipt() {
+    for scenario in 0..6 {
+        let mut ui = npc_editor_fixture();
+        let scope = ui.npc_reference_scope().unwrap();
+        ui.npc_description_scoped_lens(&scope)
+            .replace_text("Saved combined draft");
+        let submission = ui.candidate_editor().unwrap().unwrap();
+        let EditorSubmission::Npc(npc) = &submission else {
+            panic!("NPC candidate");
+        };
+        let raw = npc.expected_record().unwrap();
+        let accepted = AcceptedEditor {
+            campaign_id: "campaign".into(),
+            target: EditorTarget::Npc { id: "npc-1".into() },
+            revision: 8,
+            record: raw.clone(),
+            item_fields: None,
+            origin_inspection: None,
+            places_inspection: None,
+            public_card_inspection: None,
+        };
+        assert!(submission.matches_ack(&accepted));
+        let guard = ui.guard();
+        let mut model = ui.model.snapshot();
+        let path = PathBuf::from("/synthetic/first.campaign");
+        model.active_path = Some(path.clone());
+        model.campaign_dirty = false;
+        model.revision = if scenario == 4 { 10 } else { 9 };
+        model.description = TextEdit::new("Saved combined draft");
+        let saved: NpcRecord = serde_json::from_value(raw).unwrap();
+        model.selected = Some(saved.clone());
+        model.campaign.as_mut().unwrap().npcs = vec![saved];
+        let lifecycle_scope = model.focused_record_scope().unwrap();
+        model.lifecycle_panel = Some(
+            LifecyclePanel::new(
+                lifecycle_scope.clone(),
+                LifecycleRecordResponse {
+                    revision: lifecycle_scope.revision,
+                    record: crate::record_lifecycle_view::LifecycleSummary {
+                        target: lifecycle_scope.target,
+                        name: "Scout".into(),
+                        name_truncated: false,
+                        status: RecordStatus::Active,
+                    },
+                },
+            )
+            .unwrap(),
+        );
+        let mut post_save_owner = accepted.clone();
+        post_save_owner.revision = model.revision;
+        if scenario == 5 {
+            post_save_owner.record["name"] = serde_json::json!("Unrelated host readback");
+        }
+        model.editor_record = Some(post_save_owner);
+        model.editor_ack = Some(EditorAck {
+            first_saved_path: match scenario {
+                1 => None,
+                2 => Some(PathBuf::from("/synthetic/other.campaign")),
+                _ => Some(path.clone()),
+            },
+            submission,
+            accepted,
+        });
+        if scenario == 3 {
+            ui.npc_description_scoped_lens(&scope)
+                .replace_text("Retain late input");
+        }
+        ui.adopt(
+            crate::host_worker::Ticket { id: 1, guard },
+            success_outcome(model),
+        );
+        assert_eq!(ui.active_path.as_ref(), Some(&path));
+        if scenario == 0 {
+            assert!(ui.editor_conflict.is_none(), "{:?}", ui.editor_conflict);
+            assert!(!ui.draft_dirty());
+            assert_eq!(ui.npc_reference_scope().unwrap().package_path, Some(path));
+        } else {
+            assert!(ui.editor_conflict.is_some(), "scenario {scenario}");
+            if scenario == 3 {
+                assert_eq!(ui.retained_npc_description(), Some("Retain late input"));
+            }
+        }
+    }
+}
+
+#[test]
+fn combined_npc_candidate_and_late_note_ack_preserve_raw_draft() {
+    use serde_json::json;
+    let mut rt = rune::Runtime::new(
+        npc_editor_fixture(),
+        npc_test_view,
+        (850., 2000.),
+        rune::Env::new(true, 1.),
+    );
+    settle_inventory(&mut rt);
+    let name_scope = rt.state.npc_reference_scope().unwrap();
+    let (mode, mount) = rt.state.npc_page_epochs(&name_scope);
+    rt.state
+        .npc_name_lens(&name_scope, mode, mount)
+        .replace_text("Submitted name");
+    type_npc(&mut rt, "description-field", " updated");
+    type_npc(&mut rt, "npc-notes-leaf-0-c0", " clue");
+    let ui = &mut rt.state;
+    let submission = ui.candidate_editor().unwrap().unwrap();
+    let EditorSubmission::Npc(npc) = &submission else {
+        panic!("combined NPC candidate");
+    };
+    assert_eq!(npc.name, "Submitted name");
+    assert_eq!(npc.description, "Public updated");
+    assert_eq!(npc.notes[0]["children"][0]["text"], "Secret clue");
+    assert_eq!(
+        npc.notes[0]["children"][0]["futureMark"],
+        json!({"keep":true})
+    );
+    assert_eq!(npc.notes[1], npc.original.notes[1]);
+    let guard = ui.guard();
+    let mut model = ui.model.snapshot();
+    let mut accepted = serde_json::to_value(&npc.original).unwrap();
+    accepted["name"] = json!(npc.name);
+    accepted["presentation"]["playerDescription"] = json!(npc.description);
+    accepted["notes"] = npc.notes.clone();
+    let response = AcceptedEditor {
+        campaign_id: "campaign".into(),
+        target: EditorTarget::Npc { id: "npc-1".into() },
+        revision: 8,
+        record: accepted.clone(),
+        item_fields: None,
+        origin_inspection: None,
+        places_inspection: None,
+        public_card_inspection: None,
+    };
+    assert!(submission.matches_ack(&response));
+    model.revision = 8;
+    model.campaign_dirty = true;
+    model.description = TextEdit::new(npc.description.clone());
+    model.selected = Some(serde_json::from_value(accepted).unwrap());
+    model.editor_record = Some(response.clone());
+    model.editor_ack = Some(EditorAck {
+        first_saved_path: None,
+        submission,
+        accepted: response,
+    });
+    rt.state
+        .npc_name_lens(&name_scope, mode, mount)
+        .replace_text("Submitted name later");
+    type_npc(&mut rt, "description-field", " later");
+    type_npc(&mut rt, "npc-notes-leaf-0-c0", " later");
+    rt.state.adopt(
+        crate::host_worker::Ticket { id: 1, guard },
+        success_outcome(model),
+    );
+    assert_eq!(rt.state.revision, 8);
+    assert!(rt.state.npc_notes.is_dirty());
+    assert!(rt.state.editor_conflict.is_some());
+    assert_eq!(rt.state.retained_npc_name()[0].0, "Submitted name later");
+    assert_eq!(
+        rt.state.npc_notes.candidate().unwrap().as_value()[0]["children"][0]["text"],
+        "Secret clue later"
+    );
+    assert_eq!(
+        rt.state.retained_npc_description(),
+        Some("Public updated later")
+    );
+    rt.invalidate();
+    settle_inventory(&mut rt);
+    assert!(rt.find("retained-npc-name-0").is_some());
+    assert!(rt.find("retained-npc-description").is_some());
+    assert!(rt.find("retained-npc-notes-leaf-0-c0").is_some());
+}
+
+#[test]
+fn stale_npc_description_callback_cannot_edit_new_record_when_note_mount_fails() {
+    use serde_json::json;
+    let mut ui = npc_editor_fixture();
+    let epoch = ui.npc_epoch;
+    let replacement:NpcRecord=serde_json::from_value(json!({"id":"npc-2","name":"Other","notes":[],"presentation":{"playerDescription":"Other public"}})).unwrap();
+    ui.model.revision = 8;
+    ui.model.selected = Some(replacement.clone());
+    ui.model.description = TextEdit::new(replacement.public_description());
+    let status=serde_json::to_value(json!({
+        "campaignId":"campaign","workspaceRevision":2,"persisted":true,"layoutDirty":false,"canGoBack":true,"canGoForward":false,
+        "state":{"activeLayout":1,"layouts":[{"id":1,"name":"Default"}],"working":{"focusedPane":2,"sidebar":{"open":true,"width":240},
+            "tree":{"kind":"pane","id":2,"activeTab":3,"tabs":[{"id":3,"destination":{"kind":"record","recordKind":"npc","recordId":"npc-2"},"position":{}}]}}}
+    })).unwrap();
+    // The old note editor remains if the new record has an invalid document.
+    ui.model.workspace = Some(serde_json::from_value(status).unwrap());
+    ui.model.editor_record = Some(AcceptedEditor {
+        campaign_id: "campaign".into(),
+        target: EditorTarget::Npc { id: "npc-2".into() },
+        revision: 8,
+        record: serde_json::to_value(replacement).unwrap(),
+        item_fields: None,
+        origin_inspection: None,
+        places_inspection: None,
+        public_card_inspection: None,
+    });
+    assert!(ui.sync_editors(false).is_err());
+    ui.npc_description_lens(epoch).text = "late old callback".into();
+    assert_eq!(ui.model.description.text, "Other public");
+}
+
+#[test]
+fn confirmed_stop_then_exit_rechecks_late_npc_description_and_detached_recovery() {
+    let mut rt = rune::Runtime::new(
+        npc_editor_fixture(),
+        npc_test_view,
+        (850., 750.),
+        rune::Env::new(true, 1.),
+    );
+    settle_inventory(&mut rt);
+    let guard = rt.state.guard();
+    rt.state.submitted_editor_generation = rt.state.editor_generation;
+    rt.state.confirmed_exit_after_stop = Some(true);
+    let mut model = rt.state.model.snapshot();
+    model.exit_ready = None;
+    let mut outcome = success_outcome(model);
+    outcome.stopping = true;
+    type_npc(&mut rt, "description-field", " late");
+    rt.state
+        .adopt(crate::host_worker::Ticket { id: 1, guard }, outcome);
+    assert!(rt.state.model.exit_ready.is_none());
+    assert!(matches!(
+        rt.state.pending,
+        Some(PendingAction::Exit { quit: true })
+    ));
+    assert_eq!(rt.state.retained_npc_description(), Some("Public late"));
+    rt.state.model.pending = None;
+    rt.state.recovery_draft = Some("Detached description".into());
+    assert!(!rt.state.request_exit(true));
+    assert!(matches!(
+        rt.state.pending,
+        Some(PendingAction::Exit { quit: true })
+    ));
+    assert_eq!(
+        rt.state.retained_npc_description(),
+        Some("Detached description")
+    );
+}
+
+#[test]
+fn obsolete_host_guard_never_adopts_stale_model_or_merges_cross_campaign_draft() {
+    let mut ui = State::new();
+    ui.model.campaign = Some(CampaignOverview {
+        id: "current".into(),
+        name: "Current".into(),
+        statblock_field_set: None,
+        npcs: vec![],
+        locations: vec![],
+        factions: vec![],
+        record_lifecycle: Default::default(),
+        sessions: vec![],
+        threads: vec![],
+        items: vec![],
+        maps: vec![],
+        creature_definitions: vec![],
+        creature_instances: vec![],
+        scenes: vec![],
+    });
+    ui.model.revision = 2;
+    let mut guard = ui.guard();
+    guard.host_generation += 1;
+    let mut stale = Model::empty();
+    stale.campaign = Some(CampaignOverview {
+        id: "stale".into(),
+        name: "Stale".into(),
+        statblock_field_set: None,
+        npcs: vec![],
+        locations: vec![],
+        factions: vec![],
+        record_lifecycle: Default::default(),
+        sessions: vec![],
+        threads: vec![],
+        items: vec![],
+        maps: vec![],
+        creature_definitions: vec![],
+        creature_instances: vec![],
+        scenes: vec![],
+    });
+    stale.revision = 99;
+    ui.adopt(
+        crate::host_worker::Ticket { id: 1, guard },
+        Outcome {
+            model: stale,
+            error: None,
+            uncertain: None,
+            unavailable: None,
+            unrecognized_ack: None,
+            rejection: None,
+            stopping: false,
+            submitted_preview: PreviewMode::Live,
+        },
+    );
+    assert_eq!(ui.model.campaign.as_ref().unwrap().id, "current");
+    assert_eq!(ui.model.revision, 2);
+    assert!(ui.failed);
+    assert!(
+        ui.model
+            .status
+            .contains("Stale host/campaign/revision result guard")
+    );
+}
+
+#[test]
+fn search_owner_stale_mode_layout_workspace_path_and_input_are_isolated() {
+    use serde_json::json;
+    let (mut model, _) = camera_model_fixture();
+    model.active_map = None;
+    model.workspace=Some(serde_json::from_value(json!({
+        "campaignId":"test-campaign","workspaceRevision":9,"persisted":true,"layoutDirty":true,
+        "canGoBack":false,"canGoForward":false,"state":{"activeLayout":1,"layouts":[{"id":1,"name":"Default"}],
+        "working":{"focusedPane":2,"sidebar":{"open":true,"width":240},"tree":{"kind":"pane","id":2,
+        "activeTab":3,"tabs":[{"id":3,"destination":{"kind":"directory","directory":"search"},"position":{}}]}}}
+    })).unwrap());
+    let mut state = State::new();
+    state.starting = false;
+    state.model = model;
+    let owner = state.search_owner().unwrap();
+    assert!(owner.matches_model(&state.model));
+    state.mode_generation += 1;
+    assert_ne!(state.search_owner().as_ref(), Some(&owner));
+    state.search_lens(&owner, 0).replace_text("stale");
+    assert_eq!(state.record_search.stale_input().text, "stale");
+    let owner = state.search_owner().unwrap();
+    state.model.workspace.as_mut().unwrap().workspace_revision += 1;
+    assert!(!owner.matches_model(&state.model));
+    let owner = state.search_owner().unwrap();
+    state.model.active_path = Some(PathBuf::from("/tmp/another-synthetic.campaign"));
+    assert!(!owner.matches_model(&state.model));
+    let owner = state.search_owner().unwrap();
+    state.shell_mode = shell::Mode::Presenter;
+    assert!(state.search_owner().is_none());
+    state.search_lens(&owner, 0).replace_text("detached");
+    assert_eq!(state.record_search.stale_input().text, "detached");
+}
+fn camera_model_fixture() -> (Model, Camera) {
+    use crate::maps::{MapRecord, MapVisibility, RasterImage, TokenList};
+    use serde_json::json;
+    let mut state = Model::empty();
+    state.campaign = Some(CampaignOverview {
+        id: "test-campaign".into(),
+        name: "Synthetic".into(),
+        statblock_field_set: None,
+        npcs: vec![],
+        locations: vec![],
+        factions: vec![],
+        record_lifecycle: Default::default(),
+        sessions: vec![],
+        threads: vec![],
+        items: vec![],
+        maps: vec![crate::client::MapRegistryEntry {
+            id: "test-map".into(),
+            name: "Synthetic".into(),
+            location_ids: vec![],
+            pins: vec![],
+        }],
+        creature_definitions: vec![],
+        creature_instances: vec![],
+        scenes: vec![],
+    });
+    state.revision = 1;
+    let camera = Camera {
+        x: 0.5,
+        y: 0.5,
+        zoom: 1.25,
+    };
+    let status:WorkspaceStatus=serde_json::from_value(json!({
+        "campaignId":"test-campaign","workspaceRevision":1,"persisted":true,"layoutDirty":true,
+        "canGoBack":false,"canGoForward":false,"state":{"activeLayout":1,"layouts":[{"id":1,"name":"Default"}],
+        "working":{"focusedPane":2,"sidebar":{"open":true,"width":240},"tree":{"kind":"pane","id":2,
+        "activeTab":3,"tabs":[{"id":3,"destination":{"kind":"record","recordKind":"map","recordId":"test-map"},
+        "position":{"camera":camera}}]}}}
+    })).unwrap();
+    state.workspace = Some(status);
+    state.active_map = Some(
+        ActiveMap::new(
+            3,
+            1,
+            MapResponse {
+                revision: 1,
+                raw_map: json!({}),
+                map: MapRecord {
+                    id: "test-map".into(),
+                    name: "Synthetic".into(),
+                    kind: "City".into(),
+                    width: 4,
+                    height: 4,
+                    image: RasterImage {
+                        kind: "img".into(),
+                        url: "invalid-test-image".into(),
+                    },
+                    pins: vec![],
+                    party: None,
+                    visibility: MapVisibility::default(),
+                },
+            },
+            TokenList {
+                revision: 1,
+                map_id: "test-map".into(),
+                tokens: vec![],
+            },
+            None,
+            Some(camera),
+        )
+        .unwrap(),
+    );
+    (state, camera)
+}
+
+#[test]
+fn compound_atlas_mount_and_detached_input_cannot_bypass_explicit_draft() {
+    use compound::{Choice, Event, Field};
+    use serde_json::json;
+    let (model, _) = camera_model_fixture();
+    let mut ui = State::new();
+    ui.starting = false;
+    ui.model = model;
+    let mount = ui.model.creature_mount().unwrap();
+    let scope = compound::Scope {
+        host_generation: ui.generation,
+        package_path: mount.path.clone(),
+        campaign_id: mount.campaign_id.clone(),
+        revision: ui.model.revision,
+        layout_id: mount.layout,
+        tab_id: mount.tab,
+        map_id: mount.map_id.clone().unwrap(),
+        mount_epoch: 1,
+    };
+    let catalog = compound::Catalog::new(
+        scope.clone(),
+        vec![],
+        vec![Choice {
+            id: "test-map".into(),
+            name: "Synthetic".into(),
+            archived: false,
+        }],
+        HashSet::from(["test-map".into()]),
+    )
+    .unwrap();
+    let raw = json!({"id":"test-map","name":"Synthetic","width":4,"height":4,"pins":[],"visibility":{"pins":{}}});
+    let accepted = compound::AcceptedMap::new(scope, raw, catalog).unwrap();
+    ui.model.compound_loaded = Some((mount, accepted));
+    ui.sync_compound_draft();
+    let g = ui.compound_view_data().unwrap().guard();
+    ui.compound_input(&g, Field::Name).text = "Private new garden".into();
+    assert!(ui.draft_dirty() && ui.candidate_editor().is_err());
+    ui.compound_event(g.clone(), Event::Cancel);
+    assert!(!ui.draft_dirty() && ui.compound_view_data().is_none());
+    ui.compound_input(&g, Field::Name).text = "Late detached private".into();
+    assert!(
+        ui.draft_dirty()
+            && ui
+                .retained_atlas_draft()
+                .iter()
+                .any(|v| v.contains("Late detached private"))
+    );
+    assert!(ui.candidate_editor().is_err());
+    ui.discard_external_draft();
+    assert!(!ui.compound_dirty());
+}
+
+#[test]
+fn decoration_scope_and_local_incarnation_never_reuse_stale_callbacks() {
+    use decorations::{AcceptedMap, Event, Field, Mode};
+    use serde_json::json;
+    let (model, _) = camera_model_fixture();
+    let mut ui = State::new();
+    ui.starting = false;
+    ui.model = model;
+    let scope = ui.decoration_load_scope().unwrap();
+    let mount = ui.model.creature_mount().unwrap();
+    let raw = json!({"id":scope.map_id,"width":4,"height":4,"templates":[]});
+    ui.model.active_map.as_mut().unwrap().raw_record = raw.clone();
+    let list = serde_json::from_value(
+        json!({"revision":scope.revision,"mapId":scope.map_id,"templates":[]}),
+    )
+    .unwrap();
+    let accepted = AcceptedMap::new(
+        scope.clone(),
+        raw,
+        list,
+        HashSet::from(["test-map".into(), "   ".into()]),
+        true,
+    )
+    .unwrap();
+    ui.decoration_epoch = scope.mount_epoch;
+    ui.model.decorations_loaded = Some((mount, accepted));
+    ui.start_decoration(scope.clone(), Mode::Create);
+    let old = ui.decoration_view_data().unwrap().guard();
+    ui.decoration_event(old.clone(), Event::Cancel);
+    ui.start_decoration(scope.clone(), Mode::Create);
+    let current = ui.decoration_view_data().unwrap().guard();
+    assert_ne!(current, old);
+    ui.decoration_event(old.clone(), Event::Cancel);
+    assert_eq!(ui.decoration_view_data().unwrap().guard(), current);
+    ui.decoration_input(&old, Field::Size)
+        .replace_text("Detached old input");
+    assert!(ui.draft_dirty() && ui.candidate_editor().is_err());
+    assert!(
+        ui.retained_atlas_draft()
+            .iter()
+            .any(|v| v.contains("Detached old input"))
+    );
+    // Simulate a stale GM surface during a shell remount. No directory,
+    // editable draft, prospective load, or late event can revive it.
+    ui.shell_mode = shell::Mode::Presenter;
+    ui.mode_generation += 1;
+    assert!(ui.decoration_directory().is_none() && ui.decoration_load_scope().is_none());
+    ui.decoration_event(current.clone(), Event::Cancel);
+    assert!(ui.decoration_dirty());
+    ui.shell_mode = shell::Mode::Gm;
+    ui.mode_generation += 1;
+    assert!(ui.decoration_directory().is_none());
+    assert_ne!(ui.decoration_load_scope().unwrap(), scope);
+    ui.discard_external_draft();
+    assert!(!ui.decoration_dirty());
+}
+
+#[cfg(unix)]
+#[test]
+fn rejected_camera_checkpoint_reverts_and_null_position_resets_fit() {
+    use crate::workspace::ViewPosition;
+    let (mut state, camera) = camera_model_fixture();
+    let tab = state
+        .workspace
+        .as_ref()
+        .unwrap()
+        .focused_tab()
+        .unwrap()
+        .clone();
+    state.host = Some(Client::scripted_test_host(
+        r#"IFS= read -r line
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Rejected synthetic position","data":{"code":"validation"}}}'
+"#,
+    ));
+    state.zoom_map(1.25).unwrap();
+    assert_ne!(state.active_map.as_ref().unwrap().canvas.camera(), camera);
+    assert!(state.flush_map_camera().is_err());
+    assert!(state.pending_camera.is_none());
+    assert_eq!(state.active_map.as_ref().unwrap().canvas.camera(), camera);
+    let reset = Tab {
+        position: ViewPosition::default(),
+        ..tab
+    };
+    state.sync_map_focus(Some(&reset), 1).unwrap();
+    assert_eq!(
+        state.active_map.as_ref().unwrap().canvas.camera(),
+        Camera::default()
+    );
+}
+
+#[test]
+fn compact_camera_ack_keeps_newer_desire_and_in_progress_middle_pan() {
+    use crate::map_canvas::{PointerMode, Viewport};
+    use crate::workspace::Node;
+    let (model, initial) = camera_model_fixture();
+    let mut ui = State::new();
+    ui.starting = false;
+    ui.model = model;
+    ui.sync_camera_queue().unwrap();
+    let scope = ui.camera_scope().unwrap();
+    let now = Instant::now();
+    let first = Camera {
+        zoom: 2.,
+        ..initial
+    };
+    let second = Camera {
+        zoom: 3.,
+        ..initial
+    };
+    ui.record_camera(&scope, first, now).unwrap();
+    let queue = ui.camera_queue.as_mut().unwrap();
+    let attempt = queue
+        .begin(&queue.accepted().clone(), now, true)
+        .unwrap()
+        .unwrap();
+    ui.camera_pending = Some(attempt.clone());
+    let ticket = crate::host_worker::Ticket {
+        id: 1,
+        guard: ui.guard(),
+    };
+    assert!(ui.camera_only_input());
+    ui.record_camera(&scope, second, now + Duration::from_millis(10))
+        .unwrap();
+    let canvas = ui.camera_canvas_lens(&scope);
+    canvas.set_viewport(Viewport::new(400., 300.));
+    let start = Point::new(200., 150.);
+    let at = Point::new(245., 170.);
+    canvas.begin_drag(start, PointerMode::Pan);
+    canvas.update_drag(at);
+    let mid = canvas.camera();
+    assert_ne!(mid, second);
+    let mut ack = ui.model.workspace.clone().unwrap();
+    ack.workspace_revision += 1;
+    let Node::Pane { tabs, .. } = &mut ack.state.working.tree else {
+        panic!("fixture pane")
+    };
+    tabs[0].position.camera = Some(first);
+    let mut model = Model::empty();
+    model.camera_ack = Some(ack);
+    ui.adopt(ticket, success_outcome(model));
+    assert_eq!(ui.model.active_map.as_ref().unwrap().canvas.camera(), mid);
+    assert_eq!(ui.workspace.as_ref().unwrap().workspace_revision, 2);
+    assert_eq!(
+        ui.camera_queue.as_ref().unwrap().pending_camera(),
+        Some(second)
+    );
+    let release = Point::new(260., 180.);
+    let event = ui
+        .camera_canvas_lens(&scope)
+        .finish_drag(release, false)
+        .unwrap();
+    ui.camera_canvas_event(&scope, event);
+    let latest = ui.model.active_map.as_ref().unwrap().canvas.camera();
+    assert_ne!(latest, mid);
+    assert_eq!(
+        ui.camera_queue.as_ref().unwrap().pending_camera(),
+        Some(latest)
+    );
+    let queue = ui.camera_queue.as_mut().unwrap();
+    let attempt = queue
+        .begin(&queue.accepted().clone(), now, true)
+        .unwrap()
+        .unwrap();
+    ui.camera_pending = Some(attempt);
+    let ticket = crate::host_worker::Ticket {
+        id: 2,
+        guard: ui.guard(),
+    };
+    let mut outcome = success_outcome(Model::empty());
+    outcome.error = Some("Rejected".into());
+    ui.adopt(ticket, outcome);
+    assert_eq!(ui.model.active_map.as_ref().unwrap().canvas.camera(), first);
+    assert!(
+        ui.camera_queue.as_ref().unwrap().pending_camera().is_none()
+            && ui.model.pending_camera.is_none()
+    );
+    assert!(ui.reconcile_required.is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn public_raster_sharing_requires_independent_exact_endpoint_and_keeps_held_pixels() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use image::ImageEncoder;
+    use serde_json::{Value, json};
+    fn frame(title: &str, pixel: [u8; 4]) -> Value {
+        let mut bytes = Vec::new();
+        image::codecs::webp::WebPEncoder::new_lossless(&mut bytes)
+            .write_image(&pixel, 1, 1, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        json!({"kind":"map","title":title,"width":1,"height":1,"markers":[],
+            "imageUrl":format!("data:image/webp;base64,{}", STANDARD.encode(bytes))})
+    }
+    fn status(mode: &str, revision: u64, live: &Value, next: &Value) -> PresenterStatus {
+        serde_json::from_value(json!({"campaignId":"raster-fixture","presentationRevision":revision,
+            "status":mode,"checkpointPaused":mode=="paused","elapsedMs":0,
+            "liveSelection":{"kind":"map","mapId":"map"},"nextSelection":{"kind":"map","mapId":"map"},
+            "live":live,"next":next})).unwrap()
+    }
+    let first = frame("Public atlas", [20, 30, 40, 255]);
+    let second = frame("Next atlas", [50, 60, 70, 255]);
+    // A different title with identical raster bytes is NOT an equal
+    // independent endpoint, even though the preview cache can reuse art.
+    let mut inconsistent = first.clone();
+    inconsistent["title"] = json!("Altered endpoint");
+    let replies = [first.clone(), first.clone(), inconsistent];
+    let script = replies.iter().enumerate().map(|(i, value)| format!(
+        "IFS= read -r line; case \"$line\" in *'\"method\":\"presentation.live\"'*) ;; *) exit 91;; esac; printf '%s\\n' '{}'\n",
+        json!({"jsonrpc":"2.0","id":i+1,"result":value})
+    )).collect::<String>();
+    let mut model = Model::empty();
+    model.campaign = Some(
+        serde_json::from_value(json!({"id":"raster-fixture","name":"Synthetic","npcs":[]}))
+            .unwrap(),
+    );
+    model.host = Some(Client::scripted_test_host(&script));
+    model
+        .adopt_presenter(status("live", 1, &first, &first), true)
+        .unwrap();
+    let signature =
+        |raster: &Option<PublicMapRaster>| raster.as_ref().unwrap().pixels().signature();
+    let held = signature(&model.presenter_live_map);
+    assert_eq!(signature(&model.presenter_next_map), held);
+    assert_eq!(signature(&model.player.as_ref().unwrap().raster), held);
+    model
+        .adopt_presenter(status("paused", 2, &first, &second), false)
+        .unwrap();
+    assert_eq!(signature(&model.presenter_live_map), held);
+    assert_eq!(signature(&model.player.as_ref().unwrap().raster), held);
+    assert_ne!(signature(&model.presenter_next_map), held);
+    assert!(
+        model
+            .adopt_presenter(status("paused", 3, &first, &second), false)
+            .is_err()
+    );
+    assert!(!model.has_accepted_player_frame());
+    assert!(model.player.as_ref().unwrap().raster.is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn unsupported_future_checkpoint_still_allows_stop_exit_and_reset() {
+    // A protocol fixture is needed because the current real core cannot
+    // emit a not-yet-supported future frame. Other tests exercise the
+    // actual host and native OS-close journey.
+    let script = r#"
+set -eu
+request() {
+IFS= read -r line
+case "$line" in *"\"method\":\"$1\""*) ;; *) exit 91;; esac
+}
+reply() {
+printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"
+}
+active='{"campaignId":"future-campaign","presentationRevision":7,"status":"live","checkpointPaused":false,"elapsedMs":0,"liveSelection":{"kind":"future"},"nextSelection":{"kind":"future"},"live":{"kind":"future","opaque":"GM_PRIVATE"},"next":{"kind":"future","opaque":"GM_PRIVATE"}}'
+stopped='{"campaignId":"future-campaign","presentationRevision":8,"status":"stopped","checkpointPaused":false,"elapsedMs":0,"liveSelection":{"kind":"future"},"nextSelection":{"kind":"future"},"live":{"kind":"future","opaque":"GM_PRIVATE"},"next":{"kind":"future","opaque":"GM_PRIVATE"}}'
+reset='{"campaignId":"future-campaign","presentationRevision":9,"status":"stopped","checkpointPaused":false,"elapsedMs":0,"liveSelection":{"kind":"blank"},"nextSelection":{"kind":"blank"},"live":{"kind":"blank"},"next":{"kind":"blank"}}'
+request presentation.status
+reply 1 "$active"
+request presentation.stop
+case "$line" in *'"campaignId":"future-campaign"'*) ;; *) exit 92;; esac
+case "$line" in *'"expectedPresentationRevision":7'*) ;; *) exit 92;; esac
+reply 2 "$stopped"
+request presentation.live
+reply 3 null
+request presentation.status
+reply 4 "$stopped"
+request presentation.status
+reply 5 "$stopped"
+request presentation.status
+reply 6 "$stopped"
+request presentation.new
+case "$line" in *'"campaignId":"future-campaign"'*) ;; *) exit 93;; esac
+case "$line" in *'"expectedPresentationRevision":8'*) ;; *) exit 93;; esac
+reply 7 "$reset"
+request presentation.status
+reply 8 "$reset"
+request presentation.live
+reply 9 null
+"#;
+    let mut state = Model::empty();
+    state.campaign = Some(CampaignOverview {
+        id: "future-campaign".into(),
+        name: "Synthetic future checkpoint".into(),
+        statblock_field_set: None,
+        npcs: Vec::new(),
+        locations: vec![],
+        factions: vec![],
+        record_lifecycle: Default::default(),
+        sessions: vec![],
+        threads: vec![],
+        items: vec![],
+        maps: vec![],
+        creature_definitions: vec![],
+        creature_instances: vec![],
+        scenes: vec![],
+    });
+    state.host = Some(Client::scripted_test_host(script));
+    state.present(PresenterAction::Stop).unwrap();
+    assert!(state.player.is_none());
+    assert!(state.presenter.is_none());
+    assert!(
+        state
+            .status
+            .contains("Presentation stopped; unsupported checkpoint")
+    );
+    assert!(!state.status.contains("GM_PRIVATE"));
+    assert!(state.request_exit(false));
+    state.present(PresenterAction::New).unwrap();
+    assert_eq!(
+        state.presenter.as_ref().unwrap().live,
+        PublicFrame::Base(crate::client::PublicBaseFrame::Blank {})
+    );
+    assert_eq!(
+        state.presenter.as_ref().unwrap().next,
+        PublicFrame::Base(crate::client::PublicBaseFrame::Blank {})
+    );
+    assert!(state.player.is_none());
+}
+
+#[test]
+fn dirty_switch_rejection_and_pending_discard_preserve_work_on_failed_open() {
+    let mut state = Model::connect();
+    state.campaign_name = TextEdit::new("Synthetic");
+    state.request_new().unwrap();
+    state.npc_name = TextEdit::new("Mira");
+    state.create_npc().unwrap();
+    state.description = TextEdit::new("Unsaved draft");
+    let folder = tempfile::tempdir().unwrap();
+    let missing = folder.path().join("missing.campaign");
+    state.open_path = TextEdit::new(missing.to_string_lossy().into_owned());
+    state.request_open().unwrap();
+    assert!(matches!(state.pending, Some(PendingAction::Open(_))));
+    assert!(
+        state
+            .perform_switch(&PendingAction::Open(missing), true)
+            .is_err()
+    );
+    assert_eq!(state.description.text.as_str(), "Unsaved draft");
+    assert!(state.dirty());
+    assert_eq!(state.campaign.as_ref().unwrap().name, "Synthetic");
+    assert!(!state.request_exit(false));
+    assert!(matches!(
+        state.pending,
+        Some(PendingAction::Exit { quit: false })
+    ));
+    assert_eq!(state.description.text.as_str(), "Unsaved draft");
+}
+
+#[test]
+fn default_state_has_no_synthetic_campaign_and_fixture_never_overwrites() {
+    let mut state = Model::connect();
+    assert!(state.campaign.is_none());
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("already-exists.campaign");
+    std::fs::create_dir(&path).unwrap();
+    assert!(state.seed_fixture(&path).is_err());
+    assert!(state.campaign.is_none());
+}
+
+#[test]
+fn gm_preview_defaults_follow_playback_but_explicit_toggle_survives_save() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut state = Model::connect();
+    state
+        .seed_fixture(&folder.path().join("preview.campaign"))
+        .unwrap();
+    assert_eq!(state.preview_mode, PreviewMode::Live);
+    state.stage_selected().unwrap();
+    let playing = state
+        .presenter_operation(|host, status| host.presenter_action(status, PresenterAction::Play))
+        .unwrap();
+    // No real OS window in this unit test; the native/scripted proof
+    // covers actual independent windows and input.
+    state.adopt_presenter(playing, false).unwrap();
+    state.present(PresenterAction::Pause).unwrap();
+    assert_eq!(state.preview_mode, PreviewMode::Next);
+    state.preview_mode = PreviewMode::Live;
+    state.description = TextEdit::new("Edited saved description");
+    state.save().unwrap();
+    assert_eq!(state.preview_mode, PreviewMode::Live);
+    let status = state.presenter.as_ref().unwrap();
+    assert_ne!(status.live, status.next);
+    state.preview_mode = PreviewMode::Next;
+    state.present(PresenterAction::Resume).unwrap();
+    assert_eq!(state.preview_mode, PreviewMode::Live);
+    state.present(PresenterAction::Stop).unwrap();
+}
+
+#[test]
+fn workspace_navigation_preserves_draft_and_projector_and_restores_named_split() {
+    use crate::workspace::{Action, Axis, Direction, Node, Side};
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("workspace.campaign");
+    let mut state = Model::connect();
+    state.seed_fixture(&path).unwrap();
+    let first_tab = state.workspace.as_ref().unwrap().focused_tab().unwrap().id;
+    state.select(1).unwrap();
+    let before = state.workspace.as_ref().unwrap();
+    let second_tab = before.focused_tab().unwrap().id;
+    let pane = before.state.working.focused_pane;
+    state
+        .workspace_action(Action::Split {
+            tab_id: second_tab,
+            target_pane_id: pane,
+            axis: Axis::Horizontal,
+            side: Side::After,
+        })
+        .unwrap();
+    let split_id = match &state.workspace.as_ref().unwrap().state.working.tree {
+        Node::Split { id, .. } => *id,
+        _ => panic!("backend did not create a split"),
+    };
+    state
+        .workspace_action(Action::Resize {
+            split_id,
+            ratio: 0.65,
+        })
+        .unwrap();
+    state.stage_selected().unwrap();
+    let playing = state
+        .presenter_operation(|host, status| host.presenter_action(status, PresenterAction::Play))
+        .unwrap();
+    state.adopt_presenter(playing, false).unwrap();
+    let live = state.host().unwrap().presenter_live().unwrap();
+    let presentation_revision = state.presenter.as_ref().unwrap().presentation_revision;
+
+    state.description = TextEdit::new("Uncommitted local draft");
+    let workspace_revision = state.workspace.as_ref().unwrap().workspace_revision;
+    assert!(
+        state
+            .workspace_action(Action::Focus { tab_id: first_tab })
+            .is_err()
+    );
+    assert_eq!(state.description.text.as_str(), "Uncommitted local draft");
+    assert_eq!(
+        state.workspace.as_ref().unwrap().workspace_revision,
+        workspace_revision
+    );
+    state.discard_draft();
+    state
+        .workspace_action(Action::Focus { tab_id: first_tab })
+        .unwrap();
+    assert_eq!(state.selected.as_ref().unwrap().name, "Mira of the Lantern");
+    state
+        .workspace_action(Action::Navigate {
+            direction: Direction::Back,
+            disposition: None,
+        })
+        .unwrap();
+    assert_eq!(state.selected.as_ref().unwrap().name, "Ivo Reed");
+    state
+        .workspace_action(Action::Navigate {
+            direction: Direction::Forward,
+            disposition: None,
+        })
+        .unwrap();
+    assert_eq!(state.selected.as_ref().unwrap().name, "Mira of the Lantern");
+    assert_eq!(state.host().unwrap().presenter_live().unwrap(), live);
+    assert_eq!(
+        state
+            .host()
+            .unwrap()
+            .presenter_status()
+            .unwrap()
+            .presentation_revision,
+        presentation_revision
+    );
+    state
+        .workspace_action(Action::SaveLayoutAs {
+            name: "Session".into(),
+        })
+        .unwrap();
+    assert!(!state.workspace.as_ref().unwrap().layout_dirty);
+    state.present(PresenterAction::Stop).unwrap();
+    drop(state);
+
+    let mut reopened = Model::connect();
+    reopened.open_path = TextEdit::new(path.to_string_lossy().into_owned());
+    reopened.request_open().unwrap();
+    let status = reopened.workspace.as_ref().unwrap();
+    assert!(status.persisted);
+    assert_eq!(
+        status
+            .state
+            .layouts
+            .iter()
+            .find(|layout| layout.id == status.state.active_layout)
+            .unwrap()
+            .name,
+        "Session"
+    );
+    assert_eq!(status.state.working.tree.split_ratio(split_id), Some(0.65));
+    assert_eq!(
+        reopened.selected.as_ref().unwrap().name,
+        "Mira of the Lantern"
+    );
+}
+#[test]
+fn picker_answer_never_replaces_critical_host_failure_or_stale_path() {
+    let mut state = State::new();
+    state.model.open_path = TextEdit::new("  old.campaign");
+    let guard = state.picker_guard();
+    let ticket = state
+        .file_picker
+        .begin(Purpose::OpenCampaign, guard)
+        .unwrap();
+    state.fail_closed("Critical host failure; no retry".into());
+    assert!(state.dialog_pending());
+    state.complete_picker(ticket, Ok(Some(PathBuf::from("  new.campaign"))));
+    assert!(!state.dialog_pending());
+    assert_eq!(state.model.status, "Critical host failure; no retry");
+    assert_eq!(state.model.open_path.text, "  old.campaign");
+
+    let mut state = State::new();
+    state.model.open_path = TextEdit::new("  old.campaign");
+    let guard = state.picker_guard();
+    let ticket = state
+        .file_picker
+        .begin(Purpose::OpenCampaign, guard)
+        .unwrap();
+    // The independent Stop path invalidates the guard without admitting
+    // a second native dialog while the original modal remains open.
+    state.request_stop();
+    assert!(state.dialog_pending());
+    state.complete_picker(ticket, Ok(Some(PathBuf::from("  new.campaign"))));
+    assert!(!state.dialog_pending());
+    assert_eq!(state.model.open_path.text, "  old.campaign");
+}
+#[test]
+fn lifecycle_refresh_requires_exact_authoritative_identity_revision_and_status() {
+    use crate::record_lifecycle_view::LifecycleKind as K;
+    use serde_json::json;
+    let target = RecordTarget::new(K::CreatureDefinition, " same ID ").unwrap();
+    assert_eq!(
+        Destination::from_target(target.clone()).record_target(),
+        Some(target.clone())
+    );
+    let instance = RecordTarget::new(K::CreatureInstance, " same ID ").unwrap();
+    assert_ne!(
+        Destination::from_target(instance.clone()),
+        Destination::from_target(target.clone())
+    );
+    assert_eq!(
+        Destination::from_target(instance)
+            .record_target()
+            .unwrap()
+            .kind,
+        K::CreatureInstance
+    );
+    let scope = RecordScope::new("campaign", 4, target).unwrap();
+    let snapshot = |id: &str,
+                    revision: u64,
+                    dirty: bool,
+                    archived: bool,
+                    keep_definition: bool,
+                    path: Option<&str>| {
+        serde_json::from_value::<CampaignState>(json!({
+            "revision":revision,"dirty":dirty,"path":path,
+            "campaign":{"id":id,"name":"Synthetic","npcs":[],
+                "creatureDefinitions":if keep_definition {json!([{"id":" same ID ","name":"Definition"}])}else{json!([])},
+                "creatureInstances":[{"id":" same ID ","name":"Instance"}],
+                "recordLifecycle":{"archived":if archived {json!([{"kind":"creatureDefinition","id":" same ID "}])}else{json!([])}}
+            }
+        })).unwrap()
+    };
+    let validate = |s: &CampaignState, op| {
+        Model::validate_lifecycle_refresh(
+            s,
+            &scope,
+            5,
+            Some(std::path::Path::new("synthetic.campaign")),
+            op,
+        )
+    };
+    assert!(
+        validate(
+            &snapshot("campaign", 5, true, true, true, Some("synthetic.campaign")),
+            LifecycleOperation::Archive
+        )
+        .is_ok()
+    );
+    assert!(
+        validate(
+            &snapshot("campaign", 5, true, false, true, Some("synthetic.campaign")),
+            LifecycleOperation::Restore
+        )
+        .is_ok()
+    );
+    assert!(
+        validate(
+            &snapshot(
+                "campaign",
+                5,
+                true,
+                false,
+                false,
+                Some("synthetic.campaign")
+            ),
+            LifecycleOperation::DeletePermanent
+        )
+        .is_ok()
+    );
+    for bad in [
+        snapshot("other", 5, true, true, true, Some("synthetic.campaign")),
+        snapshot("campaign", 4, true, true, true, Some("synthetic.campaign")),
+        snapshot("campaign", 5, false, true, true, Some("synthetic.campaign")),
+        snapshot("campaign", 5, true, false, true, Some("synthetic.campaign")),
+        snapshot("campaign", 5, true, true, true, Some("other.campaign")),
+        snapshot("campaign", 5, true, true, false, Some("synthetic.campaign")),
+    ] {
+        assert!(validate(&bad, LifecycleOperation::Archive).is_err());
+    }
+    assert!(
+        validate(
+            &snapshot("campaign", 5, true, false, true, Some("synthetic.campaign")),
+            LifecycleOperation::DeletePermanent
+        )
+        .is_err()
+    );
+}
+#[test]
+fn display_gesture_ids_view_changes_and_stop_never_apply_fog_implicitly() {
+    use crate::map_canvas::Viewport;
+    use base64::Engine as _;
+    use serde_json::json;
+    let mut s = State::new();
+    s.starting = false;
+    s.model.campaign=Some(serde_json::from_value(json!({"id":"synthetic-display","name":"Display fixture","npcs":[],"maps":[{"id":"map","name":"Garden"}]})).unwrap());
+    s.model.revision = 3;
+    let raw = json!({"id":"map","name":"Garden","kind":"Region","image":{"type":"img","url":"invalid-test-image"},"width":400,"height":300,
+      "locationIds":[],"pins":[],"party":null,"calibration":null,
+      "grid":{"mode":"none","visible":false,"size":64.0,"offsetX":0.0,"offsetY":0.0,"orientation":"pointy"},"snap":false,"tokens":[],"templates":[],
+      "visibility":{"fog":{"revealed":base64::engine::general_purpose::STANDARD.encode([0u8;8192])},"pins":{},"tokens":{},"partyVisible":false,"publicTitle":null}});
+    let response: MapResponse =
+        serde_json::from_value(json!({"revision":3,"map":raw.clone()})).unwrap();
+    let tokens: crate::maps::TokenList =
+        serde_json::from_value(json!({"revision":3,"mapId":"map","tokens":[]})).unwrap();
+    s.model.active_map = Some(ActiveMap::new(3, 1, response, tokens, None, None).unwrap());
+    s.model
+        .active_map
+        .as_mut()
+        .unwrap()
+        .canvas
+        .set_viewport(Viewport::new(400., 300.));
+    s.map_tools
+        .open("synthetic-display", 3, raw.clone())
+        .unwrap();
+    s.map_editor
+        .open("synthetic-display", 3, raw.clone())
+        .unwrap();
+    s.show_map_tools = true;
+    s.map_tools.begin(DisplayTool::FogReveal).unwrap();
+    let scope = s
+        .map_tools
+        .scope(Viewport::new(400., 300.), Camera::default())
+        .unwrap();
+    s.display_gesture(
+        Some(&scope),
+        101,
+        DisplayPhase::Down,
+        Point::new(100., 100.),
+        false,
+    );
+    assert_eq!(s.map_tools.stroke_preview().len(), 1);
+    s.display_gesture(
+        Some(&scope),
+        100,
+        DisplayPhase::Down,
+        Point::new(200., 200.),
+        false,
+    );
+    s.display_gesture(
+        Some(&scope),
+        100,
+        DisplayPhase::Up,
+        Point::new(200., 200.),
+        false,
+    );
+    assert_eq!(s.map_tools.stroke_preview().len(), 1);
+    s.display_gesture(
+        Some(&scope),
+        101,
+        DisplayPhase::Move,
+        Point::new(110., 100.),
+        false,
+    );
+    s.display_gesture(
+        Some(&scope),
+        101,
+        DisplayPhase::Up,
+        Point::new(110., 100.),
+        false,
+    );
+    assert!(s.map_tools.can_confirm());
+    s.save_with_draft();
+    assert!(s.status.contains("Confirm or cancel"));
+    assert_eq!(s.model.active_map.as_ref().unwrap().raw_record, raw);
+    s.discard_map_tools();
+    s.map_tools.begin(DisplayTool::FogReveal).unwrap();
+    let scope = s
+        .map_tools
+        .scope(Viewport::new(400., 300.), Camera::default())
+        .unwrap();
+    s.display_gesture(
+        Some(&scope),
+        102,
+        DisplayPhase::Down,
+        Point::new(100., 100.),
+        false,
+    );
+    s.model
+        .active_map
+        .as_mut()
+        .unwrap()
+        .canvas
+        .set_viewport(Viewport::new(500., 300.));
+    s.display_gesture(
+        Some(&scope),
+        102,
+        DisplayPhase::Up,
+        Point::new(100., 100.),
+        false,
+    );
+    assert!(s.map_tools.stroke_preview().is_empty() && !s.map_tools.can_confirm());
+    let current = s
+        .map_tools
+        .scope(Viewport::new(500., 300.), Camera::default())
+        .unwrap();
+    s.display_gesture(
+        Some(&current),
+        103,
+        DisplayPhase::Down,
+        Point::new(150., 100.),
+        false,
+    );
+    assert!(!s.map_tools.stroke_preview().is_empty());
+    s.request_stop();
+    assert!(s.display_pointer.is_none() && !s.map_tools.can_confirm());
+    assert_eq!(s.model.active_map.as_ref().unwrap().raw_record, raw);
+}
