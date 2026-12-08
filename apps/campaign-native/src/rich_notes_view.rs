@@ -407,11 +407,7 @@ impl RichNotesEditor {
             .and_then(|work| work.run.as_ref())
         {
             fields.push((
-                format!(
-                    "{label} pending continuous paragraphs {}–{}",
-                    run.start + 1,
-                    run.start + run.before.len()
-                ),
+                format!("{label} pending continuous {}", run.label()),
                 run.recovery_text(),
             ));
             if let Some((preedit, _)) = run.edit.preedit() {
@@ -823,7 +819,7 @@ impl RichNotesEditor {
         let doc = self.candidate().map_err(|e| e.to_string())?;
         let choices = continuous::choices(&doc)?;
         let only = match choices.as_slice() {
-            [choice] => Some(continuous::Run::open(&doc, *choice)?),
+            [choice] => Some(continuous::Run::open(&doc, choice.clone())?),
             _ => None,
         };
         let baseline = self.history.range_identity(&doc)?;
@@ -2257,7 +2253,7 @@ impl<S: 'static> Renderer<'_, S> {
             .gap(8.)
             .key(format!("{}-continuous-{}", self.prefix, work.nonce))
             .child(muted(
-                "Private continuous paragraphs · select and edit across text and paragraph boundaries. Bold, italic, underline and other basic marks use native formatting, clipboard and local Undo/Redo. Images, mentions, nested or opaque blocks and unsupported marks are retained outside this mode.",
+                "Private continuous paragraphs · select and edit across text and paragraph boundaries in one root or column block run. Bold, italic, underline and other basic marks use native formatting, clipboard and local Undo/Redo. Other columns, images, mentions, opaque blocks and unsupported marks stay separate.",
             ))
             .child(self.button(
                 "continuous-discard",
@@ -2299,14 +2295,10 @@ impl<S: 'static> Renderer<'_, S> {
             ));
             for choice in &work.choices {
                 panel = panel.child(self.button(
-                    &format!("continuous-run-{}", choice.start),
-                    &format!(
-                        "Edit paragraphs {}–{}",
-                        choice.start + 1,
-                        choice.start + choice.count
-                    ),
+                    &choice.key(),
+                    &format!("Edit {}", choice.label()),
                     true,
-                    Event::ChooseContinuous(*choice),
+                    Event::ChooseContinuous(choice.clone()),
                 ));
             }
             return panel;
@@ -2368,9 +2360,8 @@ impl<S: 'static> Renderer<'_, S> {
             });
         panel
             .child(muted(format!(
-                "Editing original paragraphs {}–{} · Keep only updates the owner draft, not the campaign or player output.",
-                run.start + 1,
-                run.start + run.before.len(),
+                "Editing original {} · Keep only updates the owner draft, not the campaign or player output.",
+                run.label(),
             )))
             .child(first)
             .child(second)
@@ -3838,6 +3829,93 @@ mod tests {
         assert_eq!(editor.candidate(), Err(NoteError::DetachedInput));
         editor.discard_detached();
         assert_eq!(editor.candidate().unwrap().as_value(), &raw);
+    }
+
+    #[test]
+    fn actual_rune_continuous_column_run_resize_and_exact_scoped_history() {
+        use rune::{ClipboardContent, Key, KeyEvent, Mods};
+        let raw = json!([
+            {"type":"p","children":[{"text":"Root paragraph"}]},
+            {"type":"column_group","future":{"keep":[null,1]},"children":[
+                {"type":"column","width":"39%","extra":"left","children":[
+                    {"type":"p","children":[{"text":"Left α","bold":true}]},
+                    {"type":"p","children":[{"text":"Left β"}]},
+                    {"type":"futureWidget","children":[{"text":"Private barrier"}],"metadata":{"keep":true}},
+                    {"type":"p","children":[{"text":"Left retained false","italic":false}]}
+                ]},
+                {"type":"column","width":"61%","extra":{"keep":2},"children":[
+                    {"type":"p","children":[{"text":"Other column","underline":true}]}
+                ]}
+            ]},
+            {"type":"p","children":[{"text":"Root retained","italic":false}]}
+        ]);
+        let mut editor = RichNotesEditor::new(RichNoteDocument::from_value(raw.clone()).unwrap());
+        let scope = copy_scope_for(&editor);
+        editor.bind_images(Some(scope.owner.clone()));
+        editor.bind_copy(Some(scope));
+        let mut rt = Runtime::new(Fixture { editor }, view, (1000., 1700.), Env::new(true, 1.));
+        settle(&mut rt);
+        click(&mut rt, "notes-continuous-open");
+        assert!(
+            rt.find("notes-continuous-input").is_none(),
+            "choose exact container before mounting input"
+        );
+        assert!(rt.find("notes-continuous-run-0").is_some());
+        assert!(rt.find("notes-continuous-run-column-1-1-start-0").is_some());
+        click(&mut rt, "notes-continuous-run-column-1-0-start-0");
+        let active = rt
+            .state
+            .editor
+            .continuous_work
+            .as_ref()
+            .unwrap()
+            .run
+            .as_ref()
+            .unwrap();
+        assert_eq!(active.parent, [1, 0]);
+        assert_eq!(active.edit.text, "Left α\nLeft β");
+        rt.update(|_, tx| tx.focus_when_shown("notes-continuous-input", true));
+        settle(&mut rt);
+        rt.key(KeyEvent {
+            key: Key::Command('a'),
+            mods: Mods {
+                cmd: true,
+                ..Mods::default()
+            },
+        });
+        settle(&mut rt);
+        rt.paste_content(
+            ClipboardContent::new("Nested rewritten")
+                .with_html("<p><strong>Nested rewritten</strong></p>"),
+        );
+        settle(&mut rt);
+        // A narrow viewport must not normalize the original widths or
+        // rebind the continuous draft to another column.
+        rt.set_viewport((520., 1700.), 1.);
+        settle(&mut rt);
+        let active = rt.state.editor.continuous_work.as_ref().unwrap();
+        assert!(rt.state.editor.continuous_scope_current(active));
+        assert_eq!(active.run.as_ref().unwrap().edit.text, "Nested rewritten");
+        let mut expected = raw.clone();
+        expected[1]["children"][0]["children"] = json!([
+            {"type":"p","children":[{"text":"Nested rewritten","bold":true}]},
+            raw[1]["children"][0]["children"][2].clone(),
+            raw[1]["children"][0]["children"][3].clone()
+        ]);
+        assert_eq!(
+            rt.state
+                .editor
+                .preview_continuous_candidate(rt.state.editor.ui_guard())
+                .unwrap(),
+            expected
+        );
+        click(&mut rt, "notes-continuous-keep");
+        assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &expected);
+        assert_eq!(rt.state.editor.document().as_value(), &raw);
+        click(&mut rt, "notes-structure-undo");
+        assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &raw);
+        click(&mut rt, "notes-structure-redo");
+        assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &expected);
     }
 
     #[test]

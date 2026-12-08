@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """Actual native continuous private paragraph editing against an exact sibling host.
 
-Usage: verify-note-continuous-x11.py /path/to/campaign-native /new/evidence-dir
+Usage: verify-note-continuous-x11.py /path/to/campaign-native /new/evidence-dir [--columns]
 The sibling campaign executable is used both by the GUI and independent CLI reads.
 The caller supplies any display/Vulkan runtime dependencies; no app test flags.
 """
@@ -19,6 +19,7 @@ import sys
 import time
 
 from gi.repository import Gio, GLib
+from presenter_mode_proof import return_gm_after_play
 spec = spec_from_file_location("sibling_proof", Path(__file__).with_name("verify-optimized-candidate-x11.py"))
 common = module_from_spec(spec)
 spec.loader.exec_module(common)
@@ -49,7 +50,7 @@ EXPECTED_NOTE = [
 ]
 
 
-def seed(host, env, package):
+def seed(host, env, package, note):
     with subprocess.Popen([host,"serve"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as p:
         rev = serial = 0
         def req(method, **params):
@@ -71,7 +72,7 @@ def seed(host, env, package):
         npc["presentation"]["playerDescription"] = PUBLIC
         npc["presentation"]["gmReference"]["secrets"] = "PRIVATE retained secret"
         npc = edit("npc.update", npcId=npc["id"], presentation=npc["presentation"],
-                   notes=NOTE)["npc"]
+                   notes=note)["npc"]
         untouched = edit("npc.create", name="Untouched synthetic record")["npc"]
         edit("campaign.save", path=str(package))
         ws = req("workspace.status")
@@ -87,7 +88,32 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("native", type=Path)
     parser.add_argument("evidence", type=Path)
+    parser.add_argument("--columns", action="store_true", help="edit the exact left column run, including actual wide-to-narrow dossier resize")
     args = parser.parse_args()
+    note = copy.deepcopy(NOTE)
+    expected_note = copy.deepcopy(EXPECTED_NOTE)
+    run_text = RUN
+    first_text, second_text = "PRIVATE Alpha ", "Beta β"
+    first_leaf, second_leaf = "npc-notes-leaf-0-c0", "npc-notes-leaf-1-c0"
+    choice_key = "npc-notes-continuous-run-0"
+    if args.columns:
+        note[4]["future"] = {"keep":[None,1]}
+        note[4]["children"][0]["extra"] = {"column":"left"}
+        note[4]["children"][1]["extra"] = {"column":"right"}
+        first_text, second_text = "PRIVATE Left Alpha ", "Left Beta β"
+        note[4]["children"][0]["children"] = [
+            {"type":"p","children":[{"text":first_text,"bold":True},{"text":"omega"}]},
+            {"type":"p","children":[{"text":second_text,"italic":True}]},
+            {"type":"futureWidget","children":[{"text":"PRIVATE column opaque"}],"metadata":{"keep":True}},
+            {"type":"p","children":[{"text":"PRIVATE column explicit false","italic":False}]},
+        ]
+        expected_note = copy.deepcopy(note)
+        for block in expected_note[4]["children"][0]["children"][:2]:
+            for leaf in block["children"]:
+                leaf["underline"] = True
+        run_text = first_text+"omega\n"+second_text
+        first_leaf, second_leaf = "npc-notes-leaf-4-c0-c0-c0", "npc-notes-leaf-4-c0-c1-c0"
+        choice_key = "npc-notes-continuous-run-column-4-0-start-0"
     native = args.native.absolute()
     host = native.with_name("campaign")
     assert native.name == "campaign-native" and native.is_file() and host.is_file()
@@ -98,7 +124,10 @@ def main():
     hashes = {str(p):digest(p) for p in (native,host)}
     package = out/"synthetic.campaign"
     processes, logs = [], []
-    report = dict(candidate=hashes, script=digest(Path(__file__)), helper=digest(Path(common.__file__)), launches=[], scope="private X11, no host proxy; not physical display certification")
+    report = dict(candidate=hashes, script=digest(Path(__file__)), helper=digest(Path(common.__file__)),
+                  modeHelper=digest(Path(__file__).with_name("presenter_mode_proof.py")),
+                  variant="columns" if args.columns else "root", launches=[],
+                  scope="private X11, no host proxy; not physical display certification")
     # Tool paths belong to verifier only; no inherited app debug or workload flags.
     env = {k:v for k,v in os.environ.items() if not k.startswith("CAMPAIGN_")}
     for key in ("DISPLAY","WAYLAND_DISPLAY","WAYLAND_SOCKET","XAUTHORITY","AT_SPI_BUS_ADDRESS",
@@ -146,11 +175,11 @@ def main():
                    XDG_STATE_HOME=str(private/"state"), HOME=str(private/"home"),
                    GSETTINGS_BACKEND="memory", NO_AT_BRIDGE="0")
         try:
-            baseline, npc, untouched, layout = seed(host,env,package)
+            baseline, npc, untouched, layout = seed(host,env,package,note)
             store("baseline",baseline)
             expected = copy.deepcopy(baseline)
             target = next(n for n in expected["npcs"] if n["id"]==npc["id"])
-            target["notes"] = EXPECTED_NOTE
+            target["notes"] = expected_note
             def readback(label):
                 opened, campaign, owner, other, card, status, live, ws = rpc(host,env,[
                     ("campaign.open",dict(path=str(package),expectedRevision=0)),
@@ -336,56 +365,85 @@ print(json.dumps({'text':board.wait_for_text(),'html':bytes(html.get_data()).dec
             player_ref = wait(lambda:native_ref("Player preview"),"player AT-SPI window")
             xdo("windowmove",player,2000,30)
             xdo("windowactivate","--sync",gm_wid)
+            return_gm_after_play(access,gm)
             wait(lambda:PUBLIC in public_content() and NAME in public_content(),"initial public card")
             # Window existence alone can precede verified startup. Require
             # exact acknowledged Live state before the one Pause dispatch.
             click("pause", ready=lambda:value("presenter-status")=="Live"
-                  and (value("status") or "").startswith("Player window showing"))
+                  and value("status")=="GM workspace mode changed locally; Presenter output unchanged.")
             wait(lambda:enabled("resume") and not enabled("pause"),"paused control state")
             xdo("mousemove",20,20)
             time.sleep(.3)
             held = player_shot("held-before")
 
             key = "npc-notes-continuous-input"
+            def open_run():
+                click("npc-notes-continuous-open")
+                if args.columns:
+                    wait(lambda:enabled(choice_key) and enabled("npc-notes-continuous-run-0")
+                         and enabled("npc-notes-continuous-run-column-4-1-start-0"),"exact independent root/left/right choices")
+                    assert not keyed(key),"no input before exact column selection"
+                    click(choice_key)
+                else:
+                    # Both root-only and current nested-aware builds can
+                    # exercise the original root proof. On a nested-aware
+                    # build the exact root choice is explicitly admitted.
+                    wait(lambda:keyed(key) or enabled(choice_key),"root run input or exact root choice")
+                    if enabled(choice_key):
+                        click(choice_key)
+                wait(lambda:field_text(key)==run_text,"exact canonical run, no opaque or sibling-column text")
             click("npc-edit")
-            click("npc-notes-continuous-open")
-            wait(lambda:field_text(key)==RUN,"canonical run, no opaque nodes")
-            assert not keyed("npc-notes-leaf-0-c0")
+            open_run()
+            assert not keyed(first_leaf)
             focus_field(key)
             xdo("key","ctrl+a")
             xdo("type","--clearmodifiers","PRIVATE discard test")
             wait(lambda:field_text(key)=="PRIVATE discard test","direct replacement of two paragraphs")
             capture(gm_wid,"discarded-continuous")
             click("npc-notes-continuous-discard")
-            wait(lambda:field_text("npc-notes-leaf-0-c0")=="PRIVATE Alpha " and field_text("npc-notes-leaf-1-c0")=="Beta β","exact original leaves retained")
-            click("npc-notes-continuous-open")
-            wait(lambda:field_text(key)==RUN,"reopened canonical run")
+            wait(lambda:field_text(first_leaf)==first_text and field_text(second_leaf)==second_text,"exact original leaves retained")
+            open_run()
             focus_field(key)
             xdo("key","ctrl+a")
             # One native selection crosses an actual paragraph boundary and
             # acquires a native mark. Copy the exact selected HTML and text.
             xdo("key","ctrl+u")
             xdo("key","ctrl+c")
-            copied = wait(lambda:c if (c:=read_clipboard())["text"]==RUN and c["html"] and ("<u>" in c["html"] or "underline" in c["html"]) else None,"native HTML clipboard")
-            assert "PRIVATE OPAQUE" not in copied["html"] and "explicit false mark" not in copied["html"]
+            copied = wait(lambda:c if (c:=read_clipboard())["text"]==run_text and c["html"] and ("<u>" in c["html"] or "underline" in c["html"]) else None,"native HTML clipboard")
+            assert all(barrier not in copied["html"] for barrier in ("PRIVATE OPAQUE","explicit false","PRIVATE column opaque","PRIVATE right column"))
             assert ("<strong>" in copied["html"] or "<b>" in copied["html"] or "font-weight" in copied["html"]),copied
             assert ("<em>" in copied["html"] or "<i>" in copied["html"] or "italic" in copied["html"]),copied
             store("clipboard",copied)
             capture(gm_wid,"native-selection")
             xdo("key","ctrl+x")
             wait(lambda:empty_continuous_field(key),"native cross-paragraph Cut; exact empty focused field")
-            assert read_clipboard()["text"]==RUN
+            assert read_clipboard()["text"]==run_text
             capture(gm_wid,"native-cut")
             xdo("key","ctrl+z")
-            wait(lambda:field_text(key)==RUN,"native text Undo")
+            wait(lambda:field_text(key)==run_text,"native text Undo")
             # Pasting through actual OS clipboard retains the native rich
             # markup, not just plain text. It also remains local until Keep.
             xdo("key","ctrl+a")
             xdo("key","ctrl+v")
-            wait(lambda:field_text(key)==RUN,"actual OS rich paste")
+            wait(lambda:field_text(key)==run_text,"actual OS rich paste")
             capture(gm_wid,"native-paste")
+            if args.columns:
+                wait(lambda:keyed("npc-wide-dossier"),"actual wide dossier")
+                xdo("windowsize",gm_wid,1100,2200)
+                wait(lambda:keyed("npc-stacked-dossier") and not keyed("npc-wide-dossier") and field_text(key)==run_text,
+                     "actual narrow stacked dossier retained exact column input")
+                focus_field(key)
+                xdo("key","ctrl+End")
+                xdo("type","--clearmodifiers"," narrow")
+                wait(lambda:field_text(key)==run_text+" narrow","native input still works after narrow resize")
+                capture(gm_wid,"nested-narrow-edit")
+                xdo("key","ctrl+z")
+                wait(lambda:field_text(key)==run_text,"narrow native Undo")
+                xdo("windowsize",gm_wid,1900,2100)
+                wait(lambda:keyed("npc-wide-dossier") and field_text(key)==run_text,"return wide preserves exact draft")
+                capture(gm_wid,"nested-wide-restored")
             click("npc-notes-continuous-keep")
-            wait(lambda:enabled("npc-notes-structure-undo") and field_text("npc-notes-leaf-0-c0")=="PRIVATE Alpha ","kept locally as one history entry")
+            wait(lambda:enabled("npc-notes-structure-undo") and field_text(first_leaf)==first_text,"kept locally as one history entry")
             capture(gm_wid,"kept-owner-draft")
             assert same_pixels(held,player_shot("held-after-keep"))
             click("npc-notes-structure-undo")
@@ -405,7 +463,7 @@ print(json.dumps({'text':board.wait_for_text(),'html':bytes(html.get_data()).dec
             first = readback("readback-after-stop")
             p,gm_wid,gm,native_ref = start("reopen")
             open_campaign()
-            wait(lambda:text_present("PRIVATE Alpha ") and text_present("Beta β") and text_present("PRIVATE explicit false mark"),"fresh saved exact note")
+            wait(lambda:text_present(first_text) and text_present(second_text) and text_present("PRIVATE explicit false mark"),"fresh saved exact note")
             assert not window("Player preview") and value("dirty-indicator")=="NATIVE RUNE"
             store("reopened-tree",rows(True))
             capture(gm_wid,"reopened")

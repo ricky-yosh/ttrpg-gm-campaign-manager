@@ -1,15 +1,19 @@
-//! Bounded lossless bridge from a strictly canonical private Plate paragraph
-//! run to Rune's native rich text buffer. No HTML roundtrip of campaign data:
+//! Bounded lossless bridge from strictly canonical private Plate paragraph
+//! runs in recognized root/column containers to Rune's native rich buffer.
+//! No HTML roundtrip of campaign data:
 //! opaque nodes, unsupported metadata and non-canonical empty/false leaves
 //! are barriers and never enter the editor. Existing leaf/structure controls
 //! remain available for the rest of the document.
 
-use crate::rich_note_structure::canonical_paragraph_leaves;
+use crate::rich_note_structure::{canonical_paragraph_leaves, continuous_block_siblings};
 use crate::rich_notes::RichNoteDocument;
 use rune::{Block, InputBudget, Mark, MarkRange, TextEdit};
 use serde_json::{Value, json};
 
-const MAX_ROOTS: usize = 4096;
+const MAX_STRUCTURAL_NODES: usize = 4096;
+// Each recognized column-group/column step consumes two indices; do not
+// recursively descend an unbounded document even if another parser accepts it.
+const MAX_COLUMN_PATH: usize = 16;
 const MAX_PARAGRAPH_BYTES: usize = 16 * 1024;
 pub(crate) const MAX_RUN_BYTES: usize = 64 * 1024;
 const MAX_RUN_LINES: usize = 128;
@@ -24,10 +28,44 @@ const MARKS: [(&str, Mark); 5] = [
     ("code", Mark::Code),
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Choice {
+    /// Empty for roots; otherwise exact alternating group and column indices.
+    pub parent: Vec<usize>,
     pub start: usize,
     pub count: usize,
+}
+impl Choice {
+    pub(crate) fn label(&self) -> String {
+        let mut label = String::new();
+        for pair in self.parent.chunks_exact(2) {
+            use std::fmt::Write;
+            write!(label, "Block {} / Column {} / ", pair[0] + 1, pair[1] + 1)
+                .expect("String writes cannot fail");
+        }
+        if self.parent.is_empty() {
+            label.push_str("Root ");
+        }
+        label.push_str(&format!(
+            "paragraphs {}–{}",
+            self.start + 1,
+            self.start + self.count
+        ));
+        label
+    }
+
+    pub(crate) fn key(&self) -> String {
+        if self.parent.is_empty() {
+            return format!("continuous-run-{}", self.start);
+        }
+        let path = self
+            .parent
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join("-");
+        format!("continuous-run-column-{path}-start-{}", self.start)
+    }
 }
 
 #[derive(Default)]
@@ -78,18 +116,43 @@ fn paragraph_bounds(value: &Value) -> Option<Bounds> {
     total.fits().then_some(total)
 }
 
-/// Entire contiguous canonical runs only. An oversized run is not split into
-/// adjacent artificial fields that could imply cross-field editing continuity.
-pub(crate) fn choices(doc: &RichNoteDocument) -> Result<Vec<Choice>, String> {
-    let roots = doc.as_value().as_array().ok_or("Invalid private note.")?;
-    if roots.len() > MAX_ROOTS {
-        return Err("Note exceeds the continuous editor bounds.".into());
+fn consume_nodes(remaining: &mut usize, count: usize) -> Result<(), String> {
+    *remaining = remaining
+        .checked_sub(count)
+        .ok_or("Note exceeds the continuous block traversal budget.")?;
+    Ok(())
+}
+fn push_choice(
+    choices: &mut Vec<Choice>,
+    parent: &[usize],
+    start: usize,
+    count: usize,
+) -> Result<(), String> {
+    if choices.len() >= 64 {
+        return Err(
+            "Too many separate paragraph runs for this editor; use the existing note fields."
+                .into(),
+        );
     }
-    let mut choices = Vec::new();
+    choices.push(Choice {
+        parent: parent.to_vec(),
+        start,
+        count,
+    });
+    Ok(())
+}
+fn collect_choices(
+    doc: &RichNoteDocument,
+    parent: &[usize],
+    remaining: &mut usize,
+    choices: &mut Vec<Choice>,
+) -> Result<(), String> {
+    let siblings = continuous_block_siblings(doc, parent)?;
+    consume_nodes(remaining, siblings.len())?;
     let mut start = 0;
     let mut count = 0;
     let mut bounds = Bounds::default();
-    for (index, raw) in roots.iter().enumerate() {
+    for (index, raw) in siblings.iter().enumerate() {
         if let Some(next) = paragraph_bounds(raw) {
             if count == 0 {
                 start = index;
@@ -98,24 +161,60 @@ pub(crate) fn choices(doc: &RichNoteDocument) -> Result<Vec<Choice>, String> {
             bounds.include(next);
         } else {
             if count > 0 && bounds.fits() {
-                choices.push(Choice { start, count });
+                push_choice(choices, parent, start, count)?;
             }
             count = 0;
             bounds = Bounds::default();
         }
     }
     if count > 0 && bounds.fits() {
-        choices.push(Choice { start, count });
+        push_choice(choices, parent, start, count)?;
     }
+    if parent.len() + 2 > MAX_COLUMN_PATH {
+        return Ok(());
+    }
+    for (index, raw) in siblings.iter().enumerate() {
+        if raw.get("text").is_some()
+            || !matches!(
+                raw.get("type").and_then(Value::as_str),
+                Some("column_group" | "columnGroup")
+            )
+        {
+            continue; // never traverse unsupported elements/lists/images
+        }
+        let Some(columns) = raw.get("children").and_then(Value::as_array) else {
+            continue;
+        };
+        consume_nodes(remaining, columns.len())?;
+        for (column_index, column) in columns.iter().enumerate() {
+            if column.get("type").and_then(Value::as_str) != Some("column")
+                || column.get("text").is_some()
+                || column
+                    .get("children")
+                    .and_then(Value::as_array)
+                    .is_none_or(Vec::is_empty)
+            {
+                continue;
+            }
+            let mut column_parent = parent.to_vec();
+            column_parent.extend([index, column_index]);
+            // The same structural validator used by history must admit the
+            // exact path, not merely a coincidental children array.
+            collect_choices(doc, &column_parent, remaining, choices)?;
+        }
+    }
+    Ok(())
+}
+
+/// Entire contiguous canonical runs within one exact recognized block
+/// container. Never cross a column boundary or split an oversized run.
+pub(crate) fn choices(doc: &RichNoteDocument) -> Result<Vec<Choice>, String> {
+    let mut choices = Vec::new();
+    let mut remaining = MAX_STRUCTURAL_NODES;
+    collect_choices(doc, &[], &mut remaining, &mut choices)?;
     if choices.is_empty() {
         return Err(
             "No bounded canonical paragraph runs; existing fields retain this note unchanged."
-                .into(),
-        );
-    }
-    if choices.len() > 64 {
-        return Err(
-            "Too many separate paragraph runs for this editor; use the existing note fields."
                 .into(),
         );
     }
@@ -123,6 +222,7 @@ pub(crate) fn choices(doc: &RichNoteDocument) -> Result<Vec<Choice>, String> {
 }
 
 pub(crate) struct Run {
+    pub parent: Vec<usize>,
     pub start: usize,
     pub before: Vec<Value>,
     baseline: Vec<Value>,
@@ -133,8 +233,8 @@ impl Run {
         if !choices(doc)?.contains(&choice) {
             return Err("The chosen private paragraph run changed.".into());
         }
-        let roots = doc.as_value().as_array().expect("checked note");
-        let before = roots[choice.start..choice.start + choice.count].to_vec();
+        let siblings = continuous_block_siblings(doc, &choice.parent)?;
+        let before = siblings[choice.start..choice.start + choice.count].to_vec();
         let mut text = String::new();
         let mut marks = Vec::new();
         let mut soft_breaks = Vec::new();
@@ -168,11 +268,20 @@ impl Run {
         edit.set_soft_breaks(soft_breaks);
         let baseline = encode(&edit)?;
         Ok(Self {
+            parent: choice.parent,
             start: choice.start,
             before,
             baseline,
             edit,
         })
+    }
+    pub(crate) fn label(&self) -> String {
+        Choice {
+            parent: self.parent.clone(),
+            start: self.start,
+            count: self.before.len(),
+        }
+        .label()
     }
 
     /// Exact no-op leaves even redundant equivalent runs byte-identical.
@@ -355,13 +464,92 @@ mod tests {
         let doc = RichNoteDocument::from_value(raw.clone()).unwrap();
         assert_eq!(
             choices(&doc).unwrap(),
-            [Choice { start: 0, count: 2 }, Choice { start: 5, count: 1 }]
+            [
+                Choice {
+                    parent: vec![],
+                    start: 0,
+                    count: 2
+                },
+                Choice {
+                    parent: vec![],
+                    start: 5,
+                    count: 1
+                }
+            ]
         );
-        let run = Run::open(&doc, Choice { start: 0, count: 2 }).unwrap();
+        let run = Run::open(
+            &doc,
+            Choice {
+                parent: vec![],
+                start: 0,
+                count: 2,
+            },
+        )
+        .unwrap();
         assert_eq!(run.edit.text, "aβ\n🦊\n");
         assert_eq!(run.edit.soft_breaks(), &[1]);
         assert_eq!(run.replacement().unwrap(), raw.as_array().unwrap()[..2]);
-        assert!(Run::open(&doc, Choice { start: 0, count: 3 }).is_err());
+        assert!(
+            Run::open(
+                &doc,
+                Choice {
+                    parent: vec![],
+                    start: 0,
+                    count: 3
+                }
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn nested_column_choices_never_cross_columns_or_enter_opaque_or_list_nodes() {
+        let raw = json!([
+            {"type":"p","children":[{"text":"root"}]},
+            {"type":"column_group","metadata":{"group":"unchanged"},"children":[
+                {"type":"column","width":"39%","children":[
+                    {"type":"p","children":[{"text":"left α","bold":true}]},
+                    {"type":"p","children":[{"text":"left β"}]},
+                    {"type":"p","children":[{"text":"false barrier","bold":false}]},
+                    {"type":"p","children":[{"text":"left after barrier"}]}
+                ]},
+                {"type":"column","width":"61%","children":[
+                    {"type":"columnGroup","children":[
+                        {"type":"column","width":"50%","children":[{"type":"p","children":[{"text":"nested"}]}]},
+                        {"type":"column","width":"50%","children":[{"type":"p","children":[{"text":"nested other"}]}]}
+                    ]},
+                    {"type":"p","children":[{"text":"right"}]}
+                ]}
+            ]},
+            {"type":"futureWidget","children":[{"type":"column_group","children":[
+                {"type":"column","children":[{"type":"p","children":[{"text":"never enter opaque"}]}]}
+            ]}]},
+            {"type":"ul","children":[{"type":"li","children":[{"type":"lic","children":[{"text":"never enter list"}]}]}]}
+        ]);
+        let doc = RichNoteDocument::from_value(raw).unwrap();
+        let choice = |parent: &[usize], start, count| Choice {
+            parent: parent.to_vec(),
+            start,
+            count,
+        };
+        assert_eq!(
+            choices(&doc).unwrap(),
+            [
+                choice(&[], 0, 1),
+                choice(&[1, 0], 0, 2),
+                choice(&[1, 0], 3, 1),
+                choice(&[1, 1], 1, 1),
+                choice(&[1, 1, 0, 0], 0, 1),
+                choice(&[1, 1, 0, 1], 0, 1)
+            ]
+        );
+        let left = Run::open(&doc, choice(&[1, 0], 0, 2)).unwrap();
+        assert_eq!(left.edit.text, "left α\nleft β");
+        assert_eq!(left.label(), "Block 2 / Column 1 / paragraphs 1–2");
+        assert!(Run::open(&doc, choice(&[1, 0], 0, 3)).is_err());
+        assert!(Run::open(&doc, choice(&[1, 9], 0, 1)).is_err());
+        assert!(Run::open(&doc, choice(&[2, 0, 0], 0, 1)).is_err());
+        assert!(Run::open(&doc, choice(&[3, 0], 0, 1)).is_err());
     }
 
     #[test]
@@ -372,7 +560,15 @@ mod tests {
             {"type":"p","children":[{"text":"end"}]}
         ]);
         let doc = RichNoteDocument::from_value(raw.clone()).unwrap();
-        let mut run = Run::open(&doc, Choice { start: 0, count: 3 }).unwrap();
+        let mut run = Run::open(
+            &doc,
+            Choice {
+                parent: vec![],
+                start: 0,
+                count: 3,
+            },
+        )
+        .unwrap();
         run.edit.set_selection(3, 7); // both βx and the hard newline
         run.edit.toggle_mark(Mark::Italic);
         assert_eq!(
@@ -396,7 +592,15 @@ mod tests {
     fn budgeted_rich_paste_uses_exact_validated_candidate_and_rejects_oversized() {
         let raw = json!([{"type":"p","children":[{"text":"original"}]}]);
         let doc = RichNoteDocument::from_value(raw.clone()).unwrap();
-        let mut run = Run::open(&doc, Choice { start: 0, count: 1 }).unwrap();
+        let mut run = Run::open(
+            &doc,
+            Choice {
+                parent: vec![],
+                start: 0,
+                count: 1,
+            },
+        )
+        .unwrap();
         run.edit.set_selection(0, 8);
         run.paste_html(
             "<p><strong>First</strong></p><p><em>Second</em></p>",

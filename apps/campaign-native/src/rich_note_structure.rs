@@ -433,6 +433,21 @@ fn siblings_mut<'a>(
     Ok(nodes)
 }
 
+/// Continuous text runs use the same recognized block-container traversal
+/// as existing structural editing. Only root or a chain of recognized
+/// column-group/column children is admissible, never an opaque element or
+/// a classic list's item/leaf container.
+pub(crate) fn continuous_block_siblings<'a>(
+    document: &'a RichNoteDocument,
+    parent: &[usize],
+) -> Result<&'a [Value], String> {
+    let (nodes, kind) = siblings(document.as_value(), parent)?;
+    if kind != Container::Blocks {
+        return Err("Continuous text requires a recognized block container.".into());
+    }
+    Ok(nodes.as_slice())
+}
+
 fn split_node(path: &[usize]) -> Result<(&[usize], usize), String> {
     let (index, parent) = path.split_last().ok_or("Missing structural node path.")?;
     Ok((parent, *index))
@@ -873,7 +888,8 @@ enum Patch {
         before: Arc<Value>,
         after: Arc<Value>,
     },
-    ReplaceRootRange {
+    ReplaceBlockRange {
+        parent: Indices,
         index: usize,
         before: Arc<Vec<Value>>,
         after: Arc<Vec<Value>>,
@@ -948,7 +964,8 @@ impl Patch {
                 *node = replacement.as_ref().clone();
                 Ok(Self::node_path(parent, *index))
             }
-            Self::ReplaceRootRange {
+            Self::ReplaceBlockRange {
+                parent,
                 index,
                 before,
                 after,
@@ -958,10 +975,17 @@ impl Patch {
                 } else {
                     (after, before)
                 };
-                let nodes = siblings_mut(document, &[])?;
+                // The exact validated parent remains a block container on
+                // both replay directions; neither column membership nor
+                // metadata is reconstructed.
+                let (_, kind) = siblings(document, parent)?;
+                if kind != Container::Blocks {
+                    return Err("Replacement range is not in a block container.".into());
+                }
+                let nodes = siblings_mut(document, parent)?;
                 let end = index
                     .checked_add(expected.len())
-                    .ok_or("Range exceeds root bounds.")?;
+                    .ok_or("Range exceeds block container bounds.")?;
                 if expected.is_empty()
                     || replacement.is_empty()
                     || nodes.get(*index..end) != Some(expected.as_slice())
@@ -969,7 +993,7 @@ impl Patch {
                     return Err("Exact replacement paragraph range changed.".into());
                 }
                 nodes.splice(*index..end, replacement.iter().cloned());
-                Ok(NotePath::root(*index))
+                Ok(Self::node_path(parent, *index))
             }
             Self::MarkLeaf {
                 path,
@@ -1002,8 +1026,9 @@ impl Patch {
             Self::Insert { parent, .. }
             | Self::Remove { parent, .. }
             | Self::Move { parent, .. }
-            | Self::ReplaceBlock { parent, .. } => parent,
-            Self::MarkLeaf { .. } | Self::ReplaceRootRange { .. } => &[],
+            | Self::ReplaceBlock { parent, .. }
+            | Self::ReplaceBlockRange { parent, .. } => parent,
+            Self::MarkLeaf { .. } => &[],
         }
     }
     fn path_index(&self, index: usize) -> Option<usize> {
@@ -1027,10 +1052,11 @@ impl Patch {
                     Some(index)
                 }
             }
-            Self::ReplaceRootRange {
+            Self::ReplaceBlockRange {
                 index: at,
                 before,
                 after,
+                ..
             } => {
                 if index < *at {
                     Some(index)
@@ -1072,8 +1098,14 @@ impl Patch {
         Ok(out)
     }
     fn retained_bytes(&self) -> Result<usize, String> {
-        if let Self::ReplaceRootRange { before, after, .. } = self {
-            let mut bytes = 128usize;
+        if let Self::ReplaceBlockRange {
+            parent,
+            before,
+            after,
+            ..
+        } = self
+        {
+            let mut bytes = 128usize + std::mem::size_of_val(parent.as_slice());
             for node in before.iter().chain(after.iter()) {
                 bytes = bytes
                     .checked_add(fingerprint(node)?.1)
@@ -1711,7 +1743,8 @@ impl StructureHistory {
         Ok(plan)
     }
     fn range_patch(plan: &RangePlan) -> Patch {
-        Patch::ReplaceRootRange {
+        Patch::ReplaceBlockRange {
+            parent: vec![],
             index: plan.guard.start.root,
             before: plan.guard.before.clone(),
             after: plan.after.clone(),
@@ -1748,8 +1781,9 @@ impl StructureHistory {
         self.apply_range_plan(document, plan)
     }
     /// Continuous native rich editing is a local replacement of exactly one
-    /// previously admitted canonical paragraph run. It never reconstructs
-    /// sibling roots or weakens the exact raw + epoch checks.
+    /// previously admitted canonical paragraph run in a recognized root or
+    /// column block container. It never reconstructs sibling blocks or
+    /// parent metadata or weakens the exact raw + epoch checks.
     fn continuous_patch(
         &self,
         document: &RichNoteDocument,
@@ -1762,12 +1796,14 @@ impl StructureHistory {
         }
         let choices = crate::rich_notes_view::continuous::choices(document)?;
         if !choices.contains(&crate::rich_notes_view::continuous::Choice {
+            parent: run.parent.clone(),
             start: run.start,
             count: run.before.len(),
         }) {
             return Err("The exact canonical paragraph run is unavailable.".into());
         }
-        Ok(Patch::ReplaceRootRange {
+        Ok(Patch::ReplaceBlockRange {
+            parent: run.parent.clone(),
             index: run.start,
             before: Arc::new(run.before.clone()),
             after: Arc::new(run.replacement()?),
@@ -1807,7 +1843,7 @@ impl StructureHistory {
         self.commit_patch(
             document,
             baseline,
-            NotePath::root(run.start),
+            Patch::node_path(&run.parent, run.start),
             self.continuous_patch(document, expected_epoch, baseline, run)?,
         )
     }
