@@ -1,6 +1,8 @@
 //! GM-only, lossless constrained text editing; never fetches image URLs.
 //! The host owns record identity, revision checks, saving and scrolling.
 
+pub(crate) mod continuous;
+
 use crate::rich_note_structure::{
     self as structure, Action, Guard, Mark, MarkGuard, MarkRange, NewBlock, RangeEndpoint,
     RangeGuard, RangeKind, RangePlan, Removal, SelectionInfo, StructureHistory,
@@ -57,6 +59,11 @@ struct UiGuard {
 #[derive(Clone, Debug)]
 enum Event {
     Toggle,
+    OpenContinuous,
+    ChooseContinuous(continuous::Choice),
+    KeepContinuous,
+    DiscardContinuous,
+    ContinuousMark(rune::Mark),
     OpenCopy,
     CloseCopy,
     BeginRange(usize),
@@ -133,6 +140,15 @@ struct CopyMode {
     nonce: u64,
     authority: plain::Authority,
     projection: plain::Projection,
+}
+struct ContinuousWork {
+    scope: CopyScope,
+    active: bool,
+    nonce: u64,
+    structure_epoch: u64,
+    baseline: [u8; 32],
+    choices: Vec<continuous::Choice>,
+    run: Option<continuous::Run>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RangeSide {
@@ -251,6 +267,7 @@ pub(crate) struct RichNotesEditor {
     copy_scope: Option<CopyScope>,
     copy_mode: Option<CopyMode>,
     range_work: Option<RangeWork>,
+    continuous_work: Option<ContinuousWork>,
 }
 
 impl RichNotesEditor {
@@ -297,6 +314,7 @@ impl RichNotesEditor {
             copy_scope: None,
             copy_mode: None,
             range_work: None,
+            continuous_work: None,
         }
     }
     pub(crate) fn new(document: RichNoteDocument) -> Self {
@@ -324,6 +342,7 @@ impl RichNotesEditor {
             copy_scope: None,
             copy_mode: None,
             range_work: None,
+            continuous_work: None,
             stale_input: TextEdit::new("")
                 .with_input_budget(rune::InputBudget::chars(MAX_LEAF_CHARS)),
         }
@@ -382,6 +401,26 @@ impl RichNotesEditor {
                 ));
             }
         }
+        if let Some(run) = self
+            .continuous_work
+            .as_ref()
+            .and_then(|work| work.run.as_ref())
+        {
+            fields.push((
+                format!(
+                    "{label} pending continuous paragraphs {}–{}",
+                    run.start + 1,
+                    run.start + run.before.len()
+                ),
+                run.recovery_text(),
+            ));
+            if let Some((preedit, _)) = run.edit.preedit() {
+                fields.push((
+                    format!("{label} continuous input composition"),
+                    preedit.into(),
+                ));
+            }
+        }
         fields
     }
     pub(crate) fn detached_dirty(&self) -> bool {
@@ -408,6 +447,11 @@ impl RichNotesEditor {
                 .range_work
                 .as_ref()
                 .is_some_and(|w| w.start.edit.is_composing() || w.end.edit.is_composing())
+            || self
+                .continuous_work
+                .as_ref()
+                .and_then(|w| w.run.as_ref())
+                .is_some_and(|r| r.edit.is_composing())
     }
     pub(crate) fn image_history_retained(&self) -> bool {
         self.image_history_retained
@@ -416,7 +460,7 @@ impl RichNotesEditor {
         self.image_work.is_some()
     }
     pub(crate) fn range_edit_pending(&self) -> bool {
-        self.range_work.is_some()
+        self.range_work.is_some() || self.continuous_work.is_some()
     }
     pub(crate) fn image_removal_armed(&self) -> bool {
         matches!(&self.selection, Some(Selection::Block { info, armed: true, .. })
@@ -426,6 +470,7 @@ impl RichNotesEditor {
         self.working_changed
             || self.image_work.is_some()
             || self.range_work.is_some()
+            || self.continuous_work.is_some()
             || self.detached_dirty()
             || self
                 .drafts
@@ -444,6 +489,9 @@ impl RichNotesEditor {
         }
         if self.range_work.is_some() {
             return Err(NoteError::RangeDraftPending);
+        }
+        if self.continuous_work.is_some() {
+            return Err(NoteError::ContinuousDraftPending);
         }
         self.image_document()
     }
@@ -690,6 +738,9 @@ impl RichNotesEditor {
         self.nonce = self.nonce.wrapping_add(1);
         self.close_copy_mode();
         self.invalidate_range();
+        if let Some(work) = &mut self.continuous_work {
+            work.active = false;
+        }
         true
     }
     fn invalidate_range(&mut self) {
@@ -708,6 +759,15 @@ impl RichNotesEditor {
         }
     }
     fn revoke_copy_if_detached(&mut self) -> bool {
+        let mut continuous_changed = false;
+        if self.detached_dirty()
+            && let Some(work) = &mut self.continuous_work
+            && work.active
+        {
+            work.active = false;
+            continuous_changed = true;
+            self.nonce = self.nonce.wrapping_add(1);
+        }
         if (self.copy_mode.is_some() || self.range_work.as_ref().is_some_and(|w| w.active))
             && (self.detached_dirty() || self.has_composition())
         {
@@ -716,12 +776,13 @@ impl RichNotesEditor {
             self.nonce = self.nonce.wrapping_add(1);
             true
         } else {
-            false
+            continuous_changed
         }
     }
     fn input_for(&mut self, epoch: u64, path: &NotePath) -> &mut TextEdit {
         if self.copy_mode.is_none()
             && self.range_work.is_none()
+            && self.continuous_work.is_none()
             && epoch == self.input_epoch
             && let Some(&index) = self.indices.get(path)
         {
@@ -733,6 +794,162 @@ impl RichNotesEditor {
         // for this harmless borrow. Actual late text/composition is retained
         // and revokes the mode via change notification or the mounted poll.
         &mut self.stale_input
+    }
+    fn continuous_scope_current(&self, work: &ContinuousWork) -> bool {
+        work.active
+            && work.scope.authority.current()
+            && self.copy_scope.as_ref() == Some(&work.scope)
+            && self.image_scope.as_ref() == Some(&work.scope.owner)
+            && work.scope.owner.editor_epoch == self.epoch
+            && work.structure_epoch == self.history.epoch()
+            && work.nonce == self.input_epoch
+            && !self.detached_dirty()
+    }
+    fn open_continuous(&mut self) -> Result<(), String> {
+        if self.copy_mode.is_some() || self.range_work.is_some() || self.continuous_work.is_some() {
+            return Err("Close the current private note mode first.".into());
+        }
+        let scope = self
+            .copy_scope
+            .as_ref()
+            .filter(|scope| {
+                scope.authority.current()
+                    && self.image_scope.as_ref() == Some(&scope.owner)
+                    && scope.owner.editor_epoch == self.epoch
+                    && scope.owner.structure_epoch == self.history.epoch()
+            })
+            .cloned()
+            .ok_or("Exact private note edit scope unavailable.")?;
+        let doc = self.candidate().map_err(|e| e.to_string())?;
+        let choices = continuous::choices(&doc)?;
+        let only = match choices.as_slice() {
+            [choice] => Some(continuous::Run::open(&doc, *choice)?),
+            _ => None,
+        };
+        let baseline = self.history.range_identity(&doc)?;
+        self.editing_structure = false;
+        self.selection = None;
+        self.last_input_path = None;
+        self.input_epoch = NEXT_EPOCH.fetch_add(1, Ordering::Relaxed);
+        self.continuous_work = Some(ContinuousWork {
+            scope,
+            active: true,
+            nonce: self.input_epoch,
+            structure_epoch: self.history.epoch(),
+            baseline,
+            choices,
+            run: only,
+        });
+        Ok(())
+    }
+    fn choose_continuous(&mut self, choice: continuous::Choice) -> Result<(), String> {
+        let work = self
+            .continuous_work
+            .as_ref()
+            .filter(|w| self.continuous_scope_current(w) && w.run.is_none())
+            .ok_or("Private paragraph choice is no longer current.")?;
+        let document = self.materialized().map_err(|e| e.to_string())?;
+        if !work.choices.contains(&choice)
+            || self.history.range_identity(&document)? != work.baseline
+        {
+            return Err("Private note changed; discard and open the editor again.".into());
+        }
+        let run = continuous::Run::open(&document, choice)?;
+        self.continuous_work.as_mut().expect("checked work").run = Some(run);
+        Ok(())
+    }
+    fn continuous_input(&mut self, nonce: u64, admitted: bool) -> &mut TextEdit {
+        if admitted
+            && self.continuous_work.as_ref().is_some_and(|work| {
+                work.nonce == nonce && self.continuous_scope_current(work) && work.run.is_some()
+            })
+        {
+            return &mut self
+                .continuous_work
+                .as_mut()
+                .expect("checked work")
+                .run
+                .as_mut()
+                .expect("checked run")
+                .edit;
+        }
+        &mut self.stale_input
+    }
+    fn paste_continuous(
+        &mut self,
+        nonce: u64,
+        admitted: bool,
+        content: &rune::ClipboardContent,
+    ) -> bool {
+        if !admitted
+            || !self.continuous_work.as_ref().is_some_and(|work| {
+                work.nonce == nonce && self.continuous_scope_current(work) && work.run.is_some()
+            })
+        {
+            // A clipboard callback may arrive after a modal or owner mount
+            // change. Consume it without writing into any replacement field.
+            return true;
+        }
+        let Some(html) = content.html() else {
+            return false; // normal bounded plain input
+        };
+        let run = self
+            .continuous_work
+            .as_mut()
+            .expect("checked work")
+            .run
+            .as_mut()
+            .expect("checked run");
+        self.error = run.paste_html(html, content.text()).err();
+        true
+    }
+    fn discard_continuous(&mut self) {
+        if self.continuous_work.take().is_some() {
+            self.input_epoch = NEXT_EPOCH.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    fn current_continuous(&self) -> Result<&ContinuousWork, String> {
+        let work = self
+            .continuous_work
+            .as_ref()
+            .filter(|w| self.continuous_scope_current(w) && w.run.is_some())
+            .ok_or(
+                "Private paragraph editor is stale; discard the editor or review retained input.",
+            )?;
+        if self.has_composition() {
+            return Err(NoteError::UncommittedInput.to_string());
+        }
+        Ok(work)
+    }
+    fn preview_continuous_candidate(&self, g: UiGuard) -> Result<serde_json::Value, String> {
+        if self.ui_guard() != g {
+            return Err("Private paragraph editor changed.".into());
+        }
+        let work = self.current_continuous()?;
+        let doc = self.materialized().map_err(|e| e.to_string())?;
+        self.history.preview_continuous(
+            &doc,
+            work.structure_epoch,
+            work.baseline,
+            work.run.as_ref().expect("checked run"),
+        )
+    }
+    fn keep_continuous(&mut self) -> Result<(), String> {
+        // Split borrows explicitly: the exact materialized document and
+        // pending run remain intact if history admission rejects the edit.
+        self.current_continuous()?;
+        let doc = self.materialized().map_err(|e| e.to_string())?;
+        let work = self.continuous_work.as_ref().expect("checked work");
+        let change = self.history.apply_continuous(
+            &doc,
+            work.structure_epoch,
+            work.baseline,
+            work.run.as_ref().expect("checked run"),
+        )?;
+        self.discard_continuous();
+        self.editing_structure = true;
+        self.install(change);
+        Ok(())
     }
     fn begin_range(&mut self, start: usize) -> Result<(), String> {
         let scope = self
@@ -1254,6 +1471,32 @@ impl RichNotesEditor {
     }
     fn apply_event(&mut self, event: Event) -> Result<(), String> {
         match event {
+            Event::OpenContinuous => return self.open_continuous(),
+            Event::ChooseContinuous(choice) => return self.choose_continuous(choice),
+            Event::KeepContinuous => return self.keep_continuous(),
+            Event::DiscardContinuous => {
+                self.discard_continuous();
+                return Ok(());
+            }
+            Event::ContinuousMark(mark) => {
+                self.current_continuous()?;
+                self.continuous_work
+                    .as_mut()
+                    .expect("checked work")
+                    .run
+                    .as_mut()
+                    .expect("checked run")
+                    .edit
+                    .toggle_mark(mark);
+                return Ok(());
+            }
+            Event::DiscardDetached if self.continuous_work.is_some() => {
+                self.discard_detached();
+                return Ok(());
+            }
+            _ if self.continuous_work.is_some() => {
+                return Err("Keep or discard the continuous note edit first.".into());
+            }
             Event::BeginRange(start) => return self.begin_range(start),
             Event::RangeParagraph { side, index } => return self.range_paragraph(side, index),
             Event::SetRangeCaret(side) => return self.range_choose(side),
@@ -1489,6 +1732,11 @@ impl RichNotesEditor {
                 self.install(change);
             }
             Event::Toggle
+            | Event::OpenContinuous
+            | Event::ChooseContinuous(_)
+            | Event::KeepContinuous
+            | Event::DiscardContinuous
+            | Event::ContinuousMark(_)
             | Event::OpenCopy
             | Event::CloseCopy
             | Event::BeginRange(_)
@@ -1621,6 +1869,9 @@ fn rich_notes_view_inner<S: 'static>(
         read_bytes: 0,
         render_private_images: true,
     };
+    if let Some(work) = &editor.continuous_work {
+        return renderer.continuous_view(work);
+    }
     if let Some(work) = &editor.range_work {
         return renderer.range_view(work);
     }
@@ -1710,6 +1961,14 @@ fn rich_notes_view_inner<S: 'static>(
         .child(row().gap(4.)
             .child(renderer.button("structure-toggle",if editor.editing_structure {"Close structure controls"} else {"Structure & format"},true,Event::Toggle))
             .child(renderer.button("copy-open", "Copy text range", editor.copy_scope.is_some() && editor.image_work.is_none() && !editor.detached_dirty(), Event::OpenCopy)));
+    if editor.copy_scope.is_some() {
+        body = body.child(renderer.button(
+            "continuous-open",
+            "Continuous paragraph editor…",
+            editor.image_work.is_none() && !editor.detached_dirty(),
+            Event::OpenContinuous,
+        ));
+    }
     if let Some(error) = &editor.error {
         body = body.child(muted(error.clone()).key(format!("{prefix}-structure-error")));
     }
@@ -1939,7 +2198,10 @@ impl<S: 'static> Renderer<'_, S> {
                     || self.composing
                         && !matches!(
                             event,
-                            Event::DiscardDetached | Event::DiscardImage | Event::DiscardRange
+                            Event::DiscardDetached
+                                | Event::DiscardImage
+                                | Event::DiscardRange
+                                | Event::DiscardContinuous
                         )
                     || (self.editor.image_work.is_some()
                         && !matches!(
@@ -1961,6 +2223,7 @@ impl<S: 'static> Renderer<'_, S> {
                         Event::ApplyImage
                             | Event::Apply(Action::RemoveImage { .. })
                             | Event::ConfirmRange(_)
+                            | Event::KeepContinuous
                     ) && let Some(check) = &preflight
                     {
                         // No mutation until both the exact local candidate
@@ -1969,6 +2232,8 @@ impl<S: 'static> Renderer<'_, S> {
                             lens(s).preview_image_candidate(guard)
                         } else if let Event::ConfirmRange(kind) = &event {
                             lens(s).preview_range_candidate(guard, *kind)
+                        } else if matches!(event, Event::KeepContinuous) {
+                            lens(s).preview_continuous_candidate(guard)
                         } else {
                             lens(s).preview_image_removal(guard)
                         };
@@ -1983,6 +2248,139 @@ impl<S: 'static> Renderer<'_, S> {
             })
             .build(&Kit::neutral(true))
             .key(format!("{}-{key}", self.prefix))
+    }
+    fn continuous_view(&self, work: &ContinuousWork) -> El {
+        let current = self.editor.continuous_scope_current(work);
+        let mut panel = col()
+            .w_full()
+            .min_w(0.)
+            .gap(8.)
+            .key(format!("{}-continuous-{}", self.prefix, work.nonce))
+            .child(muted(
+                "Private continuous paragraphs · select and edit across text and paragraph boundaries. Bold, italic, underline and other basic marks use native formatting, clipboard and local Undo/Redo. Images, mentions, nested or opaque blocks and unsupported marks are retained outside this mode.",
+            ))
+            .child(self.button(
+                "continuous-discard",
+                "Discard continuous edit",
+                true,
+                Event::DiscardContinuous,
+            ));
+        if let Some(error) = &self.editor.error {
+            panel =
+                panel.child(muted(error.clone()).key(format!("{}-structure-error", self.prefix)));
+        }
+        if self.editor.detached_dirty() {
+            panel = panel
+                .child(detached_view(self.editor, self.prefix))
+                .child(self.button(
+                    "detach-discard",
+                    "Discard detached note input",
+                    true,
+                    Event::DiscardDetached,
+                ));
+        }
+        if !current {
+            panel = panel.child(muted(
+                "The original private edit scope is no longer current. Retained local input is read-only; discard this continuous mode before editing again.",
+            ));
+            if let Some(run) = &work.run {
+                panel = panel.child(text(&run.edit.text).wrap());
+                if let Some((preedit, _)) = run.edit.preedit() {
+                    panel = panel
+                        .child(muted("Uncommitted input composition"))
+                        .child(text(preedit).wrap());
+                }
+            }
+            return panel;
+        }
+        let Some(run) = &work.run else {
+            panel = panel.child(muted(
+                "Choose one contiguous paragraph run. Other content stays unchanged.",
+            ));
+            for choice in &work.choices {
+                panel = panel.child(self.button(
+                    &format!("continuous-run-{}", choice.start),
+                    &format!(
+                        "Edit paragraphs {}–{}",
+                        choice.start + 1,
+                        choice.start + choice.count
+                    ),
+                    true,
+                    Event::ChooseContinuous(*choice),
+                ));
+            }
+            return panel;
+        };
+        let mut first = row().gap(4.);
+        for (key, title, mark) in [
+            ("bold", "Bold", rune::Mark::Bold),
+            ("italic", "Italic", rune::Mark::Italic),
+            ("underline", "Underline", rune::Mark::Underline),
+        ] {
+            first = first.child(self.button(
+                &format!("continuous-{key}"),
+                title,
+                true,
+                Event::ContinuousMark(mark),
+            ));
+        }
+        let mut second = row().gap(4.);
+        for (key, title, mark) in [
+            ("strike", "Strike", rune::Mark::Strike),
+            ("code", "Code", rune::Mark::Code),
+        ] {
+            second = second.child(self.button(
+                &format!("continuous-{key}"),
+                title,
+                true,
+                Event::ContinuousMark(mark),
+            ));
+        }
+        let lens = Rc::clone(self.lens.as_ref().expect("mounted note lens"));
+        let notification_lens = Rc::clone(&lens);
+        let admission = Rc::clone(self.admission.as_ref().expect("mounted note admission"));
+        let paste_lens = Rc::clone(&lens);
+        let paste_admission = Rc::clone(&admission);
+        let nonce = work.nonce;
+        let field = text_input(&run.edit, TextStyle::new(14., 400.))
+            .key(format!("{}-continuous-input", self.prefix))
+            .label("Continuous private note paragraphs")
+            .w_full()
+            .min_w(0.)
+            .min_h(96.)
+            .padding(7.)
+            .radius(4.)
+            .fill(tint("#27343b"))
+            .border(1., tint("#52686e"))
+            .color(tint("#eee7da"))
+            .max_len(continuous::MAX_RUN_BYTES)
+            .return_inserts_newline(true)
+            .on_edit(move |s: &mut S| {
+                let allowed = admission(s);
+                lens(s).continuous_input(nonce, allowed)
+            })
+            .on_input_paste(move |s: &mut S, content, _| {
+                let allowed = paste_admission(s);
+                paste_lens(s).paste_continuous(nonce, allowed, content)
+            })
+            .on_input_change(move |s: &mut S, _| {
+                notification_lens(s).revoke_copy_if_detached();
+            });
+        panel
+            .child(muted(format!(
+                "Editing original paragraphs {}–{} · Keep only updates the owner draft, not the campaign or player output.",
+                run.start + 1,
+                run.start + run.before.len(),
+            )))
+            .child(first)
+            .child(second)
+            .child(field)
+            .child(self.button(
+                "continuous-keep",
+                "Keep rich edit in owner draft",
+                true,
+                Event::KeepContinuous,
+            ))
     }
     fn range_picker(&self, work: &RangeWork, side: RangeSide, current: bool) -> El {
         let (name, key, picker) = match side {
@@ -3264,6 +3662,206 @@ mod tests {
             authority: plain::AuthorityEpoch::default().issue(),
             mount: (1, 2, 3),
         }
+    }
+    #[test]
+    fn real_rune_continuous_rich_edit_clipboard_ime_and_single_owner_history() {
+        use rune::{ClipboardContent, Key, KeyEvent, Mods};
+        let raw = json!([
+            {"type":"p","children":[{"text":"Alpha ","bold":true},{"text":"omega"}]},
+            {"type":"p","children":[{"text":"βeta"}]},
+            {"type":"futureWidget","children":[{"text":"PRIVATE OPAQUE"}],"metadata":{"keep":true}},
+            {"type":"p","children":[{"text":"False mark","italic":false}]},
+            {"type":"img","url":"assets/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.webp","caption":[{"text":"Private caption"}],"children":[{"text":""}]}
+        ]);
+        let mut editor = RichNotesEditor::new(RichNoteDocument::from_value(raw.clone()).unwrap());
+        let scope = copy_scope_for(&editor);
+        editor.bind_images(Some(scope.owner.clone()));
+        editor.bind_copy(Some(scope));
+        let mut rt = Runtime::new(Fixture { editor }, view, (900., 900.), Env::new(true, 1.));
+        let board = rune::clipboard::memory();
+        rt.use_clipboard(&board);
+        settle(&mut rt);
+        click(&mut rt, "notes-continuous-open");
+        assert_eq!(
+            rt.state.editor.candidate(),
+            Err(NoteError::ContinuousDraftPending)
+        );
+        assert!(rt.find("notes-leaf-0-c0").is_none());
+        rt.update(|_, tx| tx.focus_when_shown("notes-continuous-input", true));
+        settle(&mut rt);
+        let command = |rt: &mut Runtime<Fixture>, ch| {
+            rt.key(KeyEvent {
+                key: Key::Command(ch),
+                mods: Mods {
+                    cmd: true,
+                    ..Mods::default()
+                },
+            });
+            settle(rt);
+        };
+        command(&mut rt, 'a');
+        let edit = |r: &Runtime<Fixture>| {
+            r.state
+                .editor
+                .continuous_work
+                .as_ref()
+                .unwrap()
+                .run
+                .as_ref()
+                .unwrap()
+                .edit
+                .clone()
+        };
+        assert_eq!(edit(&rt).selected(), "Alpha omega\nβeta");
+        command(&mut rt, 'i');
+        assert!(
+            edit(&rt)
+                .marks()
+                .iter()
+                .any(|m| m.mark == rune::Mark::Italic)
+        );
+        command(&mut rt, 'c');
+        let copied = board.content().unwrap();
+        assert_eq!(copied.text(), "Alpha omega\nβeta");
+        assert!(copied.html().unwrap().contains("<em>") || copied.html().unwrap().contains("<i>"));
+        command(&mut rt, 'x');
+        assert_eq!(edit(&rt).text, "");
+        command(&mut rt, 'z');
+        assert_eq!(edit(&rt).text, "Alpha omega\nβeta");
+        command(&mut rt, 'a');
+        rt.paste_content(
+            ClipboardContent::new("First\nSecond")
+                .with_html("<p><strong>First</strong></p><p><em>Second</em></p>"),
+        );
+        settle(&mut rt);
+        assert_eq!(edit(&rt).text, "First\nSecond");
+        assert!(
+            edit(&rt)
+                .marks()
+                .iter()
+                .any(|m| m.mark == rune::Mark::Bold && m.start == 0 && m.end == 5)
+        );
+        assert!(
+            edit(&rt)
+                .marks()
+                .iter()
+                .any(|m| m.mark == rune::Mark::Italic && m.start == 6 && m.end == 12)
+        );
+        rt.ime(rune::Ime::Preedit("追加".into(), None, Vec::new()));
+        settle(&mut rt);
+        assert!(rt.state.editor.has_composition());
+        assert!(
+            rt.state
+                .editor
+                .preview_continuous_candidate(rt.state.editor.ui_guard())
+                .is_err()
+        );
+        let recovery = rt.state.editor.recovery_fields("note");
+        assert!(
+            recovery
+                .iter()
+                .any(|(key, text)| key.contains("continuous input composition") && text == "追加")
+        );
+        rt.ime(rune::Ime::Commit("追加".into()));
+        settle(&mut rt);
+        assert_eq!(edit(&rt).text, "First\nSecond追加");
+        let exact = rt
+            .state
+            .editor
+            .preview_continuous_candidate(rt.state.editor.ui_guard())
+            .unwrap();
+        assert_eq!(
+            &exact.as_array().unwrap()[2..],
+            &raw.as_array().unwrap()[2..]
+        );
+        assert_eq!(rt.state.editor.document().as_value(), &raw);
+        click(&mut rt, "notes-continuous-keep");
+        assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &exact);
+        assert_eq!(rt.state.editor.document().as_value(), &raw);
+        assert!(rt.state.editor.history.can_undo());
+        click(&mut rt, "notes-structure-undo");
+        assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &raw);
+        click(&mut rt, "notes-structure-redo");
+        assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &exact);
+    }
+
+    #[test]
+    fn continuous_scope_revocation_retains_input_but_never_rebinds_or_commits() {
+        let raw = json!([
+            {"type":"p","children":[{"text":"One"}]},
+            {"type":"p","children":[{"text":"Two"}]}
+        ]);
+        let mut editor = RichNotesEditor::new(RichNoteDocument::from_value(raw.clone()).unwrap());
+        let scope = copy_scope_for(&editor);
+        editor.bind_images(Some(scope.owner.clone()));
+        editor.bind_copy(Some(scope.clone()));
+        editor.apply_event(Event::OpenContinuous).unwrap();
+        let nonce = editor.continuous_work.as_ref().unwrap().nonce;
+        editor
+            .continuous_input(nonce, true)
+            .insert(" private unsaved");
+        let staged = editor
+            .continuous_work
+            .as_ref()
+            .unwrap()
+            .run
+            .as_ref()
+            .unwrap()
+            .edit
+            .text
+            .clone();
+        editor.bind_copy(None);
+        editor.bind_copy(Some(scope));
+        assert!(!editor.continuous_scope_current(editor.continuous_work.as_ref().unwrap()));
+        editor.continuous_input(nonce, true).insert("LATE");
+        assert_eq!(editor.retained_detached().0, "LATE");
+        assert_eq!(
+            editor
+                .continuous_work
+                .as_ref()
+                .unwrap()
+                .run
+                .as_ref()
+                .unwrap()
+                .edit
+                .text,
+            staged
+        );
+        assert!(editor.keep_continuous().is_err());
+        assert!(
+            editor
+                .recovery_fields("note")
+                .iter()
+                .any(|(_, value)| value.contains("private unsaved"))
+        );
+        editor.discard_continuous();
+        assert_eq!(editor.candidate(), Err(NoteError::DetachedInput));
+        editor.discard_detached();
+        assert_eq!(editor.candidate().unwrap().as_value(), &raw);
+    }
+
+    #[test]
+    fn continuous_noop_does_not_normalize_or_create_history_and_stale_candidate_rejects() {
+        let raw = json!([
+            {"type":"p","children":[{"text":"A","bold":true},{"text":"B","bold":true}]},
+            {"type":"p","children":[{"text":"C"}]}
+        ]);
+        let mut editor = RichNotesEditor::new(RichNoteDocument::from_value(raw.clone()).unwrap());
+        let scope = copy_scope_for(&editor);
+        editor.bind_images(Some(scope.owner.clone()));
+        editor.bind_copy(Some(scope));
+        editor.open_continuous().unwrap();
+        editor.keep_continuous().unwrap();
+        assert_eq!(editor.candidate().unwrap().as_value(), &raw);
+        assert!(!editor.is_dirty());
+        assert!(!editor.history.can_undo());
+        editor.open_continuous().unwrap();
+        // An impossible edit from another path must invalidate the exact
+        // document guard instead of replacing whichever root now occupies it.
+        editor.drafts[0].edit.text = "changed underneath".into();
+        assert!(editor.keep_continuous().is_err());
+        assert_eq!(editor.document().as_value(), &raw);
+        assert!(!editor.history.can_undo());
     }
     #[test]
     fn explicit_range_carets_preview_confirm_raw_history_and_ticket_cancellation() {

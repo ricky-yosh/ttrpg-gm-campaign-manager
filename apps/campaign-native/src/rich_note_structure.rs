@@ -1747,6 +1747,70 @@ impl StructureHistory {
         }
         self.apply_range_plan(document, plan)
     }
+    /// Continuous native rich editing is a local replacement of exactly one
+    /// previously admitted canonical paragraph run. It never reconstructs
+    /// sibling roots or weakens the exact raw + epoch checks.
+    fn continuous_patch(
+        &self,
+        document: &RichNoteDocument,
+        expected_epoch: u64,
+        baseline: Fingerprint,
+        run: &crate::rich_notes_view::continuous::Run,
+    ) -> Result<Patch, String> {
+        if self.epoch != expected_epoch || self.range_identity(document)? != baseline {
+            return Err("Private note changed since the continuous editor opened.".into());
+        }
+        let choices = crate::rich_notes_view::continuous::choices(document)?;
+        if !choices.contains(&crate::rich_notes_view::continuous::Choice {
+            start: run.start,
+            count: run.before.len(),
+        }) {
+            return Err("The exact canonical paragraph run is unavailable.".into());
+        }
+        Ok(Patch::ReplaceRootRange {
+            index: run.start,
+            before: Arc::new(run.before.clone()),
+            after: Arc::new(run.replacement()?),
+        })
+    }
+    pub(crate) fn preview_continuous(
+        &self,
+        document: &RichNoteDocument,
+        expected_epoch: u64,
+        baseline: Fingerprint,
+        run: &crate::rich_notes_view::continuous::Run,
+    ) -> Result<Value, String> {
+        let patch = self.continuous_patch(document, expected_epoch, baseline, run)?;
+        let mut candidate = document.as_value().clone();
+        patch.apply(&mut candidate, true)?;
+        fingerprint(&candidate)?;
+        let checked = RichNoteDocument::from_value(candidate).map_err(|e| e.to_string())?;
+        if checked != *document
+            && (checked
+                .as_value()
+                .as_array()
+                .is_none_or(|roots| roots.len() > MAX_RANGE_ROOTS)
+                || checked.text_leaves().len() > MAX_RANGE_LEAVES)
+        {
+            return Err("Continuous edit exceeds native note root/leaf editing bounds.".into());
+        }
+        Ok(checked.into_value())
+    }
+    pub(crate) fn apply_continuous(
+        &mut self,
+        document: &RichNoteDocument,
+        expected_epoch: u64,
+        baseline: Fingerprint,
+        run: &crate::rich_notes_view::continuous::Run,
+    ) -> Result<Change, String> {
+        self.preview_continuous(document, expected_epoch, baseline, run)?;
+        self.commit_patch(
+            document,
+            baseline,
+            NotePath::root(run.start),
+            self.continuous_patch(document, expected_epoch, baseline, run)?,
+        )
+    }
     /// Caller has verified the exact clipboard ticket and its successful
     /// write receipt, plus the current compound owner budget.
     pub(crate) fn apply_acknowledged_cut(

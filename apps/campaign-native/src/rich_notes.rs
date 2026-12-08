@@ -223,6 +223,7 @@ pub(crate) enum NoteError {
     UncommittedInput,
     ImageDraftPending,
     RangeDraftPending,
+    ContinuousDraftPending,
     DetachedInput,
 }
 
@@ -232,6 +233,7 @@ impl fmt::Display for NoteError {
             Self::InvalidDocument => f.write_str("Expected a nonempty Plate document array."),
             Self::ImageDraftPending => f.write_str("Insert, replace or discard the pending private note image before applying or saving the owner."),
             Self::RangeDraftPending => f.write_str("Confirm or discard the pending private text range before applying or saving the owner."),
+            Self::ContinuousDraftPending => f.write_str("Keep or discard the pending continuous private note edit before applying or saving the owner."),
             Self::UncommittedInput => f.write_str("Finish the private note input composition before submitting or changing structure."),
             Self::DetachedInput => f.write_str("Late private note input retained; copy or discard it explicitly before continuing."),
             Self::InvalidPath(path) => {

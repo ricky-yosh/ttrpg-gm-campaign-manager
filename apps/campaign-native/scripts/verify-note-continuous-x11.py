@@ -1,0 +1,439 @@
+#!/usr/bin/python3
+"""Actual native continuous private paragraph editing against an exact sibling host.
+
+Usage: verify-note-continuous-x11.py /path/to/campaign-native /new/evidence-dir
+The sibling campaign executable is used both by the GUI and independent CLI reads.
+The caller supplies any display/Vulkan runtime dependencies; no app test flags.
+"""
+import argparse
+import copy
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+from importlib.util import spec_from_file_location, module_from_spec
+import select
+import subprocess
+import tempfile
+import sys
+import time
+
+from gi.repository import Gio, GLib
+spec = spec_from_file_location("sibling_proof", Path(__file__).with_name("verify-optimized-candidate-x11.py"))
+common = module_from_spec(spec)
+spec.loader.exec_module(common)
+A, ACTION, COMPONENT, TEXT = common.A, common.ACTION, common.COMPONENT, common.TEXT
+PROPERTIES, DBUS, REGISTRY = common.PROPERTIES, common.DBUS, common.REGISTRY
+EDITABLE, ENABLED, FOCUSED = common.EDITABLE, common.ENABLED, common.FOCUSED
+digest, connect, call, props = common.digest, common.connect, common.call, common.props
+children, states, tree, wait, rpc = common.children, common.states, common.tree, common.wait, common.rpc
+same_pixels = common.same_pixels
+PUBLIC = "Original public greeting"
+NAME = "Synthetic guide"
+CAMPAIGN = "Synthetic continuous rich note"
+NOTE = [
+    {"type":"p","children":[{"text":"PRIVATE Alpha ","bold":True},{"text":"omega"}]},
+    {"type":"p","children":[{"text":"Beta β","italic":True}]},
+    {"type":"p","children":[{"text":"PRIVATE explicit false mark","bold":False}]},
+    {"type":"futureWidget","children":[{"text":"PRIVATE OPAQUE"}],"metadata":{"keep":[None,7]}},
+    {"type":"column_group","children":[
+        {"type":"column","width":"42%","children":[{"type":"p","children":[{"text":"PRIVATE left column"}]}]},
+        {"type":"column","width":"58%","children":[{"type":"p","children":[{"text":"PRIVATE right column","italic":True}]}]}
+    ]},
+]
+RUN = "PRIVATE Alpha omega\nBeta β"
+EXPECTED_NOTE = [
+    {"type":"p","children":[{"text":"PRIVATE Alpha ","bold":True,"underline":True},{"text":"omega","underline":True}]},
+    {"type":"p","children":[{"text":"Beta β","italic":True,"underline":True}]},
+    *NOTE[2:],
+]
+
+
+def seed(host, env, package):
+    with subprocess.Popen([host,"serve"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as p:
+        rev = serial = 0
+        def req(method, **params):
+            nonlocal rev, serial
+            serial += 1
+            p.stdin.write(json.dumps(dict(jsonrpc="2.0",id=serial,method=method,params=params))+"\n")
+            p.stdin.flush()
+            assert select.select([p.stdout],[],[],30)[0], method
+            reply = json.loads(p.stdout.readline())
+            assert reply["id"] == serial and "result" in reply, reply
+            result = reply["result"]
+            if isinstance(result, dict):
+                rev = result.get("revision", rev)
+            return result
+        def edit(method, **params):
+            return req(method, expectedRevision=rev, **params)
+        cid = edit("campaign.new", name=CAMPAIGN)["campaign"]["id"]
+        npc = edit("npc.create", name=NAME)["npc"]
+        npc["presentation"]["playerDescription"] = PUBLIC
+        npc["presentation"]["gmReference"]["secrets"] = "PRIVATE retained secret"
+        npc = edit("npc.update", npcId=npc["id"], presentation=npc["presentation"],
+                   notes=NOTE)["npc"]
+        untouched = edit("npc.create", name="Untouched synthetic record")["npc"]
+        edit("campaign.save", path=str(package))
+        ws = req("workspace.status")
+        for action in (dict(kind="open",destination=dict(kind="record",recordKind="npc",recordId=npc["id"])),dict(kind="saveLayout")):
+            ws = req("workspace.apply", campaignId=cid, expectedWorkspaceRevision=ws["workspaceRevision"], action=action)
+        baseline = req("campaign.inspect")["campaign"]
+        p.stdin.close()
+        assert p.wait(timeout=10) == 0
+        return baseline, npc, untouched, ws["state"]["working"]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("native", type=Path)
+    parser.add_argument("evidence", type=Path)
+    args = parser.parse_args()
+    native = args.native.absolute()
+    host = native.with_name("campaign")
+    assert native.name == "campaign-native" and native.is_file() and host.is_file()
+    assert not native.is_symlink() and not host.is_symlink(), "Pass actual sibling executable files"
+    assert os.access(native,os.X_OK) and os.access(host,os.X_OK)
+    out = args.evidence.absolute()
+    out.mkdir(parents=True, exist_ok=False)
+    hashes = {str(p):digest(p) for p in (native,host)}
+    package = out/"synthetic.campaign"
+    processes, logs = [], []
+    report = dict(candidate=hashes, script=digest(Path(__file__)), helper=digest(Path(common.__file__)), launches=[], scope="private X11, no host proxy; not physical display certification")
+    # Tool paths belong to verifier only; no inherited app debug or workload flags.
+    env = {k:v for k,v in os.environ.items() if not k.startswith("CAMPAIGN_")}
+    for key in ("DISPLAY","WAYLAND_DISPLAY","WAYLAND_SOCKET","XAUTHORITY","AT_SPI_BUS_ADDRESS",
+                "DBUS_SESSION_BUS_ADDRESS","DBUS_STARTER_ADDRESS","DBUS_STARTER_BUS_TYPE",
+                "DESKTOP_STARTUP_ID","XDG_ACTIVATION_TOKEN"):
+        env.pop(key,None)
+    xvfb = os.environ.get("CAMPAIGN_XVFB","Xvfb")
+    xdotool = os.environ.get("CAMPAIGN_XDOTOOL","xdotool")
+    wm = os.environ.get("CAMPAIGN_X11_WM","xfwm4")
+    def log(label):
+        stream = (out/label).open("w")
+        logs.append(stream)
+        return stream
+    def launch(argv, **kw):
+        p = subprocess.Popen(argv, env=env, **kw)
+        processes.append(p)
+        return p
+    def run(*argv, required=True):
+        return subprocess.run([str(x) for x in argv],env=env,text=True,capture_output=True,check=required,timeout=20).stdout.strip()
+    def xdo(*argv, required=True):
+        return run(xdotool,*argv,required=required)
+    def window(title):
+        found = xdo("search","--onlyvisible","--name",f"^{title}$",required=False).splitlines()
+        if not found:return None
+        assert len(found) == 1, (title,found)
+        return found[0]
+    def capture(wid,label):
+        path = out/(label+".png")
+        run("import","-window",wid,path)
+        return path
+    def store(label,data):
+        (out/(label+".json")).write_text(json.dumps(data,indent=2,ensure_ascii=False)+"\n")
+    def firstline(p):
+        assert select.select([p.stdout],[],[],15)[0], p.args
+        value = p.stdout.readline().strip()
+        assert value, p.args
+        return value
+
+    with tempfile.TemporaryDirectory(prefix="campaign-candidate-x11-") as private:
+        private = Path(private)
+        for name in ("runtime","cache","config","data","state","home","caller"):
+            (private/name).mkdir(mode=0o700)
+        env.update(XDG_RUNTIME_DIR=str(private/"runtime"), XDG_CACHE_HOME=str(private/"cache"),
+                   XDG_CONFIG_HOME=str(private/"config"), XDG_DATA_HOME=str(private/"data"),
+                   XDG_STATE_HOME=str(private/"state"), HOME=str(private/"home"),
+                   GSETTINGS_BACKEND="memory", NO_AT_BRIDGE="0")
+        try:
+            baseline, npc, untouched, layout = seed(host,env,package)
+            store("baseline",baseline)
+            expected = copy.deepcopy(baseline)
+            target = next(n for n in expected["npcs"] if n["id"]==npc["id"])
+            target["notes"] = EXPECTED_NOTE
+            def readback(label):
+                opened, campaign, owner, other, card, status, live, ws = rpc(host,env,[
+                    ("campaign.open",dict(path=str(package),expectedRevision=0)),
+                    ("campaign.inspect",{}),("npc.get",dict(npcId=npc["id"])),("npc.get",dict(npcId=untouched["id"])),
+                    ("presentation.npc",dict(npcId=npc["id"])),("presentation.status",{}),
+                    ("presentation.live",{}),("workspace.status",{})])
+                whole = campaign["campaign"]
+                assert datetime.fromisoformat(whole["updatedAt"]) > datetime.fromisoformat(baseline["updatedAt"])
+                assert whole == dict(expected,updatedAt=whole["updatedAt"])
+                assert owner["npc"] == target and other["npc"] == untouched
+                assert card == dict(kind="npc",name=NAME,description=PUBLIC,portraitUrl=None),card
+                assert status["status"] == "stopped" and live is None,(status,live)
+                assert next(l["saved"] for l in ws["state"]["layouts"] if l["id"]==ws["state"]["activeLayout"]) == layout,ws
+                root = ws["state"]["working"]["tree"]
+                assert root["kind"] == "pane"
+                assert next(t["destination"] for t in root["tabs"] if t["id"]==root["activeTab"]) == dict(kind="record",recordKind="npc",recordId=npc["id"])
+                store(label,dict(campaign=whole,owner=owner,untouched=other,public=card,status=status,live=live,workspace=ws))
+                return whole
+
+            display = launch([xvfb,"-displayfd","1","-screen","0","3200x2300x24","-nolisten","tcp","-ac"],
+                             stdout=subprocess.PIPE,stderr=log("xvfb.log"),text=True)
+            number = firstline(display)
+            assert number.isdigit()
+            env["DISPLAY"] = ":"+number
+            bus = launch(["dbus-daemon","--session","--nofork","--print-address=1"],
+                         stdout=subprocess.PIPE,stderr=log("dbus.log"),text=True)
+            env["DBUS_SESSION_BUS_ADDRESS"] = firstline(bus)
+            session = connect(env["DBUS_SESSION_BUS_ADDRESS"])
+            bus_ref = ("org.a11y.Bus","/org/a11y/bus")
+            call(session,bus_ref,PROPERTIES,"Set",GLib.Variant("(ssv)",("org.a11y.Status","IsEnabled",GLib.Variant("b",True))))
+            env["AT_SPI_BUS_ADDRESS"] = call(session,bus_ref,"org.a11y.Bus","GetAddress")[0]
+            access = connect(env["AT_SPI_BUS_ADDRESS"])
+            children(access,REGISTRY)
+            launch([wm,"--compositor=off","--replace"],stdout=log("wm.log"),stderr=subprocess.STDOUT)
+            wait(lambda:"# 0x" in run("xprop","-root","_NET_SUPPORTING_WM_CHECK",required=False),"private window manager")
+
+            def start(label):
+                argv = [str(native),str(package)]
+                p = launch(argv,cwd=private/"caller",stdout=log(label+".log"),stderr=subprocess.STDOUT)
+                assert os.path.samefile(f"/proc/{p.pid}/exe",native)
+                report["launches"].append(dict(label=label,argv=argv,pid=p.pid,cwd=str(private/"caller")))
+                wid = wait(lambda:window("Campaign Manager"),"GM window")
+                xdo("windowsize",wid,1900,2100)
+                xdo("windowmove",wid,10,10)
+                xdo("windowactivate","--sync",wid)
+                def registered():
+                    for ref in children(access,REGISTRY):
+                        pid = call(access,(DBUS,"/org/freedesktop/DBus"),DBUS,"GetConnectionUnixProcessID",GLib.Variant("(s)",(ref[0],)))[0]
+                        if pid == p.pid:return ref
+                app = wait(registered,"exact native AT-SPI application")
+                def native_ref(title):
+                    matches = [c for c in children(access,app) if props(access,c).get("Name")==title]
+                    assert len(matches)<=1
+                    return matches[0] if matches else None
+                gm = wait(lambda:native_ref("Campaign Manager"),"GM accessibility tree")
+                def sibling():
+                    # The worker thread creates the child, and procfs task
+                    # children is optional in Linux kernels. Query direct
+                    # children by parent PID, then verify procfs identity.
+                    child_pids = run("ps","-o","pid=","--ppid",p.pid,required=False).split()
+                    for pid in child_pids:
+                        try:
+                            if os.path.samefile(f"/proc/{pid}/exe",host):
+                                argv = Path(f"/proc/{pid}/cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+                                assert argv == [os.fsencode(host),b"serve"],argv
+                                status = Path(f"/proc/{pid}/status").read_text().splitlines()
+                                assert f"PPid:\t{p.pid}" in status,status
+                                return dict(pid=int(pid),argv=[os.fsdecode(x) for x in argv])
+                        except FileNotFoundError:pass
+                    return None
+                report["launches"][-1]["sibling"] = wait(sibling,"actual sibling host child")
+                return p,wid,gm,native_ref
+
+            def rows(full=False):
+                return tree(access,gm,full)
+            def keyed(key):
+                matches = [r for r in rows() if r["id"]==key]
+                assert len(matches)<=1,(key,matches)
+                return tuple(matches[0]["ref"]) if matches else None
+            def enabled(key):
+                return (ref:=keyed(key)) and ENABLED in states(access,ref)
+            def value(key):
+                ref = keyed(key)
+                return props(access,ref).get("Name") if ref else None
+            def text_present(text):
+                return any(r["name"]==text for r in rows())
+            def click(key, ready=None):
+                # The accessibility object may remount after an elapsed-only
+                # host acknowledgement. Observe the complete enabled action
+                # interface and optional semantic readiness in one bounded
+                # observation before dispatch. No read-only sleep after
+                # admission and never retry a dispatched click.
+                def admitted():
+                    if ready is not None and not ready():
+                        return None
+                    ref = keyed(key)
+                    if not ref or ENABLED not in states(access,ref):
+                        return None
+                    if ACTION not in call(access,ref,A,"GetInterfaces")[0]:
+                        return None
+                    actions = [call(access,ref,ACTION,"GetName",GLib.Variant("(i)",(i,)))[0]
+                               for i in range(props(access,ref,ACTION)["NActions"])]
+                    return (ref,actions.index("click")) if "click" in actions else None
+                ref,index = wait(admitted,key+" enabled click interface")
+                assert call(access,ref,ACTION,"DoAction",GLib.Variant("(i)",(index,)))[0],key
+            def field_text(key):
+                ref = keyed(key)
+                if not ref:return None
+                return call(access,ref,TEXT,"GetText",GLib.Variant("(ii)",(0,-1)))[0]
+            def empty_continuous_field(key):
+                # Rune removes the TEXT interface on an empty input while
+                # keeping the exact focused/editable field mounted. Observe
+                # the full identity and states; never infer emptiness from
+                # a missing or remounting object. Subsequent native Undo
+                # must restore the exact original multiline text.
+                ref = keyed(key)
+                if not ref or not {EDITABLE, ENABLED, FOCUSED}.issubset(states(access,ref)):
+                    return False
+                if props(access,ref).get("Name")!="Continuous private note paragraphs":
+                    return False
+                interfaces = call(access,ref,A,"GetInterfaces")[0]
+                if TEXT in interfaces:
+                    return call(access,ref,TEXT,"GetText",GLib.Variant("(ii)",(0,-1)))[0]==""
+                return ref == keyed(key)
+            def focus_field(key):
+                def admitted():
+                    ref = keyed(key)
+                    if not ref or not {EDITABLE, ENABLED}.issubset(states(access,ref)):
+                        return None
+                    return ref if COMPONENT in call(access,ref,A,"GetInterfaces")[0] else None
+                ref = wait(admitted,key+" exact enabled editable component")
+                assert call(access,ref,COMPONENT,"GrabFocus")[0]
+                wait(lambda:FOCUSED in states(access,keyed(key)),key+" focused")
+            def read_clipboard():
+                # Read the actual OS CLIPBOARD selection from a separate GTK
+                # process on this test's private display, not a Rune hook.
+                script = """import gi,json
+gi.require_version('Gtk','3.0')
+from gi.repository import Gtk,Gdk
+board=Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+html=board.wait_for_contents(Gdk.Atom.intern('text/html',False))
+print(json.dumps({'text':board.wait_for_text(),'html':bytes(html.get_data()).decode('utf-8').rstrip('\\0') if html is not None and html.get_length()>0 else None},ensure_ascii=False))
+"""
+                result = subprocess.run([sys.executable,"-c",script],env=env,text=True,
+                                        capture_output=True,timeout=10,check=True)
+                content = json.loads(result.stdout)
+                if content["text"] is not None:
+                    content["text"] = content["text"].replace("\r\n","\n")
+                return content
+            def read_mode():
+                return enabled("npc-edit") and not keyed("description-field")
+            def public_content():
+                data = tree(access,player_ref,True)
+                assert all(EDITABLE not in r["states"] for r in data),data
+                content = json.dumps(data,ensure_ascii=False)
+                assert "PRIVATE" not in content,content
+                return content
+            def player_shot(label):
+                store(label+"-tree",tree(access,player_ref,True))
+                return capture(player,label)
+            def open_campaign():
+                click("open-campaign")
+                wait(lambda:read_mode() and text_present(NAME),"saved NPC read view")
+            def close(p,wid):
+                xdo("windowactivate","--sync",wid)
+                xdo("key","alt+F4")
+                assert p.wait(timeout=30)==0,"normal native exit"
+                wait(lambda:not window("Campaign Manager"),"GM window closed")
+                child = report["launches"][-1]["sibling"]["pid"]
+                def child_gone():
+                    try:return not os.path.samefile(f"/proc/{child}/exe",host)
+                    except FileNotFoundError:return True
+                wait(child_gone,"sibling host exited")
+
+            p,gm_wid,gm,native_ref = start("initial")
+            open_campaign()
+            assert text_present(PUBLIC) and text_present("PRIVATE Alpha ") and text_present("PRIVATE explicit false mark")
+            assert value("dirty-indicator")=="NATIVE RUNE"
+            capture(gm_wid,"initial-gm")
+            click("stage-npc")
+            click("play")
+            player = wait(lambda:window("Player preview"),"actual player window")
+            player_ref = wait(lambda:native_ref("Player preview"),"player AT-SPI window")
+            xdo("windowmove",player,2000,30)
+            xdo("windowactivate","--sync",gm_wid)
+            wait(lambda:PUBLIC in public_content() and NAME in public_content(),"initial public card")
+            # Window existence alone can precede verified startup. Require
+            # exact acknowledged Live state before the one Pause dispatch.
+            click("pause", ready=lambda:value("presenter-status")=="Live"
+                  and (value("status") or "").startswith("Player window showing"))
+            wait(lambda:enabled("resume") and not enabled("pause"),"paused control state")
+            xdo("mousemove",20,20)
+            time.sleep(.3)
+            held = player_shot("held-before")
+
+            key = "npc-notes-continuous-input"
+            click("npc-edit")
+            click("npc-notes-continuous-open")
+            wait(lambda:field_text(key)==RUN,"canonical run, no opaque nodes")
+            assert not keyed("npc-notes-leaf-0-c0")
+            focus_field(key)
+            xdo("key","ctrl+a")
+            xdo("type","--clearmodifiers","PRIVATE discard test")
+            wait(lambda:field_text(key)=="PRIVATE discard test","direct replacement of two paragraphs")
+            capture(gm_wid,"discarded-continuous")
+            click("npc-notes-continuous-discard")
+            wait(lambda:field_text("npc-notes-leaf-0-c0")=="PRIVATE Alpha " and field_text("npc-notes-leaf-1-c0")=="Beta β","exact original leaves retained")
+            click("npc-notes-continuous-open")
+            wait(lambda:field_text(key)==RUN,"reopened canonical run")
+            focus_field(key)
+            xdo("key","ctrl+a")
+            # One native selection crosses an actual paragraph boundary and
+            # acquires a native mark. Copy the exact selected HTML and text.
+            xdo("key","ctrl+u")
+            xdo("key","ctrl+c")
+            copied = wait(lambda:c if (c:=read_clipboard())["text"]==RUN and c["html"] and ("<u>" in c["html"] or "underline" in c["html"]) else None,"native HTML clipboard")
+            assert "PRIVATE OPAQUE" not in copied["html"] and "explicit false mark" not in copied["html"]
+            assert ("<strong>" in copied["html"] or "<b>" in copied["html"] or "font-weight" in copied["html"]),copied
+            assert ("<em>" in copied["html"] or "<i>" in copied["html"] or "italic" in copied["html"]),copied
+            store("clipboard",copied)
+            capture(gm_wid,"native-selection")
+            xdo("key","ctrl+x")
+            wait(lambda:empty_continuous_field(key),"native cross-paragraph Cut; exact empty focused field")
+            assert read_clipboard()["text"]==RUN
+            capture(gm_wid,"native-cut")
+            xdo("key","ctrl+z")
+            wait(lambda:field_text(key)==RUN,"native text Undo")
+            # Pasting through actual OS clipboard retains the native rich
+            # markup, not just plain text. It also remains local until Keep.
+            xdo("key","ctrl+a")
+            xdo("key","ctrl+v")
+            wait(lambda:field_text(key)==RUN,"actual OS rich paste")
+            capture(gm_wid,"native-paste")
+            click("npc-notes-continuous-keep")
+            wait(lambda:enabled("npc-notes-structure-undo") and field_text("npc-notes-leaf-0-c0")=="PRIVATE Alpha ","kept locally as one history entry")
+            capture(gm_wid,"kept-owner-draft")
+            assert same_pixels(held,player_shot("held-after-keep"))
+            click("npc-notes-structure-undo")
+            wait(lambda:enabled("npc-notes-structure-redo"),"exact owner-local Undo")
+            click("npc-notes-structure-redo")
+            wait(lambda:enabled("npc-notes-structure-undo"),"exact owner-local Redo")
+            click("apply")
+            wait(lambda:read_mode() and value("dirty-indicator")=="UNSAVED CHANGES","applied owner edit")
+            assert same_pixels(held,player_shot("held-after-apply"))
+            click("save-campaign")
+            wait(lambda:value("dirty-indicator")=="NATIVE RUNE","explicit save clean")
+            assert PUBLIC in public_content()
+            assert same_pixels(held,player_shot("held-after-save"))
+            click("stop")
+            wait(lambda:not window("Player preview") and enabled("play"),"stopped player")
+            close(p,gm_wid)
+            first = readback("readback-after-stop")
+            p,gm_wid,gm,native_ref = start("reopen")
+            open_campaign()
+            wait(lambda:text_present("PRIVATE Alpha ") and text_present("Beta β") and text_present("PRIVATE explicit false mark"),"fresh saved exact note")
+            assert not window("Player preview") and value("dirty-indicator")=="NATIVE RUNE"
+            store("reopened-tree",rows(True))
+            capture(gm_wid,"reopened")
+            close(p,gm_wid)
+            assert readback("readback-after-reopen")==first
+            report["passed"] = True
+        except Exception as error:
+            report["passed"] = False
+            report["error"] = repr(error)
+            try:
+                if wid := window("Campaign Manager"):capture(wid,"failed-gm")
+                if wid := window("Player preview"):capture(wid,"failed-player")
+                store("failed-tree",rows(True))
+            except Exception:pass
+            raise
+        finally:
+            for p in reversed(processes):
+                if p.poll() is None:p.terminate()
+            for p in reversed(processes):
+                try:p.wait(timeout=8)
+                except subprocess.TimeoutExpired:p.kill();p.wait()
+            for stream in logs:stream.close()
+            report["candidateAfter"] = {str(p):digest(p) for p in (native,host)}
+            report["images"] = {p.name:digest(p) for p in sorted(out.glob("*.png"))}
+            store("report",report)
+            assert report["candidateAfter"]==hashes
+    print("PASS: actual native continuous selection, rich OS clipboard, Cut/Undo, Keep/Apply/Save, held player privacy and exact readback")
+
+
+if __name__ == "__main__":
+    main()
