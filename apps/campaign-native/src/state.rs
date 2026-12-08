@@ -2477,17 +2477,46 @@ impl Model {
                 .require_reconcile("workspace.apply atlas destination");
             return Err("Opened atlas destination differs from exact target.".into());
         }
-        let Some(point) = point else { return Ok(()) };
+        if point.is_none() {
+            return Ok(());
+        }
+        self.locate_private_pin(
+            generation,
+            (scope.mount.0, expected_pane),
+            &accepted.raw_map,
+            &scope.id,
+            target,
+        )
+    }
+
+    /// Only an exact, freshly opened private map can receive a position
+    /// checkpoint; no map data, visit, or Presenter mutation is involved.
+    fn locate_private_pin(
+        &mut self,
+        generation: u64,
+        mount: (Id, Id),
+        accepted_raw: &serde_json::Value,
+        owner: &str,
+        target: &hierarchy::MapTarget,
+    ) -> Result<(), String> {
+        let point = hierarchy::pin_point(accepted_raw, owner, target)?;
+        if self
+            .workspace
+            .as_ref()
+            .is_none_or(|w| w.state.working.focused_pane != mount.1)
+        {
+            return Err("Map opened but exact placement pane unavailable.".into());
+        }
         let camera_scope = self
             .map_camera_scope(generation)
-            .filter(|s| s.layout_id == scope.mount.0 && s.map_id == target.map_id)
+            .filter(|s| s.layout_id == mount.0 && s.map_id == target.map_id)
             .ok_or("Map opened but exact placement mount unavailable.")?;
         let map = self
             .active_map
             .as_ref()
             .ok_or("Map opened but unavailable.")?;
-        if map.raw_record != accepted.raw_map
-            || hierarchy::pin_point(&map.raw_record, &scope.id, target)? != point
+        if &map.raw_record != accepted_raw
+            || hierarchy::pin_point(&map.raw_record, owner, target)? != point
         {
             return Err(
                 "Map opened but accepted placement changed; no camera movement applied.".into(),
@@ -2509,7 +2538,7 @@ impl Model {
             &prior,
             self.host()?,
             path.as_deref(),
-            expected_pane,
+            mount.1,
             tab,
             position,
         )?);
@@ -2621,7 +2650,7 @@ impl Model {
         let action = fresh
             .active_action(&request)
             .ok_or("Exact Session link no longer available.")?;
-        if let Some(pin_id) = action.pin_id.as_ref() {
+        let locate = if let Some(pin_id) = action.pin_id.as_ref() {
             let map = self.host()?.map(&action.target.id)?;
             if map.revision != request.scope.owner.revision || map.map.id != action.target.id {
                 return Err("Session map provenance revision changed.".into());
@@ -2646,7 +2675,25 @@ impl Model {
             {
                 return Err("Session pin provenance differs from exact map readback.".into());
             }
-        }
+            if action.locate {
+                let owner = expected.location_id.clone();
+                let target = hierarchy::MapTarget {
+                    map_id: action.target.id.clone(),
+                    pin_id: Some(pin_id.clone()),
+                };
+                // Validate the exact current pin before changing workspace focus.
+                // A relinked historical visit still retains its recorded place.
+                hierarchy::pin_point(&map.raw_map, &owner, &target)?;
+                Some((map.raw_map, owner, target))
+            } else {
+                None
+            }
+        } else {
+            if action.locate {
+                return Err("Session Locate requires an exact map/pin.".into());
+            }
+            None
+        };
         let destination = Destination::from_target(action.target.clone());
         let prior = self.workspace.as_ref().ok_or("Workspace unavailable.")?;
         let existing = prior.state.working.tree.destination_tab(&destination);
@@ -2666,6 +2713,15 @@ impl Model {
             self.host()?
                 .require_reconcile("workspace.apply session related destination");
             return Err("Opened Session link differs from exact destination.".into());
+        }
+        if let Some((raw, owner, target)) = locate {
+            self.locate_private_pin(
+                request.scope.generation,
+                (request.scope.mount.0, expected_pane),
+                &raw,
+                &owner,
+                &target,
+            )?;
         }
         Ok(())
     }

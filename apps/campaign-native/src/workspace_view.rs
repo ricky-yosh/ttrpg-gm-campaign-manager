@@ -1955,7 +1955,7 @@ fn session_nav_cards(state: &State, kit: &Kit) -> El {
     use crate::session_navigation::{self as nav, Status};
     let mut body=col().key("session-read-navigation").w_full().min_w(0.).gap(6.)
         .child(heading("Related records, planned places and recorded visits"))
-        .child(muted("Private accepted Session facts. Opening a map preserves its view; pin provenance is not a new visit."));
+        .child(muted("Private accepted Session facts. Open preserves the map view. Locate centers the current pin privately; it does not record or change a visit."));
     let Some(scope) = state.session_nav_scope() else {
         return body.child(muted("Accepted Session navigation unavailable."));
     };

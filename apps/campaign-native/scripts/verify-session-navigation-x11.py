@@ -2,6 +2,7 @@
 """Actual private Session related records, planned places and historical visits, private synthetic X11."""
 import base64, hashlib, io, json, os, select, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
+from compact_evidence import capture_full_readback, exact_result
 if os.environ.get("CAMPAIGN_DOSSIER_ART_PROXY"):
     with subprocess.Popen([os.environ["CAMPAIGN_REAL_HOST"],"serve"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as child, open(os.environ["CAMPAIGN_DOSSIER_ART_WIRE"],"w",buffering=1) as log:
         try:
@@ -12,7 +13,9 @@ if os.environ.get("CAMPAIGN_DOSSIER_ART_PROXY"):
                 response=child.stdout.readline()
                 if not response:break
                 row=json.loads(response)
-                log.write(json.dumps(dict(method=req["method"],phase="ack",ok="result" in row,result=row.get("result")))+"\n")
+                log.write(json.dumps(dict(method=req["method"],phase="ack",ok="result" in row,result=row.get("result"),
+                                          **({"error":row["error"]} if "error" in row else {}),
+                                          **capture_full_readback(child,req,row,("campaign.open",))))+"\n")
                 sys.stdout.write(response);sys.stdout.flush()
         finally:
             child.stdin.close()
@@ -69,8 +72,10 @@ def seed():
         buf=io.BytesIO();artwork.save(buf,format="PNG")
         prepared=call("asset.prepareImage",base64=base64.b64encode(buf.getvalue()).decode())
         def map_(label,pin_id):
+            # Same map and pin captions/IDs, distinct private camera anchors.
+            x,y=(.72,.21) if label=="map-b" else (.3,.4)
             r=edit("map.create",name="Twin chart",kind="City",image=dict(type="img",url=prepared["dataUrl"]),width=400,height=300,
-                locationIds=[],pins=[dict(id=pin_id,x=.3,y=.4,locationId=old,label="Twin gate",destinationMapId=None)],party=None)["map"];records[label]=r
+                locationIds=[],pins=[dict(id=pin_id,x=x,y=y,locationId=old,label="Twin gate",destinationMapId=None)],party=None)["map"];records[label]=r
         map_("map-a","same pin");map_("map-b","same pin");map_("map-missing","gone")
         def link(kind,label,text):return dict(kind=kind,targetId=records[label]["id"],label=text)
         links=[link("npc","twin","Exact active duplicate"),link("npc","npc","Historical duplicate"),link("item","missing","Retained missing item"),
@@ -116,11 +121,19 @@ if AUDIT_ONLY:
     evidence=json.loads((OUT/"measurements.json").read_text())
     assert {k:evidence[k] for k in HASHES}==HASHES
     IDS=evidence["ids"];TABS=evidence["tabs"]
-    BASELINE=next(r["result"]["campaign"] for r in map(json.loads,WIRE.read_text().splitlines())
-                  if r["phase"]=="ack" and r["method"]=="campaign.open" and r["result"]["campaign"] is not None)
+    LOCATE_QUALIFIED=evidence.get("locateQualification")==1
+    if LOCATE_QUALIFIED:
+        baseline_bytes=(OUT/"fixture-baseline.json").read_bytes()
+        assert hashlib.sha256(baseline_bytes).hexdigest()==evidence["baselineSha256"]
+        BASELINE=json.loads(baseline_bytes)
+    else:
+        BASELINE=next(r["result"]["campaign"] for r in map(json.loads,WIRE.read_text().splitlines())
+                      if r["phase"]=="ack" and r["method"]=="campaign.open" and r["result"]["campaign"] is not None)
     CID=BASELINE["id"]
 else:
     CID,TABS,BASELINE,IDS=seed()
+    LOCATE_QUALIFIED=True
+    (OUT/"fixture-baseline.json").write_text(json.dumps(BASELINE,indent=2))
 ARCHIVED={(r["kind"],r["id"]) for r in BASELINE["recordLifecycle"]["archived"]}
 
 A = "org.a11y.atspi.Accessible"
@@ -249,11 +262,18 @@ def proof():
     # Private temporary XDG dirs and bus; no global accessibility setting or user profile changes.
     with tempfile.TemporaryDirectory(prefix="campaign-a11y-",ignore_cleanup_errors=True) as private:
         runtime = Path(private)
-        for name in ("runtime", "cache", "config", "data"):
+        for name in ("runtime", "cache", "config", "data", "home"):
             (runtime / name).mkdir(mode=0o700)
-        env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime / "runtime"),
+        # The dirty Quick Capture journey can invoke automatic recovery.
+        # Keep its synthetic receipt in the isolated evidence profile;
+        # never fall back to HOME or inherit another run's recovery store.
+        state_dir=OUT/"private-state"
+        state_dir.mkdir(mode=0o700)
+        env = dict(os.environ, HOME=str(runtime / "home"),
+                   XDG_RUNTIME_DIR=str(runtime / "runtime"),
                    XDG_CACHE_HOME=str(runtime / "cache"), XDG_CONFIG_HOME=str(runtime / "config"),
-                   XDG_DATA_HOME=str(runtime / "data"), GSETTINGS_BACKEND="memory", NO_AT_BRIDGE="0")
+                   XDG_DATA_HOME=str(runtime / "data"), XDG_STATE_HOME=str(state_dir),
+                   GSETTINGS_BACKEND="memory", NO_AT_BRIDGE="0")
         for name in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XAUTHORITY",
                      "AT_SPI_BUS_ADDRESS", "DBUS_SESSION_BUS_ADDRESS", "DBUS_STARTER_ADDRESS",
                      "DBUS_STARTER_BUS_TYPE", "CAMPAIGN_DEVELOPMENT_FIXTURE_PATH"):
@@ -411,6 +431,9 @@ def proof():
             assert IDS["map-a"] in keyed("session-nav-planned-1-0")["name"] and "same pin" in keyed("session-nav-planned-1-0")["name"]
             assert IDS["arch-loc"] in keyed("session-nav-planned-2-0")["name"] and not enabled("session-nav-planned-2-0")
             assert IDS["map-missing"] in keyed("session-nav-planned-3-0")["name"] and not enabled("session-nav-planned-3-0")
+            assert not exists("session-nav-planned-0-1") and not exists("session-nav-planned-2-1")
+            assert IDS["map-a"] in keyed("session-nav-planned-1-1")["name"] and enabled("session-nav-planned-1-1")
+            assert IDS["map-missing"] in keyed("session-nav-planned-3-1")["name"] and not enabled("session-nav-planned-3-1")
             screenshot("session-nav-plans")
             navigate("session-nav-planned-0-0",destination("location","old"))
             back()
@@ -421,9 +444,10 @@ def proof():
             # Historical visit retains old location despite relink of original pin.
             assert IDS["old"] in keyed("session-nav-visits-0-0")["name"] and IDS["map-a"] in keyed("session-nav-visits-0-1")["name"]
             assert IDS["old"] in keyed("session-nav-visits-1-0")["name"] and IDS["map-a"] in keyed("session-nav-visits-1-1")["name"]
-            assert not exists("session-nav-visits-2-1")
+            assert not exists("session-nav-visits-2-1") and not exists("session-nav-visits-2-2")
             assert IDS["map-b"] in keyed("session-nav-visits-3-1")["name"]
             assert IDS["map-missing"] in keyed("session-nav-visits-4-1")["name"] and not enabled("session-nav-visits-4-1")
+            assert IDS["map-missing"] in keyed("session-nav-visits-4-2")["name"] and not enabled("session-nav-visits-4-2")
             assert any("fixed recorded location retained" in r["name"] and IDS["new"] in r["name"] for r in rows())
             screenshot("session-nav-visits")
             navigate("session-nav-visits-0-0",destination("location","old"))
@@ -432,6 +456,39 @@ def proof():
             assert active()["position"]["camera"] is None and active()["position"]["selectedPinId"] is None
             back()
             navigate("session-nav-visits-3-1",destination("map","map-b"))
+            assert active()["position"]["camera"] is None and active()["position"]["selectedPinId"] is None
+            back()
+            # Locate is distinct from Open: it checkpoints the exact current
+            # provenance pin and preserves the existing GM zoom. Same-name
+            # maps and same pin IDs have distinguishable accepted anchors.
+            def locate(key,map_label,x,y,expected_operations):
+                assert IDS[map_label] in keyed(key)["name"] and "Locate current pin" in keyed(key)["name"]
+                before=wire_count("workspace.apply",sent=True)
+                navigate(key,destination("map",map_label))
+                wait(lambda:active()["position"]["camera"]==dict(x=x,y=y,zoom=1.0)
+                     and active()["position"]["selectedPinId"]=="same pin")
+                wait(lambda:enabled("map-open-pin-location"))
+                assert wire_count("workspace.apply",sent=True)==before+expected_operations
+                assert any("Selected: Twin gate" in r["name"] for r in rows())
+            locate("session-nav-planned-1-1","map-a",.3,.4,2)
+            screenshot("session-nav-locate-planned")
+            back()
+            locate("session-nav-visits-3-2","map-b",.72,.21,2)
+            screenshot("session-nav-locate-visit-distinct-map")
+            back()
+            # Historical visit remains the old location despite relink.
+            # Locating that original (now relinked) pin opens its current GM
+            # view without a redundant position mutation.
+            assert any("fixed recorded location retained" in r["name"] and IDS["new"] in r["name"] for r in rows())
+            locate("session-nav-visits-1-2","map-a",.3,.4,1)
+            screenshot("session-nav-locate-relinked")
+            back()
+            before=wire_count("workspace.apply",sent=True)
+            navigate("session-nav-visits-1-1",destination("map","map-a"))
+            wait(lambda:enabled("map-open-pin-location"))
+            assert active()["position"]["camera"]==dict(x=.3,y=.4,zoom=1.0)
+            assert active()["position"]["selectedPinId"]=="same pin" and wire_count("workspace.apply",sent=True)==before+1
+            screenshot("session-nav-open-preserves-located")
             back()
             # Quick Capture is local and refuses private navigation while dirty.
             replace("session-capture-text","UNSUBMITTED PRIVATE CAPTURE")
@@ -446,7 +503,10 @@ def proof():
             capture(player,"held-after")
             assert (OUT/"held-before.png").read_bytes()==(OUT/"held-after.png").read_bytes()
             click("stop");wait(lambda:wire_count("presentation.stop")==1 and not window("Player preview"))
-            (OUT/"measurements.json").write_text(json.dumps(dict(**HASHES,ids=IDS,tabs=TABS),indent=2))
+            (OUT/"measurements.json").write_text(json.dumps(dict(
+                **HASHES,ids=IDS,tabs=TABS,locateQualification=1,
+                baselineSha256=hashlib.sha256((OUT/"fixture-baseline.json").read_bytes()).hexdigest()
+            ),indent=2))
         finally:
             for p in reversed(PROCESSES):
                 if p.poll() is None:p.terminate()
@@ -459,7 +519,11 @@ if not AUDIT_ONLY:proof()
 requests=[("campaign.open",dict(path=str(PACKAGE),expectedRevision=0)),("campaign.inspect",{}),("workspace.status",{}),("presentation.status",{}),("presentation.live",{})]
 rows=[json.loads(x) for x in subprocess.check_output([HOST,"run"],text=True,input="".join(json.dumps(dict(method=m,params=p))+"\n" for m,p in requests)).splitlines()]
 assert all("result" in row for row in rows),rows
-assert rows[1]["result"]["campaign"]==next(r["result"]["campaign"] for r in map(json.loads,WIRE.read_text().splitlines()) if r["phase"]=="ack" and r["method"]=="campaign.open")
+# Exact fresh full package content is compared with the independently seeded
+# full baseline. The optional native overview wire is a different contract.
+assert rows[1]["result"]["campaign"]==BASELINE
+opened=next(r for r in map(json.loads,WIRE.read_text().splitlines()) if r["phase"]=="ack" and r["method"]=="campaign.open")
+assert exact_result(opened)["campaign"]==BASELINE
 assert rows[3]["result"]["status"]=="stopped" and rows[4]["result"] is None
 wire=[json.loads(l) for l in WIRE.read_text().splitlines()]
 assert len(wire)%2==0
@@ -473,12 +537,29 @@ actions=[r["params"] for r in wire if r["phase"]=="sent" and r["method"]=="works
 assert [r["expectedWorkspaceRevision"] for r in actions]==list(range(actions[0]["expectedWorkspaceRevision"],actions[0]["expectedWorkspaceRevision"]+len(actions)))
 assert all(r["campaignId"]==CID for r in actions)
 expected_opens=[("npc","twin"),("location","old"),("map","map-a"),("location","old"),("map","map-a"),("map","map-b")]
+if LOCATE_QUALIFIED:
+    expected_opens += [("map","map-a"),("map","map-b"),("map","map-a"),("map","map-a")]
+    positions=[r["action"] for r in actions if r["action"]["kind"]=="setPosition"]
+    assert len(positions)==2,positions
+    assert [p["position"]["camera"] for p in positions]==[dict(x=.3,y=.4,zoom=1.0),dict(x=.72,y=.21,zoom=1.0)]
+    assert all(p["position"]["selectedPinId"]=="same pin" for p in positions)
+    for q,a in zip(wire[::2],wire[1::2]):
+        if q["method"]!="workspace.apply" or q["params"]["action"]["kind"]!="setPosition":continue
+        tree=a["result"]["state"]["working"]["tree"]
+        tab=next(t for t in tree["tabs"] if t["id"]==tree["activeTab"])
+        assert tab["id"]==q["params"]["action"]["tabId"]
+        expected_map="map-a" if tab["position"]["camera"]["x"]==.3 else "map-b"
+        assert tab["destination"]==dict(kind="record",recordKind="map",recordId=IDS[expected_map])
+        assert tab["position"]==q["params"]["action"]["position"]
+    assert all(r["action"]["kind"] in ("open","focus","navigate","setPosition") for r in actions)
+else:
+    # Retrospective audit preserves the pre-Locate proof's original assertions.
+    assert all(r["action"]["kind"] in ("open","focus","navigate") for r in actions)
 assert [r["action"] for r in actions if r["action"]["kind"]=="open"]==[dict(kind="open",paneId=2,destination=dict(kind="record",recordKind=k,recordId=IDS[n])) for k,n in expected_opens]
-assert [r["action"]["direction"] for r in actions if r["action"]["kind"]=="navigate"]==["back"]*6
+assert [r["action"]["direction"] for r in actions if r["action"]["kind"]=="navigate"]==["back"]*len(expected_opens)
 assert [r["action"] for r in actions if r["action"]["kind"]=="focus"]==[dict(kind="focus",tabId=TABS["session"])]
-assert all(r["action"]["kind"] in ("open","focus","navigate") for r in actions)
 refs=[(q,a) for q,a in zip(wire[::2],wire[1::2]) if q["method"]=="session.references"]
-assert len(refs)==14 # 8 explicit loads, 6 opens
+assert len(refs)==2*len(expected_opens)+2 # explicit loads, exact opens
 assert all(q["params"]=={"sessionId":IDS["session"]} and a["result"]["revision"]==1 for q,a in refs)
 assert all(a["result"]==refs[0][1]["result"] for q,a in refs)
 last=next(r["result"] for r in reversed(wire) if r["phase"]=="ack" and r["method"] in ("workspace.apply","workspace.status"))
@@ -490,4 +571,4 @@ assert rows[2]["result"]==dict(last,workspaceRevision=1)
 held=dict(kind="npc",name="Held synthetic guide",description="Public held guide.",portraitUrl=None)
 paused=[r["result"] for r in wire if r["phase"]=="ack" and r["method"] in ("presentation.status","presentation.pause") and r["result"]["status"]=="paused"]
 assert paused and all(r["live"]==held and r["next"]==held for r in paused),paused
-print(("PASS retrospective exact audit of completed actual UI evidence" if AUDIT_ONLY else "PASS exact Session related records, plans, fixed visits and composite pin Open, held privacy"),OUT)
+print(("PASS retrospective exact audit of completed actual UI evidence" if AUDIT_ONLY else "PASS exact Session related records, plans, fixed visits and composite pin Open/Locate, held privacy"),OUT)
