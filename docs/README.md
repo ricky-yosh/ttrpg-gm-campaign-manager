@@ -37,7 +37,8 @@ retain detailed checks and limitations. Individual `native-*-proof.md` reports
 retain reproducible interaction evidence; historical failures remain labeled
 as historical. See [Linux distribution](linux-native-distribution.md) and
 [physical acceptance gates](native-physical-qualification.md) for packaging
-and hardware status. [Puzzle runtime feasibility](puzzle-runtime-feasibility.md)
+and hardware status. [macOS engineering build preparation](native-macos-preparation.md)
+records the separate unqualified later-platform workflow. [Puzzle runtime feasibility](puzzle-runtime-feasibility.md)
 is research only; no runtime is approved.
 
 ## Historical context

@@ -1,0 +1,59 @@
+name: Native macOS engineering build
+
+# Linux remains the first release platform. This manually requested job
+# prepares a native Apple Silicon build, not a signed/distributable release.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: 1.100.1
+          components: rustfmt, clippy
+          cache: false
+      - name: Confirm native Apple Silicon runner
+        run: test "$(uname -m)" = arm64
+      - name: Test and lint headless workspace
+        run: |
+          cargo fmt --all -- --check
+          cargo test --workspace --all-features --locked
+          cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - name: Build optimized default-off host
+        run: cargo build -p campaign-cli --bin campaign --release --locked --no-default-features --message-format=json > "$RUNNER_TEMP/campaign-host-build.jsonl"
+      - name: Test and lint native workspace
+        env:
+          CAMPAIGN_HOST: ${{ github.workspace }}/target/release/campaign
+        run: |
+          cargo fmt --manifest-path apps/campaign-native/Cargo.toml --all -- --check
+          cargo test --manifest-path apps/campaign-native/Cargo.toml --locked
+          cargo test --manifest-path apps/campaign-native/Cargo.toml --all-features --locked
+          cargo clippy --manifest-path apps/campaign-native/Cargo.toml --all-targets --all-features --locked -- -D warnings
+      - name: Build optimized default-off native GUI
+        run: cargo build --manifest-path apps/campaign-native/Cargo.toml --bin campaign-native --release --locked --no-default-features --message-format=json > "$RUNNER_TEMP/campaign-native-build.jsonl"
+      - name: Stage unsigned app and verify synthetic CLI lifecycle
+        run: |
+          python3 scripts/stage-macos-native.py \
+            --host-log "$RUNNER_TEMP/campaign-host-build.jsonl" \
+            --native-log "$RUNNER_TEMP/campaign-native-build.jsonl" \
+            --output "$RUNNER_TEMP/campaign-macos"
+      - name: Archive exact modes and artifact hashes
+        run: |
+          tar -czf "$RUNNER_TEMP/campaign-macos-unsigned.tar.gz" -C "$RUNNER_TEMP" campaign-macos
+          shasum -a 256 "$RUNNER_TEMP/campaign-macos-unsigned.tar.gz" > "$RUNNER_TEMP/campaign-macos-unsigned.tar.gz.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64-unsigned-engineering-stage
+          path: |
+            ${{ runner.temp }}/campaign-macos-unsigned.tar.gz
+            ${{ runner.temp }}/campaign-macos-unsigned.tar.gz.sha256
+            ${{ runner.temp }}/campaign-host-build.jsonl
+            ${{ runner.temp }}/campaign-native-build.jsonl
+          if-no-files-found: error
