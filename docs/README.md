@@ -7,6 +7,8 @@
   clearly labeled and do not override later decisions.
 - [Native requirements audit](native-requirements-audit.md) is the independent
   evidence index and summarizes current parity and release gates.
+- [Native consolidation audit](native-consolidation-audit.md) records the
+  independently reviewed cleanup, compatibility assessment and build results.
 - [Rust migration checklist](rust-migration-checklist.md) maps product
   requirements to implementation evidence and remaining gaps.
 - [Headless core plan](headless-core-plan.md) and

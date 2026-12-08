@@ -78,8 +78,8 @@ superseding exact evidence must remain traceable.
 Puzzle runtime design remains separately deferred. Do not infer permission for
 arbitrary plugins or a campaign DB integration. Release gates include physical
 Linux projector/monitor testing on the actual presentation host, representative
-owner package compatibility using backed-up copies only, current optimized
-release artifact qualification, third-party notices/redistribution, and
+owner package compatibility using backed-up copies only, broader current optimized
+regression and physical release artifact qualification, third-party notices/redistribution, and
 installer/file association/update policy. Windows/macOS are later platforms.
 No push or PR until owner readiness.
 
@@ -99,3 +99,9 @@ Final verifier-only commits `85a89a2`, `6fab819`, `781b504` retain historical as
 ### Consolidation verification
 
 The current consolidation branch verified root 269 default / 311 all-feature tests, native 455 in each configuration (two opt-in ignored), formatting and strict Clippy both configurations. Fresh actual output consumer validated 352 successful CLI replies against all 141 advertised schemas (host SHA-256 `710706472b516d67b3ca370c99bb4652508879bd391ce58fe496201aa10f9f99`, verifier `1fef7cfd93dcd040426605b3ae45f928c854802bc645d2cc57a3d934fe84487c`, `/tmp/consolidation-schema-consumer.log`). Observed reply count is per-run evidence, not the method-catalog invariant; a separate independent rerun observed 353 successful replies. The production source for the native state extraction was byte-identical, and a focused no-proxy X11 sibling journey passed after a read-only accessibility admission correction. See [cutover readiness](native-cutover-readiness.md) and [current checklist](rust-migration-checklist.md); earlier full-suite counts remain historical and no new combined 73-case pass is claimed.
+
+A clean current optimized Linux stage from immutable `65b4c5e` passed the
+packaged CLI/GUI and traced sibling startup plus four focused actual private
+X11 journeys (lifecycle, automatic crash recovery, temporary spotlight and
+142,763,823-byte aggregate Open/Inspect). Exact artifact and report hashes,
+independent review and remaining gates are in the [consolidation audit](native-consolidation-audit.md).

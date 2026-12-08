@@ -1,5 +1,10 @@
 # Current optimized Linux candidate: notice correlation refresh (43cf2fc)
 
+> **Historical artifact:** this report covers `43cf2fc`. The
+> latest focused optimized stage and its exact evidence are recorded in the
+> [consolidation audit](native-consolidation-audit.md). All remaining notice
+> and release limitations continue to apply.
+
 **Local engineering review only; redistribution remains uncleared.**
 This is a bounded comparison against the earlier
 [74a9de3 compiled-input/notice review](linux-final-candidate-notice-review.md),

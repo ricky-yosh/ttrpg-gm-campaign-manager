@@ -124,7 +124,8 @@ historical receipt detail and earlier references.
 - **External acceptance:** physical Linux projector/multi-monitor/mixed-DPI
   qualification and representative owner campaign compatibility using verified
   copies are **not testable here**. Never modify an only copy of owner data.
-- **Distribution:** current optimized release artifact qualification,
+- **Distribution:** focused current optimized private-X11 qualification passed;
+  broader optimized release artifact qualification,
   third-party dependency/source/notice review, install/update/file-association
   policy and redistribution approval remain separate from feature tests and the
   Apache-2.0 application license. See [Linux distribution](linux-native-distribution.md)
@@ -136,7 +137,8 @@ historical receipt detail and earlier references.
   opening, inspecting, saving and reading valid image-bearing campaigns larger
   than the former 128 MiB response limit. The complete current fixed-pair 73-case
   GUI regression suite has not been rerun. These checks do not prove all parity
-  rows or release gates complete.
+  rows or release gates complete. The [consolidation audit](native-consolidation-audit.md)
+  records exact clean optimized artifact hashes and focused synthetic results.
 
 Do not retire the reference app, alter original campaign data, or claim release
 readiness from a focused test or virtual display. Update the detailed domain

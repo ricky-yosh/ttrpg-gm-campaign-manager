@@ -120,7 +120,8 @@ backed-up representative package compatibility are verified. Synthetic old
 schema fixtures do not establish owner-package compatibility.
 
 Linux is the first platform. The local staging workflow builds only the
-default-off general host and native GUI. Full current optimized qualification,
+default-off general host and native GUI. The [consolidation audit](native-consolidation-audit.md)
+records focused optimized private-X11 qualification. Broader release qualification,
 third-party notices/distribution, physical projector and monitor tests,
 Wayland, Windows and macOS remain separate acceptance gates. See
 [Linux distribution](linux-native-distribution.md) and
