@@ -25,7 +25,11 @@ class RunnerTests(unittest.TestCase):
             package.mkdir()
             alias = root / "alias"
             alias.symlink_to(package, target_is_directory=True)
-            for target in (package / "output", alias / "output", root / "alias"):
+            unlabelled = root / "database-containing-folder"
+            unlabelled.mkdir()
+            (unlabelled / "campaign.sqlite").write_bytes(b"test")
+            for target in (package / "output", alias / "output", root / "alias",
+                           unlabelled / "output"):
                 with self.assertRaises((ValueError, FileExistsError)):
                     runner.new_evidence(target)
             evidence = runner.new_evidence(root / "new")
@@ -43,6 +47,19 @@ class RunnerTests(unittest.TestCase):
             self.assertNotIn(key, env)
         self.assertEqual(env["CAMPAIGN_HOST"], "/host")
         self.assertEqual(env["CAMPAIGN_XVFB"], "/xvfb")
+
+    def test_exact_sibling_cases_use_pinned_pair_and_reject_mixed_host(self):
+        case = runner.CASES["npc-text-recovery"]
+        evidence = Path("/tmp/evidence")
+        env = {"CAMPAIGN_NATIVE_BIN": "/pair/campaign-native",
+               "CAMPAIGN_HOST": "/pair/campaign"}
+        self.assertEqual(runner.case_arguments(case, evidence, env),
+                         ["/pair/campaign-native", "/tmp/evidence", "--npc-text-rehydrate"])
+        env["CAMPAIGN_HOST"] = "/other/campaign"
+        with self.assertRaises(ValueError):
+            runner.case_arguments(case, evidence, env)
+        self.assertEqual(runner.case_arguments(runner.CASES["records"], evidence, env),
+                         ["/tmp/evidence"])
 
     def test_failure_and_timeout_are_not_passes(self):
         with tempfile.TemporaryDirectory() as tmp:

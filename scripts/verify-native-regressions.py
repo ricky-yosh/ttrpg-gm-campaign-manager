@@ -31,6 +31,7 @@ class Case:
     timeout: int = 600
     group: str = "authoring"
     development_fixture: bool = False
+    exact_sibling: bool = False
 
 
 # Fixed allowlist of checked-in, disposable synthetic verifiers. Exclude
@@ -40,6 +41,12 @@ CASES = {
     "lifecycle": Case("verify-headless.sh", "bash", timeout=600, group="shell", development_fixture=True),
     "workspace": Case("verify-workspace.sh", "bash", timeout=600, group="shell", development_fixture=True),
     "shell-modes": Case("verify-shell-modes-x11.py", "system-python", group="shell"),
+    "presenter-auto-mode": Case("verify-presenter-auto-mode-x11.py", "system-python", group="shell", exact_sibling=True),
+    "exact-sibling-lifecycle": Case("verify-optimized-candidate-x11.py", "system-python", group="shell", exact_sibling=True),
+    "first-save": Case("verify-first-save-x11.py", "system-python", group="shell", exact_sibling=True),
+    "draft-navigation": Case("verify-draft-navigation-x11.py", "system-python", group="shell", exact_sibling=True),
+    "direct-draft-navigation": Case("verify-direct-draft-navigation-x11.py", "system-python", group="shell", exact_sibling=True),
+    "specialized-draft-navigation": Case("verify-specialized-draft-navigation-x11.py", "system-python", group="shell", exact_sibling=True),
     "command-palette": Case("verify-command-palette-x11.py", "system-python", timeout=900, group="shell"),
     "sidebar": Case("verify-sidebar-x11.py", "system-python", timeout=900, group="shell"),
     "campaign-settings-known": Case("verify-campaign-settings-x11.py", "system-python", timeout=900, group="shell"),
@@ -53,6 +60,7 @@ CASES = {
     "comparison-image": Case("verify-comparison-image-x11.py", "system-python", timeout=900, group="shell"),
     "record-editor-view-positions": Case("verify-record-editor-view-positions-x11.py", "system-python", timeout=900, group="shell"),
     "docking": Case("verify-docking-x11.py", "system-python", group="shell"),
+    "recent-gm-tabs": Case("verify-recent-gm-tabs-x11.py", "system-python", group="shell", exact_sibling=True),
     "accessibility": Case("verify-accessibility-x11.py", "system-python", group="shell"),
     "records": Case("verify-record-lifecycle.py"),
     "search": Case("verify-search.py"),
@@ -66,8 +74,14 @@ CASES = {
     "story-editors": Case("verify-story-editors.py"),
     "thread-page": Case("verify-thread-page-x11.py", "system-python", timeout=900),
     "rich-structure": Case("verify-rich-structure.py"),
-    "note-images": Case("verify-note-images.py", timeout=900),
-    "npc-reference": Case("verify-npc-private-reference.py", timeout=900),
+    "note-continuous": Case("verify-note-continuous-x11.py", "system-python", exact_sibling=True),
+    "note-continuous-columns": Case("verify-note-continuous-x11.py", "system-python", args=("--columns",), exact_sibling=True),
+    "note-rich-cut": Case("verify-note-rich-cut-x11.py", "system-python", timeout=900),
+    "note-rich-fragment": Case("verify-note-rich-fragment-x11.py", "system-python", timeout=900),
+    "private-artwork": Case("verify-private-artwork-x11.py", "system-python", exact_sibling=True),
+    "private-mentions": Case("verify-private-mentions-x11.py", "system-python", exact_sibling=True),
+    "note-images": Case("verify-note-images.py", timeout=1800),
+    "npc-reference": Case("verify-npc-private-reference.py", timeout=1800),
     "npc-identity-links": Case("verify-npc-identity-links-x11.py", "system-python", timeout=900),
     "deferred-gm-navigation": Case("verify-deferred-gm-navigation-x11.py", "system-python", timeout=900, group="shell"),
     "local-elapsed-edit": Case("verify-local-elapsed-edit-x11.py", "system-python", timeout=900, group="shell"),
@@ -75,6 +89,8 @@ CASES = {
     "session-places": Case("verify-session-places.py"),
     "session-navigation": Case("verify-session-navigation-x11.py", "system-python", timeout=900),
     "connected-sessions": Case("verify-connected-sessions-x11.py", "system-python", timeout=900),
+    "item-connected-sessions": Case("verify-item-connected-sessions-x11.py", "system-python", timeout=900),
+    "session-beat-read": Case("verify-session-beat-read-x11.py", "system-python", exact_sibling=True),
     "session-beats": Case("verify-session-beats.py", timeout=900),
     "session-beats-recovery": Case("verify-session-beats.py", args=("--recovery",), timeout=900),
     "beat-images": Case("verify-beat-images.py", timeout=900),
@@ -108,10 +124,17 @@ CASES = {
     "player-links": Case("verify-player-links.py", "system-python", timeout=900, group="presenter"),
     "presenter-layers": Case("verify-presenter-layers.py", timeout=900, group="presenter"),
     "hint-fade": Case("verify-hint-fade-x11.py", "system-python", timeout=900, group="presenter"),
+    "note-spotlight": Case("verify-note-spotlight-x11.py", "system-python", group="presenter", exact_sibling=True),
     "scene-editor": Case("verify-scene-editor.py", group="presenter"),
     "worker": Case("verify-worker.py", group="recovery"),
     "host-restart": Case("verify-host-restart.py", group="recovery"),
     "recovery": Case("verify-recovery.py", timeout=900, group="recovery"),
+    "auto-recovery": Case("verify-auto-recovery-x11.py", "system-python", group="recovery", exact_sibling=True),
+    "local-draft-recovery": Case("verify-local-draft-recovery-x11.py", "system-python", group="recovery", exact_sibling=True),
+    "npc-text-recovery": Case("verify-local-draft-recovery-x11.py", "system-python", args=("--npc-text-rehydrate",), timeout=900, group="recovery", exact_sibling=True),
+    "location-dossier-recovery": Case("verify-local-draft-recovery-x11.py", "system-python", args=("--dossier-rehydrate","location"), timeout=900, group="recovery", exact_sibling=True),
+    "faction-dossier-recovery": Case("verify-local-draft-recovery-x11.py", "system-python", args=("--dossier-rehydrate","faction"), timeout=900, group="recovery", exact_sibling=True),
+    "large-campaign-transport": Case("verify-large-campaign-transport-x11.py", "system-python", timeout=1200, group="recovery", exact_sibling=True),
 }
 
 
@@ -137,7 +160,8 @@ def new_evidence(path: Path) -> Path:
     if any(part.lower().endswith(".campaign") for part in target.parts):
         raise ValueError("Evidence must not be inside a .campaign package")
     parent = target.parent.resolve(strict=True)
-    if any(part.lower().endswith(".campaign") for part in parent.parts):
+    if any(path.suffix.lower() == ".campaign" or (path / "campaign.sqlite").exists()
+           for path in (parent, *parent.parents)):
         raise ValueError("Resolved evidence parent is a campaign package")
     if target.name in ("", ".", ".."):
         raise ValueError("Evidence requires a new named directory")
@@ -164,9 +188,21 @@ def ordered_selection(groups: list[str], cases: list[str]) -> list[str]:
     return [name for name in CASES if name in selected]
 
 
+def case_arguments(case: Case, evidence: Path, env: dict[str, str]) -> list[str]:
+    if not case.exact_sibling:
+        return [str(evidence), *case.args]
+    native = Path(env["CAMPAIGN_NATIVE_BIN"])
+    host = Path(env["CAMPAIGN_HOST"])
+    if native.name != "campaign-native" or host != native.with_name("campaign"):
+        raise ValueError("Exact sibling case requires campaign-native and campaign in one directory")
+    return [str(native), str(evidence), *case.args]
+
+
 def run_case(case: Case, output: Path, env: dict[str, str], system_python: Path) -> dict:
     script = VERIFIERS / case.script
     interpreter = {"python": sys.executable, "system-python": str(system_python), "bash": "bash"}[case.interpreter]
+    evidence = output / "evidence"
+    argv = case_arguments(case, evidence, env)
     output.mkdir(mode=0o700)
     private = output / "environment"
     private.mkdir(mode=0o700)
@@ -178,10 +214,9 @@ def run_case(case: Case, output: Path, env: dict[str, str], system_python: Path)
         path.mkdir(mode=0o700)
         env[key] = str(path)
     env["GSETTINGS_BACKEND"] = "memory"
-    evidence = output / "evidence"
     start = time.monotonic()
     with (output / "runner.log").open("wb") as log:
-        child = subprocess.Popen([interpreter, str(script), str(evidence), *case.args],
+        child = subprocess.Popen([interpreter, str(script), *argv],
                                  cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT,
                                  start_new_session=True)
         try:
@@ -251,6 +286,8 @@ def main() -> int:
         python = executable(args.system_python) if any(CASES[n].interpreter == "system-python" for n in selected) else args.system_python
         identity = {"hostSha256": digest(host), "nativeSha256": digest(native)}
         env = isolated_environment(host, native, dict(os.environ))
+        for name in selected:
+            case_arguments(CASES[name], args.evidence, env)
         report = {"sourceCommit": git("rev-parse", "HEAD"), "sourceDirty": bool(git("status", "--porcelain")),
                   **identity, "selected": selected, "results": [], "complete": False,
                   "verifierSha256": {str(path.relative_to(ROOT)): digest(path)
