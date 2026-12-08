@@ -822,6 +822,7 @@ impl Client {
                 | "state.events"
                 | "campaign.inspect"
                 | "recovery.inspect"
+                | "recovery.readDraft"
                 | "recovery.autoList"
                 | "workspace.status"
                 | "asset.prepareImage"
@@ -1967,6 +1968,103 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Package
         let reopened = client.open_campaign(&path, new.revision, true).unwrap();
         assert_eq!(reopened.campaign.unwrap().npcs[0].name, "Mira");
         assert!(!reopened.dirty);
+    }
+
+    /// Exercises the original 128 MiB native frame boundary with valid
+    /// raster bytes and repeated managed references, not a mocked host.
+    #[test]
+    #[ignore = "large synthetic package; run explicitly for aggregate transport qualification"]
+    fn real_host_large_image_campaign_open_inspect_and_save() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        use image::ImageEncoder;
+
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("large-synthetic.campaign");
+        let mut pixels = vec![0; 1800 * 1800 * 3];
+        let mut random = 0x1234_5678_u32;
+        for byte in &mut pixels {
+            random ^= random << 13;
+            random ^= random >> 17;
+            random ^= random << 5;
+            *byte = random as u8;
+        }
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(&pixels, 1800, 1800, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        assert!(png.len() < 10 * 1024 * 1024);
+        let image = format!("data:image/png;base64,{}", STANDARD.encode(&png));
+        const RECORDS: usize = 11;
+        assert!(image.len() * RECORDS > 128 * 1024 * 1024);
+        let mut client = Client::start().unwrap();
+        let mut revision = client
+            .new_campaign("Large synthetic", 0, false)
+            .unwrap()
+            .revision;
+        let mut ids = Vec::new();
+        let notes = json!([{"type":"img","url":image,"children":[{"text":""}]}]);
+        for index in 0..RECORDS {
+            let created = client
+                .create_npc(&format!("Synthetic {index}"), revision)
+                .unwrap();
+            let changed: Value = client
+                .call(
+                    "npc.update",
+                    json!({
+                        "npcId":created.npc.id,"expectedRevision":created.revision,"notes":notes
+                    }),
+                )
+                .unwrap();
+            revision = changed["revision"].as_u64().unwrap();
+            ids.push(created.npc.id);
+        }
+        let assert_exact = |state: CampaignState, expected_revision, dirty| {
+            assert_eq!(state.revision, expected_revision);
+            assert_eq!(state.dirty, dirty);
+            let records = state.campaign.unwrap().npcs;
+            assert_eq!(records.len(), RECORDS);
+            for (record, id) in records.iter().zip(&ids) {
+                assert_eq!(&record.id, id);
+                assert_eq!(record.notes, notes);
+            }
+        };
+        assert_exact(client.inspect().unwrap(), revision, true);
+        assert_exact(
+            client.save_campaign(Some(&path), revision).unwrap(),
+            revision + 1,
+            false,
+        );
+        revision += 1;
+        // The same raster is deduplicated on disk yet repeated in full
+        // inspection. Readbacks still preserve every reference exactly.
+        assert_eq!(std::fs::read_dir(path.join("assets")).unwrap().count(), 1);
+        let closed = client.close_campaign(revision, false).unwrap();
+        assert!(closed.campaign.is_none());
+        revision = closed.revision;
+        assert_exact(
+            client.open_campaign(&path, revision, false).unwrap(),
+            revision + 1,
+            false,
+        );
+        revision += 1;
+        assert_exact(client.inspect().unwrap(), revision, false);
+        assert_exact(
+            client.save_campaign(None, revision).unwrap(),
+            revision + 1,
+            false,
+        );
+        revision += 1;
+        assert_eq!(client.npc(&ids[0]).unwrap().npc.notes, notes);
+        assert_eq!(client.history_status().unwrap().revision, revision);
+        assert!(
+            client
+                .close_campaign(revision, false)
+                .unwrap()
+                .campaign
+                .is_none()
+        );
+        let mut fresh = Client::start().unwrap();
+        assert_exact(fresh.open_campaign(&path, 0, false).unwrap(), 1, false);
     }
 
     #[test]

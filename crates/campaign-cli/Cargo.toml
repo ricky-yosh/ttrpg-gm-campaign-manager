@@ -19,6 +19,7 @@ path = "src/bin/campaign-debug.rs"
 required-features = ["development-diagnostics"]
 
 [dependencies]
+base64 = "0.22"
 campaign-core = { path = "../campaign-core" }
 serde.workspace = true
 serde_json.workspace = true

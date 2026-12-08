@@ -13,6 +13,12 @@ The active implementation is standalone Rust, not a Tauri shell or Blood runtime
 
 Explicit Save persists accepted campaign changes. Automatic private recovery snapshots preserve accepted working state and bounded unapplied review fields separately from Save; session-local history is not restored across process restart. The single-draft navigation guard offers Save, Discard or Cancel, not implicit publication. Workspace checkpoints and Presenter state remain distinct from campaign authoring.
 
+### Large native host responses
+
+The normal public JSON-RPC/NDJSON contract and domain response schemas are unchanged. The owned native host transport explicitly opts into bounded continuation frames for full campaign inspection/Open/Save/New/recovery restoration and image-bearing record lists. Successful replies above 64 MiB are serialized once to an anonymous private temporary file, then sent as a header with the original request ID and exact serialized byte count followed by ordered 1 MiB decoded chunks (base64 encoded on the wire). Ordinary requests, errors, and smaller responses retain the original single-line shape. The native transport checks the exact ID, byte offsets, lengths and result envelope and incrementally deserializes the original reply; every frame retains the existing limit and every continuation shares the original absolute request deadline. Malformed, incomplete or timed-out replies remain uncertain and must never be retried automatically.
+
+This is a compatibility-preserving transport fix for valid aggregate image-bearing packages, not a new campaign schema or a claim that complete hydrated campaign memory is bounded by one image. The core and native exact-record consistency checks still need the full accepted snapshot; lazy image/record materialization and large-package memory/performance budgets remain separate architectural work.
+
 The preserved React/Tauri desktop is a behavioral and compatibility reference, not the target. The [Blood handoff](blood-rewrite-swarm.md) is superseded. Consult the [migration checklist](rust-migration-checklist.md) and [current independent verification audit](native-requirements-audit.md) for current evidence, limitations and release gates.
 
 ## Historical React/Tauri design and persistence reference

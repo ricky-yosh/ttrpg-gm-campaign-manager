@@ -9,11 +9,12 @@
 
 #[path = "request_deadlines.rs"]
 mod request_deadlines;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use request_deadlines::Policy;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{
-    io::{self, BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
         Arc, Mutex,
@@ -36,8 +37,8 @@ impl Default for Limits {
         Self {
             // Match the host input limit, conservatively including newline.
             request_bytes: 16 * 1024 * 1024,
-            // Full saved campaign or two redacted map frames can be larger
-            // than a request; still reject unbounded response streams.
+            // Each frame remains bounded. Opt-in aggregate responses use
+            // ordered continuations within the original request deadline.
             response_bytes: 128 * 1024 * 1024,
             deadlines: Policy::default(),
             shutdown_grace: Duration::from_secs(2),
@@ -66,6 +67,11 @@ struct Request<'a, P> {
     id: u64,
     method: &'a str,
     params: P,
+    #[serde(
+        rename = "acceptResponseChunks",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    accept_response_chunks: bool,
 }
 
 #[derive(Deserialize)]
@@ -77,6 +83,102 @@ struct Response {
     result: Option<Value>,
     #[serde(default, deserialize_with = "present_field")]
     error: Option<Value>,
+    #[serde(default, deserialize_with = "present_chunk_header")]
+    chunked: Option<ChunkHeader>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ChunkHeader {
+    total_bytes: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChunkFrame {
+    jsonrpc: String,
+    id: u64,
+    chunk: Chunk,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Chunk {
+    offset: u64,
+    data: String,
+}
+
+fn present_chunk_header<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ChunkHeader>, D::Error> {
+    ChunkHeader::deserialize(deserializer).map(Some)
+}
+
+const CHUNK_BYTES: usize = 1024 * 1024;
+
+fn accepts_response_chunks(method: &str) -> bool {
+    matches!(
+        method,
+        "campaign.inspect"
+            | "campaign.new"
+            | "campaign.open"
+            | "campaign.save"
+            | "recovery.restore"
+            | "npc.list"
+            | "location.list"
+            | "faction.list"
+            | "thread.list"
+            | "session.list"
+            | "item.list"
+            | "map.list"
+            | "creature.definition.list"
+            | "creature.instance.list"
+    )
+}
+
+// The JSON reader consumes one independently bounded chunk at a time. Never
+// preallocate based on the claimed aggregate length, and never replay a
+// request. The existing absolute request deadline applies to every chunk.
+struct ChunkReader<'a> {
+    frames: &'a Receiver<PipeResult<Vec<u8>>>,
+    deadline: Instant,
+    id: u64,
+    total: u64,
+    offset: u64,
+    buffered: io::Cursor<Vec<u8>>,
+}
+
+impl Read for ChunkReader<'_> {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        if output.is_empty() {
+            return Ok(0);
+        }
+        let count = self.buffered.read(output)?;
+        if count != 0 || self.offset == self.total {
+            return Ok(count);
+        }
+        let line = receive(self.frames, self.deadline)
+            .map_err(|error| io::Error::other(format!("{error:?}")))?;
+        let frame: ChunkFrame = serde_json::from_slice(&line).map_err(io::Error::other)?;
+        let expected = usize::try_from((self.total - self.offset).min(CHUNK_BYTES as u64))
+            .expect("bounded chunk length");
+        if frame.jsonrpc != "2.0"
+            || frame.id != self.id
+            || frame.chunk.offset != self.offset
+            || frame.chunk.data.len() != expected.div_ceil(3) * 4
+        {
+            return Err(io::Error::other("Unexpected aggregate response chunk."));
+        }
+        let bytes = STANDARD
+            .decode(frame.chunk.data)
+            .map_err(io::Error::other)?;
+        if bytes.len() != expected {
+            return Err(io::Error::other("Invalid aggregate response chunk length."));
+        }
+        self.offset += expected as u64;
+        self.buffered = io::Cursor::new(bytes);
+        self.buffered.read(output)
+    }
 }
 
 // Distinguish a missing result/error from a legitimate JSON null result.
@@ -413,6 +515,7 @@ impl Transport {
                 id,
                 method,
                 params,
+                accept_response_chunks: accepts_response_chunks(method),
             },
         )
         .map_err(|error| TransportError::BeforeSend(error.to_string()))?;
@@ -432,13 +535,45 @@ impl Transport {
         let result = (|| {
             receive(self.written.as_ref().expect("active writer"), deadline)?;
             let line = receive(self.frames.as_ref().expect("active reader"), deadline)?;
-            let response: Response = serde_json::from_slice(&line).map_err(|error| {
+            let mut response: Response = serde_json::from_slice(&line).map_err(|error| {
                 TransportError::Uncertain(format!("Malformed response: {error}"))
             })?;
             if response.jsonrpc != "2.0" || response.id != id {
                 return Err(TransportError::Uncertain(
                     "Unexpected response envelope.".into(),
                 ));
+            }
+            if let Some(header) = response.chunked.take() {
+                if !accepts_response_chunks(method)
+                    || header.total_bytes == 0
+                    || response.result.is_some()
+                    || response.error.is_some()
+                {
+                    return Err(TransportError::Uncertain(
+                        "Unexpected aggregate response header.".into(),
+                    ));
+                }
+                let reader = ChunkReader {
+                    frames: self.frames.as_ref().expect("active reader"),
+                    deadline,
+                    id,
+                    total: header.total_bytes,
+                    offset: 0,
+                    buffered: io::Cursor::new(Vec::new()),
+                };
+                response = serde_json::from_reader(BufReader::new(reader)).map_err(|error| {
+                    TransportError::Uncertain(format!("Malformed aggregate response: {error}"))
+                })?;
+                if response.jsonrpc != "2.0"
+                    || response.id != id
+                    || response.chunked.is_some()
+                    || response.result.is_none()
+                    || response.error.is_some()
+                {
+                    return Err(TransportError::Uncertain(
+                        "Unexpected completed aggregate response.".into(),
+                    ));
+                }
             }
             match (response.result, response.error) {
                 (Some(result), None) => serde_json::from_value(result).map_err(|error| {
@@ -630,6 +765,83 @@ mod tests {
             )
             .unwrap(),
             shutdown_grace: Duration::from_millis(250),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn opted_in_aggregate_can_exceed_one_frame_without_losing_exact_json() {
+        // Use a scaled transport limit but real 1 MiB continuation frames.
+        let result = json!({"notes": ["a".repeat(2 * CHUNK_BYTES), "Unicode 🗺️"]});
+        let mut command = Command::new("python3");
+        command.args(["-c", r#"
+import base64,json,sys
+r=json.loads(sys.stdin.readline())
+assert r['acceptResponseChunks'] is True
+payload=json.dumps({'jsonrpc':'2.0','id':r['id'],'result':{'notes':['a'*(2*1024*1024),'Unicode 🗺️']}},ensure_ascii=False).encode()
+print(json.dumps({'jsonrpc':'2.0','id':r['id'],'chunked':{'totalBytes':len(payload)}}),flush=True)
+for offset in range(0,len(payload),1024*1024):
+    print(json.dumps({'jsonrpc':'2.0','id':r['id'],'chunk':{'offset':offset,'data':base64.b64encode(payload[offset:offset+1024*1024]).decode()}}),flush=True)
+r=json.loads(sys.stdin.readline())
+assert 'acceptResponseChunks' not in r
+print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':42}),flush=True)
+sys.stdin.read()
+"#]);
+        let config = Limits {
+            response_bytes: 2 * CHUNK_BYTES,
+            ..Limits::default()
+        };
+        let mut host = Transport::spawn(&mut command, config).unwrap();
+        assert_eq!(
+            host.call::<_, Value>("campaign.inspect", json!({}))
+                .unwrap(),
+            result
+        );
+        assert_eq!(
+            host.call::<_, Value>("history.status", json!({})).unwrap(),
+            42
+        );
+        assert!(host.shutdown().unwrap().unwrap().success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn malformed_continuations_are_uncertain_and_never_retried() {
+        let good = STANDARD.encode(br#"{"jsonrpc":"2.0","id":1,"result":null}"#);
+        let len = STANDARD.decode(&good).unwrap().len();
+        for (method, header, chunk) in [
+            (
+                "campaign.open",
+                json!({"totalBytes":len}),
+                json!({"offset":1,"data":good}),
+            ),
+            (
+                "campaign.save",
+                json!({"totalBytes":len}),
+                json!({"offset":0,"data":"AAAA"}),
+            ),
+            (
+                "campaign.inspect",
+                json!({"totalBytes":0}),
+                json!({"offset":0,"data":good}),
+            ),
+            (
+                "history.status",
+                json!({"totalBytes":len}),
+                json!({"offset":0,"data":good}),
+            ),
+        ] {
+            let script = format!(
+                "read -r line; printf '%s\\n' '{}' '{}'",
+                json!({"jsonrpc":"2.0","id":1,"chunked":header}),
+                json!({"jsonrpc":"2.0","id":1,"chunk":chunk})
+            );
+            let mut host = fixture(&script, limits());
+            assert!(matches!(
+                host.call::<_, Value>(method, json!({})),
+                Err(TransportError::Uncertain(_))
+            ));
+            assert!(host.is_closed());
         }
     }
 
