@@ -44,7 +44,9 @@ is research only; no runtime is approved.
 headless implementation baseline and Phase B results. It is historical context,
 not a current parity ledger. The [product readiness assessment](product-readiness/README.md)
 and [workflow inventory](product-readiness/workflow-inventory.md) retain earlier
-gap analysis and its provenance. [Brainstorm](brainstorm-doc.md),
-[maps and locations design brief](maps-locations-design-brief.md), and the
-[archived tactical-map goal](history/tactical-map-goal.md) retain proposals and
+gap analysis and its provenance. The [full migration checklist through PR #1](history/migration-checklist-through-pr1.md)
+preserves the superseded cumulative evidence log. [Brainstorm](brainstorm-doc.md),
+[maps and locations design brief](maps-locations-design-brief.md), the
+[archived tactical-map goal](history/tactical-map-goal.md), and the
+[superseded Blood proposal](history/blood-rewrite-swarm.md) retain proposals and
 completed-slice context; they do not supersede current requirements or decisions.

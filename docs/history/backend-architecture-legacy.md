@@ -19,7 +19,7 @@ The normal public JSON-RPC/NDJSON contract and domain response schemas are uncha
 
 This is a compatibility-preserving transport fix for valid aggregate image-bearing packages, not a new campaign schema or a claim that complete hydrated campaign memory is bounded by one image. The core and native exact-record consistency checks still need the full accepted snapshot; lazy image/record materialization and large-package memory/performance budgets remain separate architectural work.
 
-The preserved React/Tauri desktop is a behavioral and compatibility reference, not the target. The [Blood handoff](../blood-rewrite-swarm.md) is superseded. Consult the [migration checklist](../rust-migration-checklist.md) and [current independent verification audit](../native-requirements-audit.md) for current evidence, limitations and release gates.
+The preserved React/Tauri desktop is a behavioral and compatibility reference, not the target. The [Blood handoff](blood-rewrite-swarm.md) is superseded. Consult the [migration checklist](../rust-migration-checklist.md) and [current independent verification audit](../native-requirements-audit.md) for current evidence, limitations and release gates.
 
 ## Historical React/Tauri design and persistence reference
 
@@ -88,7 +88,7 @@ Simple UI motion, including token movement tweening and fades, belongs in the Re
 
 ## Implementation tooling
 
-This section records React/Tauri tooling and the proposals for that desktop stack. For the Blood pilot’s tooling and acceptance, use the [rewrite handoff](../blood-rewrite-swarm.md#first-milestone).
+This section records React/Tauri tooling and the proposals for that desktop stack. For the Blood pilot’s tooling and acceptance, use the [rewrite handoff](blood-rewrite-swarm.md#first-milestone).
 
 See [Image import and WebP conversion](../image-import.md) for the planned Rust conversion flow and frontend/storage responsibilities.
 

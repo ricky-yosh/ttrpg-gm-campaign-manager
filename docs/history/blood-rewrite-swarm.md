@@ -1,3 +1,7 @@
+# Historical Blood rewrite proposal (superseded)
+
+**Archived only. Do not execute the instructions below.** The owner selected the standalone Rust/Rune architecture; see [current architecture](../backend-architecture.md) and [the decision register](../product-readiness/decisions.md).
+
 # Blood rewrite swarm
 
 Status: prepared for a future run. Start when the owner gives the go-ahead and a pinned build of [Kit Langton’s Blood](https://blood-lang.org/) is available to the workers.
@@ -10,16 +14,16 @@ Keep the existing JSON-RPC stdio contract for the first slice. Use one writer pe
 
 ## Where to read
 
-The lead should review all of `docs/` before planning the rewrite. Start with the [documentation and requirements index](README.md) to find the source for each workflow and its existing acceptance evidence.
+The lead should review all of `docs/` before planning the rewrite. Start with the [documentation and requirements index](../README.md) to find the source for each workflow and its existing acceptance evidence.
 
 | Question | Source |
 | --- | --- |
-| What runs today? | [Headless development](headless-development.md) and the [CLI journey tests](../crates/campaign-cli/tests/journeys.rs) |
-| What behavior should carry over? | [Headless acceptance map](headless-acceptance-map.md), [workflow inventory](product-readiness/workflow-inventory.md), and each feature’s linked requirements |
-| Where do the backend and UI meet? | [Headless architecture plan](headless-core-plan.md#proposed-architecture) and [process model](headless-core-plan.md#protocol-and-process-model) |
-| What’s hardest to reproduce in the UI? | [Frontend feasibility checklist](headless-core-plan.md#rune-feasibility-gates), including rich notes, maps, docking, and separate GM and player windows |
+| What runs today? | [Headless development](../headless-development.md) and the [CLI journey tests](../../crates/campaign-cli/tests/journeys.rs) |
+| What behavior should carry over? | [Headless acceptance map](../headless-acceptance-map.md), [workflow inventory](../product-readiness/workflow-inventory.md), and each feature’s linked requirements |
+| Where do the backend and UI meet? | [Headless architecture plan](../headless-core-plan.md#proposed-architecture) and [process model](../headless-core-plan.md#protocol-and-process-model) |
+| What’s hardest to reproduce in the UI? | [Frontend feasibility checklist](../headless-core-plan.md#rune-feasibility-gates), including rich notes, maps, docking, and separate GM and player windows |
 
-The architecture plan describes the earlier Rune target. Carry forward its boundaries and product requirements, and recheck toolkit assumptions for Blood. The completed tactical-map slice is preserved in the [historical goal](history/tactical-map-goal.md). When a capability is unclear, check the current app and tests before treating an older design or readiness note as implemented behavior.
+The architecture plan describes the earlier Rune target. Carry forward its boundaries and product requirements, and recheck toolkit assumptions for Blood. The completed tactical-map slice is preserved in the [historical goal](tactical-map-goal.md). When a capability is unclear, check the current app and tests before treating an older design or readiness note as implemented behavior.
 
 ## Requirements and acceptance
 
