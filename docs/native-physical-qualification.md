@@ -23,6 +23,32 @@ requires a native host and is not platform qualification.
   Wayland), GPU/driver, screen count, resolutions and scale factors; record
   intended projector identity without exposing private campaign data.
 
+### Copy-only backend compatibility check
+
+On a closed independently verified backup, use the exact optimized staged
+host and a scratch parent outside every campaign package:
+
+```sh
+python scripts/verify-campaign-backup-copy.py \
+  --host /path/to/approved/stage/campaign \
+  --verified-backup /path/to/verified-copy.campaign \
+  --confirm-verified-backup
+```
+
+The source package is never opened by the host. The verifier copies its tree,
+hashes every original file and relative path, opens only the disposable
+working copy, explicitly saves (including migration), performs Save Copy,
+moves that copy and independently reopens it. It compares complete typed
+campaign, workspace and stopped Presenter state digests, referenced managed
+asset bytes and unchanged source bytes/paths before and after. Evidence
+contains only digests/counts, not private records. It fails closed on links,
+unexpected source changes or host failures. These typed comparisons cannot
+detect unknown legacy raw database fields omitted by the model before the
+initial read; independently inspect legacy raw fields/records where needed,
+compare actual GUI workflows on copies, and retain the backup. A synthetic
+asset-bearing v30 package passed using the consolidation stage; no
+representative owner campaign has been supplied or qualified.
+
 ## Required physical acceptance
 
 | Check | Pass criterion | Current evidence |
