@@ -297,14 +297,20 @@ def main():
             def text_present(text):
                 return any(r["name"]==text for r in rows())
             def click(key):
-                # Two enabled observations, then exactly one action. Never retry the action.
-                ref = wait(lambda:keyed(key) if enabled(key) else None,key+" enabled")
+                # The accessibility object may remount after an elapsed-only
+                # host acknowledgement. Observe the complete enabled action
+                # interface before dispatch, never retry a dispatched action.
+                wait(lambda:keyed(key) if enabled(key) else None,key+" enabled")
                 time.sleep(.18)
-                ref = wait(lambda:keyed(key) if enabled(key) else None,key+" admitted")
-                actions = [call(access,ref,ACTION,"GetName",GLib.Variant("(i)",(i,)))[0]
-                           for i in range(props(access,ref,ACTION)["NActions"])]
-                assert "click" in actions,(key,actions)
-                assert call(access,ref,ACTION,"DoAction",GLib.Variant("(i)",(actions.index("click"),)))[0],key
+                def admitted():
+                    ref = keyed(key)
+                    if not ref or ENABLED not in states(access,ref):
+                        return None
+                    actions = [call(access,ref,ACTION,"GetName",GLib.Variant("(i)",(i,)))[0]
+                               for i in range(props(access,ref,ACTION)["NActions"])]
+                    return (ref,actions.index("click")) if "click" in actions else None
+                ref,index = wait(admitted,key+" enabled click interface")
+                assert call(access,ref,ACTION,"DoAction",GLib.Variant("(i)",(index,)))[0],key
             def replace(key,text):
                 ref = wait(lambda:keyed(key) if enabled(key) else None,key)
                 assert EDITABLE in states(access,ref)
