@@ -1,6 +1,6 @@
 # Image import and WebP conversion
 
-**Status: implemented.** Imports use Rust's `image` and `webp` crates through a Tauri command. Conversion requires the desktop app (`pnpm tauri dev` during development); browser canvas encoding is no longer used.
+**Status: shared Rust conversion implemented.** The standalone `campaign-media` crate uses `image` and `webp` for image preparation. The legacy Tauri command delegates to it on a blocking worker. Headless CLI preparation is available via `asset.prepareImage` and the same Rust converter; native graphical pickers and edit wiring remain migration work; browser canvas encoding is no longer used.
 
 ## Import flow
 
@@ -8,7 +8,7 @@
 NPC banner / portrait / token / map upload
   → frontend image helper reads the File
   → convert_image_to_webp Tauri command
-  → Rust validates, decodes, and encodes on a blocking worker
+  → shared Rust media service validates, decodes, and encodes on a blocking worker
   → WebP bytes returned for preview and frontend state
   → campaign save stores a content-hashed .webp asset
 ```
@@ -17,16 +17,17 @@ Conversion happens at import, before the image enters campaign state. The map pr
 
 ## Responsibilities
 
-Paths below are relative to `ttrpg-gm-cm-app/`.
+Paths below are relative to `ttrpg-gm-cm-app/` unless otherwise stated.
 
 | File | Responsibility |
 | --- | --- |
-| `src-tauri/src/images.rs` | Image validation and conversion, plus a thin Tauri command. Keep the conversion function callable without Tauri. |
+| `../crates/campaign-media/src/lib.rs` | Shared image validation and conversion, callable without Tauri or a display. |
+| `src-tauri/src/images.rs` | Thin legacy Tauri command running the shared media service on a blocking worker. |
 | `src-tauri/src/lib.rs` | Register `convert_image_to_webp`. |
-| `src-tauri/Cargo.toml` | Add `image` for decoding and `webp` for encoding, with only required features enabled. |
+| `../crates/campaign-media/Cargo.toml` | Own the decoding/encoding dependencies, with only required format features enabled. |
 | `src/lib/image-utils.ts` | Read the upload, check size for immediate feedback, invoke Rust, and adapt returned data to a Blob or data URL. No canvas encoding. |
 | `src/components/campaign/npc-image-field.tsx`, `npc-statblock.tsx`, `map-prototype-panel.tsx` | File selection, pending/error state, and applying the converted image. Ignore stale conversion results after a newer selection. |
-| `src-tauri/src/campaign.rs` | Continue hashing and storing assets and resolving them when loading a campaign. Do not encode again during save. |
+| `../crates/campaign-core/src/campaign/assets.rs` | Continue hashing and storing assets and resolving them when loading a campaign. Do not encode again during save. |
 
 ## Import behavior
 
@@ -57,7 +58,25 @@ Saving converted assets is persistence work and adds no undo entry. Undo changes
 
 - Rust tests cover actual WebP output, dimensions, JPEG orientation, transparency, reuse of existing WebP, invalid/oversized files, pixel limits, and PNG/WebP animation rejection.
 - Existing campaign persistence tests cover asset save/reopen compatibility. No campaign schema migration is required.
-- Run `cargo test --manifest-path src-tauri/Cargo.toml --lib`, `pnpm build`, and `pnpm lint` from the app directory.
+- From the repository root, run `cargo test -p campaign-media --locked`. Legacy integration checks still use `pnpm build` and `pnpm lint` from the app directory.
 - Manually check NPC uploads and map preview/pins in the desktop app, and verify builds on each supported desktop target. The initial native build is checked on macOS; other operating systems still need verification.
 
 References: [Tauri commands](https://v2.tauri.app/develop/calling-rust/), [image decoding limits](https://docs.rs/image/latest/image/struct.ImageReader.html), [WebP encoder](https://docs.rs/webp/latest/webp/struct.Encoder.html).
+
+## Player map raster preparation
+
+The shared `campaign-media::redact_map_image_base64` service creates a fresh,
+bounded lossless WebP from actual decoded still artwork and a normalized
+reveal mask. Concealed pixel footprints are replaced with an opaque neutral
+color before encoding; transparent visible pixels are composited over the same
+neutral background. Lossless WebP input is decoded with actual RGBA channels,
+even when its alpha hint would otherwise discard transparency. No source
+bytes, metadata, or raw-image fallback are returned.
+
+Map projection rejects inconsistent declared dimensions and nonidentity
+EXIF orientation rather than silently reinterpreting existing authored map
+coordinates. Use explicitly normalized map artwork for the first player-safe
+map slice. The native renderer must use the same coordinate policy; large-map
+codec memory/performance and the 10 MiB output cap remain feasibility checks.
+This service is separately tested; the authoritative fog/marker and Presenter
+integration is a subsequent slice.

@@ -24,17 +24,101 @@ Missing targets remain stored and display as unavailable, matching the existing
 record-link behavior. Session note images use the campaign asset pipeline.
 
 The JSON-RPC actions are `session.list`, `session.get`, `session.references`,
-`session.backlinks`, `session.create`, and `session.update`; mutations require
+`session.backlinks`, `session.create`, `session.update`, and `session.capture`; mutations require
 `expectedRevision`, and creation/update enter the shared edit history. Creation
-and update both trim surrounding whitespace from the session title/date, beat
-titles, and reference target IDs/labels before validation. Rich-note content is
-left unchanged. Sending an accepted session back unchanged is a no-op and does
+and update both trim surrounding whitespace from the session title/date and
+beat titles before validation. Reference target IDs and labels are preserved
+byte-for-byte, like rich-note content. A kind + exact non-whitespace-only
+target ID uniquely identifies a link. New links must reference an existing
+active record; retained links to missing or archived records can be kept,
+relabeled or removed. A different ID is a new link, never a normalized alias.
+This corrects the former surrounding-whitespace target/label normalization
+and allowance of new missing targets; historic packages remain readable. Sending an accepted session back unchanged is a no-op and does
 not advance revision or history. SQLite version 8 adds `session_record`. Versions
 1–7 open with no sessions and upgrade on Save. The desktop Sessions UI remains a
 memory-only prototype and has not yet been migrated to read or write these saved
-records; the CLI/core contract is the persistent path in this slice. Player
-presentation, visits, session-to-map-pin links, per-beat links, and rich-text
-mentions remain future work.
+records; the CLI/core contract is the persistent path in this slice. Player presentation and rich-text mentions remain future work; explicit visits
+and planned beat places are described below.
+
+### Private quick capture
+
+`session.capture {sessionId,text,expectedRevision}` atomically appends one
+private literal paragraph to the existing **What happened** document of the
+exact active session. Text is limited to 64 KiB UTF-8 before trimming
+surrounding whitespace; empty/whitespace-only text is rejected. The complete
+trimmed string (including internal newlines and markup-like characters)
+becomes one Plate text leaf. No HTML, links, images, mentions, or public fields
+are interpreted from it.
+
+The accepted response returns the updated session and campaign revision.
+Each capture is a single undoable authoring change; it does **not** save the
+campaign or publish to players. Previous raw Plate blocks, marks, captions,
+unknown nodes, prep, player summary, beats, links, visits, and planned places
+remain unchanged. Archived/missing sessions and stale revisions reject
+without modifying state. Repeated identical captures are intentional separate
+append operations; do not blindly retry an ambiguous mutation. An editor
+with a previous revision cannot overwrite a newer capture without explicit
+reconciliation. Native quick-capture draft synchronization and read-mode
+controls are subsequent UI work.
+
+### Planned places and recorded visits
+
+A session can now record an ordered list of actual visits independently of
+its prep notes, beat status and generic record links. Each visit has a
+stable server-assigned ID, a recorded location ID, an optional map/pin
+provenance pair, and an optional private note (4096 bytes; at most 2048 visits
+per session). A beat can optionally plan one location or exact map/pin pair.
+Pin IDs are scoped to their map and exact IDs are not trimmed.
+
+All place mutations require the current campaign `expectedRevision` and
+enter chronological edit history. Equivalent no-op edits do not add
+history or advance revision.
+
+```json
+{"method":"session.beat.setPlace","params":{"sessionId":"session-8","beatId":"beat-1","place":{"kind":"pin","mapId":"city-map","pinId":"dock-pin"},"expectedRevision":12}}
+{"method":"session.visit.record","params":{"sessionId":"session-8","place":{"kind":"pin","mapId":"city-map","pinId":"dock-pin"},"note":"Arrived after dark","expectedRevision":13}}
+{"method":"session.visit.update","params":{"sessionId":"session-8","visitId":"visit-id","note":"Arrived at dusk","expectedRevision":14}}
+{"method":"session.visit.reorder","params":{"sessionId":"session-8","visitId":"visit-id","index":0,"expectedRevision":15}}
+{"method":"session.visit.remove","params":{"sessionId":"session-8","visitId":"visit-id","expectedRevision":15}}
+```
+
+A direct place uses `{"kind":"location","locationId":"location-1"}`.
+Set a beat's `place` to explicit JSON null to clear its plan. Updating a
+visit's note alone never re-resolves its location; supplying a new place
+is an explicit correction that resolves against existing records.
+Reorder indexes are zero-based final positions. Repeated visits to the same
+place are separate events. Moving party or
+tokens, movement previews, knowledge changes, navigation, marking a beat
+Happened, and Presenter operations never record visits; visit edits also
+do not alter those other domains.
+
+`session.places` takes `sessionId` and returns ordered `planned`
+descriptors (beat ID, title, status and resolved place) and `visits`
+descriptors (stored visit, current location availability/name and pin
+provenance resolution). A planned pin follows its current location link;
+a visit retains the location recorded at the time. Missing or relinked
+pins do not erase or reinterpret past events. The visit's pin descriptor
+reports whether its current link matches the recorded location.
+`session.placeBacklinks` takes a typed `place` and returns matching
+sessions in campaign order, each with its matching planned beats and
+visits. A location query matches direct plans, plans for pins currently
+linked to it, and visits to that recorded location. A pin query matches
+only the exact composite map/pin identity, even when unavailable.
+Neither query returns player-safe data. Generic `session.backlinks`
+continues to match only explicit generic session links, never visits or
+beat plans.
+
+Database version 13 adds these fields to existing session JSON; older
+rows default to no visits or plans and remain readable without migration
+until a write. The legacy snapshot UI cannot author saved sessions, so
+its autosaves preserve complete persisted native sessions even if it
+omits them. Use verified `campaign.saveCopy` for native-session copies.
+Normal old `session.update` requests preserve omitted visits and beat
+places (and omitted beats); echoed unchanged values are accepted but
+explicitly different values are rejected in favor of typed actions.
+An explicitly removed beat removes its associated plan as part of the
+undoable whole-session change. Native session editor and map linking UI
+remain to be migrated.
 
 ### Resolve a session's references
 
@@ -68,8 +152,8 @@ target ID are preserved. A nonexistent session returns the structured
 ### Find connected sessions
 
 `session.backlinks` returns every game session whose stored links reference the
-exact `kind` + `targetId` pair, after the same surrounding-whitespace
-normalization used when sessions are authored. It computes from session-owned
+exact `kind` + `targetId` pair without trimming target IDs. The existing
+kind-discriminator whitespace compatibility is unchanged; it computes from session-owned
 links; no reciprocal IDs are written to target records.
 
 ```json
@@ -94,7 +178,7 @@ Each matching session appears once, in campaign session-list order, with the
 authored link label for that target. A valid pair with no references returns an
 empty list. Lookup is allowed when the target record no longer exists, so
 references survive item deletion; resolution then reports `available: false`.
-Unsupported kinds and empty target IDs return `validation`. The kind must be
+Unsupported kinds and empty or whitespace-only target IDs return `validation`. The kind must be
 `npc`, `location`, `faction`, `thread`, or `item`.
 
 Both queries are **GM inspection endpoints**, not player-safe projections. They

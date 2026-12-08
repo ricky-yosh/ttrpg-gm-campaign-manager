@@ -1,0 +1,594 @@
+{
+  "gm": {
+    "close-campaign": {
+      "ref": [
+        ":1.3",
+        "/org/a11y/atspi/accessible/0/8462480737302404222943232"
+      ],
+      "name": "Close campaign",
+      "description": "",
+      "id": "close-campaign",
+      "role": 43,
+      "states": [
+        25,
+        30
+      ],
+      "interfaces": [
+        "org.a11y.atspi.Accessible",
+        "org.a11y.atspi.Component"
+      ],
+      "attributes": {},
+      "depth": 3
+    },
+    "campaign-name": {
+      "ref": [
+        ":1.3",
+        "/org/a11y/atspi/accessible/0/18133887294219437620592640"
+      ],
+      "name": "New campaign name",
+      "description": "",
+      "id": "campaign-name",
+      "role": 79,
+      "states": [
+        7,
+        8,
+        11,
+        24,
+        25,
+        26,
+        30,
+        38
+      ],
+      "interfaces": [
+        "org.a11y.atspi.Accessible",
+        "org.a11y.atspi.Action",
+        "org.a11y.atspi.Component",
+        "org.a11y.atspi.EditableText",
+        "org.a11y.atspi.Text"
+      ],
+      "attributes": {},
+      "actions": [
+        "click"
+      ],
+      "text": "Untitled campaign",
+      "depth": 3
+    },
+    "open-path": {
+      "ref": [
+        ":1.3",
+        "/org/a11y/atspi/accessible/0/25387442211907212668829696"
+      ],
+      "name": "Package folder path",
+      "description": "",
+      "id": "open-path",
+      "role": 79,
+      "states": [
+        7,
+        8,
+        11,
+        12,
+        24,
+        25,
+        26,
+        30,
+        38
+      ],
+      "interfaces": [
+        "org.a11y.atspi.Accessible",
+        "org.a11y.atspi.Action",
+        "org.a11y.atspi.Component"
+      ],
+      "attributes": {
+        "placeholder-text": "Package folder path"
+      },
+      "actions": [
+        "click"
+      ],
+      "depth": 3
+    },
+    "relationship-open": {
+      "ref": [
+        ":1.3",
+        "/org/a11y/atspi/accessible/0/244203015562155093290647552"
+      ],
+      "name": "Private record links…",
+      "description": "",
+      "id": "relationship-open",
+      "role": 43,
+      "states": [
+        8,
+        11,
+        24,
+        25,
+        30
+      ],
+      "interfaces": [
+        "org.a11y.atspi.Accessible",
+        "org.a11y.atspi.Action",
+        "org.a11y.atspi.Component"
+      ],
+      "attributes": {},
+      "actions": [
+        "click"
+      ],
+      "depth": 7
+    },
+    "relationship-apply": {
+      "ref": [
+        ":1.3",
+        "/org/a11y/atspi/accessible/0/296186825805584147803013120"
+      ],
+      "name": "Apply private links",
+      "description": "",
+      "id": "relationship-apply",
+      "role": 43,
+      "states": [
+        25,
+        30
+      ],
+      "interfaces": [
+        "org.a11y.atspi.Accessible",
+        "org.a11y.atspi.Component"
+      ],
+      "attributes": {},
+      "depth": 7
+    },
+    "relationship-label-0": {
+      "ref": [
+        ":1.3",
+        "/org/a11y/atspi/accessible/0/315529638919418214598311936"
+      ],
+      "name": "Relationship label",
+      "description": "",
+      "id": "relationship-label-0",
+      "role": 79,
+      "states": [
+        7,
+        8,
+        11,
+        17,
+        24,
+        25,
+        30,
+        38
+      ],
+      "interfaces": [
+        "org.a11y.atspi.Accessible",
+        "org.a11y.atspi.Action",
+        "org.a11y.atspi.Component",
+        "org.a11y.atspi.EditableText",
+        "org.a11y.atspi.Text"
+      ],
+      "attributes": {},
+      "actions": [
+        "click"
+      ],
+      "text": "PRIVATE_RELATIONSHIP_CANARY",
+      "depth": 9
+    },
+    "stage-npc": {
+      "ref": [
+        ":1.3",
+        "/org/a11y/atspi/accessible/0/70117697537648492132958208"
+      ],
+      "name": "Stage saved NPC",
+      "description": "",
+      "id": "stage-npc",
+      "role": 43,
+      "states": [
+        8,
+        11,
+        24,
+        25,
+        30
+      ],
+      "interfaces": [
+        "org.a11y.atspi.Accessible",
+        "org.a11y.atspi.Action",
+        "org.a11y.atspi.Component"
+      ],
+      "attributes": {},
+      "actions": [
+        "click"
+      ],
+      "depth": 5
+    },
+    "stop": {
+      "ref": [
+        ":1.3",
+        "/org/a11y/atspi/accessible/0/94296213929941075627081728"
+      ],
+      "name": "Stop",
+      "description": "",
+      "id": "stop",
+      "role": 43,
+      "states": [
+        8,
+        11,
+        24,
+        25,
+        30
+      ],
+      "interfaces": [
+        "org.a11y.atspi.Accessible",
+        "org.a11y.atspi.Action",
+        "org.a11y.atspi.Component"
+      ],
+      "attributes": {},
+      "actions": [
+        "click"
+      ],
+      "depth": 5
+    },
+    "presenter-status": {
+      "ref": [
+        ":1.3",
+        "/org/a11y/atspi/accessible/0/66490920078804604608839680"
+      ],
+      "name": "Stopped • saved checkpoint",
+      "description": "",
+      "id": "presenter-status",
+      "role": 29,
+      "states": [
+        8,
+        24,
+        25,
+        30
+      ],
+      "interfaces": [
+        "org.a11y.atspi.Accessible",
+        "org.a11y.atspi.Component"
+      ],
+      "attributes": {},
+      "depth": 5
+    }
+  },
+  "player": [
+    {
+      "ref": [
+        ":1.3",
+        "/org/a11y/atspi/accessible/1/18446744073709551616"
+      ],
+      "name": "Player preview",
+      "description": "",
+      "id": "",
+      "role": 23,
+      "states": [
+        1,
+        8,
+        11,
+        12,
+        24,
+        25,
+        30
+      ],
+      "interfaces": [
+        "org.a11y.atspi.Accessible",
+        "org.a11y.atspi.Component"
+      ],
+      "attributes": {},
+      "depth": 0
+    },
+    {
+      "ref": [
+        ":1.3",
+        "/org/a11y/atspi/accessible/1/1208925819614629174706176"
+      ],
+      "name": "",
+      "description": "",
+      "id": "player-window",
+      "role": 39,
+      "states": [
+        8,
+        24,
+        25,
+        30
+      ],
+      "interfaces": [
+        "org.a11y.atspi.Accessible",
+        "org.a11y.atspi.Component"
+      ],
+      "attributes": {},
+      "depth": 1
+    },
+    {
+      "ref": [
+        ":1.3",
+        "/org/a11y/atspi/accessible/1/2417851639229258349412352"
+      ],
+      "name": "PLAYER VIEW",
+      "description": "",
+      "id": "",
+      "role": 29,
+      "states": [
+        8,
+        24,
+        25,
+        30
+      ],
+      "interfaces": [
+        "org.a11y.atspi.Accessible",
+        "org.a11y.atspi.Component"
+      ],
+      "attributes": {},
+      "depth": 2
+    },
+    {
+      "ref": [
+        ":1.3",
+        "/org/a11y/atspi/accessible/1/3626777458843887524118528"
+      ],
+      "name": "",
+      "description": "",
+      "id": "public-scroll-viewport",
+      "role": 39,
+      "states": [
+        8,
+        24,
+        25,
+        30
+      ],
+      "interfaces": [
+        "org.a11y.atspi.Accessible",
+        "org.a11y.atspi.Component"
+      ],
+      "attributes": {},
+      "depth": 2
+    },
+    {
+      "ref": [
+        ":1.3",
+        "/org/a11y/atspi/accessible/1/4835703278458516698824704"
+      ],
+      "name": "",
+      "description": "",
+      "id": "public-scroll-content",
+      "role": 39,
+      "states": [
+        8,
+        24,
+        25,
+        30
+      ],
+      "interfaces": [
+        "org.a11y.atspi.Accessible",
+        "org.a11y.atspi.Component"
+      ],
+      "attributes": {},
+      "depth": 3
+    },
+    {
+      "ref": [
+        ":1.3",
+        "/org/a11y/atspi/accessible/1/6044629098073145873530880"
+      ],
+      "name": "",
+      "description": "",
+      "id": "public-card",
+      "role": 39,
+      "states": [
+        8,
+        24,
+        25,
+        30
+      ],
+      "interfaces": [
+        "org.a11y.atspi.Accessible",
+        "org.a11y.atspi.Component"
+      ],
+      "attributes": {},
+      "depth": 4
+    },
+    {
+      "ref": [
+        ":1.3",
+        "/org/a11y/atspi/accessible/1/7253554917687775048237056"
+      ],
+      "name": "NPC",
+      "description": "",
+      "id": "",
+      "role": 29,
+      "states": [
+        8,
+        24,
+        25,
+        30
+      ],
+      "interfaces": [
+        "org.a11y.atspi.Accessible",
+        "org.a11y.atspi.Component"
+      ],
+      "attributes": {},
+      "depth": 5
+    },
+    {
+      "ref": [
+        ":1.3",
+        "/org/a11y/atspi/accessible/1/8462480737302404222943232"
+      ],
+      "name": "A Guide",
+      "description": "",
+      "id": "public-name",
+      "role": 29,
+      "states": [
+        8,
+        24,
+        25,
+        30
+      ],
+      "interfaces": [
+        "org.a11y.atspi.Accessible",
+        "org.a11y.atspi.Component"
+      ],
+      "attributes": {},
+      "depth": 5
+    },
+    {
+      "ref": [
+        ":1.3",
+        "/org/a11y/atspi/accessible/1/9671406556917033397649408"
+      ],
+      "name": "A patient public guide.",
+      "description": "",
+      "id": "public-description",
+      "role": 29,
+      "states": [
+        8,
+        24,
+        25,
+        30
+      ],
+      "interfaces": [
+        "org.a11y.atspi.Accessible",
+        "org.a11y.atspi.Component"
+      ],
+      "attributes": {},
+      "depth": 5
+    },
+    {
+      "ref": [
+        ":1.3",
+        "/org/a11y/atspi/accessible/1/55340232221128654848"
+      ],
+      "name": "",
+      "description": "",
+      "id": "",
+      "role": 54,
+      "states": [
+        8,
+        24,
+        25,
+        30
+      ],
+      "interfaces": [
+        "org.a11y.atspi.Accessible",
+        "org.a11y.atspi.Component"
+      ],
+      "attributes": {},
+      "depth": 1
+    }
+  ],
+  "atspi_actions": [
+    "open-campaign",
+    "npc-0",
+    "relationship-open",
+    "stage-npc",
+    "play",
+    "stop"
+  ],
+  "player_window_removed": true,
+  "guard_note": "Scoped per-window tree; OS accessibility clients may inspect both windows.",
+  "limitations": {
+    "initial_presenter_controls": {
+      "play": {
+        "ref": [
+          ":1.3",
+          "/org/a11y/atspi/accessible/0/87042659012253300578844672"
+        ],
+        "name": "Play",
+        "description": "",
+        "id": "play",
+        "role": 43,
+        "states": [
+          8,
+          11,
+          24,
+          25,
+          30
+        ],
+        "interfaces": [
+          "org.a11y.atspi.Accessible",
+          "org.a11y.atspi.Action",
+          "org.a11y.atspi.Component"
+        ],
+        "attributes": {},
+        "actions": [
+          "click"
+        ],
+        "depth": 5
+      },
+      "pause": {
+        "ref": [
+          ":1.3",
+          "/org/a11y/atspi/accessible/0/89460510651482558928257024"
+        ],
+        "name": "Pause",
+        "description": "",
+        "id": "pause",
+        "role": 43,
+        "states": [
+          8,
+          11,
+          24,
+          25,
+          30
+        ],
+        "interfaces": [
+          "org.a11y.atspi.Accessible",
+          "org.a11y.atspi.Action",
+          "org.a11y.atspi.Component"
+        ],
+        "attributes": {},
+        "actions": [
+          "click"
+        ],
+        "depth": 5
+      },
+      "resume": {
+        "ref": [
+          ":1.3",
+          "/org/a11y/atspi/accessible/0/91878362290711817277669376"
+        ],
+        "name": "Resume",
+        "description": "",
+        "id": "resume",
+        "role": 43,
+        "states": [
+          8,
+          11,
+          24,
+          25,
+          30
+        ],
+        "interfaces": [
+          "org.a11y.atspi.Accessible",
+          "org.a11y.atspi.Action",
+          "org.a11y.atspi.Component"
+        ],
+        "attributes": {},
+        "actions": [
+          "click"
+        ],
+        "depth": 5
+      },
+      "stop": {
+        "ref": [
+          ":1.3",
+          "/org/a11y/atspi/accessible/0/94296213929941075627081728"
+        ],
+        "name": "Stop",
+        "description": "",
+        "id": "stop",
+        "role": 43,
+        "states": [
+          8,
+          11,
+          24,
+          25,
+          30
+        ],
+        "interfaces": [
+          "org.a11y.atspi.Accessible",
+          "org.a11y.atspi.Action",
+          "org.a11y.atspi.Component"
+        ],
+        "attributes": {},
+        "actions": [
+          "click"
+        ],
+        "depth": 5
+      }
+    },
+    "empty_path_exposes_text_interface": false
+  }
+}

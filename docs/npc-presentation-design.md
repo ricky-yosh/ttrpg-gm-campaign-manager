@@ -18,11 +18,11 @@ Keep the existing NPC record as the single source of truth. Treat the NPC page a
 
 ## NPC relationships
 
-The Relationships card sits beneath the statblock and links to existing NPC records. Each directional link stores `targetId` and an optional `label` in `presentation.relationships`; one link per target is allowed, and self-links are rejected. NPC names are resolved from current records, so renaming an NPC updates its links. The whole row opens or focuses the target's tab through the existing workspace commands and navigation history.
+The Relationships card sits beneath the statblock and links to existing active NPC records. Each directional link stores `targetId` and an optional `label` in `presentation.relationships`; one link per target is allowed, and self-links are rejected. NPC names are resolved from current records, so renaming an NPC updates its links. The whole row opens or focuses the target's tab through the existing workspace commands and navigation history.
 
 Add, label-edit, and remove controls are available in edit mode and share the NPC's Save changes / Cancel draft flow. Cancel on the small Add form dismisses only that form. Opening a linked tab is navigation and does not save the draft or create a campaign edit. Relationship mutations will follow the shared campaign undo policy when that stack is implemented.
 
-Rust defaults missing relationship lists to empty for older campaigns. Relationships use the existing presentation JSON storage, with no SQLite table migration. Missing targets remain saved and display as **Unavailable NPC**, with navigation disabled and removal available in edit mode. Free-text allies/enemies fields remain separate, and relationships are excluded from player presentation. The Locations card uses the same component and links to saved location records; see [Locations](locations.md). The Factions card follows Locations and links to saved faction records; see [Factions](factions.md). Item and story-thread cards will follow when those record types are implemented.
+Rust defaults missing relationship lists to empty for older campaigns. Relationships use the existing presentation JSON storage, with no SQLite table migration. Missing or archived historical targets remain saved with exact IDs and labels and can be retained, relabeled or removed in edit mode; new relationships cannot reference unavailable targets. Missing NPCs display as **Unavailable NPC** with navigation disabled. Free-text allies/enemies fields remain separate, and relationships are excluded from player presentation. The Locations card uses the same component and links to saved location records; see [Locations](locations.md). The Factions card follows Locations and links to saved faction records; see [Factions](factions.md). Item and story-thread cards will follow when those record types are implemented.
 
 ## NPC dossier content
 
@@ -120,3 +120,15 @@ The first implementation can keep Live/Next in memory; durable restoration of th
 - Should the player view include the banner, or stay limited to portrait and **Description for Players**?
 - What aspect ratio and minimum source quality should the token image picker recommend?
 - What minimum panel width allows the statblock and narrative column to remain comfortable before switching to the narrow stacked order?
+
+
+## Native v28 GM-only focal positions
+
+The accepted artwork metadata stores optional normalized `gmBannerFocal`
+and `gmPortraitFocal` source-space x/y anchors. Edit the NPC page, adjust the
+private crop in tenth-step increments or reset it, and Apply the whole page
+to see the resulting GM crop. Save explicitly to persist it. A replaced or
+removed artwork slot does not inherit an old crop. Default artwork layout
+remains unchanged; the player card always uses the existing original
+portrait source and does not read either private anchor. See
+[native artwork acceptance](native-private-artwork-v28-proof.md).

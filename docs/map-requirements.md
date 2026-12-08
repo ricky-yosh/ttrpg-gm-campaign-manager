@@ -194,13 +194,14 @@ and [Storage and compatibility](headless-development.md#storage-and-compatibilit
 The current core supports map records with artwork/dimensions/kind, location
 attachments, location pins, optional linked-map destinations, a party marker,
 scale/grid/snap/measurement fields, campaign-local creature definitions and
-instances, token placements, and preview/commit movement, plus validation, edit
-history, and persistence. See the [implemented atlas](maps.md#implemented-atlas)
+instances, token placements, preview/commit movement, bounded normalized fog and
+explicit placement visibility, and player-safe saved-map projection, plus
+validation, edit history, and persistence. See the [implemented atlas](maps.md#implemented-atlas)
 and current [headless contract](headless-development.md#implemented-contract).
 
 Attack templates, multi-cell token footprints, resize/rotate, cross-map transfer,
-fog, encounters/initiative/HP rules, and player-safe map presentation are not
-established by that baseline. The existing NPC token-image field is artwork,
+encounters/initiative/HP rules, native tactical rendering and richer player
+visibility policies are not established by that baseline. The existing NPC token-image field is artwork,
 now used as token artwork but not as a placed creature by itself.
 
 ## 2. Core and frontend boundary
@@ -393,9 +394,12 @@ additional **recommendation**, not an assumed user requirement.
 - GM-only previews are private. Showing a template to players requires explicit
   publication through presentation state and must respect Pause.
 
-**Open:** cone shape, default angle, anchoring rules, coverage policy, and which
-templates persist across save/reopen. Do not assume a particular game's spell
-shapes or automatically apply damage, range legality, or saving throws.
+**Implemented headlessly (v14):** private analytic circle and circular-sector
+drawing aids, normalized free point or fixed token-position snapshot, explicit
+units and angles, read-only preview, revision-checked retained lifecycle with
+undo and persistence. See [the RPC contract](headless-development.md#private-geometric-map-overlays).
+Native drawing tools, coverage rules, and player publication remain deferred;
+the core never adjudicates hits, damage, range legality or saving throws.
 
 ## 7. Pins, locations, sessions, and linked maps
 
@@ -412,11 +416,24 @@ shapes or automatically apply damage, range legality, or saving throws.
 
 **Recommended:** retain stable pin IDs, validate destination links, expose
 references for CLI inspection, and group creation of a new location with its
-placed pin atomically. A canceled placement must not leave an orphan location.
+placed pin atomically. A canceled placement must not leave an orphan location. The Rust core implements the compound new location+pin action with exact active parent/map guards and one undo; see [contract](headless-development.md#compound-new-location-with-atlas-pin). Native provisional controls follow separately.
 Do not generalize every pin to every record type as an accidental schema change;
 NPC/item/enemy pin associations need an explicit extension of current behavior.
 
 ## 8. Visibility, fog, and presentation safety
+
+**Implemented bounded core slice (v12):** normalized 256×256 terrain mask,
+revision-checked rectangular reveal/conceal strokes, default-hidden independent
+pin/token/party visibility, explicit public labels/title, source-safe artwork
+replacement guard and a fresh opaque redacted raster for saved-map Live/Next
+presentation. Hidden private markers and linked IDs are excluded before rendering.
+The raster and visibility/placement gates have separate conservative boundary
+rules; the GM retains exact frozen Live and can stage Next while paused. See the
+[headless contract](headless-development.md#map-fog-per-placement-visibility-and-player-safe-map-publication)
+for validation, undo, persistence, rollback and legacy behavior. These are
+implementation defaults for this slice, not final product approval of all fog,
+identity, lighting, or publicly shared tool policies.
+
 
 **Existing direction:** terrain fog, pin visibility, party knowledge, and current
 presentation are distinct. Revealing terrain must not reveal secret pins or
@@ -484,8 +501,8 @@ needs success, rejection, history, and real-storage evidence.
 
 This is a recommendation, not authorization to start all phases. The non-rendering
 geometry and token-preview/commit parts of steps 1–3 are implemented; multi-cell
-tokens, full bestiary import, templates, fog, visibility, and renderer integration
-remain future work.
+tokens, full bestiary import, native overlay controls, advanced visibility and renderer integration
+remain future work. Bounded headless implementations of steps 4 and 5 are also complete.
 
 1. Settle coordinate/calibration and measurement policies; implement scale,
    units, ruler/path queries, and migration tests.
@@ -528,10 +545,16 @@ approved answers.
 
 ## 13. Puzzles are deferred
 
-The user wants to explore puzzles as plugin-like experiences. React versus Rune,
-plugin execution, storage/package format, and AI generation remain undecided.
-Do not implement the earlier suggested declarative puzzle model, choose a plugin
-runtime, or make puzzles a prerequisite for this map work.
+The owner approved the architectural boundary for eventual puzzles:
+TypeScript/web mini-games, ephemeral runtime without campaign database
+access, GM-operated interaction, and safe read-only visuals on the player
+projector. Detailed isolation/runtime packaging and acceptance still need
+design; puzzle implementation remains deferred until that work is scoped.
+
+The specific embedded web execution host, plugin storage/package format,
+isolation mechanism, and AI generation remain undecided. Do not implement the
+earlier suggested declarative puzzle model, choose a specific plugin runtime
+without approval, or make puzzles a prerequisite for independent map work.
 
 ## 14. Remaining core work after this slice
 
@@ -540,8 +563,8 @@ Still unresolved or explicitly deferred:
 
 - **Map:** multi-cell footprints and anchors, token resize/rotate/hide/show,
   cross-map transfer, movement budgets/terrain/elevation, pathfinding/walls,
-  cones/circles/templates, fog and per-object visibility, player-safe map
-  projection/presentation, artwork remapping, and renderer/input/performance
+  native overlay tools and player overlay publication, advanced fog/visibility policy, native map
+  projection rendering, artwork remapping, and renderer/input/performance
   gates.
 - **Bestiary:** shared/global library scope, provider/PDF import, preview and
   conflict merge, update propagation, full creature-instance combat state,

@@ -33,8 +33,19 @@ pub async fn handle(session: &mut Session, line: &str) -> Option<Value> {
             Value::Null,
         ));
     }
-    // Notifications execute normally but MUST NOT receive a response.
+    // Notifications MUST NOT receive a response. The two new response-bearing
+    // job methods are deliberately excluded from notification execution:
+    // otherwise a start could orphan the only worker's identity, or a take
+    // could consume a result without returning it.
     let notification = request.get("id").is_none();
+    if notification
+        && matches!(
+            request["method"].as_str(),
+            Some("operation.start" | "operation.takeResult")
+        )
+    {
+        return None;
+    }
     let result = session
         .execute(
             request["method"].as_str().unwrap(),

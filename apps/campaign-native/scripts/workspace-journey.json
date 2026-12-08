@@ -1,0 +1,222 @@
+{
+  "events": [
+    {
+      "t": 0.1,
+      "window": "gm",
+      "type": "tap",
+      "key": "npc-1",
+      "hold": 0.03
+    },
+    {
+      "t": 0.3,
+      "window": "gm",
+      "type": "tap",
+      "key": "stage-npc",
+      "hold": 0.03
+    },
+    {
+      "t": 0.55,
+      "window": "gm",
+      "type": "tap",
+      "key": "play",
+      "hold": 0.03
+    },
+    {
+      "t": 0.8,
+      "window": "gm",
+      "type": "tap",
+      "key": "split-right-2",
+      "hold": 0.03
+    },
+    {
+      "t": 1.05,
+      "window": "gm",
+      "type": "drag",
+      "key": "split-handle-6",
+      "dx": 60,
+      "dur": 0.35
+    },
+    {
+      "t": 1.8,
+      "window": "gm",
+      "type": "tap",
+      "key": "t-tab-3",
+      "hold": 0.03
+    },
+    {
+      "t": 2.05,
+      "window": "gm",
+      "type": "tap",
+      "key": "workspace-back",
+      "hold": 0.03
+    },
+    {
+      "t": 2.3,
+      "window": "gm",
+      "type": "tap",
+      "key": "workspace-forward",
+      "hold": 0.03
+    },
+    {
+      "t": 2.425,
+      "window": "gm",
+      "type": "tap",
+      "key": "npc-edit",
+      "hold": 0.03
+    },
+    {
+      "t": 2.55,
+      "window": "gm",
+      "type": "tap",
+      "key": "description-field",
+      "hold": 0.03
+    },
+    {
+      "t": 2.7,
+      "window": "gm",
+      "type": "key",
+      "name": "a",
+      "cmd": true
+    },
+    {
+      "t": 2.83,
+      "window": "gm",
+      "type": "type",
+      "text": "Draft must remain",
+      "every": 0.015
+    },
+    {
+      "t": 3.3,
+      "window": "gm",
+      "type": "tap",
+      "key": "t-tab-4",
+      "hold": 0.03
+    },
+    {
+      "t": 3.7,
+      "window": "gm",
+      "type": "tap",
+      "key": "discard",
+      "hold": 0.03
+    },
+    {
+      "t": 3.95,
+      "window": "gm",
+      "type": "tap",
+      "key": "t-tab-4",
+      "hold": 0.03
+    },
+    {
+      "t": 4.2,
+      "window": "gm",
+      "type": "tap",
+      "key": "close-tab-4",
+      "hold": 0.03
+    },
+    {
+      "t": 4.5,
+      "window": "gm",
+      "type": "tap",
+      "key": "workspace-reopen",
+      "hold": 0.03
+    },
+    {
+      "t": 4.8,
+      "window": "gm",
+      "type": "tap",
+      "key": "split-down-2",
+      "hold": 0.03
+    },
+    {
+      "t": 5.15,
+      "window": "gm",
+      "type": "tap",
+      "key": "save-layout",
+      "hold": 0.03
+    },
+    {
+      "t": 5.35,
+      "window": "gm",
+      "type": "tap",
+      "key": "layout-confirm-confirm",
+      "hold": 0.03
+    },
+    {
+      "t": 5.6,
+      "window": "gm",
+      "type": "tap",
+      "key": "layout-name",
+      "hold": 0.03
+    },
+    {
+      "t": 5.78,
+      "window": "gm",
+      "type": "type",
+      "text": "Session Run",
+      "every": 0.025
+    },
+    {
+      "t": 6.2,
+      "window": "gm",
+      "type": "tap",
+      "key": "save-layout-as",
+      "hold": 0.03
+    },
+    {
+      "t": 6.55,
+      "window": "gm",
+      "type": "tap",
+      "key": "t-tab-3",
+      "hold": 0.03
+    },
+    {
+      "t": 6.85,
+      "window": "gm",
+      "type": "tap",
+      "key": "layout-1",
+      "hold": 0.03
+    },
+    {
+      "t": 7.3,
+      "window": "gm",
+      "type": "tap",
+      "key": "layout-pending-cancel",
+      "hold": 0.03
+    },
+    {
+      "t": 7.6,
+      "window": "gm",
+      "type": "tap",
+      "key": "layout-1",
+      "hold": 0.03
+    },
+    {
+      "t": 7.9,
+      "window": "gm",
+      "type": "tap",
+      "key": "layout-pending-save",
+      "hold": 0.03
+    },
+    {
+      "t": 8.25,
+      "window": "gm",
+      "type": "tap",
+      "key": "layout-9",
+      "hold": 0.03
+    },
+    {
+      "t": 8.55,
+      "window": "gm",
+      "type": "tap",
+      "key": "workspace-sidebar",
+      "hold": 0.03
+    },
+    {
+      "t": 9.2,
+      "window": "gm",
+      "type": "tap",
+      "key": "stop",
+      "hold": 0.03
+    }
+  ]
+}

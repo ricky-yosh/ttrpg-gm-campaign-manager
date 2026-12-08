@@ -1,0 +1,414 @@
+#!/usr/bin/python3
+"""Actual directory scroll persistence on private X11; synthetic campaign only."""
+import hashlib, json, os, select, subprocess, sys, tempfile, time
+from pathlib import Path
+if os.environ.get("CAMPAIGN_DIRECTORY_SCROLL_PROXY"):
+    with subprocess.Popen([os.environ["CAMPAIGN_REAL_HOST"],"serve"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as child, open(os.environ["CAMPAIGN_DIRECTORY_SCROLL_WIRE"],"w",buffering=1) as log:
+        try:
+            for line in sys.stdin:
+                req=json.loads(line)
+                log.write(json.dumps(dict(method=req["method"],phase="sent",params=req["params"]))+"\n")
+                child.stdin.write(line);child.stdin.flush()
+                response=child.stdout.readline()
+                if not response:break
+                row=json.loads(response)
+                log.write(json.dumps(dict(method=req["method"],phase="ack",ok="result" in row,result=row.get("result")))+"\n")
+                sys.stdout.write(response);sys.stdout.flush()
+        finally:
+            child.stdin.close()
+    sys.exit()
+
+from gi.repository import Gio, GLib
+
+APP = Path(__file__).resolve().parent.parent
+HOST = Path(os.environ.get("CAMPAIGN_HOST", APP.parent.parent / "target/debug/campaign")).resolve()
+NATIVE = Path(os.environ.get("CAMPAIGN_NATIVE_BIN", APP / "target/debug/campaign-native")).resolve()
+OUT = Path(sys.argv[1]).resolve() if len(sys.argv) == 2 else Path(tempfile.mkdtemp(prefix="native-a11y-proof-"))
+OUT.mkdir(parents=True, exist_ok=True)
+PACKAGE = Path(tempfile.mkdtemp(prefix="synthetic-", dir=OUT)) / "synthetic.campaign"
+WIRE = OUT / "wire.jsonl"
+HASHES={"host":hashlib.sha256(HOST.read_bytes()).hexdigest(),"native":hashlib.sha256(NATIVE.read_bytes()).hexdigest()}
+MEASUREMENTS={}
+
+
+PUBLIC = "Synthetic public guide"
+def seed():
+    with subprocess.Popen([HOST,"serve"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as p:
+        rev=serial=0
+        def call(method,**params):
+            nonlocal rev,serial
+            serial+=1;p.stdin.write(json.dumps(dict(jsonrpc="2.0",id=serial,method=method,params=params))+"\n");p.stdin.flush()
+            row=json.loads(p.stdout.readline());assert row["id"]==serial and "result" in row,row
+            r=row["result"];rev=r.get("revision",rev) if isinstance(r,dict) else rev;return r
+        def edit(method,**params):return call(method,expectedRevision=rev,**params)
+        cid=edit("campaign.new",name="PRIVATE synthetic directory positions")["campaign"]["id"]
+        npc=edit("npc.create",name=PUBLIC)["npc"]
+        note=[{"type":"p","children":[{"text":"Synthetic notes"}]}]
+        for i in range(36):
+            edit("npc.create",name=f"Private directory character {i:02d}")
+            edit("session.create",title=f"Private session listing {i:02d}",date="2026-12-05",whereLeftOff=note,prep=note,happened=note,summary=note)
+        edit("campaign.save",path=str(PACKAGE))
+        ws=call("workspace.status")
+        def act(action):
+            nonlocal ws
+            ws=call("workspace.apply",campaignId=cid,expectedWorkspaceRevision=ws["workspaceRevision"],action=action);return ws
+        def open_(destination):
+            act(dict(kind="open",destination=destination))
+            return ws["state"]["working"]["tree"]["activeTab"]
+        nt=open_(dict(kind="record",recordKind="npc",recordId=npc["id"]))
+        ct=open_(dict(kind="directory",directory="characters"))
+        st=open_(dict(kind="directory",directory="sessions"))
+        act(dict(kind="focus",tabId=nt));act(dict(kind="saveLayout"))
+        baseline=call("campaign.inspect")["campaign"]
+        p.stdin.close();assert p.wait(timeout=8)==0
+        return cid,nt,ct,st,ws["state"]["working"]["focusedPane"],baseline
+CID,NT,CT,ST,PANE,BASELINE=seed()
+A = "org.a11y.atspi.Accessible"
+ACTION = "org.a11y.atspi.Action"
+COMPONENT = "org.a11y.atspi.Component"
+TEXT = "org.a11y.atspi.Text"
+EDITABLE_TEXT = "org.a11y.atspi.EditableText"
+PROPERTIES = "org.freedesktop.DBus.Properties"
+DBUS_NAME = "org.freedesktop.DBus"
+DBUS_PATH = "/org/freedesktop/DBus"
+REGISTRY = ("org.a11y.atspi.Registry", "/org/a11y/atspi/accessible/root")
+# AT-SPI StateType enum positions, not Rune-specific flags.
+EDITABLE, ENABLED, FOCUSABLE, FOCUSED, SENSITIVE = 7, 8, 11, 12, 24
+FRAME, LABEL, BUTTON, TEXT_ENTRY = 23, 29, 43, 79
+PROCESSES = []
+LOGS = []
+
+
+def connect(address):
+    flags = Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION
+    return Gio.DBusConnection.new_for_address_sync(address, flags, None, None)
+
+
+def call(connection, ref, interface, method, args=None, timeout=3000):
+    return connection.call_sync(*ref, interface, method, args, None,
+                                Gio.DBusCallFlags.NONE, timeout, None).unpack()
+
+
+def properties(connection, ref, interface):
+    return call(connection, ref, PROPERTIES, "GetAll", GLib.Variant("(s)", (interface,)))[0]
+
+
+def set_property(connection, ref, interface, key, value):
+    return call(connection, ref, PROPERTIES, "Set", GLib.Variant("(ssv)", (interface, key, value)))
+
+
+def children(connection, ref):
+    return [tuple(x) for x in call(connection, ref, A, "GetChildren")[0]]
+
+
+def state(connection, ref):
+    words = call(connection, ref, A, "GetState")[0]
+    return [32 * w + bit for w, word in enumerate(words) for bit in range(32) if word & (1 << bit)]
+
+
+def node(connection, ref):
+    props = properties(connection, ref, A)
+    interfaces = call(connection, ref, A, "GetInterfaces")[0]
+    row = dict(ref=list(ref), name=props.get("Name", ""), description=props.get("Description", ""),
+               id=props.get("AccessibleId", ""), role=call(connection, ref, A, "GetRole")[0],
+               states=state(connection, ref), interfaces=interfaces,
+               attributes=call(connection, ref, A, "GetAttributes")[0])
+    if ACTION in interfaces:
+        n = properties(connection, ref, ACTION)["NActions"]
+        assert 0 <= n <= 32, n
+        row["actions"] = [call(connection, ref, ACTION, "GetName", GLib.Variant("(i)", (i,)))[0]
+                          for i in range(n)]
+    if TEXT in interfaces:
+        row["text"] = call(connection, ref, TEXT, "GetText", GLib.Variant("(ii)", (0, -1)))[0]
+    if "org.a11y.atspi.Value" in interfaces:
+        row["value"] = properties(connection, ref, "org.a11y.atspi.Value")
+    return row
+
+
+def pick(rows, accessible_id):
+    found = [row for row in rows if row["id"] == accessible_id]
+    assert len(found) == 1, (accessible_id, found)
+    return found[0]
+
+
+def do_click(connection, row):
+    assert row["name"], row
+    assert row["role"] in (BUTTON,37,62) and ENABLED in row["states"] and "click" in row.get("actions", []), row
+    index = row["actions"].index("click")
+    assert call(connection, tuple(row["ref"]), ACTION, "DoAction", GLib.Variant("(i)", (index,)))[0]
+
+
+def wait(fn, seconds=15):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            if value := fn(): return value
+        except (GLib.Error, AssertionError, KeyError, IndexError, json.JSONDecodeError): pass
+        time.sleep(.1)
+    raise AssertionError("Timed out waiting for native accessibility/UI transition")
+
+
+def wire_count(method, *, sent=False):
+    if not WIRE.exists():
+        return 0
+    return sum(row["method"] == method and
+               (row["phase"] == "sent" if sent else row["phase"] == "ack" and row.get("ok"))
+               for row in (json.loads(x) for x in WIRE.read_text().splitlines() if x.endswith("}")))
+
+
+def launch(env, argv, **kwargs):
+    p = subprocess.Popen(argv, env=env, **kwargs)
+    PROCESSES.append(p)
+    return p
+
+
+def startup_line(process):
+    ready, _, _ = select.select([process.stdout], [], [], 10)
+    assert ready, f"Startup timed out: {process.args[0]}"
+    line = process.stdout.readline().strip()
+    assert line, f"Startup output missing: {process.args[0]}"
+    return line
+
+
+def open_log(name):
+    f = (OUT / name).open("w")
+    LOGS.append(f)
+    return f
+
+
+def run(env, *argv, required=True):
+    return subprocess.run([str(a) for a in argv], env=env, text=True, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, check=required, timeout=15).stdout.strip()
+
+
+def native_windows(connection, app_ref):
+    return {properties(connection, ref, A)["Name"]: ref for ref in children(connection, app_ref)}
+
+
+def proof():
+    # Private temporary XDG dirs and bus; no global accessibility setting or user profile changes.
+    with tempfile.TemporaryDirectory(prefix="campaign-a11y-") as private:
+        runtime = Path(private)
+        for name in ("runtime", "cache", "config", "data"):
+            (runtime / name).mkdir(mode=0o700)
+        env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime / "runtime"),
+                   XDG_CACHE_HOME=str(runtime / "cache"), XDG_CONFIG_HOME=str(runtime / "config"),
+                   XDG_DATA_HOME=str(runtime / "data"), GSETTINGS_BACKEND="memory", NO_AT_BRIDGE="0")
+        for name in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XAUTHORITY",
+                     "AT_SPI_BUS_ADDRESS", "DBUS_SESSION_BUS_ADDRESS", "DBUS_STARTER_ADDRESS",
+                     "DBUS_STARTER_BUS_TYPE", "CAMPAIGN_DEVELOPMENT_FIXTURE_PATH"):
+            env.pop(name, None)
+        xvfb = os.environ.get("CAMPAIGN_XVFB", "Xvfb")
+        xdotool = os.environ.get("CAMPAIGN_XDOTOOL", "xdotool")
+        wm = os.environ.get("CAMPAIGN_X11_WM", "xfwm4")
+
+        def xdo(*args, required=True):
+            return run(env, xdotool, *args, required=required)
+
+        def window(title):
+            return next(iter(xdo("search", "--onlyvisible", "--name", f"^{title}$", required=False).splitlines()), None)
+
+        def capture(wid, name):
+            run(env, "import", "-window", wid, str(OUT / (name + ".png")))
+
+        try:
+            x = launch(env, [xvfb, "-displayfd", "1", "-screen", "0", "2500x1640x24", "-nolisten", "tcp", "-ac"],
+                       stdout=subprocess.PIPE, stderr=open_log("xvfb.log"), text=True)
+            display = startup_line(x)
+            assert display.isdigit(), "Xvfb did not allocate a private display"
+            env["DISPLAY"] = ":" + display
+            b = launch(env, ["dbus-daemon", "--session", "--nofork", "--print-address=1"],
+                       stdout=subprocess.PIPE, stderr=open_log("dbus.log"), text=True)
+            env["DBUS_SESSION_BUS_ADDRESS"] = startup_line(b)
+            session = connect(env["DBUS_SESSION_BUS_ADDRESS"])
+            bus_ref = ("org.a11y.Bus", "/org/a11y/bus")
+            set_property(session, bus_ref, "org.a11y.Status", "IsEnabled", GLib.Variant("b", True))
+            env["AT_SPI_BUS_ADDRESS"] = call(session, bus_ref, "org.a11y.Bus", "GetAddress")[0]
+            access = connect(env["AT_SPI_BUS_ADDRESS"])
+            # Activate the registry before launching the native adapter.
+            children(access, REGISTRY)
+            launch(env, [wm, "--compositor=off", "--replace"], stdout=open_log("wm.log"), stderr=subprocess.STDOUT)
+            wait(lambda: "# 0x" in run(env, "xprop", "-root", "_NET_SUPPORTING_WM_CHECK", required=False))
+            env.update(CAMPAIGN_HOST=str(Path(__file__).resolve()), CAMPAIGN_REAL_HOST=str(HOST), CAMPAIGN_DIRECTORY_SCROLL_PROXY="1", CAMPAIGN_DIRECTORY_SCROLL_WIRE=str(WIRE))
+            native = launch(env, [NATIVE, str(PACKAGE)], stdout=open_log("native.log"), stderr=subprocess.STDOUT)
+            gm_wid = wait(lambda: window("Campaign Manager"))
+            xdo("windowsize", gm_wid, 1450, 1150)
+            xdo("windowmove", gm_wid, 10, 10)
+            xdo("windowactivate", "--sync", gm_wid)
+
+            def registered():
+                # Ignore WM or other helper accessibles; inspect only the exact native process.
+                for ref in children(access, REGISTRY):
+                    pid = call(access, (DBUS_NAME, DBUS_PATH), DBUS_NAME, "GetConnectionUnixProcessID",
+                               GLib.Variant("(s)", (ref[0],)))[0]
+                    if pid == native.pid:
+                        return ref
+                return None
+
+            app_ref = wait(registered)
+            gm_ref = wait(lambda: native_windows(access, app_ref).get("Campaign Manager"))
+            def light_rows():
+                found=[]
+                def descend(ref):
+                    props=properties(access,ref,A)
+                    found.append(dict(ref=ref,id=props.get("AccessibleId",""),name=props.get("Name","")))
+                    for child in children(access,ref):descend(child)
+                descend(gm_ref)
+                return found
+            def rows():return wait(light_rows)
+            def keyed(key):return wait(lambda:node(access,tuple(pick(rows(),key)["ref"])))
+            def click(key):
+                r=wait(lambda:r if (r:=keyed(key)) and ENABLED in r["states"] else None)
+                do_click(access,r)
+            def exists(key): return any(r["id"]==key for r in rows())
+            def enabled(key): return exists(key) and ENABLED in keyed(key)["states"]
+            def wire():return [json.loads(x) for x in WIRE.read_text().splitlines() if x.endswith("}")]
+            def actions(): return [r["params"]["action"] for r in wire() if r["phase"]=="sent" and r["method"]=="workspace.apply"]
+            def last_ws():
+                values=[r["result"] for r in wire() if r["phase"]=="ack" and r["method"] in ("workspace.apply","workspace.status") and r["ok"]]
+                return values[-1] if values else None
+            def find_tab(ws,tab_id):
+                def descend(tree):
+                    if tree["kind"]=="pane":
+                        return next(((tree["id"],t) for t in tree["tabs"] if t["id"]==tab_id),None)
+                    return descend(tree["first"]) or descend(tree["second"])
+                return descend(ws["state"]["working"]["tree"])
+            def position(tab_id):
+                return find_tab(last_ws(),tab_id)[1]["position"]
+            def offset(tab_id):return position(tab_id)["scrollY"]
+            def key_tab(tab): return f"t-tab-{tab}"
+            def pointer(x,y):
+                xdo("mousemove","--window",gm_wid,x,y)
+            def physical(x,y):
+                pointer(x,y);xdo("click",1)
+            def wait_action(key,kind):
+                before=wire_count("workspace.apply")
+                for _ in range(3):
+                    physical(*key) if isinstance(key,tuple) else click(key)
+                    deadline=time.monotonic()+1.5
+                    while len(actions())==before and time.monotonic()<deadline:time.sleep(.05)
+                    if len(actions())>before:break
+                wait(lambda:wire_count("workspace.apply")==before+1)
+                assert actions()[-1]["kind"]==kind,(actions()[-1],kind)
+                time.sleep(.4)
+            def screenshot(name):
+                pointer(500,168)
+                time.sleep(.3)
+                capture(gm_wid,name)
+            def same_content(first,second):
+                # Actual rendered pixels, not a host-only scroll metadata assertion.
+                def crop(name):
+                    subprocess.run(["convert",str(OUT/(name+".png")),"-crop","1120x600+290+480","+repage",str(OUT/(name+"-content.png"))],check=True)
+                crop(first)
+                for attempt in range(9):
+                    if attempt:
+                        time.sleep(.65);capture(gm_wid,second)
+                    crop(second)
+                    diff=subprocess.run(["compare","-metric","AE",str(OUT/(first+"-content.png")),str(OUT/(second+"-content.png")),"null:"],capture_output=True,text=True)
+                    if diff.returncode==0:return
+                    # Keep every failed candidate and crop before recapture.
+                    (OUT/(second+f"-attempt-{attempt}.png")).write_bytes((OUT/(second+".png")).read_bytes())
+                    (OUT/(second+f"-attempt-{attempt}-content.png")).write_bytes((OUT/(second+"-content.png")).read_bytes())
+                raise AssertionError((first,second,diff.stderr))
+            def scroll(tab,notches):
+                pointer(910,720)
+                xdo("click","--repeat",notches,"--delay",35,5)
+                wait(lambda:offset(tab)>100)
+                time.sleep(.7)
+            wait(lambda:enabled("open-campaign"));click("open-campaign")
+            wait(lambda:wire_count("campaign.open")==1);wait(lambda:enabled("stage-npc"))
+            click("stage-npc");wait(lambda:wire_count("presentation.stage")==1)
+            click("play");wait(lambda:wire_count("presentation.play")==1)
+            player_wid=wait(lambda:window("Player preview"))
+            xdo("windowmove",player_wid,1720,30)
+            xdo("windowactivate","--sync",gm_wid)
+            click("pause");wait(lambda:wire_count("presentation.pause")==1)
+            capture(player_wid,"held-before")
+            wait_action(key_tab(ST),"focus")
+            prior=last_ws()
+            scroll(ST,1);sy=offset(ST);assert sy>100
+            after=last_ws()
+            assert prior["state"]["historyIndex"]==after["state"]["historyIndex"]
+            assert len(prior["state"]["history"])==len(after["state"]["history"])
+            assert prior["state"]["layouts"]==after["state"]["layouts"]
+            assert after["layoutDirty"]
+            expected=prior["state"]["working"]["tree"]["tabs"][-1]["position"].copy()
+            expected["scrollY"]=sy
+            assert position(ST)==expected
+            screenshot("sessions-scrolled")
+            wait_action((539,404),"focus")
+            scroll(CT,2);cy=offset(CT);assert cy>sy+100,(sy,cy)
+            screenshot("characters-scrolled")
+            wait_action((664,404),"focus")
+            assert offset(ST)==sy
+            screenshot("sessions-restored");same_content("sessions-scrolled","sessions-restored")
+            wait_action((140,224),"navigate")
+            assert offset(CT)==cy
+            screenshot("characters-back");same_content("characters-scrolled","characters-back")
+            wait_action((205,224),"navigate")
+            assert offset(ST)==sy
+            screenshot("sessions-forward");same_content("sessions-scrolled","sessions-forward")
+            mode_before=len(actions())
+            physical(1000,211);time.sleep(.7);screenshot("presenter-mode")
+            physical(861,211);time.sleep(.7);screenshot("after-mode-switch")
+            assert len(actions())==mode_before
+            assert offset(ST)==sy
+            same_content("sessions-scrolled","after-mode-switch")
+            wait_action((445,458),"close")
+            wait_action((76,278),"reopen")
+            reopened=last_ws()["state"]["working"]["tree"]["activeTab"]
+            assert offset(reopened)==sy
+            screenshot("sessions-reopened");same_content("sessions-scrolled","sessions-reopened")
+            wait_action((310,458),"split")
+            assert offset(reopened)==sy
+            screenshot("sessions-split")
+            # Physical control coordinates are from the fixed 1450×1150
+            # split screenshot; avoid unstable AT-SPI offscreen tree reads.
+            wait_action((970,458),"move")
+            assert offset(reopened)==sy
+            screenshot("sessions-moved");same_content("sessions-scrolled","sessions-moved")
+            physical(1116,312);time.sleep(.45)
+            screenshot("save-confirmation")
+            wait_action((1300,350),"saveLayout")
+            capture(player_wid,"held-after")
+            pixel_diff=subprocess.run(["compare","-metric","AE",str(OUT/"held-before.png"),str(OUT/"held-after.png"),"null:"],capture_output=True,text=True)
+            assert pixel_diff.returncode==0,pixel_diff.stderr
+            physical(1306,210);wait(lambda:wire_count("presentation.stop")==1 and not window("Player preview"))
+            (OUT/"measurements.json").write_text(json.dumps(dict(session=sy,characters=cy,session_tab=reopened,character_tab=CT,native_sha256=HASHES["native"],host_sha256=HASHES["host"]),indent=2))
+        finally:
+            for p in reversed(PROCESSES):
+                if p.poll() is None:p.terminate()
+            for p in reversed(PROCESSES):
+                try:p.wait(timeout=8)
+                except subprocess.TimeoutExpired:p.kill();p.wait()
+            for f in LOGS:f.close()
+
+proof()
+requests=[("campaign.open",dict(path=str(PACKAGE),expectedRevision=0)),("workspace.status",{}),("presentation.status",{}),("presentation.live",{})]
+rr=[json.loads(l)["result"] for l in subprocess.check_output([HOST,"run"],input="".join(json.dumps(dict(method=m,params=p))+"\n" for m,p in requests),text=True).splitlines()]
+assert rr[0]["campaign"]==BASELINE and rr[2]["status"]=="stopped" and rr[3] is None
+m=json.loads((OUT/"measurements.json").read_text())
+assert rr[1]["layoutDirty"] is False
+def positions(tree):
+    if tree["kind"]=="pane":return {t["id"]:t["position"] for t in tree["tabs"]}
+    return positions(tree["first"])|positions(tree["second"])
+pos=positions(rr[1]["state"]["working"]["tree"])
+assert pos[m["session_tab"]]["scrollY"]==m["session"]
+assert pos[m["character_tab"]]["scrollY"]==m["characters"]
+state=rr[1]["state"]
+assert next(layout["saved"] for layout in state["layouts"] if layout["id"]==state["activeLayout"])==state["working"]
+trace=[json.loads(l) for l in WIRE.read_text().splitlines()]
+assert all(r["ok"] for r in trace if r["phase"]=="ack")
+sent=[r for r in trace if r["phase"]=="sent"]
+actions=[r["params"]["action"] for r in sent if r["method"]=="workspace.apply"]
+assert [action["kind"] for action in actions]==["focus","setPosition","focus","setPosition","focus","navigate","navigate","close","reopen","split","move","saveLayout"]
+assert [a["tabId"] for a in actions if a["kind"]=="setPosition"]==[ST,CT]
+for i,r in enumerate(trace):
+    if r["phase"]=="sent" and r["method"]=="workspace.apply" and r["params"]["action"]["kind"]=="setPosition":
+        assert trace[i-2]["method"]==trace[i-1]["method"]==trace[i+2]["method"]==trace[i+3]["method"]=="workspace.status"
+        assert trace[i+1]["result"]==trace[i+3]["result"]
+description=json.loads(subprocess.check_output([HOST,"run"],input=json.dumps(dict(method="system.describe",params={}))+"\n",text=True))["result"]
+mutations=[r["method"] for r in sent if r["method"] in description["mutations"]]
+assert set(mutations)<={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat","recovery.autoCheckpoint"},mutations
+assert all(mutations.count(m)==1 for m in ("campaign.open","presentation.stage","presentation.play","presentation.pause","presentation.stop"))
+print("Actual directory offsets, mode/history/reopen/dock/layout restoration and unchanged player pixels verified:",OUT)

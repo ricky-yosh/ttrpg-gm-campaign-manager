@@ -257,7 +257,10 @@ classification, and the public-contract journey that will prove it.
   Generic `LinkRecords`/`UnlinkRecords`, archive-on-delete, and backlinks are
   Proposed/Future.
 - **Current evidence:** Shared validation rejects empty/self/duplicate NPC
-  relationship targets and duplicate links; missing targets are allowed. The
+  relationship targets and duplicate links; historical missing targets remain
+  allowed in persisted data. The replacement core additionally requires exact
+  active existing new targets for NPC/location/thread generic link fields,
+  while retaining unavailable IDs/labels and allowing relabel/removal. The
   desktop displays unavailable targets. Location/faction/thread link fields are
   part of the saved records.
 - **Ambiguity:** NPC links, location `associatedNpcs`/`associatedFactions`, and

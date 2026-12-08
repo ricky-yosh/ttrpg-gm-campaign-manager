@@ -2,17 +2,30 @@
 
 Working outline for the technical design. See [Brainstorm](brainstorm-doc.md) for feature ideas, [UI/UX](ui-ux.md) for interface decisions, [Campaign Data Model](data-model.md) for candidate objects and attributes, and [Maps and Exploration](maps.md) for the linked-map workflow.
 
-## Proposed architecture transition
+## Active native architecture
 
-The current reference implementations are the **React/Tauri desktop** and the **Rust headless core and CLI over JSON-RPC**. See [Headless development](headless-development.md) for the working contract and its limits. The [earlier Rune plan](headless-core-plan.md) records architecture boundaries and migration gates. The [Blood rewrite handoff](blood-rewrite-swarm.md) describes the future target and its start gate.
+The active implementation is standalone Rust, not a Tauri shell or Blood runtime:
 
-The headless host uses **embedded Turso Database**, the Rust SQLite-compatible engine. The desktop uses a temporary `rusqlite` adapter, with shared types, validation, assets, history, and schema. The [storage and compatibility notes](headless-development.md#storage-and-compatibility) describe current schema support. Comprehensive backup and historic-package compatibility still need verification before a rewrite cutover.
+- `crates/campaign-core` owns campaign state, validation, transactions, revision checks, semantic history, workspace checkpoints and saved-only player projections, using embedded Turso and portable `.campaign` packages.
+- `crates/campaign-media` owns shared image preparation and bounded decoding.
+- `crates/campaign-cli` exposes the typed JSON-RPC host and general application CLI. The separate development diagnostics binary is default-off and must not ship.
+- `apps/campaign-native` is the pinned Rune GUI, which owns local editor buffers, input and rendering and uses the shared host contract. GPU and UI dependencies stay outside the headless workspace.
 
-The persistence description below documents the desktop implementation, and the React/Tauri tooling and frontend state-ownership proposals retain their original scope. During migration, keep the existing app usable and preserve campaign compatibility.
+Explicit Save persists accepted campaign changes. Automatic private recovery snapshots preserve accepted working state and bounded unapplied review fields separately from Save; session-local history is not restored across process restart. The single-draft navigation guard offers Save, Discard or Cancel, not implicit publication. Workspace checkpoints and Presenter state remain distinct from campaign authoring.
 
-See [Locations](locations.md), [Factions](factions.md), [Inventory](inventory.md), and [Maps](maps.md) for record editors and database migrations. See [Story threads](story-threads.md) for saved thread dossiers and contextual record links. See [Items](items.md) for the extensible catalog. See [Sessions](sessions.md#headless-persistence) for persistent game-session prep, beats, notes, recaps, and record links through the shared core and CLI. Saved map artwork and placements use the same campaign transaction and asset directory; map gestures have bounded frontend undo history for the current campaign.
+### Large native host responses
 
-## Current persistence prototype
+The normal public JSON-RPC/NDJSON contract and domain response schemas are unchanged. The owned native host transport explicitly opts into bounded continuation frames for full campaign inspection/Open/Save/New/recovery restoration and image-bearing record lists. Successful replies above 64 MiB are serialized once to an anonymous private temporary file, then sent as a header with the original request ID and exact serialized byte count followed by ordered 1 MiB decoded chunks (base64 encoded on the wire). Ordinary requests, errors, and smaller responses retain the original single-line shape. The native transport checks the exact ID, byte offsets, lengths and result envelope and incrementally deserializes the original reply; every frame retains the existing limit and every continuation shares the original absolute request deadline. Malformed, incomplete or timed-out replies remain uncertain and must never be retried automatically.
+
+This is a compatibility-preserving transport fix for valid aggregate image-bearing packages, not a new campaign schema or a claim that complete hydrated campaign memory is bounded by one image. The core and native exact-record consistency checks still need the full accepted snapshot; lazy image/record materialization and large-package memory/performance budgets remain separate architectural work.
+
+The preserved React/Tauri desktop is a behavioral and compatibility reference, not the target. The [Blood handoff](blood-rewrite-swarm.md) is superseded. Consult the [migration checklist](rust-migration-checklist.md) and [current independent verification audit](native-requirements-audit.md) for current evidence, limitations and release gates.
+
+## Historical React/Tauri design and persistence reference
+
+The sections below retain the historical prototype, proposals and technology-specific details for compatibility and behavioral comparison. They do not prescribe the current Rust/Rune architecture. Statements about missing features or autosave describe the historical reference unless explicitly linked to current native evidence.
+
+### Historical persistence prototype
 
 The first implementation uses a **`.campaign` package folder containing `campaign.sqlite` and an `assets/` folder**, following the SQLite storage decision below. The package extension makes one campaign easy to identify while keeping its files browsable. It saves the features that exist now: NPC identities and Plate note documents, imported note images, workspace tabs/splits, active tabs, sidebar state, note scroll positions, and bounded navigation history.
 
@@ -22,7 +35,7 @@ The frontend offers New campaign, Open campaign, Save, and New NPC. Once a desti
 
 ### Implemented Rust module boundaries
 
-The current Rust backend separates campaign validation, asset transformation, SQLite schema setup, persistence, and Tauri commands into `campaign/validation.rs`, `assets.rs`, `migrations.rs`, `repository.rs`, and `commands.rs`. Campaign and workspace data types remain together in `campaign/mod.rs`, alongside their persistence tests. `CampaignRepository` owns the existing whole-campaign SQLite load/save flow; its transactions and campaign file format are unchanged. The Tauri commands remain thin wrappers around that repository. WebP conversion remains in `images.rs`.
+The standalone Rust core in `crates/campaign-core/src/campaign/` separates validation, asset transformation, SQLite schema setup and persistence into `validation.rs`, `assets.rs`, `migrations.rs` and `repository.rs`. The legacy Tauri commands remain in `ttrpg-gm-cm-app/src-tauri/src/campaign/commands.rs`. Campaign and workspace data types remain together in `campaign/mod.rs`, alongside their persistence tests. `CampaignRepository` owns the existing whole-campaign SQLite load/save flow; its transactions and campaign file format are unchanged. The Tauri commands remain thin wrappers around that repository. WebP conversion remains in `images.rs`.
 
 NPC editor Save now calls `update_npc`, a thin Tauri adapter over `campaign/service.rs`. The service accepts the current campaign snapshot and a complete NPC update (name, notes, and presentation), trims the name, checks the NPC exists, validates the proposed campaign, and returns the accepted NPC. Operation errors distinguish missing records, validation, and worker failures. The service performs no filesystem writes and can be called without Tauri.
 
@@ -163,7 +176,18 @@ Use **one folder per campaign**, containing `campaign.sqlite` and `assets/`. SQL
 
 Give imported assets content-hash-based names to avoid duplicates and keep the stored files immutable. Generate smaller thumbnails for browsing and load full-resolution maps only when needed. Validate file type and size on import; show missing or unreadable assets to the GM rather than silently dropping them. Write a new asset to a temporary file, move it into `assets/`, then commit its database reference. If a database operation fails, an unreferenced asset may remain for later cleanup; a committed record must never point to a file that was not installed. Deleting or replacing an image reference should not remove a file while other records or saved presentation frames still use it.
 
-**Backup/Save Copy** must capture the database and every asset referenced by that database as one consistent campaign copy. Use SQLite's online backup API for the open database, then copy the referenced immutable assets from that backup's asset list into a temporary destination folder. Verify the copied files against their stored hashes and confirm the database opens before publishing the destination folder. Copying `campaign.sqlite` alone is not a complete backup and may also miss recent writes in SQLite journal sidecars. A portable single-file export can ZIP a verified campaign copy; the editable format remains the folder.
+**Native first Save** creates and verifies a private staged package, including
+its database, referenced assets and native workspace, before publishing it
+with a same-filesystem no-replace directory rename. Failure before publication
+does not leave the requested package partially initialized. The core adopts
+the published package only after reopening and verifying it under its normal
+writer lock. A publication that succeeded but could not be adopted reports its
+path and preserves both the published folder and the unsaved draft, rather
+than deleting user data or overwriting it on retry. See the
+[atomic first-save contract](headless-development.md#atomic-first-save-and-adoption)
+for recovery scope and the distinction from the temporary legacy adapter.
+
+**Backup/Save Copy** must capture the database and every asset referenced by that database as one consistent campaign copy. The original SQLite design proposed its online backup API; the current Turso core instead uses its tested `VACUUM INTO` operation to capture the committed database, then copies referenced immutable assets (including checkpoint-only images and references in tolerated legacy fields) from its schema-defined raw JSON columns into a temporary destination folder. External SQL tables are not a supported asset-reference mechanism. Verify the copied files against their stored hashes and confirm the database and checkpoint reopen before atomically publishing without overwriting. The explicit [headless Save Copy contract](headless-development.md#verified-save-copy) leaves the source session unchanged and excludes unsaved working changes. Copying `campaign.sqlite` alone is not a complete backup and may also miss recent writes in SQLite journal sidecars. A portable single-file export can ZIP a verified campaign copy; the editable format remains the folder.
 
 Sources: [SQLite application file format](https://www.sqlite.org/appfileformat.html), [SQLite internal versus external BLOB measurements](https://www.sqlite.org/intern-v-extern-blob.html), and [SQLite online backup API](https://www.sqlite.org/backup.html).
 

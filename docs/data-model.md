@@ -23,6 +23,7 @@ These are starting attributes to discuss, not a complete schema. Every saved obj
 | Faction | Name, image, description, private notes | Links to member NPCs and parent/child factions for an organization chart |
 | Location | Name, image, public description, private notes | Links to maps, sessions, NPCs, and other locations |
 | Map | Name, kind (world, region, city, exploration, dungeon, battle), image, grid and display settings | Has pins, fog state, tokens, and linked locations or records; a pin may open another map |
+| Scene cue | Stable ID, private GM name, optional public title, explicitly prepared clean still WebP and verified dimensions | Dedicated saved public image selection in Presenter; private artwork is never inferred or reused; archived cues retain historical Presenter tab identity |
 | Map pin | Map position, discovery state, player visibility, label/icon overrides | Links to a campaign record and optionally a more detailed map |
 | Token placement | Map position, linked character/enemy or party | Tracks where a participant or party appears without duplicating its record |
 | Item | Name (required), optional image, description, private notes, and custom property values; see [Items](items.md) | May appear in sessions, rewards, or party holdings |

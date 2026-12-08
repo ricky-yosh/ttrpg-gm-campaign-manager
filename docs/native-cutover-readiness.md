@@ -1,0 +1,48 @@
+# Native Rust migration — cutover readiness
+
+**Decision required: do not retire the legacy app or treat the native candidate as a qualified public release yet.** The previously verified native feature source was `3dc8f06` and its optimized Linux local candidate was built from `43cf2fc`. New owner-approved requirements now reopen implementation; that proof is historical for subsequent changes. All work is on `rust/native-migration`; no push or PR has been created. Original campaigns and the React/Tauri behavioral reference are preserved.
+
+## What is verified now
+
+The [independent requirements audit](native-requirements-audit.md) traces approved requirements and current gaps. The [73-case regression dispositions](native-regression-dispositions.md) preserve the actual original run and targeted reruns; do not infer complete parity from the focused evidence.
+
+The native replacement has a standalone Rust/Turso core, portable `.campaign` package, typed JSON-RPC and general CLI, default-off development diagnostics, shared bounded image preparation, and pinned Rune GUI. Archive-first record lifecycle preserves historical identities; permanent deletion is explicit and confirmed. Native dossiers and linked records, sessions/notes/visits, exact Location and atlas preparation/navigation, party inventory and typed Item fields, private/public separation, private rich-note preservation and bounded editor operations, named GM layouts/tabs/docking/history/position persistence, and independent Presenter/player Live/Next/Pause/Resume/Stop/checkpoint behavior have extensive exact synthetic CLI and actual private Linux X11 evidence. The detailed [requirements-to-tests checklist](rust-migration-checklist.md) is the source of truth for scope, not this summary.
+
+- The current root suite passes **310** all-feature tests including **69** public CLI journeys, root formatting and strict Clippy. The current native development candidate passes **449** tests in each default/all-feature configuration (one pre-existing ignored opt-in), plus both strict Clippy configurations, formatting and locked default build. Actual crash recovery, specialized faction and marked native clipboard proofs are recorded separately, and the current full broad regression is not yet qualified.
+- Historical broad debug snapshot after first-Save correction: **53/63 PASS, 10 FAIL** (all preserved), [report and diagnosis](native-broad-debug-regression-689dc52.md). Later exact source and verifier follow-ups are additive evidence, not a rewritten broad result.
+- Historical pre-owner-decision targeted debug snapshot: **23/25 PASS**, including all nine new registered workflow cases and full corrected note-image and Location preparation runs; two strict scroll workflow failures retained. Their final narrower same-state/physical Edit follow-up was **0/2**, leaving the historical scroll/remount/UI admission gates unresolved. The current v30 nonfocused-directory strict rerun now passes (see [proof](native-nonfocused-directory-positions-proof.md)); the focused-record strict rerun also passes (see [proof](native-record-editor-view-positions-proof.md)). The historical Faction verifier conversion failed before mutation at an unavailable empty-field accessibility Text interface. The v30 follow-up resolved that observation and a false aggregate-generation status warning ([proof](native-faction-current-v30-proof.md)); the complete current Faction normal/fresh-player/adverse verifier now passes. Prior passing actual membership and scroll workflows remain separately documented. Do not claim the entire native regression suite passes.
+- Historical optimized Linux local candidate (general host plus native GUI, featureless locked/offline x86_64): both checksum manifests, packaged CLI, real sibling startup with development fixture ignored, no-proxy normal actual GUI persistence, player held/Next/Resume/Stop and **combined first Save** all passed under private virtual X11. See [current optimized proof](native-current-optimized-linux-candidate-proof.md). Local candidate directory: `/tmp/final-linux-candidate-43cf2fc/manager` (not a redistribution artifact).
+
+## Owner decisions and implementation gates
+
+The owner has confirmed Linux first, Apache-2.0 application license,
+archive-first with explicit permanent deletion, canonical faction memberships
+and explicit safe per-link visibility, separate private-by-default Item/Thread
+public cards, and the ephemeral GM-operated puzzle boundary. The
+[decision register](product-readiness/decisions.md) also records approval of
+bounded automatic recovery with session-only Undo/Redo, private persisted
+faction banners, GM-only NPC focal positions, one guarded explicit draft,
+private exact-record mentions and computed backlinks, and a confirmed
+temporary note-image spotlight. Current implementation evidence:
+- [Automatic recovery](native-auto-recovery-proof.md): bounded app-owned accepted-working-state snapshots, explicit detached restore and session-only Undo/Redo; bounded [unapplied local editor buffer recovery](native-unapplied-recovery-proof.md) now preserves private review fields separately from accepted authoring; complete specialized editor workflow serialization, in-place draft rehydration, aggregate limits and power-loss durability remain open.
+- [Private artwork](native-private-artwork-v28-proof.md): private persisted faction banner and GM-only NPC focal metadata verified, with held player pixels unchanged.
+- [Private rich-note mentions](native-private-mentions-v29-proof.md): exact typed mentions, inline private click and computed private backlinks verified; bounded rich editing and beat-detail parity remain open. The [native rich fragment proof](native-rich-fragment-proof.md) verifies exact same- or multi-paragraph canonical range copy/paste with normal and false mark preservation, explicit review, Undo/Redo and held player isolation.
+- [Temporary note-image spotlight](native-note-spotlight-v30-proof.md): preview/confirm, frozen independent cue, held Pause/Next, Clear and restore verified without permanent Scene.
+- [Guarded draft navigation](native-draft-navigation-proof.md): ordinary tab/roster/history/mode and lifecycle confirmation implemented, with exact serial Apply/Save; [specialized and direct-link transitions](native-specialized-draft-navigation-proof.md) extend the same explicit gate. Reviewed non-destructive specialized Apply/Confirm can precede a separately acknowledged Save; ambiguous publication/removal/map-placement actions retain their dedicated guards.
+No new optimized release qualification has been completed for this v30 work.
+
+Puzzle runtime/control design remains unapproved beyond the existing
+GM-operated isolation boundary; the
+[feasibility research](puzzle-runtime-feasibility.md) does not authorize
+runtime selection or arbitrary plugin execution.
+
+Other remaining bounded parity limitations include complete direct continuous/nested rich editing, integrated cut and HTML/RTF clipboard interoperation, complete set of literal fictional stat fields, specialized workspace/camera/catalog coordination, full per-pane editing, and additional directory/card/window fidelity. Proposed crafting, external bestiary/providers/import, inventory automation, additional rules/fields, and companion/network features are not silently promoted into requirements. Consult checklist rows for exact implemented, partial, proposed and deferred status.
+
+## External qualification remaining
+
+1. **Representative Linux physical hardware:** real independent player output on actual second monitor/projector, fullscreen/monitor targeting, mixed DPI, unplug/reconnect/placement loss, representative Wayland and supported desktop, keyboard/IME and dialogs. Virtual X11 software Vulkan is evidence, not physical hardware acceptance. Linux first; Windows/macOS later.
+2. **Representative original package compatibility:** owner-provided copies only after verified backup; exercise open/read/save-copy/moved-copy/fresh reopen, confirm record identities, managed assets, workspace and checkpoints, with no loss. Existing synthetic v1–v30 and old-reader tests are not a substitute for the owner's data. Never test the only original.
+3. **Distribution/notices:** [exact current compiled input and embedded-asset evidence](linux-current-candidate-notice-review.md) exists, but four upstream root/wrapper notice gaps, MPL exact source availability and complete linked/embedded/system runtime attribution, terms and distribution review remain. No external distribution/NOTICE/legal clearance. Application Apache-2.0 does not waive third-party obligations.
+4. Installer/default association/MIME and signing/update policy, final current physical acceptance and explicitly approved requirement deferrals remain release gates. The owner has not authorized removal of the reference app, push, PR, or public distribution.
+
+Until these are resolved, the native candidate can be evaluated locally on synthetic packages; do not declare full functionality parity or retire the legacy reference. The frozen feature branch and all evidence remain available for review and the eventual PR.

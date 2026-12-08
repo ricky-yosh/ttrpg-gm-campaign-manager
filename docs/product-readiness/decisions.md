@@ -1,10 +1,9 @@
 # Product decisions
 
-This file contains only unresolved product questions with meaningful
+This file records owner-approved decisions and the historical assessment of unresolved product questions with meaningful
 consequences. Technical choices such as Rust type layout, JSON-RPC naming, or
-crate boundaries are deliberately excluded. Every recommendation below is
-**not approved**; the report records a recommendation for human review, not a
-new requirement.
+crate boundaries are deliberately excluded. Historical recommendations are **not approved** unless explicitly identified
+as owner-approved; assessment recommendations are not new requirements.
 
 > **Implementation update after this assessment.** The core/CLI part of D1 has
 > been implemented: game sessions persist through schema version 8 and the
@@ -17,6 +16,104 @@ new requirement.
 > remains memory-only. D1 still requires a product decision for the desktop
 > authoring, lifecycle, and presentation surfaces; D3 remains open for
 > cross-record ownership, archive, and deletion.
+
+**Owner-approved initial platform gate (2026-12-06):** Linux first for the
+native release; Windows and macOS follow later. This scopes the initial
+release acceptance, not a claim that other platforms are verified or a
+permanent exclusion. Actual Linux packaging, accessibility and hardware
+monitor targeting remain to be verified; virtual displays do not establish
+physical multi-monitor acceptance. This decision supersedes any historical
+cross-platform assumption in the assessment below.
+
+**Owner-approved license:** Apache-2.0, matching the root `LICENSE`.
+Root and nested Cargo package metadata were corrected accordingly
+(`b0fe951`); locked metadata verifies all four packages. Third-party
+dependency/asset notice audit and distribution compliance are separate
+release gates, not established by the application license selection.
+
+## Owner-approved relationship, publication and puzzle boundaries
+
+These decisions supersede conflicting historical recommendations below; they
+define scope, not evidence of implementation.
+
+- **Faction relationships:** NPC faction affiliations are canonical. There
+  is one shared membership editable from either NPC or faction pages; faction
+  members are computed from that source rather than separately duplicated.
+  Friendly/enemy affiliations are not membership. Faction hierarchy and
+  ally/rival links are independently authored relationships.
+- **Explicit player relationship visibility:** Existing and new faction
+  organization links and location-to-map shortcuts are GM-only by default.
+  Only deliberate per-link authorization and player-safe eligible endpoints
+  may appear in public read-only summaries. Faction relationships are directed
+  parent/ally/rival links and canonical membership, not friendly/enemy
+  nonmembership. Location links are maps-of and appears-on links with exact
+  map/pin provenance, an active saved map with an explicit public title, a
+  known/visited location, and any applicable placement visibility gate.
+  No automatic party knowledge, hidden/private labels or roles, private
+  coordinates or IDs, unrelated fields, player navigation or input. Public
+  output is saved-only; Pause holds the exact already-visible frame, and
+  revoked links must not be stale-reexposed. Preserve legacy campaigns and
+  default existing relationships to private. The additive v26 core and
+  native implementation were subsequently verified; consult the
+  [migration checklist](../rust-migration-checklist.md) for exact scope
+  and evidence rather than the historical assessment status.
+- **Item and story-thread publishing:** both remain GM-only by default.
+  A player version requires a separately, explicitly authored public card or
+  description and explicit reveal. Never publish an existing private
+  story-thread reminder, GM notes, or other private catalog/thread content
+  implicitly.
+- **Puzzles:** eventual TypeScript/web mini-games execute in an ephemeral
+  runtime without access to the campaign database. The GM operates the
+  puzzle; the player projector receives safe read-only visuals only.
+  Detailed runtime, packaging, isolation and authoring acceptance remain to
+  be designed; this does not approve campaign DB integration or a player
+  input channel.
+
+## Current migration decisions and open owner questions
+
+This register accompanies the historical assessment below. The
+[requirements and acceptance checklist](../rust-migration-checklist.md)
+is the authority for what is implemented and verified; a decision alone
+does not establish parity or release qualification.
+
+- **Archive-first record lifecycle (owner-approved):** archive by default,
+  preserving historical links and identities; offer permanent deletion
+  only with explicit confirmation. Historical references remain readable
+  even when the target is unavailable or archived.
+- **Initial native release:** Linux first, Windows/macOS later; original
+  packages and the React/Tauri behavioral reference are retained until
+  verified cutover. Native proof on private virtual X11 is not physical
+  projector/hardware acceptance.
+- **Puzzles:** the owner-approved ephemeral, GM-operated design above does
+  not select a runtime or grant arbitrary plugin execution. The
+  [runtime feasibility research](../puzzle-runtime-feasibility.md) awaits
+  owner review; no runtime has been selected.
+- **Recovery (owner-approved):** bounded automatic crash-recovery snapshots
+  distinct from explicit Save, with explicit discovery and restoration. Undo
+  and Redo are session-only. Never silently overwrite an original package.
+- **Artwork metadata (owner-approved):** persist a separate private GM-only
+  faction banner. Support an adjustable NPC artwork focal point for the GM
+  dossier only; never implicitly change the player crop.
+- **Draft ownership (owner-approved):** one explicit unsaved draft at a time,
+  with Save/Discard/Cancel on navigation and closure.
+- **Private rich-note record mentions (owner-approved):** exact clickable
+  private record references with automatically computed GM-only backlinks,
+  not separately maintained duplicate lists. Preserve generic URLs and
+  unknown nodes unchanged.
+- **Private note image presentation (owner-approved):** explicitly preview
+  and confirm a temporary direct note-image spotlight, without creating a
+  permanent Scene or exposing other note content. Pause stages Next while
+  holding exact Live; Resume/Clear and checkpoint restoration must have
+  documented behavior.
+
+These six decisions are implementation scope, not evidence of completed
+native parity. Puzzle runtime feasibility prototypes remain unapproved.
+
+The Apache-2.0 application license is decided; dependency notices,
+source-availability obligations and the current optimized Linux release
+remain separate gates.
+
+## Historical assessment
 
 Priority order:
 
@@ -36,9 +133,9 @@ lines 7–16; [data-model](../data-model.md) lines 15–18). The current
 [sessions document](../sessions.md) lines 5–13 explicitly describes a frontend
 prototype whose content stays in memory and resets on reload or campaign
 replacement. There is no session table in
-[`schema.sql`](../../ttrpg-gm-cm-app/src-tauri/src/campaign/schema.sql) and no
+[`schema.sql`](../../crates/campaign-core/src/campaign/schema.sql) and no
 session action in the CLI discovery list
-([`session.rs`](../../ttrpg-gm-cm-app/src-tauri/src/campaign/session.rs)
+([`session.rs`](../../crates/campaign-core/src/campaign/session.rs)
 lines 338–405). This is a product contradiction, not merely a missing screen:
 the working product's organizing object is intentionally transient.
 
@@ -193,6 +290,11 @@ chart until its relationship model is reconciled with saved records. If a full
 typed-link migration is too large for the session slice, implement
 session-owned one-way links first and explicitly defer backlinks.
 
+**Owner decision (2026-12-06):** Archive records by default, preserving
+historical links. Offer permanent deletion separately, requiring explicit
+confirmation. This settles lifecycle intent; the canonical ownership and
+representation of each relationship type still need to be reconciled.
+
 **Impact.** D3 blocks reliable backlinks, deletion/cleanup, and a complete
 session-link experience. It does not block saving session text or using the
 current outgoing link UI. It is the main prerequisite if the next goal includes
@@ -212,7 +314,7 @@ provide Save Copy, ZIP export, pruning, or crash recovery. The desktop exposes
 “Save As…” ([`native-menu.ts`](../../ttrpg-gm-cm-app/src/lib/native-menu.ts)
 line 28; [`campaign-data.ts`](../../ttrpg-gm-cm-app/src/lib/campaign-data.ts)
 lines 713–718), and the CLI deliberately rejects changing the path of an open
-campaign ([`session.rs`](../../ttrpg-gm-cm-app/src-tauri/src/campaign/session.rs)
+campaign ([`session.rs`](../../crates/campaign-core/src/campaign/session.rs)
 lines 635–663). The CLI can leave a `.campaign.sqlite-wal` sidecar, and a safe
 copy must keep the package together ([headless-development](../headless-development.md)
 lines 155–175).

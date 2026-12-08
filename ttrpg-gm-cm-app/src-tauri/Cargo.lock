@@ -573,8 +573,10 @@ name = "campaign-core"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "campaign-media",
  "chrono",
  "rusqlite",
+ "rustix 1.1.5",
  "schemars 1.2.2",
  "serde",
  "serde_json",
@@ -582,6 +584,16 @@ dependencies = [
  "tempfile",
  "turso",
  "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "campaign-media"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "image",
+ "webp",
 ]
 
 [[package]]
@@ -5403,9 +5415,8 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 name = "ttrpg-gm-cm-app"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
  "campaign-core",
- "image",
+ "campaign-media",
  "serde",
  "serde_json",
  "specta",
@@ -5415,7 +5426,6 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-opener",
  "tauri-specta",
- "webp",
 ]
 
 [[package]]

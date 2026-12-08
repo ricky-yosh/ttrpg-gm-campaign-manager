@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""Synthetic real-host image-job cancel/uncertainty journeys; no original packages."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+from PIL import Image
+
+
+def proxy():
+    mode = os.environ["IMAGE_JOB_PROXY_MODE"]
+    child = subprocess.Popen([os.environ["CAMPAIGN_REAL_HOST"], "serve"],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    delayed = False
+    try:
+        with open(os.environ["IMAGE_JOB_WIRE"], "w", buffering=1) as log:
+            for line in sys.stdin:
+                req = json.loads(line)
+                method = req["method"]
+                # Do not log image data or local source text.
+                log.write(json.dumps({"method": method, "phase": "sent",
+                                      "identity": req["params"] if method in ("operation.status", "operation.cancel", "operation.takeResult") else None})+"\n")
+                child.stdin.write(line)
+                child.stdin.flush()
+                response = child.stdout.readline()
+                if not response:
+                    break
+                row = json.loads(response)
+                if not delayed and "result" in row and (
+                    (mode in ("cancel-start", "scene-cancel-start", "stale-path", "stop-start") and method == "operation.start")
+                    or (mode == "cancel-take" and method == "operation.takeResult")
+                ):
+                    delayed = True
+                    log.write(json.dumps({"method": method, "phase": "delayed"})+"\n")
+                    time.sleep(3)
+                if mode == "bad-start" and method == "operation.start" and "result" in row:
+                    row["result"]["operation"]["hostEpoch"] = "00000000-0000-0000-0000-000000000001"
+                    response = json.dumps(row)+"\n"
+                if mode == "drop-start" and method == "operation.start" and "result" in row:
+                    log.write(json.dumps({"method": method, "phase": "dropped"})+"\n")
+                    break
+                sys.stdout.write(response)
+                sys.stdout.flush()
+                log.write(json.dumps({"method": method, "phase": "ack", "ok": "result" in row,
+                                      "identity": row.get("result",{}).get("operation") if method in ("operation.start","operation.status","operation.cancel","operation.takeResult") else None})+"\n")
+    except BrokenPipeError:
+        pass
+    finally:
+        child.stdin.close()
+        try:
+            child.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+
+
+if os.environ.get("IMAGE_JOB_PROXY_MODE"):
+    proxy()
+    sys.exit()
+
+app = Path(__file__).resolve().parent.parent
+host = Path(os.environ["CAMPAIGN_HOST"]).resolve()
+binary = Path(os.environ["CAMPAIGN_NATIVE_BIN"]).resolve()
+out = Path(sys.argv[1]).resolve()
+out.mkdir(parents=True, exist_ok=True)
+
+
+def rpc(requests):
+    wire = "".join(json.dumps(dict(method=m, params=p))+"\n" for m,p in requests)
+    rows = [json.loads(line) for line in subprocess.check_output([host,"run"], input=wire, text=True).splitlines()]
+    assert all("result" in row for row in rows), rows
+    return [row["result"] for row in rows]
+
+
+def capture(mode):
+    work = Path(tempfile.mkdtemp(prefix=mode+"-", dir=out))
+    package = work/"synthetic.campaign"
+    artwork = work/" explicit image.png"
+    Image.new("RGB", (53, 37), "#719ad1").save(artwork)
+    rpc([("campaign.new", {"name":"Image job synthetic","expectedRevision":0}),
+         ("npc.create", {"name":"Public Guide","expectedRevision":1}),
+         ("campaign.save", {"path":str(package),"expectedRevision":2})])
+    events = []
+    def tap(t,key):
+        events.append(dict(t=t,type="tap",key=key,hold=.04,window="gm"))
+    def answer(t,path):
+        events.append(dict(t=t,type="file-dialog",path=str(path),window="gm"))
+    tap(.5,"browse-open");answer(.9,package);tap(1.4,"open-campaign")
+    t=0
+    if mode=="stop-start":
+        tap(2.8,"npc-0");tap(4.1,"stage-npc");tap(5.4,"play")
+        tap(7.2,"shell-mode-gm")
+        t=6
+    if mode=="scene-cancel-start":
+        tap(2.9,"workspace-scenes");tap(3.7,"scene-library-new")
+        tap(4.4,"scene-name");events.append(dict(t=4.6,type="type",text="PRIVATE_SCENE_CUE",every=0,window="gm"))
+        tap(5.3,"scene-browse");answer(5.8,artwork)
+        tap(6.8,"scene-prepare");tap(7.3,"scene-cancel-prepare")
+    else:
+        tap(t+2.9,"workspace-maps");tap(t+3.8,"new-map")
+        tap(t+4.5,"browse-map-image");answer(t+5,artwork)
+        tap(t+5.6,"new-map-name");events.append(dict(t=t+5.8,type="type",text="Prepared map",every=0,window="gm"))
+        tap(t+6.8,"new-map-image")
+        if mode=="cancel-start": tap(t+7.3,"new-map-cancel-image")
+        if mode=="stale-path":
+            tap(t+7.3,"map-image-path");events.append(dict(t=t+7.5,type="key",name="a",cmd=True,window="gm"));events.append(dict(t=t+7.7,type="type",text=str(artwork)+".changed",every=0,window="gm"))
+        if mode=="cancel-take": tap(t+8.0,"new-map-cancel-image")
+        if mode=="stop-start": tap(t+7.3,"stop")
+    script=work/"journey.json"
+    script.write_text(json.dumps(dict(events=events)))
+    wire=out/(mode+"-wire.jsonl")
+    env=dict(os.environ,CAMPAIGN_HOST=str(Path(__file__).resolve()),
+             CAMPAIGN_REAL_HOST=str(host),IMAGE_JOB_PROXY_MODE=mode,IMAGE_JOB_WIRE=str(wire))
+    env.pop("CAMPAIGN_DEVELOPMENT_FIXTURE_PATH",None)
+    with (out/(mode+".log")).open("w") as log:
+        subprocess.run([binary,"--realtime","--window","gm","--size","1700x1600","--scale","1","--fps","30",
+                        "--script",str(script),"--at",str(t+12.5),"--tree-at",f"{t+7.6},{t+8.4}",
+                        "--snap",str(out/(mode+".png")),"--tree",str(out/(mode+".json"))],
+                       env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
+    trace=[json.loads(line) for line in wire.read_text().splitlines()]
+    final=json.loads((out/(mode+".json")).read_text())
+    opened, maps, live = rpc([("campaign.open",{"path":str(package),"expectedRevision":0}),("map.list",{}),("presentation.live",{})])
+    assert maps["maps"]==[] and live is None, (maps,live)
+    assert len(opened["campaign"]["npcs"])==1 and not opened["campaign"].get("scenes",[])
+    return trace, final
+
+
+def count(trace,method,phase="sent"):
+    return sum(x["method"]==method and x["phase"]==phase for x in trace)
+
+
+for mode in (sys.argv[2:] or ["cancel-start","scene-cancel-start","cancel-take","stale-path","bad-start","drop-start","stop-start"]):
+    trace, tree=capture(mode)
+    assert count(trace,"operation.start")==1, trace
+    assert all(not count(trace,m) for m in ("asset.prepareImage","map.create","scene.create","campaign.save")), trace
+    text=" ".join(x.get("text")or"" for x in tree["elements"])
+    if mode not in ("bad-start","drop-start"):
+        identity=next(x["identity"] for x in trace if x["phase"]=="ack" and x["method"]=="operation.start")
+        assert identity and all(x["identity"]==identity for x in trace if x["method"] in ("operation.status","operation.cancel","operation.takeResult") and x["phase"] in ("sent","ack")),trace
+    if mode in ("cancel-start","scene-cancel-start","stale-path"):
+        assert count(trace,"operation.cancel")==1 and count(trace,"operation.takeResult")==0,trace
+        assert "No prepared image" in text and "explicit image.png" in text,text
+    if mode=="stale-path":
+        assert ".changed" in text,text
+    if mode=="cancel-take":
+        assert count(trace,"operation.takeResult")==1 and not count(trace,"operation.cancel"),trace
+        assert "No prepared image" in text and "explicit image.png" in text,text
+    if mode=="bad-start":
+        assert not count(trace,"operation.status") and "unavailable for this host" in text,text
+    if mode=="drop-start":
+        assert not count(trace,"operation.status") and ("uncertain" in text.lower() or "unavailable" in text.lower()), text
+    if mode=="stop-start":
+        assert count(trace,"presentation.stop")==1,trace
+        # Sticky Stop wins the next serial host ticket after delayed Start.
+        sent=[x["method"] for x in trace if x["phase"]=="sent"]
+        before_stop=sent[sent.index("operation.start")+1:sent.index("presentation.stop")]
+        assert all(m=="presentation.status" for m in before_stop),sent
+        early=json.loads((out/"stop-start.0.json").read_text())
+        assert any("Player cleared immediately. Waiting for authoritative Stop" in (x.get("text")or"") for x in early["elements"]),early
+        assert count(trace,"presentation.stage")==1,trace
+        assert count(trace,"presentation.play")==1,trace
+    print(f"{mode} PASS",flush=True)

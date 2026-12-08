@@ -1,3 +1,4 @@
+use base64::{engine::general_purpose::STANDARD, Engine};
 use campaign_cli::{handle, MAX_MESSAGE_BYTES};
 use campaign_core::campaign::Session;
 use serde::{de::IgnoredAny, Deserialize, Deserializer};
@@ -74,13 +75,91 @@ async fn serve() -> Result<(), String> {
     let stdout = io::stdout();
     let mut output = stdout.lock();
     while let Some(line) = read_message(&mut input)? {
+        let accepts_chunks = accepts_response_chunks(&line);
         if let Some(response) = handle(&mut session, &line).await {
-            writeln!(output, "{response}")
-                .and_then(|()| output.flush())
+            write_response(&mut output, &response, accepts_chunks, CHUNK_THRESHOLD)
                 .map_err(|e| e.to_string())?;
         }
     }
     Ok(())
+}
+
+// Explicit, private transport extension. Ordinary JSON-RPC and campaign run
+// remain one response per line. Only the native aggregate reads/acks opt in.
+const CHUNK_THRESHOLD: u64 = 64 * 1024 * 1024;
+const CHUNK_BYTES: usize = 1024 * 1024;
+
+fn accepts_response_chunks(line: &str) -> bool {
+    let Ok(request) = serde_json::from_str::<Value>(line) else {
+        return false;
+    };
+    request["acceptResponseChunks"] == true
+        && matches!(
+            request["method"].as_str(),
+            Some(
+                "campaign.inspect"
+                    | "campaign.new"
+                    | "campaign.open"
+                    | "campaign.save"
+                    | "recovery.restore"
+                    | "npc.list"
+                    | "location.list"
+                    | "faction.list"
+                    | "thread.list"
+                    | "session.list"
+                    | "item.list"
+                    | "map.list"
+                    | "creature.definition.list"
+                    | "creature.instance.list"
+            )
+        )
+}
+
+// Spool large successful aggregate results once, privately, so serialization
+// does not require another aggregate-sized String. The wire still delivers the
+// exact original JSON-RPC response (including every opaque editor field).
+fn write_response(
+    output: &mut impl Write,
+    response: &Value,
+    accepts_chunks: bool,
+    threshold: u64,
+) -> io::Result<()> {
+    if !accepts_chunks || response.get("result").is_none() {
+        writeln!(output, "{response}")?;
+        return output.flush();
+    }
+    let mut spool = tempfile::tempfile()?;
+    {
+        let mut writer = io::BufWriter::new(&mut spool);
+        serde_json::to_writer(&mut writer, response)?;
+        writer.flush()?;
+    }
+    let length = spool.metadata()?.len();
+    spool.rewind()?;
+    if length <= threshold {
+        io::copy(&mut spool, output)?;
+        output.write_all(b"\n")?;
+        return output.flush();
+    }
+    writeln!(
+        output,
+        "{}",
+        json!({"jsonrpc":"2.0","id":response["id"],"chunked":{"totalBytes":length}})
+    )?;
+    let mut buffer = vec![0; CHUNK_BYTES];
+    let mut offset = 0_u64;
+    while offset < length {
+        let count = usize::try_from((length - offset).min(CHUNK_BYTES as u64))
+            .expect("bounded chunk length");
+        spool.read_exact(&mut buffer[..count])?;
+        writeln!(
+            output,
+            "{}",
+            json!({"jsonrpc":"2.0","id":response["id"],"chunk":{"offset":offset,"data":STANDARD.encode(&buffer[..count])}})
+        )?;
+        offset += count as u64;
+    }
+    output.flush()
 }
 
 #[derive(Deserialize)]
@@ -186,6 +265,55 @@ fn run() -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aggregate_continuations_are_opt_in_and_exact() {
+        let response =
+            json!({"jsonrpc":"2.0","id":7,"result":{"notes":["x".repeat(2*CHUNK_BYTES),"🗺️"]}});
+        let mut ordinary = Vec::new();
+        write_response(&mut ordinary, &response, false, 1).unwrap();
+        assert_eq!(ordinary.iter().filter(|&&b| b == b'\n').count(), 1);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&ordinary).unwrap(),
+            response
+        );
+        let mut wire = Vec::new();
+        write_response(&mut wire, &response, true, 1).unwrap();
+        let mut lines = wire.split(|b| *b == b'\n').filter(|l| !l.is_empty());
+        let header: Value = serde_json::from_slice(lines.next().unwrap()).unwrap();
+        let mut decoded = Vec::new();
+        for line in lines {
+            let frame: Value = serde_json::from_slice(line).unwrap();
+            assert_eq!(frame["id"], 7);
+            assert_eq!(frame["chunk"]["offset"], decoded.len());
+            let bytes = STANDARD
+                .decode(frame["chunk"]["data"].as_str().unwrap())
+                .unwrap();
+            assert!(bytes.len() <= CHUNK_BYTES);
+            decoded.extend(bytes);
+        }
+        assert_eq!(header["chunked"]["totalBytes"], decoded.len());
+        assert_eq!(serde_json::from_slice::<Value>(&decoded).unwrap(), response);
+        assert!(accepts_response_chunks(
+            r#"{"method":"campaign.open","acceptResponseChunks":true}"#
+        ));
+        assert!(!accepts_response_chunks(
+            r#"{"method":"npc.get","acceptResponseChunks":true}"#
+        ));
+        assert!(!accepts_response_chunks(r#"{"method":"campaign.open"}"#));
+        let mut small = Vec::new();
+        write_response(
+            &mut small,
+            &json!({"jsonrpc":"2.0","id":1,"result":null}),
+            true,
+            CHUNK_THRESHOLD,
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&small).unwrap()["result"],
+            Value::Null
+        );
+    }
 
     #[test]
     fn responses_are_forwarded_one_at_a_time_with_error_status() {

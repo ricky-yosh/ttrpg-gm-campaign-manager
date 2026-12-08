@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""Synthetic real-host native lifecycle/search journey; no user campaign paths."""
+import base64
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from PIL import Image
+
+app = Path(__file__).resolve().parent.parent
+host = os.environ.get("CAMPAIGN_HOST", str(app.parent.parent / "target/debug/campaign"))
+binary = os.environ.get("CAMPAIGN_NATIVE_BIN", str(app / "target/debug/campaign-native"))
+out = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path(tempfile.mkdtemp())
+out.mkdir(parents=True, exist_ok=True)
+work = Path(tempfile.mkdtemp(prefix="record-packages-", dir=out))
+proxy = app / "scripts/worker-host-proxy.py"
+
+
+def session():
+    proc = subprocess.Popen([host, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    serial = revision = 0
+    def call(method, **params):
+        nonlocal serial, revision
+        serial += 1
+        proc.stdin.write(json.dumps(dict(jsonrpc="2.0", id=serial, method=method, params=params)) + "\n")
+        proc.stdin.flush()
+        reply = json.loads(proc.stdout.readline())
+        assert "result" in reply, reply
+        result = reply["result"]
+        if isinstance(result, dict):
+            revision = result.get("revision", revision)
+        return result
+    def edit(method, **params):
+        return call(method, expectedRevision=revision, **params)
+    def close():
+        proc.stdin.close()
+        assert proc.wait() == 0
+    return call, edit, close
+
+
+def seed():
+    path = work / "records.campaign"
+    call, edit, close = session()
+    edit("campaign.new", name="Record lifecycle (synthetic)")
+    npc = edit("npc.create", name="Twin lantern")["npc"]
+    npc = edit("npc.update", npcId=npc["id"], notes=[dict(type="p", children=[dict(text="PRIVATE_LIFECYCLE_CANARY")])])["npc"]
+    location = edit("location.create", name="Twin lantern")["location"]
+    item = edit("item.create", name="Amber key")["item"]
+    raster = io.BytesIO()
+    Image.new("RGB", (8, 8), (35, 110, 160)).save(raster, format="PNG")
+    map_record = edit("map.create", name="Archive chart", kind="City", image=dict(type="img", url="data:image/png;base64,"+base64.b64encode(raster.getvalue()).decode()), width=8, height=8, locationIds=[location["id"]])["map"]
+    definition = edit("creature.definition.create", sourceId="example", sourceVersion="1", name="Archive creature", statblock=dict(fieldSetId="dnd-5.5e", fieldSetVersion=1, tokenImage=None, data=dict(hitPoints=5)))["definition"]
+    instance = edit("creature.instance.create", definitionId=definition["id"], name="Archive individual", notes="PRIVATE_CREATURE_CANARY")["instance"]
+    edit("record.archive", target=dict(kind="map", id=map_record["id"]))
+    edit("record.archive", target=dict(kind="creatureDefinition", id=definition["id"]))
+    edit("campaign.save", path=str(path))
+    presenter = call("presentation.status")
+    close()
+    return path, npc, location, item, map_record, definition, instance, presenter
+
+
+def launch(name, path, compose, at_offset):
+    events = []
+    def tap(t, key): events.append(dict(t=t, type="tap", key=key, hold=.03, window="gm"))
+    def type_at(t, text): events.append(dict(t=t, type="type", text=text, every=.018, window="gm"))
+    def replace(t, key, text):
+        tap(t, key)
+        events.append(dict(t=t+.1, type="key", name="a", cmd=True, window="gm"))
+        type_at(t+.2, text)
+    tap(.35, "open-path")
+    type_at(.5, str(path))
+    t = len(str(path))*.018 + 1.2
+    tap(t, "open-campaign")
+    compose(t, tap, replace)
+    script = work / f"{name}.json"
+    script.write_text(json.dumps(dict(events=events)))
+    env = dict(os.environ, CAMPAIGN_HOST=str(proxy), CAMPAIGN_REAL_HOST=host,
+               CAMPAIGN_WORKER_TEST_MODE="pass-through", CAMPAIGN_WORKER_TEST_LOG=str(out / f"{name}-wire.jsonl"))
+    env.pop("CAMPAIGN_DEVELOPMENT_FIXTURE_PATH", None)
+    with (out / f"{name}.log").open("w") as log:
+        subprocess.run([binary, "--realtime", "--window", "gm", "--size", "1800x1480", "--scale", "1",
+                        "--script", str(script), "--at", str(t+at_offset), "--snap", str(out/f"{name}.png"),
+                        "--tree", str(out/f"{name}.json")], env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
+    return json.loads((out/f"{name}.json").read_text())
+
+
+def methods(name):
+    return [row["method"] for row in map(json.loads, (out/f"{name}-wire.jsonl").read_text().splitlines()) if row["phase"]=="sent"]
+
+
+def keys(tree):
+    return {e.get("key"):e for e in tree["elements"] if e.get("key")}
+
+
+def readback(path, target, expected, before_presenter):
+    call, edit, close = session()
+    edit("campaign.open", path=str(path))
+    result = call("record.search", query="", scope="all")
+    record = next((r for r in result["records"] if r["target"]==target), None)
+    assert (record["status"] if record else None)==expected, (target,record)
+    status=call("presentation.status")
+    assert status["live"] == before_presenter["live"] and status["next"] == before_presenter["next"]
+    workspace = call("workspace.status")
+    close()
+    return workspace
+
+
+path, npc, location, item, map_record, definition, instance, presenter = seed()
+npc_target=dict(kind="npc", id=npc["id"])
+
+def archive_npc(t,tap,replace):
+    tap(t+1.0,"workspace-search")
+    replace(t+2.0,"record-search-query","Twin")
+    tap(t+3.0,"record-search-scope-all")
+    tap(t+3.6,"record-search-kind-0")
+    tap(t+4.4,"record-search-submit")
+    tap(t+5.5,"record-search-result-0")
+    tap(t+6.1,"npc-edit")
+    replace(t+6.5,"description-field","UNSUBMITTED_DRAFT_CANARY")
+    tap(t+7.5,"record-archive") # disabled with local draft
+    tap(t+8.2,"workspace-search") # explicit dirty navigation prompt
+    tap(t+8.7,"draft-nav-cancel")
+    tap(t+9.3,"discard")
+    tap(t+10.4,"record-archive")
+    tap(t+11.8,"save-campaign")
+    tap(t+13.0,"workspace-archive")
+    tap(t+14.0,"record-archive-kind-0")
+    tap(t+15.0,"record-archive-record-0")
+    tap(t+16.2,"stage-archived-disabled")
+tree=launch("archived-npc",path,archive_npc,17.3)
+assert "record-restore" in keys(tree), keys(tree).keys()
+assert "description-field" not in keys(tree) and "npc-edit" not in keys(tree)
+assert "PRIVATE_LIFECYCLE_CANARY" in json.dumps(tree)
+assert methods("archived-npc").count("record.archive")==1
+assert "record.deletePermanent" not in methods("archived-npc")
+assert "npc.update" not in methods("archived-npc")
+assert methods("archived-npc").count("workspace.apply")==4
+assert "presentation.stage" not in methods("archived-npc")
+readback(path,npc_target,"archived",presenter)
+
+def restore_delete(t,tap,replace):
+    tap(t+1.2,"record-restore")
+    tap(t+2.5,"record-review-delete")
+    tap(t+3.7,"record-cancel-delete")
+    tap(t+4.7,"record-review-delete")
+    tap(t+6.0,"record-confirm-delete")
+    tap(t+7.5,"save-campaign")
+tree=launch("confirmed-delete",path,restore_delete,9.0)
+assert methods("confirmed-delete").count("record.restore")==1
+assert methods("confirmed-delete").count("record.deletePreview")==2
+assert methods("confirmed-delete").count("record.deletePermanent")==1
+assert "description-field" not in keys(tree) and "npc-edit" not in keys(tree)
+readback(path,npc_target,None,presenter)
+
+def archive_location_and_item(t,tap,replace):
+    tap(t+1,"workspace-search")
+    replace(t+2,"record-search-query","Twin")
+    tap(t+3,"record-search-scope-all")
+    tap(t+4,"record-search-submit")
+    tap(t+5,"record-search-result-0")
+    tap(t+6.3,"record-archive")
+    tap(t+7.4,"workspace-search")
+    replace(t+8.4,"record-search-query","Amber")
+    tap(t+9.4,"record-search-submit")
+    tap(t+10.5,"record-search-result-0")
+    tap(t+11.8,"record-archive")
+    tap(t+13.0,"save-campaign")
+    tap(t+14.2,"workspace-archive")
+tree=launch("archive-directory",path,archive_location_and_item,15.7)
+assert methods("archive-directory").count("record.archive")==2
+assert "record-archive-directory" in keys(tree)
+readback(path,dict(kind="location",id=location["id"]),"archived",presenter)
+readback(path,dict(kind="item",id=item["id"]),"archived",presenter)
+
+def map_readonly(t,tap,replace):
+    tap(t+1.1,"workspace-search")
+    replace(t+2.1,"record-search-query","Archive chart")
+    tap(t+3.4,"record-search-scope-all")
+    tap(t+4.4,"record-search-submit")
+    tap(t+5.5,"record-search-result-0")
+    tap(t+6.8,"record-restore")
+    tap(t+8.2,"record-archive")
+    tap(t+9.6,"save-campaign")
+    tap(t+10.8,"stage-archived-disabled")
+tree=launch("archived-map",path,map_readonly,12.0)
+assert "record-restore" in keys(tree) and "map-reveal-left" not in keys(tree)
+assert "presentation.stage" not in methods("archived-map")
+assert methods("archived-map").count("record.restore")==1 and methods("archived-map").count("record.archive")==1
+readback(path,dict(kind="map",id=map_record["id"]),"archived",presenter)
+
+def definition_readonly(t,tap,replace):
+    tap(t+1.1,"workspace-search")
+    replace(t+2.1,"record-search-query","Archive creature")
+    tap(t+3.4,"record-search-scope-all")
+    tap(t+4.4,"record-search-submit")
+    tap(t+5.5,"record-search-result-0")
+tree=launch("archived-definition",path,definition_readonly,7.0)
+assert "record-restore" in keys(tree)
+assert "Historical backlinks" in json.dumps(tree) and "Archive individual" in json.dumps(tree)
+workspace=readback(path,dict(kind="creatureDefinition",id=definition["id"]),"archived",presenter)
+assert '"recordKind": "creatureDefinition"' in json.dumps(workspace)
+print(out)

@@ -22,7 +22,7 @@ The GM app uses one sidebar and one tab bar that change contents with the mode. 
 
 The top-right **Play** triangle opens or restores the player window. While active it becomes a square **Stop** button beside **Pause**; while paused, Pause becomes a triangle **Resume** button. The centered top-bar search remains available through `Cmd+K`. A separate clickable **Presenting** status shows a halo and accumulated elapsed time. The status or `Cmd+Option+P` toggles between Presenter and the prior GM workspace without stopping output. The player window never shows these GM controls or timer.
 
-The app saves the complete presentation checkpoint as presentation changes happen: last player-safe Live image/frame, staged Next view, overlays, all open and active tabs, scroll positions, map pan/zoom and framing, paused state, and accumulated elapsed time. The square Stop button and closing the player window, including its system close control, are the same action. Both save the final checkpoint and end active output. Pressing Play again restores that checkpoint instead of starting from an empty Presenter; with no checkpoint, Play starts a fresh presentation. The elapsed timer does not accrue while output is stopped. If the checkpoint was paused, the restored player window shows its saved Live frame and remains paused until Resume. A crash or accidental close recovers from the most recently committed checkpoint rather than rebuilding the view. A deliberate **New Presentation** action can reset the output and timer while keeping the GM's open tabs.
+The app saves the complete presentation checkpoint as presentation changes happen: last player-safe Live image/frame, staged Next view, overlays, all open and active tabs, scroll positions, map pan/zoom and framing, paused state, and accumulated elapsed time. The square Stop button and closing the player window, including its system close control, are the same action. Both save the final checkpoint and end active output. Pressing Play again restores that checkpoint instead of starting from an empty Presenter; with no checkpoint, Play starts a fresh presentation. The elapsed timer does not accrue while output is stopped. If the checkpoint was paused, the restored player window shows its saved Live frame and remains paused until Resume. A crash or accidental close recovers from the most recently committed checkpoint rather than rebuilding the view. The headless host supports guarded five-second active elapsed-time heartbeats (including Pause) without semantic frame changes; periodic native scheduling is a separate integration step. A deliberate **New Presentation** action resets the output and timer while keeping the GM's open tabs. v20 headless support persists bounded independent Presenter tabs and normalized map framing/vertical scroll in exact Live/Next; native controls/rendering are a separate integration step.
 
 The saved "frame" means presentation state details: selected view and records, image asset references, overlays, positions, and the other checkpoint fields above. It does not require screenshot capture or video recording. Keep enough player-safe display data to restore the held view when paused.
 
@@ -64,7 +64,7 @@ For example, the GM can keep **Maps**, **Inventory**, and **Characters** open as
 | **Locations** | Places the party knows about, with revealed descriptions and links to player-safe maps when available. |
 | **Full Map** | A larger campaign or city map with only discovered or GM-revealed information. “Full” refers to the map view, not permission to see secret pins or unexplored areas. |
 | **Current Area** | The active battle map or dungeon/exploration map, including player-visible tokens and fog state. |
-| **Scene** | A static mood image or other visual the GM wants to hold on screen between maps and encounters. |
+| **Scene** | A static mood image or other visual the GM explicitly prepares as a saved public scene cue. The private GM label is never projected; only the explicitly authored optional public title and verified image are shown. v21 headless support, native editor/renderer pending. |
 
 The player window should never show GM-only destinations such as private session plans, hidden enemies, or editing settings.
 
@@ -87,11 +87,50 @@ Identity and speaking status are separate: an unknown person can be the current 
 
 When players ask what they know about an NPC, the GM can open a larger **NPC card** with selected public details and an image. This is a deliberate reference view, distinct from the compact presence overlay. Closing the card returns to the prior map, inventory, or scene view with the NPC presence strip intact.
 
-The headless core provides a [player-facing NPC card](headless-development.md#player-facing-npc-card) for one NPC explicitly selected by the GM. Its payload contains the NPC name, player description, and optional portrait. The Presenter remains responsible for choosing when to send that card to the player surface.
+The headless core provides a [player-facing NPC card](headless-development.md#player-facing-npc-card) for one NPC explicitly selected by the GM. Its payload contains the NPC name, player description, and optional portrait. The same core also projects explicitly selected location and faction cards and the player-facing party inventory. These are read-only projections, not publication or changes to party knowledge. Private catalog and story-thread data are not included. The Presenter remains responsible for choosing when to send a projection to the player surface. Version 15 adds explicit persistent NPC/location/faction knowledge and saved known-only directory selections, independent of presence and selected cards. Directory frames contain allowlisted names, public descriptions, and optional images, without record IDs or relationship details. Pause holds exact Live; new exposure on Play/Resume revalidates saved membership. See the [headless contract](headless-development.md#persistent-party-knowledge-and-known-directories). Version 17 adds independent saved-only spotlight, presence and available-views hint layers. The native Rune app now renders these projections, exposes explicit composition controls and runs a guarded expiry tick; see [native proof](rune-native-feasibility.md#native-player-directory-and-composition).
+
+**Headless playback milestone:** The core also has a persistent typed
+[Live/Next presenter contract](headless-development.md#persistent-livenext-presenter)
+for explicitly selected saved NPC, location and faction cards, party inventory,
+blank output and selected saved maps with redacted fog and visible markers. Play/Pause/Resume/Discard/Stop/New, separate presentation
+revisions, saved-public refresh and frozen checkpoint restoration are
+implemented and tested through JSON-RPC. This is the headless state machine
+and safe map projection. Version 17 persists separate Live/Next spotlight,
+presence and hint layers (including checkpoint-only assets), hides unknown
+identities with a fixed neutral public payload, preserves exact active paused
+composition, and revalidates archived/deleted sources before new exposure.
+Available-view categories are explicitly enabled; a guarded GM timer tick
+commits hint expiry. Native directory/layer interaction, bounded public portrait pixels and timer
+wiring are integrated and verified with separate GM/player windows. Animated
+fade, tabs/framing and full monitor/window controls still require their own
+implementation and acceptance evidence.
+
+The map projection publishes a fresh redacted raster rather than the GM artwork
+with a renderer overlay, and public marker coordinates/labels only when both
+explicit visibility and terrain reveal permit them. Saved changes refresh an
+already selected active map; ordinary navigation and unsaved edits never
+publish. Deliberately held Pause/Stop checkpoints and Discard retain the exact
+previously published image and markers, even after a newer saved concealment;
+Resume normally publishes the prepared Next frame. Archive or permanent deletion
+is a separate lifecycle safety exception: an actively paused Live remains
+held, but newly exposed frames cannot include archived/deleted record cards or
+markers. Before Discard/Resume or a new Play, lifecycle-invalidated held maps
+reproject from saved records; Player never sees lifecycle flags or identity IDs.
+Known directories exclude archives without altering their stored knowledge. See the
+[map fog and publication contract](headless-development.md#map-fog-per-placement-visibility-and-player-safe-map-publication).
 
 ## Presentation safety
 
 The player window should receive an explicit player-safe **Live** state assembled by the GM app. Private fields must be excluded from that state rather than merely hidden by styling. The GM's single preview should render either Live or a separately assembled, player-safe Next state, with a clear label. Ordinary GM navigation and private edits are never mirrored to the player window; deliberate Presenter tab selection while running is a live cue.
+
+Owner-approved item and story-thread publication is GM-only by default.
+Publishing either requires a separate explicitly authored public card or
+description and an explicit reveal, never a fallback to the existing
+private reminder, notes, or catalog text. v24 headless supports text-only
+Item/Thread base and spotlight cards with explicit saved reveal permission.
+Hide/clear/archive/delete preserves exact active paused Live but invalidates
+held output for future exposure even if later re-revealed. Native GUI
+integration follows; [headless card contract](headless-development.md#explicit-item-and-story-thread-public-cards).
 
 The campaign should have one source record for each NPC, faction, and location. The player directory is a filtered projection of those records, not a separate copy that the GM has to maintain. The GM controls whether a record is known to players and edits its public details separately from private notes.
 
@@ -122,3 +161,16 @@ The same player-safe data projection can later serve an interactive player compa
 ## Accessibility reference
 
 - [W3C: Use of Color](https://www.w3.org/WAI/WCAG22/Understanding/use-of-color) explains why the speaking state should use a shape, label, or marker in addition to color and opacity.
+
+## Temporary private note image (native v30)
+
+From a focused saved NPC, session or thread note, open the temporary image
+spotlight review, select an exact image, inspect the prepared raster, then
+explicitly confirm. This does not create a Scene or publish captions, alt
+text, source IDs or other note content. Clear and Pause/Resume obey the
+existing exact Live/Next contract. An independently confirmed image is an
+owned checkpoint raster until Clear or New Presentation; Stop closes the
+player surface, and explicit Play after reopen restores the held checkpoint
+rather than automatically opening a window. See the
+[headless contract](headless-development.md#temporary-saved-note-image-spotlight-v30)
+and [actual native proof](native-note-spotlight-v30-proof.md).
