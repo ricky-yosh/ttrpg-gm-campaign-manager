@@ -173,3 +173,33 @@ The original failed case remains a baseline failure.
   early tree `bf2eb047ea95cd2c6e7c08067173da8d4e7ca06895b604105f3141e2810b42b5`;
   final wire `caf6dfa4966d5779bce046e5607275b4078f48e1e0699e2a67a900a534297d12`.
   The original baseline failure remains retained.
+
+### Completed parity-start baseline
+
+The fresh consolidation-pair baseline from detached `9aeb4fe` finished
+all 73 original non-fixture cases, **61 PASS / 12 FAIL**. The original
+reports, hashes and per-case results are retained in
+`/tmp/native-parity-baseline-results`; summary SHA-256
+`542e23204bdd86a86a21fd0eaa5b01ba2e10699cf5798e845059ca052f91733c`.
+Failures were note-images, deferred-gm-navigation, artwork-knowledge,
+npc-reference, local-elapsed-edit, relationships, map-fog,
+comparison-image, connected-sessions, image-jobs, public-cards and
+hint-fade. The old artwork-knowledge case did not start because the
+extracted portal path was not configured; note-images and NPC reference
+exhausted inner rendering deadlines, not observed record assertions.
+The current parity branch will run the expanded suite separately.
+
+- Hint fade baseline missed the early plateau sample, and a fourth-pair
+  rerun caught only two distinct intermediate pixel opacities despite
+  exact terminal expiry. Independent inspection confirmed the whole-root
+  capture/crop overhead of Pillow's X11 backend. The verifier now uses
+  one persistent connection to the private X11 server to acquire the
+  exact visible player rectangle, validates depth/format/masks/stride
+  and exact RGB equality with Pillow's stable absent reference, and
+  keeps all original full-frame outside-region, plateau, three-distinct
+  monotonic fade, four-second expiry and held-pixel assertions. Exact
+  fourth parity pair passed in `/tmp/native-parity-hint-fast` with
+  283 actual sampled frames and 13 distinct intermediate ratios. The
+  measurements SHA-256 is
+  `cb3c104d67cd2ecdee210c48a896607510c2680dde441d767feb5723863e495d`.
+  This is private virtual-X11 evidence; physical display still gated.
