@@ -441,19 +441,27 @@ def proof():
             assert stable is not None,"no exact changed stable directory raster during held ACK"
             assert wire_count("workspace.apply")==before_acks and len(positions())==1
             pan_art(65,35,rect=art_bounds)
-            # A physical gesture is sent exactly once. Under concurrent
-            # software-GPU load the first capture can be the previous
-            # compositor frame (the retained historical failure was byte
-            # identical to wheel-inflight even though its later diagnostic
-            # capture showed both moved panes). Observe only fresh pixels
-            # while the first position acknowledgement is still held.
+            # A physical gesture is sent exactly once. Its X11 input emits
+            # an intermediate (+32,+17) motion then the final (+65,+35)
+            # motion. Under software-GPU load an arbitrary changed frame
+            # can be that midpoint, not the final gesture. Admit only the
+            # exact translated RGB overlap while the ACK is still held;
+            # the full artwork crop must also equal the later accepted frame.
+            def final_pan_observed(name):
+                before,after=crop("wheel-inflight"),crop(name)
+                if before.size!=after.size:return False
+                w,h=before.size;dx,dy=65,35;margin=4
+                assert w>dx+2*margin and h>dy+2*margin
+                a=before.crop((margin,margin,w-dx-margin,h-dy-margin))
+                b=after.crop((dx+margin,dy+margin,w-margin,h-margin))
+                return ImageChops.difference(a,b).getbbox() is None
             screenshot("pan-and-scroll-inflight",art_bounds)
             observed="pan-and-scroll-inflight"
             for attempt in range(7):
                 assert wire_count("workspace.apply")==before_acks and len(positions())==1
-                if crop("wheel-inflight").size==crop(observed).size and ImageChops.difference(crop("wheel-inflight"),crop(observed)).getbbox() is not None:
+                if final_pan_observed(observed):
                     break
-                assert attempt<6,("wheel-inflight",observed,"no changed inflight crop")
+                assert attempt<6,("wheel-inflight",observed,"no exact completed pan inflight crop")
                 observed=f"pan-and-scroll-inflight-observation-{attempt+1}"
                 screenshot(observed,art_bounds)
             assert wire_count("workspace.apply")==before_acks and len(positions())==1

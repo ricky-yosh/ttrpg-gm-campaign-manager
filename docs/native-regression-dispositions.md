@@ -121,3 +121,23 @@ Additional exact targeted passes on the fixed pair:
 - Worker (`/tmp/native-audit-worker-held`): actual exact forwarded Play acknowledgement held until complete busy/queued-stop sample, byte-preserved held wire prefix, bounded release before unchanged transport deadline; all five original busy/Stop/drop-refresh/drop-save/malformed-Open assertions PASS. No synthetic response forgery.
 
 All 12 failed cases from the fresh full fixed-pair run subsequently passed independently against the same exact executable pair, with the original full result retained (**61/73 one run; 73/73 individual exact case coverage**). No application source changed during these verifier corrections, and no mutation/record/privacy/pixel assertion was removed. The exact final portable official runner forms subsequently passed (worker 91.24s, map-authoring 161.39s, map-display 250.32s). Independent receipt audits exited successfully; reports retained under `/tmp/native-audit-portable-final/{worker,map-authoring,map-display}/report.json`. The reviewed production source binaries remain identical.
+
+### Native parity branch baseline — comparison artwork
+
+The separate `rust/native-parity` work starts from `9aeb4fe`. The pinned
+consolidation debug pair (host `710706472b516d67b3ca370c99bb4652508879bd391ce58fe496201aa10f9f99`,
+native `6f1cf9655852b0a3699ae212a1ad4c9f9f3ac1514acdb9c5f0d493f791710c59`)
+was used for the fresh baseline suite from a detached checkout. The original
+comparison-image failure in `/tmp/native-parity-baseline-results/shard-2/comparison-image`
+caught the exact midpoint (+32,+17) of a single physical (+65,+35) pan, not
+a changed accepted camera: independent exact RGB overlap registration found
+the midpoint and the correct completed acknowledged raster. The verifier
+now admits only the exact completed translated overlap while the first ACK
+is still held; the unchanged full RGB equality, exact position sequence,
+focus, held player, and fresh reopen assertions remain. The same binary pair
+passed the targeted corrected verifier in
+`/tmp/native-parity-comparison-image-rechecked`; log SHA-256
+`89fa3685740bf184b2f6428b3078a3a90cdc62dd96dafca735dd9ea2bd38a62c`,
+both the completed inflight and accepted artwork PNGs have SHA-256
+`29948ac21555d80123975f34b0c6b051df0433ea7d14d374fb4ee54816a68a75`.
+The original failed case remains a baseline failure.
