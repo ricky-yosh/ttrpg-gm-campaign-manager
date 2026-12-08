@@ -1,6 +1,6 @@
 # Independent native requirements audit
 
-**Scope:** `rust/native-migration`; approved product requirements in `docs/`,
+**Scope:** migration evidence through PR #1 and the separate consolidation branch; approved product requirements in `docs/`,
 with the current Rust/Rune architecture and owner decisions taking precedence
 over historical React/Tauri/Blood technology prescriptions. This is a living
 evidence register, not a declaration of release readiness. Original campaign
@@ -38,7 +38,7 @@ The detailed audits retain domain-specific wording; **Verified synthetic / Verif
 | Group | Status | Why / acceptance gate |
 |---|---|---|
 | A1–A3 portable core and lifecycle | PASS — synthetic scope | Direct typed host/CLI, exact package ownership and historical synthetic schema compatibility; owner-original compatibility remains separate. |
-| A4–A7 recovery/history/RPC/CLI | FAIL — remaining parity | Exact A/B/C copy/review and separated history verified; complete local rehydration and remaining draft/headless parity require follow-up; the actual 141-method schema consumer has now been updated and verified (351 successful replies). |
+| A4–A7 recovery/history/RPC/CLI | FAIL — remaining parity | Exact A/B/C copy/review and separated history verified; complete local rehydration and remaining draft/headless parity require follow-up; the 141-method schema consumer was corrected (351 successful replies in the historical audit, 352 in the consolidation rerun). |
 | B1–B10 records, draft, images and notes | FAIL | Bounded owner editors and private projection verified; continuous editor parity and specific missing navigation/specialized surfaces remain. |
 | M1–M10 fictional atlas | FAIL | Core and native bounded visualization/storage verified; full native UX and exact performance coverage remain; exact historical map-display and map-authoring both passed strict fixed-pair and final portable official reruns. |
 | D1–D7 projection | FAIL — full acceptance | Independent synthetic Live/Next/Pause/Resume/Stop and temporary spotlight pass; remaining detailed display/UX and physical monitor gates. |
@@ -58,7 +58,7 @@ the original failing evidence is retained under
 `/tmp/native-migration-official-broad` (three independently pinned shards).
 Five corrected cases then passed in a separate targeted run:
 dossiers-inventory, rich-structure, npc-reference, search, npc-identity-links.
-Fresh root verification in this audit: 310 all-feature tests (69 CLI journeys, 215 core, 21 media, 3 CLI, 2 diagnostics), formatting and strict Clippy PASS. Fresh native default and all-feature runs each passed 449 tests plus one existing ignored opt-in, nested formatting and strict all-feature Clippy PASS. The receipt audit of all 73 historical official cases found 217 recovery request/ack pairs, 98 full receipts, 119 redacted receipts, 76 retained files and zero audit failures; redacted receipts are explicitly not full digest evidence.
+Historical initial audit baseline (pre-PR transport correction): root verification: 310 all-feature tests (69 CLI journeys, 215 core, 21 media, 3 CLI, 2 diagnostics), formatting and strict Clippy PASS. Fresh native default and all-feature runs each passed 449 tests plus one existing ignored opt-in, nested formatting and strict all-feature Clippy PASS. The receipt audit of all 73 historical official cases found 217 recovery request/ack pairs, 98 full receipts, 119 redacted receipts, 76 retained files and zero audit failures; redacted receipts are explicitly not full digest evidence.
 
 The remaining 24 failing cases were rerun against the same pinned pair
 using reviewed verifier corrections where available. A failure is not erased
@@ -78,8 +78,8 @@ superseding exact evidence must remain traceable.
 Puzzle runtime design remains separately deferred. Do not infer permission for
 arbitrary plugins or a campaign DB integration. Release gates include physical
 Linux projector/monitor testing on the actual presentation host, representative
-owner package compatibility using backed-up copies only, current optimized
-release artifact qualification, third-party notices/redistribution, and
+owner package compatibility using backed-up copies only, broader current optimized
+regression and physical release artifact qualification, third-party notices/redistribution, and
 installer/file association/update policy. Windows/macOS are later platforms.
 No push or PR until owner readiness.
 
@@ -95,3 +95,13 @@ No push or PR until owner readiness.
 The fresh complete fixed-pair 73-case run finished **61 PASS / 12 FAIL**; all 12 original failures in that run then independently passed strict targeted reruns on the exact same pair, with source unchanged. Full original and targeted evidence/dispositions: [GUI case ledger](native-regression-dispositions.md). Whole-run result is not retroactively changed to 73/73; individual exact coverage is 73/73.
 
 Final verifier-only commits `85a89a2`, `6fab819`, `781b504` retain historical assertions and add explicit readiness, private environments, actual held-phase samples and robust evidence paths. The last official portability checks passed for worker, map-authoring and map-display. No further GUI product source changes after `f28514d` are present in the exact tested 453-test native build.
+
+### Consolidation verification
+
+The current consolidation branch verified root 269 default / 311 all-feature tests, native 455 in each configuration (two opt-in ignored), formatting and strict Clippy both configurations. Fresh actual output consumer validated 352 successful CLI replies against all 141 advertised schemas (host SHA-256 `710706472b516d67b3ca370c99bb4652508879bd391ce58fe496201aa10f9f99`, verifier `1fef7cfd93dcd040426605b3ae45f928c854802bc645d2cc57a3d934fe84487c`, `/tmp/consolidation-schema-consumer.log`). Observed reply count is per-run evidence, not the method-catalog invariant; a separate independent rerun observed 353 successful replies. The production source for the native state extraction was byte-identical, and a focused no-proxy X11 sibling journey passed after a read-only accessibility admission correction. See [cutover readiness](native-cutover-readiness.md) and [current checklist](rust-migration-checklist.md); earlier full-suite counts remain historical and no new combined 73-case pass is claimed.
+
+A clean current optimized Linux stage from immutable `65b4c5e` passed the
+packaged CLI/GUI and traced sibling startup plus four focused actual private
+X11 journeys (lifecycle, automatic crash recovery, temporary spotlight and
+142,763,823-byte aggregate Open/Inspect). Exact artifact and report hashes,
+independent review and remaining gates are in the [consolidation audit](native-consolidation-audit.md).

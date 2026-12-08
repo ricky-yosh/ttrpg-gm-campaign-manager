@@ -41,15 +41,16 @@ These are starting attributes to discuss, not a complete schema. Every saved obj
 
 Public descriptions and summaries are candidate player-facing fields; private notes must remain GM-only. Exactly how the GM selects which fields to present is a UI decision.
 
-The implemented headless map record stores an optional scale derived from a
-two-point calibration (`units` plus `pixelsPerUnit`), a None/Square/Hex grid
-(`mode`, visibility, image-pixel size/offset, and hex orientation), a snapping
-preference, and token placements. A token references an NPC or creature instance
-by stable ID and stores normalized x/y plus the fixed first-slice center/one-cell
-anchor. Fog, per-record visibility, multi-cell footprints, and player-safe map
-projections remain unimplemented. See
-[Maps](maps.md#headless-map-geometry-implemented-first-slice) and
-[Maps](maps.md#headless-creature-tokens-and-movement-implemented).
+Map records retain optional two-point scale calibration, None/Square/Hex grid
+configuration (including orientation, independent visibility and snapping),
+normalized positions, and explicit map/pin/token visibility and fog state.
+Tokens reference NPC or creature-instance identities rather than copying their
+dossiers. The verified initial placement contract uses a one-cell center anchor;
+multi-cell footprints and additional anchor semantics remain a separate
+requirement. Saved player-safe map projection is distinct from the GM map and
+must exclude private artwork metadata, hidden objects and unrevealed areas.
+See [map requirements](map-requirements.md), the [atlas audit](audit-atlas.md),
+and the [Presenter audit](audit-projector.md) for exact current evidence and gaps.
 
 Player knowledge is persistent: it records what the party knows about campaign records. The live Player Presentation state is separate: it selects the active view, visible NPC portraits, and current speaker. Build the player window's content from known records and explicitly allowed fields rather than passing full NPC, map, or item records to it. See [Player Presentation](player-presentation.md).
 
@@ -85,7 +86,7 @@ Confirmed editor requirements: visual editing, inline images with captions (text
 
 Proposed saved note envelope: `id`, owner/field association, `editor_format`, `schema_version`, `document_json`, `created_at`, and `updated_at`. Use the selected editor's structured document format with versioned app-specific blocks rather than inventing an editor engine. Store image references as stable asset IDs and resolve them for display; the image bytes stay in `assets/`. Preserve captions, block order, column structure, and widths in the document. Searchable plain text is derived from that document. Keep private notes and player-facing summaries separate.
 
-### Editor candidates (researched September 25, 2026)
+### Historical editor candidates (researched September 25, 2026; not native tooling)
 
 - **Plate (selected for the initial implementation):** Provides column layouts, image/media blocks, editable captions, and app-owned UI kits installed through shadcn. Its public demo includes captions and side-by-side columns. The repository uses MIT except where individual packages specify otherwise; the layout and media package manifests explicitly declare MIT. Use the open-source kits; Pro offerings have separate terms. Sources: [columns](https://platejs.org/docs/column), [media and captions](https://platejs.org/docs/media), [Plate UI](https://platejs.org/docs/installation/plate-ui), [repository license](https://github.com/udecode/plate/blob/main/LICENSE), [layout package](https://raw.githubusercontent.com/udecode/plate/main/packages/layout/package.json), [media package](https://raw.githubusercontent.com/udecode/plate/main/packages/media/package.json).
 - **BlockNote:** Ready-made block editing with image captions and a shadcn integration. Side-by-side columns use `@blocknote/xl-multi-column`. Core is MPL-2.0; the XL columns package is GPL-3.0 or commercially licensed, so the distribution/license decision affects adoption. Sources: [image blocks](https://www.blocknotejs.org/docs/features/blocks/embeds), [column structure](https://www.blocknotejs.org/docs/foundations/document-structure), [shadcn integration](https://www.blocknotejs.org/docs/getting-started/shadcn), [licensing](https://www.blocknotejs.org/pricing).
@@ -94,9 +95,17 @@ Proposed saved note envelope: `id`, owner/field association, `editor_format`, `s
 
 The project uses **Apache-2.0**, as confirmed by the user. Preserve this licensing choice. BlockNote's GPL-3.0 XL columns cannot be included while distributing the combined application solely under Apache-2.0; Apache-to-GPL compatibility does not work in the reverse direction. A commercial XL license would require evaluating its distribution terms. Sources: [Apache's compatibility explanation](https://www.apache.org/licenses/GPL-compatibility.html), [BlockNote licensing](https://www.blocknotejs.org/pricing).
 
-**Current choice: Plate.** The first app prototype uses Plate for rich-text editing; Tiptap's [MIT-licensed open-source core](https://github.com/ueberdosis/tiptap/blob/main/LICENSE.md) remains a fallback if the broader note requirements expose a gap. BlockNote core remains an option with independently implemented columns, subject to its MPL obligations. The prototype now creates NPCs with stable IDs and saves their Plate note documents in SQLite inside the `.campaign` package. Imported note images are copied into the campaign’s `assets/` folder. This is the initial persistence slice for SQLite and the `.campaign` package, not the final domain-command contract; see the [current persistence prototype](backend-architecture.md#current-persistence-prototype). Before finalizing note storage, validate a representative note with captions, columns, local assets, record links, save/reload, and undo in the Tauri app.
-
-As the Plate implementation expands, add basic text formatting, lists, columns, images/captions, and record mentions. Adapt media import to the Rust asset service instead of adopting a hosted upload service from an example. Save versioned document JSON through the existing command boundary; resolve stable asset IDs to local display URLs at render time. Add campaign-record links and a Show to players image action as application integrations. Before finalizing the prototype, check typing and undo, image paste/import, keyboard movement between columns, narrow split-pane layouts, and reopening the same saved document. Public-demo inspection confirms the example UI exists; it does not yet verify these behaviors in Tauri.
+**Legacy format: Plate.** The React/Tauri reference saves structured Plate
+documents and local managed image references inside the campaign package. Rune
+is the active editor target, not Plate or another web editor. Preserve imported
+document structure, unknown nodes/metadata, captions, columns, images and
+private record references without lossy conversion. The native editor has
+verified bounded leaf/structure/clipboard/mention/image workflows; complete
+continuous and nested WYSIWYG editing and physical IME/accessibility parity
+remain open. The [rich-note audit](audit-records.md#7-shared-rich-notes-and-media-b9b10),
+[editor checklist](rust-migration-checklist.md), and historical
+[persistence prototype](backend-architecture.md#historical-persistence-prototype)
+distinguish current acceptance from the original editor research.
 
 ## Statblock field sets
 

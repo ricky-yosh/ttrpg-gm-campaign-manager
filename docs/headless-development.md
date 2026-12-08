@@ -1843,7 +1843,7 @@ Native job controls remain a separate integration milestone.
 
 ### Complete successful result catalog
 
-All 137 discovered methods now advertise their actual successful output
+All 141 discovered methods advertise their actual successful output
 serialization schemas. Domain constraints and cross-field invariants
 remain enforced by the core, and structured error envelopes are separate.
 The successful-result catalog describes actual wire shapes; generating the

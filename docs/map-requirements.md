@@ -47,8 +47,9 @@ measurement, before tokens/enemies and attack templates:
   an assumed universal TTRPG diagonal convention.
 - Distance visualization, not movement-allowance enforcement or attack resolution.
 
-The bounded implementation prompt is in `goal.md`. Its completion does not
-complete the map feature. Other recommendations and open choices in this
+The completed bounded implementation prompt is retained as an
+[archived tactical-map goal](history/tactical-map-goal.md). Its completion does
+not complete the map feature. Other recommendations and open choices in this
 document remain unapproved unless separately resolved; puzzles remain deferred.
 
 ### Implemented first slice (headless)

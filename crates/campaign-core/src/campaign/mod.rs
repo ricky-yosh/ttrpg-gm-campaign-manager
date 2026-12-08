@@ -165,6 +165,7 @@ impl ArtworkFocal {
         (0.0..=1.0).contains(&self.x) && (0.0..=1.0).contains(&self.y)
     }
 }
+#[cfg(feature = "legacy-sqlite")]
 impl NpcPresentation {
     fn has_gm_focal(&self) -> bool {
         self.gm_banner_focal.is_some() || self.gm_portrait_focal.is_some()

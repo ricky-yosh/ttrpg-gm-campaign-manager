@@ -1,5 +1,10 @@
 # Current optimized native Linux candidate proof
 
+> **Historical artifact:** this report covers `43cf2fc`. The
+> latest focused optimized stage and its exact evidence are recorded in the
+> [consolidation audit](native-consolidation-audit.md). All remaining notice
+> and release limitations continue to apply.
+
 **Status: verified local candidate, not approved redistribution or full legacy cutover.** Exact candidate checkout `43cf2fcc7fe965617ff3caf8854a8381c4c12024` on `rust/native-migration`, with native feature source frozen at `3dc8f06`. This supersedes the [historical `74a9de3` candidate](native-optimized-linux-candidate-proof.md), which predates the first-Save correction and later native workflows. No legacy code or original campaign data was removed.
 
 ## Exact artifact

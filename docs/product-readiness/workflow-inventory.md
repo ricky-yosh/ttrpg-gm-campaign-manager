@@ -88,12 +88,12 @@ failed open without replacing the active campaign.
 
 **Requirements and status.** The confirmed direction is a portable campaign
 package, explicit save semantics, and preservation of existing data
-([backend-architecture](../backend-architecture.md) lines 17–21, 39; [headless
+([historical backend architecture](../history/backend-architecture-legacy.md) lines 17–21, 39; [headless
 development](../headless-development.md) lines 90–98 and 155–175; [headless core
 plan](../headless-core-plan.md) lines 100–108). Desktop autosave, first-save
 choices, close/switch prompts, and workspace restoration are documented current
 behavior. A verified Save Copy and crash recovery are explicitly missing
-(backend-architecture lines 39 and 164; §D4). This workflow is **Confirmed**;
+([historical backend architecture](../history/backend-architecture-legacy.md) lines 39 and 164; §D4). This workflow is **Confirmed**;
 the backup part is **Unresolved**.
 
 **Desktop behavior.** `campaign-data.ts` owns new/open/save and the save queue
@@ -147,10 +147,10 @@ desktop GUI itself was not manually exercised.
 **Gaps, contradictions, and questions.** No verified Save Copy/backup or crash
 recovery; Save As is not the same as the documented verified copy; there is no
 CLI `campaign.close`; the CLI intentionally has no autosave; `.campaign.lock`
-and WAL sidecars make “copy the database” unsafe. The current acceptance map
-describes a previous baseline/scope and links to `goal.md` (line 4), whose
-contents are now this readiness goal, so it is not a current product
-specification. See D4.
+and WAL sidecars make “copy the database” unsafe. The acceptance map preserves its earlier baseline and Phase B scope; its
+original implementation prompt is retained in the
+[historical tactical-map goal](../history/tactical-map-goal.md). Neither is a
+current product specification. See D4.
 
 **Candidate public-contract acceptance journey (PROPOSED — not a current
 command):** J1. Use current new/open/save plus a future verified Save Copy; save
@@ -242,7 +242,7 @@ Reach a linked faction or thread from the current record.
 
 **Requirements and status.** Dockable workspaces, tab restoration, Back/Forward
 navigation, and linked-record navigation are confirmed product behavior
-([ui-ux](../ui-ux.md) lines 5–38, 96–123; [backend-architecture](../backend-architecture.md)
+([ui-ux](../ui-ux.md) lines 5–38, 96–123; [historical backend architecture](../history/backend-architecture-legacy.md)
 lines 121–129). Search is proposed as a command palette; full-text search is not
 confirmed in the current implementation. This workflow is **Confirmed** for
 workspace/navigation and **Partial** for search.
@@ -464,8 +464,8 @@ misplaced pin without undoing a note edit.
 **Requirements and status.** Live/Next/Pause, explicit publication, and
 separation from campaign-edit history are **Proposed** in
 [player-presentation](../player-presentation.md) lines 21–56 and
-[backend-architecture](../backend-architecture.md) lines 168–180. Undo/redo is a
-confirmed product requirement (backend-architecture lines 182–200); durability
+[historical backend architecture](../history/backend-architecture-legacy.md) lines 168–180. Undo/redo is a
+confirmed product requirement ([historical backend architecture](../history/backend-architecture-legacy.md) lines 182–200); durability
 is unresolved.
 
 **Desktop behavior.** The top bar implements Play/Stop, Pause/Resume, elapsed
@@ -543,7 +543,7 @@ cannot see them.
 labeled history of recent edits; understand which edits are safe to reverse
 after reopening the campaign.
 
-**Requirements and status.** Undo/redo is **Confirmed** (backend-architecture
+**Requirements and status.** Undo/redo is **Confirmed** ([historical backend architecture](../history/backend-architecture-legacy.md)
 lines 182–200). The documents leave durability, granularity, and the relationship
 to local text typing open (lines 195–200). The previous headless acceptance map
 approved one campaign-wide in-memory stream for included records (acceptance map
@@ -560,7 +560,7 @@ focused Plate editor, then a text input, then the active NPC saved-edit history
 locations, factions, threads, inventory, and sessions have no shared desktop
 undo; their drafts have Cancel, and maps have their own history. The desktop UI
 still keys NPC status per NPC even though the backend history is one stream
-([backend-architecture](../backend-architecture.md) line 31). No history is
+([historical backend architecture](../history/backend-architecture-legacy.md) line 31). No history is
 persisted.
 
 **CLI/core behavior.** One campaign-wide in-memory stream, bounded to 100
@@ -595,12 +595,12 @@ next week's prep; move a campaign to another computer; recover from a failed
 save or crash.
 
 **Requirements and status.** Portable package saves and backups are **Confirmed**
-([brainstorm-doc](../brainstorm-doc.md) lines 47–48; [backend-architecture](../backend-architecture.md)
+([brainstorm-doc](../brainstorm-doc.md) lines 47–48; [historical backend architecture](../history/backend-architecture-legacy.md)
 lines 39 and 153–166; [development](../development.md) lines 65–69). The
 documented backup requires the database plus every referenced asset; the app
 does not yet create ZIP files, prune unused images, provide Save Copy, recover
 unsaved drafts after a crash, or persist campaign-wide undo
-(backend-architecture line 39; development line 69; headless-development
+([historical backend architecture](../history/backend-architecture-legacy.md) line 39; development line 69; headless-development
 lines 155–175).
 
 **Desktop behavior.** Save writes the current package; Save As creates a second
@@ -906,7 +906,7 @@ association links, location hierarchy, map attachments/pins, and thread→record
 links are **Confirmed** for the scoped record model; generic record links,
 archive-on-delete, and backlinks are **Proposed/Future**
 ([headless-acceptance-map](../headless-acceptance-map.md) lines 248–275;
-[data-model](../data-model.md) line 35; [backend-architecture](../backend-architecture.md)
+[data-model](../data-model.md) line 35; [historical backend architecture](../history/backend-architecture-legacy.md)
 lines 139–142).
 
 **Desktop behavior.** NPC relationship card rejects self and duplicate targets,
@@ -1037,15 +1037,15 @@ These are recorded so they are not lost and not mistaken for requirements.
 | Encounters/initiative | Proposed/future | No encounter/token/initiative types or tables; maps docs lines 60–72 and data-model lines 20–27 |
 | Fog, tokens, grid/measurement UI | Deferred in the desktop app; core/CLI geometry/tokens implemented | Map panel only renders image/pins/party; map geometry plus `token.*` and creature identity methods exist in the headless core |
 | Session visits and session-to-place links | Deferred | [maps](../maps.md) lines 50–58 and [story-threads](../story-threads.md) lines 19–23; no persisted session |
-| Crafting | Brainstorm | No code; [brainstorm-doc](../brainstorm-doc.md) lines 33–42 and backend-architecture module table lines 49–68 |
-| Loot/chest video | Brainstorm | No code; backend-architecture lines 61–72 |
-| Songs/media cues | Brainstorm/proposed | No code; [brainstorm-doc](../brainstorm-doc.md) line 16; backend-architecture media row |
-| MCP/AI access | Proposed | No MCP server or endpoint; CLI exists. [brainstorm-doc](../brainstorm-doc.md) line 47; [backend-architecture](../backend-architecture.md) line 47 |
+| Crafting | Brainstorm | No code; [brainstorm-doc](../brainstorm-doc.md) lines 33–42 and [historical backend architecture](../history/backend-architecture-legacy.md) module table lines 49–68 |
+| Loot/chest video | Brainstorm | No code; [historical backend architecture](../history/backend-architecture-legacy.md) lines 61–72 |
+| Songs/media cues | Brainstorm/proposed | No code; [brainstorm-doc](../brainstorm-doc.md) line 16; [historical backend architecture](../history/backend-architecture-legacy.md) media row |
+| MCP/AI access | Proposed | No MCP server or endpoint; CLI exists. [brainstorm-doc](../brainstorm-doc.md) line 47; [historical backend architecture](../history/backend-architecture-legacy.md) line 47 |
 | Player companion/interactive player app | Future/proposed | [player-presentation](../player-presentation.md) lines 104–111; not implemented |
 | Rune frontend | Deferred | [headless-core-plan](../headless-core-plan.md) lines 127–151; no Rune code |
 | Turso Cloud/replication/network/multiplayer | Explicitly out of scope | headless-core-plan lines 84–98; no network client in core |
 | Desktop attachment/remote control | Explicitly out of scope | headless-core-plan lines 100–108; CLI runs independently |
-| Full backup/Save Copy/recovery | Missing, documented need | backend-architecture lines 39, 164; §3.3, D4 |
+| Full backup/Save Copy/recovery | Missing, documented need | [historical backend architecture](../history/backend-architecture-legacy.md) lines 39, 164; §3.3, D4 |
 | Full-text search | Proposed; current palette searches metadata | command-palette lines 48–246 |
 | Custom statblock fields/other rulesets | Future | data-model lines 74–101; only D&D 5.5e in current editor |
 
@@ -1073,7 +1073,7 @@ These are observations for review. They are not implementation instructions.
    line 69 says “Insert an image with the note toolbar”; `npc-notes-editor.tsx`
    lines 139–140 disable image insertion, and no column plugin is registered.
    D5.
-5. **Backup wording conflicts with the app.** [backend-architecture](../backend-architecture.md)
+5. **Backup wording conflicts with the app.** [historical backend architecture](../history/backend-architecture-legacy.md)
    line 39 says Save Copy is not provided; the desktop exposes “Save As…” and
    the palette describes “Save a copy to another location.” The CLI rejects a
    path change as Save Copy. The behavior may be acceptable, but the guarantee
@@ -1086,10 +1086,11 @@ These are observations for review. They are not implementation instructions.
    journeys; the current run has 21 core + 13 journeys + 3 CLI unit tests
    (all-features: 52 core + 13 + 3). This does not invalidate the tests, but the
    evidence ledger is stale.
-8. **The previous acceptance map cites a replaced goal.** [headless
-   acceptance map](../headless-acceptance-map.md) line 4 describes the
-   campaign-authoring run in `goal.md`; the current `goal.md` is this readiness
-   assessment. Treat that document as historical scope, not current authority.
+8. **The previous acceptance map preserves an earlier scope.** The
+   [headless acceptance map](../headless-acceptance-map.md) records the
+   campaign-authoring baseline and Phase B results. Its original implementation
+   prompt is preserved in the [historical tactical-map goal](../history/tactical-map-goal.md).
+   Treat both as historical context, not current authority.
 9. **Documentation describes a “working headless slice” while the desktop and
    headless contracts diverge.** The desktop has five domain commands
    (`open_campaign`, `save_campaign`, `update_npc`, `undo_npc`, `redo_npc`), while

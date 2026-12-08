@@ -1,392 +1,169 @@
 # Campaign Native — Rust migration
 
-This incremental native Rune GM application uses the real Rust
-`campaign serve` JSON-RPC host. The backend owns campaign state, validation,
-persistence, Presenter transitions and player-safe projections. No React or
-Tauri runtime is required by this nested workspace.
+The native GM application uses Rune and a separate, owned `campaign serve`
+JSON-RPC host. The host owns campaign state, validation, persistence and
+player-safe projection; the GUI presents acknowledged state and local drafts.
+The nested Cargo workspace keeps Rune and graphics dependencies out of the
+headless workspace. No React, Node, or Tauri runtime is required.
+
+For the active architecture see the [backend architecture](../../docs/backend-architecture.md).
+The [product decisions](../../docs/product-readiness/decisions.md) and
+[migration checklist](../../docs/rust-migration-checklist.md) define scope; the
+[independent requirements audit](../../docs/native-requirements-audit.md)
+records exact verification and partial or unverified behavior. The
+[archived native guide](../../docs/history/native-readme-through-pr1.md)
+preserves the earlier milestone descriptions, commands, and screenshots as
+historical evidence, not current implementation status.
 
 ## Current workflows
 
-- **New / Open / Save:** start with no campaign; create a named campaign or open
-  an existing `.campaign` package through the labeled folder-path input. The
-  first save requires an unused package folder; later saves always write the
-  active package, never the Open-path input. Unsaved working changes and local
-  text drafts are protected by explicit Save / Discard / Cancel choices on
-  switching or ordinary window close. Failed opens retain the current working
-  state and draft.
-- **NPC authoring:** create/select NPCs, edit public descriptions, apply to the
-  working copy or discard drafts, and save. The backend validates revisions.
-  GM-only notes use the shared lossless text-field and explicit structural editor described below.
-- **GM workspace:** the host's semantic tab and pane tree is rendered with
-  Rune-kit TabStrip and recursive SplitPane. Open NPCs, maps and the Characters/Maps
-  directories, select tabs, drag to reorder, split the active tab horizontally
-  or vertically, drag dividers, move tabs between panes, close/reopen, and
-  use Back/Forward. Named arrangements support create/save/save-as/rename,
-  switching with Save/Discard/Keep Editing, and confirmed revert/delete.
-  Working layout changes checkpoint separately from campaign authoring.
-  Reopening restores the accepted working arrangement and focused tab.
-  The focused NPC editor owns the current draft; other split panes show
-  read-only summaries. A dirty description blocks focus-changing workspace
-  actions until applied/discarded, and ordinary workspace navigation never
-  changes the Presenter.
-- **Maps:** the Maps directory and focused map tab query the real host. The
-  GM canvas decodes saved/imported artwork, draws actual GM pins, party and
-  token anchors, supports fit/zoom/middle-drag/pinch with independently
-  checkpointed camera state, and selects markers. A token drag requests the
-  authoritative preview; Confirm movement commits one revision-checked
-  move, or Cancel leaves the token unchanged. Bounded half-map reveal/conceal
-  and selected-marker show/hide controls edit the working map. Save commits
-  those edits before publication. The GM sees original artwork; use Presenter
-  Live/Next to inspect the separate fog-redacted public rendering.
-- **Private session and story authoring:** sessions open in Read mode over
-  accepted working notes. Quick Capture explicitly appends one literal private
-  paragraph to What happened, as one revision-checked undoable edit; it
-  neither saves nor publishes. Nonempty capture text blocks mode/focus/save
-  changes until explicitly captured or discarded; Edit mode uses the full
-  guarded session draft instead. Thread editing includes an optional historical
-  session or exact session/beat origin selected from active accepted sessions,
-  preserving unknown or archived historical references until deliberate Set or
-  Clear and applying together with other thread edits. Written source labels,
-  opaque rich-note trees, links, beat places and visits remain unchanged.
-  Neither story workflow is a Presenter staging source.
-  Open **Planned places / recorded visits** from the active session's Read
-  mode for explicit beat-place Set/Clear and ordered visit Record, Edit,
-  Reorder or Remove. Choices use exact map/pin pairs or locations from the
-  accepted active registry; note-only changes preserve historical location
-  and pin provenance even if the source has since been relinked. Review
-  and Confirm each edit individually before saving; local place drafts
-  block mode/focus/save changes and are never implicitly submitted. These
-  operations do not move the party, reveal knowledge, or publish. Archived
-  sessions retain their existing read-only record summary; restore them
-  before using the dedicated authoring panel.
-- **Private record links:** the focused active NPC, location, story thread or
-  session offers **Private record links…**. Edit the owner's explicit
-  relationship fields, search and page through active targets, choose exact
-  target kinds for mixed session links, and add, relabel or remove links.
-  Archived and unavailable historical links remain visible and can be
-  relabeled or removed deliberately. IDs (including legacy padding) and label
-  whitespace are preserved; no reciprocal association or public announcement
-  is inferred. NPC faction membership is edited separately by the canonical
-  faction workflow. Apply updates the working owner only; Save separately.
-  A dirty relationship draft blocks implicit Save and focus changes, and an
-  uncertain or detached input remains recoverable without re-submission.
-- **Explicit player relationship permissions:** focused active faction and
-  location dossiers can read their exact accepted canonical organization/member
-  or map-of/appears-on edges. Each edge starts private. Authorize or revoke it
-  explicitly, then Save separately. Reveal requires active known endpoints
-  (known/visited location), and a map with an explicit public title; an
-  appears-on edge also requires the exact visible pin on revealed terrain.
-  No party knowledge, record link, pin, navigation or Presenter staging is
-  changed by this editor. The independent player window uses only strict
-  public relation/name summaries, never private labels, IDs or roles; Pause
-  holds its accepted Live frame and the core filters revoked historical
-  permissions before re-exposure. See [the actual Linux proof and screenshots](../../docs/native-player-links-proof.md).
-- **GM item catalog:** query active items and typed shared field definitions
-  at the accepted campaign revision. Name search, property sort, visible
-  columns, selected item and table scroll checkpoint independently in the
-  semantic GM workspace. Opening a detail uses a neighboring pane when
-  possible. Create a name-only record; edit its name, description, private
-  notes and text/number/checkbox/choice values, with zero and false distinct
-  from unset. Stage new field definitions with their values and Apply as one
-  revision-checked, undoable core mutation. Discard affects only the local
-  draft, not an already accepted initial create. A dirty draft blocks focus
-  changes until Apply or Discard; Save/close/switch and failed acknowledgements
-  use the same guarded record transaction as the other editors. Artwork and
-  existing definitions remain unchanged. Lifecycle controls, image editing,
-  per-tab dirty drafts, advanced filters and legacy catalog view-parameter
-  import are not yet provided by this native slice. Items are GM-only and
-  do not award inventory or stage any player content.
-- **Presenter:** save the campaign, explicitly stage the selected **saved NPC
-  or map** or a blank frame, and Play to open a separate independent player window.
-  Pause freezes Live while staged changes and saved edits update Next. The GM
-  sees one clearly labeled preview at a time (View Live / View Next), defaulting
-  to Next on Pause and Live on Resume/Stop; this choice does not publish.
-  Resume publishes Next, Discard Next returns to held Live, New presentation resets
-  the checkpoint, Stop or closing the OS player window performs the same
-  persisted Stop action. Opening a package restores its stopped checkpoint;
-  Play restores the saved Live frame (including a paused checkpoint). GM NPC
-  selection does not change player output.
-- **Player safety:** the player window receives only an owned, strictly decoded
-  `presentation.live` frame. It never receives a GM record, selection IDs,
-  campaign metadata or Presenter status; an unsupported frame shape fails
-  closed. Current known public location/faction/inventory frames have textual
-  renderers for restored checkpoints. Maps render a separate, validated inline
-  WebP projection and allowlisted public markers only, never the original GM
-  artwork, private names, linked IDs or package paths.
-
-- **Host work:** startup, typed JSON-RPC, image decoding and compound refreshes
-  execute on a dedicated serial worker. One command is outstanding at a time;
-  the GM sees a pending status and authoring controls are inert until its
-  acknowledgement. The elapsed-time-only Presenter heartbeat is an exception
-  for local workspace text entry: it keeps existing editor focus and draft
-  input without admitting concurrent host mutations. GM preview selection and
-  explicit Stop remain responsive.
-  Stop immediately clears/closes the independent player window, then sends
-  the guarded host Stop after any in-flight command is acknowledged. A delayed
-  Play/Save cannot publish after this sticky local Stop. Acknowledged data
-  remain accepted even when a follow-up query fails. Structured rejections
-  preserve recovery metadata (including published-but-not-adopted paths);
-  unsupported acknowledgements require an explicit, read-only host refresh.
-  An uncertain pipe/response outcome clears output and blocks further
-  mutations; no automatic retry. Review retained drafts, then close/reopen
-  explicitly.
-
-The root Rust workspace and its CLI tests remain independent of the GUI's
-pinned Rune/graphics dependency graph.
-
-## Build and launch
-
-From the repository root:
-
-```sh
-cargo build -p campaign-cli --locked
-cargo build --manifest-path apps/campaign-native/Cargo.toml --locked
-cargo test --manifest-path apps/campaign-native/Cargo.toml --locked
-cargo clippy --manifest-path apps/campaign-native/Cargo.toml --locked --all-targets --all-features -- -D warnings
-apps/campaign-native/target/debug/campaign-native
-```
-
-Set `CAMPAIGN_HOST` to the exact `campaign` executable if the host is built in
-a different directory. By default the app looks for a sibling executable,
-then the repository's root `target/debug/campaign`. Production packaging
-and native file pickers remain separate work.
-
-## Synthetic development evidence
-
-Default builds do not contain the former automatic synthetic fixture.
-For reproducible development-only UI checks, build with the explicit
-default-off feature:
-
-```sh
-cargo build --manifest-path apps/campaign-native/Cargo.toml --locked --features development-fixture
-apps/campaign-native/scripts/verify-headless.sh
-apps/campaign-native/scripts/verify-workspace.sh
-python3 apps/campaign-native/scripts/verify-map.py
-python3 apps/campaign-native/scripts/verify-worker.py
-python3 apps/campaign-native/scripts/verify-presenter-layers.py
-```
-
-The feature does not seed unless `CAMPAIGN_DEVELOPMENT_FIXTURE_PATH` explicitly
-names a **new, unused** synthetic package folder. Existing paths are rejected.
-Do not enable the feature in distributed builds. The headless verifier
-creates its own separate temporary packages and exercises both ordinary
-New/Save/Open input, the saved synthetic Presenter journey, and the actual
-workspace split/reorder/navigation/restore journey. The workspace verifier
-also opens its disposable packages in an independent CLI process to assert
-the checkpoint tree and split ratio, rather than trusting rendered state.
-
-Set `CAMPAIGN_NATIVE_BIN` if the GUI is built elsewhere. The verifier requires
-Python 3 and a functioning Rune graphics adapter (Linux Mesa software Vulkan
-is sufficient). It captures screenshots and element/accessibility trees to a
-temporary directory by default; pass an output directory to retain artifacts.
-Use only disposable synthetic packages for verification, never original GM
-campaigns.
-
-Actual screenshots from the current slice:
-[empty startup](evidence/lifecycle-default.png),
-[dirty switch confirmation](evidence/lifecycle-pending.png),
-[reopened campaign](evidence/lifecycle-reopened.png),
-[paused GM inspecting Next](evidence/presenter-paused-gm.png),
-[paused GM inspecting Live](evidence/presenter-paused-live-gm.png),
-[held player frame](evidence/presenter-paused-player.png),
-[resumed player frame](evidence/presenter-resumed-player.png),
-and [native X11 OS-close result](evidence/presenter-x11-closed-gm.png).
-Workspace captures:
-[actual native X11 split and resized focus](evidence/workspace-x11-split.png),
-[dirty draft guarded during tab navigation](evidence/workspace-draft-guard.png),
-[named layout switch confirmation](evidence/workspace-layout-confirmation.png),
-[vertical layout with independent live Presenter](evidence/workspace-final.png),
-and [fresh GUI reopen](evidence/workspace-restored.png).
-Map captures (real imported synthetic raster and real X11 pointer input):
-[verified drag ghost and GM/Next split](evidence/map-x11-preview.png),
-[held player map](evidence/map-x11-held-player.png),
-[resumed player map](evidence/map-x11-resumed-player.png),
-[paused GM Next](evidence/map-next-gm.png),
-and [camera zoom checkpoint](evidence/map-camera-gm.png).
-Transport captures:
-[delayed Play permits independent GM preview interaction](evidence/worker-delayed-play-gm.png),
-[actual X11 immediate Stop before Save acknowledgement](evidence/worker-x11-immediate-stop.png),
-[actual X11 acknowledged Stop](evidence/worker-x11-stopped.png),
-and [accepted Save with uncertain follow-up refresh](evidence/worker-uncertain-refresh.png).
-The worker verifier uses a synthetic-only proxy forwarding real CLI requests,
-delaying or dropping responses to verify that no mutation is retried.
-
-Composition captures (actual native X11 pointer input and two distinct windows):
-[saved-source controls](evidence/presenter-layers-x11-controls.png),
-[held composed player frame](evidence/presenter-layers-x11-held.png),
-[GM Next after independently staging inventory](evidence/presenter-layers-x11-next.png),
-[resumed inventory with fresh available-views cue](evidence/presenter-layers-x11-resumed.png),
-[expired cue with presence retained](evidence/presenter-layers-x11-expired.png),
-and [acknowledged Stop](evidence/presenter-layers-x11-stopped.png).
-The real-host composition verifier exercises the saved directory, explicit
-spotlight, anonymous/public presence, hint categories and counted expiry,
-Pause, independently staged Next, Resume and Stop; a separate CLI process
-checks the persisted checkpoint. It does not use the development fixture feature.
-
-Item catalog captures (Rune scripted input against real CLI host packages):
-[typed item detail](evidence/item-detail.png),
-[saved catalog](evidence/item-catalog-saved.png),
-[reopened search and column preferences](evidence/item-catalog-reopen.png),
-[pinned Name during horizontal scrolling](evidence/item-catalog-horizontal.png),
-and [reopened horizontal/vertical scroll offsets](evidence/item-catalog-scroll-restored.png).
-Run `python apps/campaign-native/scripts/verify-item-catalog.py /tmp/item-evidence`
-from the repository root after building the host and native app. The verifier
-creates only synthetic packages and checks actual host calls and a separate
-readback of the saved item, definitions, inventory and Presenter checkpoint.
-
-Private story captures (real Rune scripted input and CLI readback):
-[private captured paragraph while Presenter is paused](evidence/quick-capture-paused.png),
-[accepted historical composite beat origin](evidence/thread-origin-set.png),
-and [explicitly cleared origin](evidence/thread-origin-clear.png).
-Run `python apps/campaign-native/scripts/verify-quick-capture-origin.py /tmp/story-evidence`.
-The verifier seeds a paused NPC checkpoint and synthetic story records, types
-through a deliberately delayed time heartbeat, checks that Save remains inert
-while the focused private text still accepts input, then captures, undoes,
-redoes and saves. It separately reopens, sets and clears the exact composite
-origin and reads the complete records and public checkpoint from a fresh CLI.
-
-Session place captures (real Rune scripted input and CLI readback):
-[accepted historical visit and exact planned place](evidence/session-places-saved.png)
-and [fresh package reopen](evidence/session-places-reopen.png).
-Run `python apps/campaign-native/scripts/verify-session-places.py /tmp/places-evidence`.
-The verifier uses duplicate pin IDs on different synthetic maps, a relinked
-historical pin, archived target rejection, each explicit authoring action,
-undo/redo and a second CLI process to verify the complete saved session,
-remaining campaign records, party placement and paused public checkpoint.
-
-The map verifier uses a new synthetic package for each capture; Pillow verifies
-both decoded public WebP and actual player screenshot pixels. No fixture feature
-is required for the map journey. The earlier feasibility captures remain
-historical evidence.
-
-## Explicit limits
-
-The owned child transport limits each NDJSON request to 16 MiB, each response
-to 128 MiB, pipe write/receive deadlines to 30 seconds, and graceful shutdown
-to a bounded wait. The worker never waits on the UI thread. This is not
-automatic crash recovery: after uncertain outcomes the GM must explicitly
-review retained drafts and reopen; no mutation is replayed. The transport
-terminates only its owned child, not an arbitrary descendant process tree.
-Serialization/deserialization CPU cost, duplicate decoded raster allocations,
-and cloning large accepted UI snapshots remain performance work. Path inputs
-are the initial lifecycle UI, not native file pickers.
-Bounded public card/portrait pixels are now decoded on the host worker from
-only embedded PNG/JPEG/WebP player frames; unsupported, over-budget or invalid
-images are placeholders, never filesystem or external URL lookups. The
-composition layer catalog is built only from acknowledged clean saved/open
-state and remains separate from unsaved working records. Hints expire through
-a guarded host tick; busy or recovery/Stop guards can defer expiry, and an
-uncertain or inconsistent tick is not automatically retried.
-
-There is no continuous full-featured rich-note caret/editor, complete GM asset import workflow, complete linked
-record authoring, drag-to-edge/center cross-pane docking, native compact searchable
-layout switcher and shortcuts, persisted non-map view scroll rendering outside the item catalog, sidebar resize and independent
-Presenter-mode workspace, full map creation/import authoring UI, arbitrary fog
-painting/overlay, grid/calibration controls, pins/party editing, token source
-placement, physical monitor targeting, complete Presenter tabs/framing or
-animated cue fade yet. Map RPC and decode now run on the worker; the 1.0–1.5 second measured
-blocking from the earlier synchronous map increment is historical evidence,
-not current UI behavior. Full large campaign/map performance parity remains
-unverified. Do not retire the existing
-reference frontend until documented parity gates pass.
-
-See [native feasibility plan](../../docs/rune-native-feasibility.md).
+- **New / Open / Save:** create an unsaved campaign, or open a portable
+  `.campaign` package through the native lifecycle controls. The first Save
+  requires an unused package folder; later saves write the active package.
+  Save Copy creates a separate package. Guard unresolved changes with
+  Save / Discard / Cancel when switching or closing; failed opens preserve
+  the active state. Review automatic recovery snapshots separately from
+  explicit Save. Restore is bounded and detached; Undo/Redo is session-only.
+  See [recovery](../../docs/native-auto-recovery-proof.md) and
+  [unapplied local buffer recovery](../../docs/native-unapplied-recovery-proof.md).
+- **GM workspace:** browse exact records and directories, select tabs, split
+  and arrange panes, use Back/Forward, and save or switch named layouts.
+  Layout and view state checkpoint separately from campaign authoring.
+  One unresolved local draft is guarded across supported focus and lifecycle
+  changes; Apply updates working state, Save checkpoints it. See
+  [workspace audit](../../docs/audit-ux-workspace.md) and
+  [draft navigation](../../docs/native-draft-navigation-proof.md).
+- **Records:** edit NPCs, locations, factions, items, sessions, threads,
+  inventory, and their supported private links and artwork; canonical faction
+  memberships and controlled public relationship permissions are distinct.
+  NPC focal placement affects the GM dossier only; faction banners remain
+  private. See the [record audit](../../docs/audit-records.md) and
+  [private artwork proof](../../docs/native-private-artwork-v28-proof.md).
+- **Fictional atlas:** import artwork, prepare and navigate maps, pins, markers,
+  grids and fog with the implemented GM tools and separate player-safe
+  projection. See the [atlas audit](../../docs/audit-atlas.md) for verified
+  behavior and remaining interaction/performance coverage.
+- **Presenter:** explicitly stage eligible saved content, Play, Pause, inspect
+  Live or Next, Resume to publish Next, or Stop to clear the independent player
+  window. GM navigation never stages player content. The player renderer
+  consumes strict public frames, not private GM records. The temporary
+  note-image spotlight requires preview and explicit confirmation; Pause
+  preserves Live, and Clear removes the cue without creating a permanent
+  Scene. The [projector audit](../../docs/audit-projector.md) and
+  [note spotlight proof](../../docs/native-note-spotlight-v30-proof.md)
+  describe the exact verified boundaries.
+- **Host transport:** a serial worker keeps host calls and image decoding off
+  the UI thread. Stop clears player output immediately and guards against
+  delayed publication. Uncertain mutation outcomes are not replayed; review
+  retained drafts, reconcile acknowledged state with an explicit read-only
+  refresh where supported, and explicitly reopen after transport uncertainty. See the [architecture](../../docs/backend-architecture.md) and
+  [large aggregate transport proof](../../docs/native-large-aggregate-transport-proof.md).
 
 ## Record search and archive
 
-Search and Archive are persisted semantic workspace destinations. Use Search
-for explicit name/title/location-ancestry discovery with kind and lifecycle
-filters; select a result to open its exact kind/ID. Archive is the primary
-removal workflow on focused records. Archived records offer Restore and a
-bounded GM-only read-only text summary with historical links; archived maps
-do not mount the editable canvas. Creature definitions and instances are
-separate destinations and currently read-only. Permanent deletion requires
-reviewing operational effects and a second explicit confirmation; it is an
-undoable destructive edit, not a privacy purge.
-
-Run `python3 apps/campaign-native/scripts/verify-record-lifecycle.py /tmp/record-evidence`
-after building the host and native app. It creates only synthetic packages,
-exercises actual Rune controls and real host actions, and checks saved records
-and unchanged Presenter frames through independent CLI readback. See the
-[Archive directory](evidence/record-lifecycle-archive-directory.png),
-[archived NPC](evidence/record-lifecycle-archived-npc.png),
-[deleted record tab](evidence/record-lifecycle-deleted.png),
-[archived map](evidence/record-lifecycle-archived-map.png), and
-[archived creature definition](evidence/record-lifecycle-creature-definition.png).
+Search and Archive are GM workspace destinations. Search selects exact record
+kinds and identities. Archive is the default removal workflow, preserving
+historical references; restore an archived record before editing. Permanent
+deletion requires explicit confirmation of effects and is not a privacy purge.
+The [record audit](../../docs/audit-records.md) details lifecycle coverage.
 
 ### Explicit item and story-thread public cards (v24)
 
-Open an active item or story-thread dossier and choose **Separate public
-card…**. The public title and description are initially empty, regardless of
-private dossier content or an old thread player reminder. **Apply public text**
-changes only the separate working card. New cards start hidden; use the
-independent **Reveal card** / **Hide card** control, or explicitly confirm
-**Remove card…**. The generic Save and navigation paths refuse an unresolved
-card draft; no card edit implicitly applies other record fields, stages a view,
-or saves the package. Archived records remain read only.
-
-After an explicit **Save**, only active saved cards with granted reveal
-permission appear as eligible Presenter base cards or spotlight sources.
-The player renderer accepts strictly typed literal title/description text
-(no record IDs, private metadata, image URLs, links or dossier fallback).
-Item catalog and session notes remain GM-only. Saved revocation cannot be
-used for a new exposure; a currently Paused Live frame is held exactly while
-the safe Next is separately staged, then Resume exposes that Next. Both the
-independent player window and persisted checkpoint are exercised.
-
-Reproduce the actual Rune and owned-host synthetic journey (requires compatible
-graphics adapter; no development fixture is used):
-
-```sh
-cargo build --locked -p campaign-cli
-cargo build --locked --manifest-path apps/campaign-native/Cargo.toml --features development-fixture
-python3 apps/campaign-native/scripts/verify-public-cards.py
-```
-
-The verifier checks separate Configure/Reveal/Hide, Save/Stage admission,
-archived exclusion, all unrelated private records and thread legacy reminders
-through independent CLI reopens, two-window held pixel equality before/after
-saved revocation, resumed story base/spotlight, and malformed/dropped
-acknowledgements without replay or publication. This does not make the private
-item catalog or story thread dossier itself public.
-
-Evidence: [GM public-card editor](evidence/native-public-card-gm.png),
-[held item card after revocation](evidence/native-public-card-held.png),
-[resumed story card and spotlight](evidence/native-public-card-resumed.png).
-
-Verification: native locked default and all-feature test suites passed 180
-tests each with strict Clippy; the complete real Rune verifier passed against
-a stable v24 host including all three uncertainty cases. The earlier native
-story editor journey also passed with unrevealed card staging disabled.
-
+A separate public card starts private and has its own title, description,
+and reveal permission. Apply card changes to working state, then Save
+explicitly. Cards never inherit private dossier content. Only active, saved, explicitly revealed cards are eligible
+for new exposures; an accepted Paused Live frame remains held until Resume.
+See the [projector audit](../../docs/audit-projector.md) and original
+[public-card milestone](../../docs/history/native-readme-through-pr1.md#explicit-item-and-story-thread-public-cards-v24).
 
 ## Private rich-note structure and formatting
 
-The NPC private notes, four session note sections in Edit mode, and two
-story-thread note sections share the same **Structure & format** controls.
-Select a sibling block to insert a paragraph, H2 heading, quote, bulleted or
-numbered list, or root two-column group; classic lists also accept a direct
-new item. Move an exact raw sibling up/down without reconstructing it. A
-recognized safe text block requires explicit confirmation before deletion
-unless it was newly inserted in the exact unchanged local structure. Unknown,
-media, metadata-bearing and last-sibling content is never removed by these
-controls. Selected simple text blocks can change paragraph/H2/quote style.
-Select an editable text field to explicitly apply or clear bold, italic,
-underline, strikethrough or code across the field or its exact retained
-single-field text selection. No cross-field selection or mark typing is
-implied.
+The bounded rich-note editor supports explicit structure, formatting, range
+and clipboard operations while preserving unrecognized note JSON. Private
+typed mentions open exact GM records and automatically computed backlinks
+remain GM-only. Local editor history and core working-state Undo/Redo are
+separate from explicit Save. See the [note structure](../../docs/native-rich-structure-proof.md),
+[rich fragment](../../docs/native-rich-fragment-proof.md), and
+[private mentions](../../docs/native-private-mentions-v29-proof.md) proofs.
+This is not a full continuous nested rich-text editor.
 
-The editor preserves the accepted raw note separately from its local working
-structure and text fields. Structural undo/redo is local, bounded and exact;
-intervening divergent text edits must be undone in their field before a
-matching history entry can apply, and remounts do not implement a continuous
-rich-text undo stack. Unfinished IME composition blocks structural changes and
-submission. Stale callbacks retain private input for explicit copy/discard
-instead of retargeting a new block or owner. Apply or ordinary Save submits one
-guarded owner edit, not separate structure/format RPCs. Unknown JSON, caption,
-image metadata, column widths, links and unrelated record fields roundtrip.
-No note operation publishes player output. Image blocks still use explicit
-placeholders; insertion/replacement via picker and in-note image rendering
-are separate work.
+## Build and launch
 
-See [native structural note verification](../../docs/native-rich-structure-proof.md).
+From the repository root with the configured Rust toolchain:
+
+```sh
+cargo build --locked -p campaign-cli --bin campaign
+cargo build --locked --manifest-path apps/campaign-native/Cargo.toml --bin campaign-native
+CAMPAIGN_HOST="$PWD/target/debug/campaign" \
+  apps/campaign-native/target/debug/campaign-native
+```
+
+`CAMPAIGN_HOST` explicitly selects the general host; adjust it and the GUI
+path if using a custom target directory. With the variable unset, the GUI
+looks for a sibling `campaign`, then its development fallback. Keep sibling
+executables together when staging distribution builds.
+
+The [development guide](../../docs/development.md) lists root workspace
+checks. For the nested GUI workspace run the corresponding checks, explicitly
+selecting the built host so real-host tests are exercised:
+
+```sh
+export CAMPAIGN_HOST="$PWD/target/debug/campaign"
+cargo fmt --manifest-path apps/campaign-native/Cargo.toml --all -- --check
+cargo test --manifest-path apps/campaign-native/Cargo.toml --locked
+cargo test --manifest-path apps/campaign-native/Cargo.toml --all-features --locked
+cargo clippy --manifest-path apps/campaign-native/Cargo.toml --all-targets --locked -- -D warnings
+cargo clippy --manifest-path apps/campaign-native/Cargo.toml --all-targets --all-features --locked -- -D warnings
+```
+
+All-feature checks are not distribution builds. The separate
+[Linux staging guide](../../docs/linux-native-distribution.md) builds the
+committed source as an isolated optimized, default-off sibling pair.
+
+## Synthetic development evidence
+
+The [Rust CI workflow](../../.github/workflows/rust.yml) lists the Linux
+Rune runtime and private X11 test dependencies (including software Vulkan,
+Xvfb, xdotool, X11 tools, ImageMagick, AT-SPI, and system Python Gio/Pillow).
+To reproduce the focused actual-input acceptance from the repository root
+after the default builds above, make a fresh sibling pair:
+
+```sh
+pair=$(mktemp -d)
+cp target/debug/campaign "$pair/campaign"
+cp apps/campaign-native/target/debug/campaign-native "$pair/campaign-native"
+/usr/bin/python3 apps/campaign-native/scripts/verify-optimized-candidate-x11.py \
+  "$pair/campaign-native" "$pair/lifecycle"
+/usr/bin/python3 scripts/verify-native-regressions.py \
+  --host "$pair/campaign" --native "$pair/campaign-native" \
+  --evidence "$pair/workspace" --case docking --case shell-modes
+```
+
+The sibling verifier uses the exact real host, without development fixtures
+or a proxy. The regression runner pins the binaries and records each actual
+case outcome. The [regression case dispositions](../../docs/native-regression-dispositions.md)
+keep original failures and targeted follow-ups distinct. Historical
+screenshots and verifier commands remain indexed in the
+[archived guide](../../docs/history/native-readme-through-pr1.md).
+
+Use only disposable synthetic packages for verification, never an original
+campaign. The older development-only fixture is default-off:
+`--features development-fixture` enables it, but seeding additionally
+requires `CAMPAIGN_DEVELOPMENT_FIXTURE_PATH` to name a new, unused synthetic
+package folder. It must not be enabled in a distribution build. The separate
+`campaign-debug` binary is also development-only and must not ship.
+
+## Explicit limits
+
+The [cutover readiness assessment](../../docs/native-cutover-readiness.md)
+and [requirements audit](../../docs/native-requirements-audit.md) distinguish
+verified slices from complete parity. Continuous nested rich editing,
+full local draft rehydration, broader workspace/atlas UX and performance
+coverage, and physical display acceptance remain incomplete. Private X11
+software-rendered evidence does not establish physical projector, Wayland,
+mixed-DPI, hotplug, or real desktop/IME behavior. Linux is the initial platform;
+Windows and macOS follow later. Representative owner packages must be tested
+only from verified backups. Third-party notices/redistribution and installer
+policy remain release gates, and the puzzle runtime is separately deferred.
+Keep the existing React/Tauri reference and original campaign data until
+verified parity and owner-approved cutover.
