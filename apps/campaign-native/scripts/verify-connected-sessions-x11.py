@@ -307,8 +307,14 @@ def proof():
                 return descend(gm_ref)
             def keyed(key):return wait(lambda:node(access,ref) if (ref:=find_ref(key)) else None)
             def click(key):
-                r=wait(lambda:r if (r:=keyed(key)) and ENABLED in r["states"] else None)
-                do_click(access,r)
+                def actionable():
+                    ref=find_ref(key)
+                    if ref is None:return None
+                    r=node(access,ref)
+                    return r if ENABLED in r["states"] and ACTION in r["interfaces"] and "click" in r.get("actions",[]) else None
+                # A remounted enabled node can briefly lack Action. Only
+                # read-only observation may retry; dispatch exactly once.
+                do_click(access,wait(actionable))
             def exists(key): return any(r["id"]==key for r in rows())
             def enabled(key): return exists(key) and ENABLED in keyed(key)["states"]
             def wire():
@@ -373,9 +379,22 @@ def proof():
             # re-enter explicit browser; no write occurs.
             before=wire_count("workspace.apply",sent=True);settled();click("npc-edit");wait(lambda:exists("description-field"))
             assert not exists("connected-load")
-            r=keyed("description-field");assert call(access,tuple(r["ref"]),COMPONENT,"GrabFocus")[0]
-            xdo("key","End");xdo("type"," PRIVATE DIRTY")
-            wait(lambda:keyed("description-field").get("text","").endswith(" PRIVATE DIRTY"))
+            # Edit may remount its field while a passive heartbeat settles.
+            # Observe the exact live editable reference and committed focus
+            # before the one physical key sequence; do not replay any input.
+            settled()
+            def field_ready(focused=False):
+                ref=find_ref("description-field")
+                if ref is None:return None
+                r=node(access,ref)
+                return r if ({EDITABLE,ENABLED,FOCUSED} if focused else {EDITABLE,ENABLED}) <= set(r["states"]) and r.get("text")=="Public guide" else None
+            r=wait(field_ready)
+            assert call(access,tuple(r["ref"]),COMPONENT,"GrabFocus")[0]
+            focused=wait(lambda:field_ready(True))
+            assert focused["ref"]==r["ref"]
+            xdo("key","--clearmodifiers","End")
+            xdo("type","--clearmodifiers","--delay",40," PRIVATE DIRTY")
+            wait(lambda:keyed("description-field").get("text")=="Public guide PRIVATE DIRTY")
             assert not exists("connected-open-0") and wire_count("workspace.apply",sent=True)==before
             settled();click("discard");wait(lambda:enabled("connected-load"))
             load("npc")

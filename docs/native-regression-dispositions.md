@@ -141,3 +141,18 @@ passed the targeted corrected verifier in
 both the completed inflight and accepted artwork PNGs have SHA-256
 `29948ac21555d80123975f34b0c6b051df0433ea7d14d374fb4ee54816a68a75`.
 The original failed case remains a baseline failure.
+
+- Fresh parity baseline connected-sessions failed with partial local text
+  and an unintended workspace position request before the intended dirty
+  check. The first corrected rerun independently hit an enabled Play node
+  without its remounted Action interface before dispatch. The verifier now
+  observes a complete exact enabled Action before one click, and the exact
+  current editable field, committed focus and full baseline text before
+  one physical suffix input; the whole expected draft and absence of
+  workspace writes are asserted. The same pinned baseline pair passed
+  `/tmp/native-parity-connected-admission-rechecked` with all original
+  private connected-session, fixed historical visit, typed navigation,
+  held-player and fresh-readback assertions. Measurements SHA-256
+  `9bd1f4b0eceb53ad869974064c166268b38a106fc87e6b3bdd5a482a40bb4efc`;
+  wire SHA-256 `17a1a7f02d41984e07df224e2ae87c72a21fcfb5fab171ce98c6fcf1cebe0f46`.
+  Neither original failed run is reclassified as passing.
