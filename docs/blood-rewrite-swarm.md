@@ -19,7 +19,7 @@ The lead should review all of `docs/` before planning the rewrite. Start with th
 | Where do the backend and UI meet? | [Headless architecture plan](headless-core-plan.md#proposed-architecture) and [process model](headless-core-plan.md#protocol-and-process-model) |
 | What’s hardest to reproduce in the UI? | [Frontend feasibility checklist](headless-core-plan.md#rune-feasibility-gates), including rich notes, maps, docking, and separate GM and player windows |
 
-The architecture plan describes the earlier Rune target. Carry forward its boundaries and product requirements, and recheck toolkit assumptions for Blood. Use the [tactical-map goal](../goal.md) for context on that slice. When a capability is unclear, check the current app and tests before treating an older design or readiness note as implemented behavior.
+The architecture plan describes the earlier Rune target. Carry forward its boundaries and product requirements, and recheck toolkit assumptions for Blood. The completed tactical-map slice is preserved in the [historical goal](history/tactical-map-goal.md). When a capability is unclear, check the current app and tests before treating an older design or readiness note as implemented behavior.
 
 ## Requirements and acceptance
 

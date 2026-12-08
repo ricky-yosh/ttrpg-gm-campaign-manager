@@ -1,36 +1,50 @@
-# Campaign manager documentation
+# Documentation guide
 
-Start with the [independent native requirements audit](native-requirements-audit.md) and [Native Rust migration checklist](rust-migration-checklist.md), then use the map below to trace product behavior back to its source and to a check. The legacy desktop remains a behavior reference until native Rune parity.
+## Current authority
 
-## Which source to use
+- [Product decisions](product-readiness/decisions.md) records owner-approved
+  behavior and unresolved product questions. Historical recommendations are
+  clearly labeled and do not override later decisions.
+- [Native requirements audit](native-requirements-audit.md) is the independent
+  evidence index and summarizes current parity and release gates.
+- [Rust migration checklist](rust-migration-checklist.md) maps product
+  requirements to implementation evidence and remaining gaps.
+- [Headless core plan](headless-core-plan.md) and
+  [backend architecture](backend-architecture.md) describe the Rust/Rune
+  architecture. The superseded source document is retained as
+  [historical backend architecture](history/backend-architecture-legacy.md). The
+  native application guide is in [apps/campaign-native](../apps/campaign-native/README.md).
+- [Development guide](development.md) and
+  [headless development guide](headless-development.md) provide build, run,
+  and verification commands.
 
-- **Product behavior:** Use explicit decisions and confirmed requirements in the feature documents. For example, use the [map requirements](map-requirements.md) for confirmed map behavior. If confirmed sources conflict, record the conflict for the owner and keep both references until it is settled.
-- **Current behavior:** Verify it in the current code and tests. Start with the [headless capability ledger](headless-development.md#capability-ledger-and-next-work) and [public CLI journeys](../crates/campaign-cli/tests/journeys.rs). Use the [development guide](development.md) for desktop checks. Evidence from the reference implementation does not establish native GUI parity.
-- **Architecture:** Use the [headless core plan](headless-core-plan.md) and [backend architecture](backend-architecture.md) for the Rust/Rune direction. The [Blood handoff](blood-rewrite-swarm.md) is historical. Carry forward confirmed behavior without assuming earlier tooling choices apply.
-- **Historical assessments and proposals:** Read the [Phase B results](headless-acceptance-map.md#phase-b-results) alongside the earlier acceptance baseline. The [readiness report](product-readiness/README.md), [workflow inventory](product-readiness/workflow-inventory.md), and [open decisions](product-readiness/decisions.md) provide context and known gaps. The [brainstorm](brainstorm-doc.md) and [maps and locations discussion brief](maps-locations-design-brief.md) contain ideas and proposals. Keep proposals, prototypes, and deferred features visible with their original status.
+## Product requirements
 
-## Historical requirements map and reference evidence
+Use the feature documents for detailed behavior: [NPC presentation](npc-presentation-design.md),
+[player presentation](player-presentation.md), [UI and workspace](ui-ux.md),
+[data model](data-model.md), [sessions](sessions.md), [story threads](story-threads.md),
+[items](items.md), [inventory](inventory.md), [locations](locations.md),
+[factions](factions.md), [maps](maps.md), [map requirements](map-requirements.md),
+and [image import](image-import.md). These documents may contain proposals or
+historical designs; use the owner decision register to resolve conflicts.
 
-The table below preserves earlier gaps and reference implementation links. It is not a current status ledger; use the independent native audit and migration checklist for current implementation and verification status.
+## Evidence and release gates
 
-| Area | Requirements and design | Reference evidence or gap |
-| --- | --- | --- |
-| Campaign lifecycle and storage | [Campaign folder and image storage](backend-architecture.md#campaign-folder-and-image-storage-v1-decision), [campaign lifecycle journey](headless-acceptance-map.md#1-campaign-lifecycle-new-open-inspect-save-switch) | [Storage and compatibility](headless-development.md#storage-and-compatibility) records package versions and asset verification, including [atomic first save](headless-development.md#atomic-first-save-and-adoption) and [verified Save Copy](headless-development.md#verified-save-copy). Automatic recovery of unsaved drafts remains open. |
-| NPCs and statblocks | [NPC design](npc-presentation-design.md), [data model and field sets](data-model.md#statblock-field-sets) | [NPC authoring journey](headless-acceptance-map.md#2-npc-authoring-identity-rich-notes-dossier-presentation) covers editing and stored dossier data. Player publication is a separate workflow. |
-| Locations, factions, and relationships | [Locations](locations.md), [factions](factions.md), [supported relationships](headless-acceptance-map.md#9-supported-relationships) | The [cross-record CLI journey](../crates/campaign-cli/tests/journeys.rs) exercises record links and persistence. Faction chart persistence and general relationship ownership and lifecycle remain open. |
-| Items and party inventory | [Items and custom fields](items.md), [party inventory](inventory.md) | [CLI journeys](../crates/campaign-cli/tests/journeys.rs) exercise field changes and compound undo. [Desktop inventory tests](../ttrpg-gm-cm-app/tests/inventory.test.mjs) cover private-field exclusion and paused snapshots. |
-| Story threads and game sessions | [Story threads](story-threads.md), [sessions, beats, and references](sessions.md) | [Headless session persistence](sessions.md#headless-persistence) covers saved notes, beats, and session-owned references. The desktop session editor is a memory-only prototype. Visits, general backlinks, and session-to-pin links remain open. |
-| Maps and encounters | [Map requirements](map-requirements.md), [atlas and exploration behavior](maps.md), [creature and NPC model](data-model.md#bestiary-creature-instances-and-npcs) | [Map acceptance journeys](map-requirements.md#10-public-contract-acceptance-journeys) and [headless geometry and movement](maps.md#headless-map-geometry-implemented-first-slice) distinguish proven calibration, snapping, measurement, token movement and [bounded fog/player-safe projection](headless-development.md#map-fog-per-placement-visibility-and-player-safe-map-publication) from gaps such as initiative, attack templates and native map rendering. |
-| Rich notes, media, and assets | [Visual note requirements](data-model.md#visual-notes-and-document-format), [image import](image-import.md) | [Notes and assets journey](headless-acceptance-map.md#10-notes-and-assets) and [desktop image checks](development.md#try-campaign-persistence) cover storage and conversion. A [native Rune UI proof](rune-native-feasibility.md) still needs to demonstrate editing and preservation of representative rich documents. |
-| Player presentation | [Player presentation](player-presentation.md), [NPC presenter behavior](npc-presentation-design.md#presenter-and-player-window-behavior) | [Player-safe presentation acceptance](headless-acceptance-map.md#13-player-safe-presentation) records the partial desktop baseline. The headless contract has no player-safe projection or playback. |
-| Workspace, platform, and edit history | [UI and workspace](ui-ux.md), [history requirements](headless-acceptance-map.md#11-campaign-edit-history-undoredo), [desktop feasibility checks](headless-core-plan.md#rune-feasibility-gates) | [Headless history policy](headless-development.md#history-policy) describes saved-edit undo/redo. [Desktop navigation tests](../ttrpg-gm-cm-app/tests/session-navigation.test.mjs) cover workspace behavior. Verify rendering, windows, and native integrations separately. |
-| CLI and operational behavior | [Protocol and process model](headless-core-plan.md#protocol-and-process-model), [compatibility and operational safety](headless-acceptance-map.md#15-compatibility-determinism-and-operational-safety) | [Implemented contract](headless-development.md#implemented-contract) and [CLI journeys](../crates/campaign-cli/tests/journeys.rs) cover discovery, structured errors, revisions, locks, and persistence. Output schemas and event subscriptions remain gaps. |
-| Future concepts | [Brainstorm](brainstorm-doc.md), [future and prototype areas](product-readiness/workflow-inventory.md#5-future-proposed-and-prototype-only-areas) | Puzzles, shared bestiary import and synchronization, crafting, loot, and media cues need explicit scope and acceptance criteria before implementation tasks. |
+The domain audits linked from the [native requirements audit](native-requirements-audit.md)
+retain detailed checks and limitations. Individual `native-*-proof.md` reports
+retain reproducible interaction evidence; historical failures remain labeled
+as historical. See [Linux distribution](linux-native-distribution.md) and
+[physical acceptance gates](native-physical-qualification.md) for packaging
+and hardware status. [Puzzle runtime feasibility](puzzle-runtime-feasibility.md)
+is research only; no runtime is approved.
 
-## Plan and verify from the sources
+## Historical context
 
-1. List each confirmed requirement with a source section link, the behavior it describes, and the phase that will cover it. Record approved deferrals and unresolved decisions with their owners. Preserve proposals as candidates.
-2. Give each in-scope requirement an owning task and an acceptance check, such as a named CLI journey, a fixture compatibility check, or a manual desktop scenario. One task can cover several requirements. Make any evidence gap explicit in the task brief.
-3. Collect the check results on the task. Record the command or manual steps, the observed result, and any remaining gap. Before calling a phase complete, reconcile each requirement in that phase with passing evidence or an explicit owner-approved deferral.
-
-For example, an NPC persistence task can cite the [NPC authoring journey](headless-acceptance-map.md#2-npc-authoring-identity-rich-notes-dossier-presentation), then require the same edit, undo, save, and reopen checks against both the reference CLI and the native replacement. Successful output from the current CLI establishes a backend baseline, not GUI parity. Record native interaction evidence separately.
+[Headless acceptance map](headless-acceptance-map.md) preserves the earlier
+headless implementation baseline and Phase B results. It is historical context,
+not a current parity ledger. The [product readiness assessment](product-readiness/README.md)
+and [workflow inventory](product-readiness/workflow-inventory.md) retain earlier
+gap analysis and its provenance. [Brainstorm](brainstorm-doc.md),
+[maps and locations design brief](maps-locations-design-brief.md), and the
+[archived tactical-map goal](history/tactical-map-goal.md) retain proposals and
+completed-slice context; they do not supersede current requirements or decisions.

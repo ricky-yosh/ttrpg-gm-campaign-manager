@@ -1,3 +1,14 @@
+# Archived tactical-map implementation goal
+
+**Status: historical and completed.** This is the original tactical-map goal
+prompt retained for provenance. It is not current product or engineering
+authority; use [map requirements](../map-requirements.md), the
+[headless core plan](../headless-core-plan.md), and the
+[Rust migration checklist](../rust-migration-checklist.md) for current scope
+and verification.
+
+---
+
 # Goal: Build headless map tokens, creature identities, and movement previews
 
 Build the next bounded tactical-map workflow in the shared Rust core and public

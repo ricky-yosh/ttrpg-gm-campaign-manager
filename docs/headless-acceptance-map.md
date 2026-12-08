@@ -1,10 +1,11 @@
 # Headless campaign-authoring acceptance map and run plan
 
-Status: **Approved; Phase B implemented and verified on 2026-11-07.** This
-document is the durable acceptance map for the headless campaign-authoring run
-described in [goal.md](../goal.md). The baseline evidence table below records the
-pre-implementation state at commit `b187289`; the Phase B results section at the
-end records the implemented capabilities and current checks.
+Status: **Historical; Phase B was implemented and verified on 2026-11-07.** This
+document preserves the earlier headless campaign-authoring baseline and Phase B
+results. Its baseline evidence table records the pre-implementation state at
+commit `b187289`; it is not the current parity or acceptance authority. Use the
+[native requirements audit](native-requirements-audit.md) and
+[Rust migration checklist](rust-migration-checklist.md) for current status.
 
 Status labels used throughout:
 
@@ -18,10 +19,10 @@ Status labels used throughout:
   confirmed headless direction. The *product behavior* may still be required.
 - **Future** — explicitly deferred product work, not part of this run.
 
-The confirmed direction in goal.md takes precedence over older React/Tauri
-architecture proposals. Product requirements in the feature documents remain
-sources for behavior; React state ownership, Zustand navigation, Tauri command
-shape, and a React-based final shell are not constraints on the target core.
+The confirmed Rust/Rune architecture and owner decisions take precedence over
+older React/Tauri proposals. Product requirements in the feature documents
+remain sources for behavior; React state ownership, Zustand navigation, Tauri
+command shape, and a React-based final shell are not constraints on the target.
 
 ## Baseline evidence (before implementation)
 
@@ -44,7 +45,7 @@ of this plan, not a broad refactor.
 
 ## Authority and interpretation rules
 
-1. **Confirmed direction** (goal.md): UI-independent Rust core; embedded Turso
+1. **Confirmed direction** (recorded in the [headless core plan](headless-core-plan.md) and current architecture documents): UI-independent Rust core; embedded Turso
    Database (Rust engine, not Turso Cloud/libSQL); JSON-RPC over stdio plus a
    machine-readable CLI; independent headless CLI sessions; preserve campaign
    data and format; keep the React/Tauri app as reference; build Rune later.
@@ -77,8 +78,8 @@ classification, and the public-contract journey that will prove it.
 - **Sources:** [headless-core-plan](headless-core-plan.md) §Protocol and process
   model (100–125), §Migration strategy (127–151); [headless-development](headless-development.md)
   §Implemented contract (73–88), §Sources and migration boundary (90–101);
-  [backend-architecture](backend-architecture.md) §Current persistence prototype
-  (15–39); goal.md engineering rules.
+  [historical backend architecture](history/backend-architecture-legacy.md) §Current persistence prototype
+  (15–39); historical engineering rules.
 - **Status:** Confirmed for create/open/inspect/save/dirty-switch safety.
   Save Copy, backup, crash recovery, and autosave are Proposed/Future.
 - **Current evidence:** `crates/campaign-cli/tests/journeys.rs` covers new,
@@ -180,7 +181,7 @@ classification, and the public-contract journey that will prove it.
 ### 6. Item catalog and custom fields
 
 - **Sources:** [items](items.md) all; [data-model](data-model.md) (28–29);
-  goal.md default scope (inventory, notes/assets).
+  the earlier headless scope (inventory, notes/assets).
 - **Status:** Confirmed saved catalog in SQLite v7, including field definitions
   and typed values; no built-in rarity/tier; definitions are separate from item
   values; only adding definitions is confirmed, while editing/deleting
@@ -250,7 +251,7 @@ classification, and the public-contract journey that will prove it.
 - **Sources:** [npc-presentation-design](npc-presentation-design.md) (19–25);
   [locations](locations.md) (11, 15); [factions](factions.md) (17–21);
   [story-threads](story-threads.md) (13–15); [data-model](data-model.md) (35);
-  [backend-architecture](backend-architecture.md) §Command model (139–142).
+  [historical backend architecture](history/backend-architecture-legacy.md) §Command model (139–142).
 - **Status:** Confirmed for NPC→NPC relationships, NPC→location and
   NPC→faction links (one target per kind, optional label, missing targets
   retained), location hierarchy, map attachments/pins, and thread→record links.
@@ -281,7 +282,7 @@ classification, and the public-contract journey that will prove it.
 
 - **Sources:** [data-model](data-model.md) §Visual notes (55–72);
   [image-import](image-import.md) §Import flow (5–16), §Behavior (31–42),
-  §Undo/redo (44–54); [backend-architecture](backend-architecture.md)
+  §Undo/redo (44–54); [historical backend architecture](history/backend-architecture-legacy.md)
   §Campaign folder and image storage (153–166); [npc-presentation-design](npc-presentation-design.md)
   (46–64).
 - **Status:** Confirmed for versioned Plate JSON, inline images with captions and
@@ -307,10 +308,10 @@ classification, and the public-contract journey that will prove it.
 
 ### 11. Campaign-edit history (undo/redo)
 
-- **Sources:** [backend-architecture](backend-architecture.md) §Undo and redo
+- **Sources:** [historical backend architecture](history/backend-architecture-legacy.md) §Undo and redo
   (182–200), §Decisions to settle (195–200); [headless-core-plan](headless-core-plan.md)
   question 2 (173–175); [headless-development](headless-development.md)(86, 131);
-  goal.md history rules.
+  the earlier history rules.
 - **Status:** Undo/redo is Confirmed as a product requirement. The current
   per-NPC, 100-entry, in-memory history is documented implemented behavior.
   Campaign-wide history and restart durability are Unresolved; the plan
@@ -358,8 +359,8 @@ classification, and the public-contract journey that will prove it.
 - **Sources:** [player-presentation](player-presentation.md) all;
   [npc-presentation-design](npc-presentation-design.md) §Presenter and player
   window (97–105); [headless-core-plan](headless-core-plan.md) (125);
-  [backend-architecture](backend-architecture.md) §Player-facing state (168–180);
-  goal.md player-safety rules.
+  [historical backend architecture](history/backend-architecture-legacy.md) §Player-facing state (168–180);
+  the earlier player-safety rules.
 - **Status:** Confirmed as a safety principle: GM inspection and player-safe
   projections are different contracts; ordinary authoring must not publish;
   private fields must be excluded from player payloads, not hidden visually.
@@ -380,9 +381,9 @@ classification, and the public-contract journey that will prove it.
 
 ### 14. Workspace, navigation, and frontend/platform behavior
 
-- **Sources:** [ui-ux](ui-ux.md) (5–38, 96–123); [backend-architecture](backend-architecture.md)
+- **Sources:** [ui-ux](ui-ux.md) (5–38, 96–123); [historical backend architecture](history/backend-architecture-legacy.md)
   §Workspace navigation (121–129); [headless-core-plan](headless-core-plan.md)
-  (66–74); goal.md.
+  (66–74); earlier engineering rules.
 - **Status:** Dockview/Zustand navigation is the current desktop implementation
   (Proposed for the final Rune shell). Workspace restoration is Confirmed
   product behavior. Core-owned navigation/editor sessions are Proposed/Future.
@@ -406,7 +407,7 @@ classification, and the public-contract journey that will prove it.
 
 - **Sources:** [headless-core-plan](headless-core-plan.md) §Turso storage gate
   (84–98), §Validation (153–169); [headless-development](headless-development.md)
-  (90–114); goal.md data/testing rules.
+  (90–114); earlier data/testing rules.
 - **Status:** Confirmed requirements: pinned Turso, real storage, v1–v7
   compatibility, deterministic clocks/IDs, no blind retries, no unexpected
   network, failed operations leave state/history/persistence unchanged.
@@ -447,7 +448,7 @@ classification, and the public-contract journey that will prove it.
    proposed. The plan recommends a single campaign-wide in-memory stream with
    NPC compatibility endpoints. This changes the desktop only when history
    contains multiple record types (which the desktop does not yet create).
-7. **Items and story threads are not named in goal.md's default scope**, but
+7. **Items and story threads are not named in the earlier default scope**, but
    they are current saved record types and v6/v7 compatibility is required.
    Resolution: include them for preservation and minimal CRUD, not as a broad
    feature expansion.

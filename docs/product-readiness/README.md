@@ -22,7 +22,7 @@ the tests. It did not implement or fix product behavior.
 Git revision `f0c997b` (`Add headless campaign persistence workflows`). The
 worktree was already dirty before this run: the CLI source/manifest/tests, the
 shared campaign assets/repository/storage modules, `docs/headless-development.md`,
-and `goal.md` were modified. Those changes were not edited, reverted, or cleaned
+and the then-current root `goal.md` were modified. Those changes were not edited, reverted, or cleaned
 up here. All top-level documents in `docs/` were read, plus `AGENTS.md`, the
 desktop frontend, shared campaign module, CLI, and tests. Toolchain: Rust
 1.99.1, Node 26.12.1, pnpm 12.6.0; no CodeGraph index was present.

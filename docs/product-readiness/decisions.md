@@ -307,7 +307,7 @@ copies.”
 release, or is the current “Save As + copy the folder yourself” behavior an
 acceptable documented limitation?
 
-**Requirement and contradiction.** [Backend architecture](../backend-architecture.md)
+**Requirement and contradiction.** [Backend architecture](../history/backend-architecture-legacy.md)
 lines 39 and 164 require a consistent backup and describe a Save Copy that
 captures the database and every referenced asset; line 39 says the app does not
 provide Save Copy, ZIP export, pruning, or crash recovery. The desktop exposes
@@ -333,7 +333,7 @@ change, no recovery journal exists.
   copy documented as the fallback. Do not claim crash recovery.
 - **B. Treat Save As plus the documented folder copy as sufficient for v1.**
   Smaller and honest if the UI and docs say exactly what is guaranteed; it does
-  not satisfy the current backend-architecture wording about a verified backup.
+  not satisfy the historical backend-architecture wording about a verified backup.
 - **C. Add autosave plus a recovery journal.** This addresses crash loss but is a
   larger storage and lifecycle change; it also creates new draft/persistence
   semantics for every record type.
