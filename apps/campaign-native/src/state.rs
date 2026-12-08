@@ -8966,6 +8966,7 @@ pub struct State {
     generation: u64,
     stop_requested: bool,
     stop_from_player_close: bool,
+    stop_canceled_play: bool,
     deferred_exit: Option<bool>,
     deferred_confirm: Option<Decision>,
     confirmed_exit_after_stop: Option<bool>,
@@ -9627,6 +9628,7 @@ impl State {
             generation: 1,
             stop_requested: false,
             stop_from_player_close: false,
+            stop_canceled_play: false,
             deferred_exit: None,
             deferred_confirm: None,
             confirmed_exit_after_stop: None,
@@ -12047,6 +12049,7 @@ impl State {
             self.reconciling = false;
             self.stop_requested = false;
             self.stop_from_player_close = false;
+            self.stop_canceled_play = false;
             self.deferred_exit = None;
             self.deferred_confirm = None;
             self.confirmed_exit_after_stop = None;
@@ -19976,7 +19979,9 @@ impl State {
             PresenterAction::New => {
                 self.active_path.is_some() && self.campaign.is_some() && !self.blocked()
             }
-            PresenterAction::Play => self.presenter_ready(),
+            PresenterAction::Play => {
+                self.presenter_ready() && (self.model.active() || self.mode_navigation_allowed())
+            }
             PresenterAction::Pause => {
                 self.presenter_ready()
                     && self
@@ -20479,6 +20484,7 @@ impl State {
                     self.toggle_shell_mode();
                 }
             }
+            Intent::Play => self.present(PresenterAction::Play),
             Intent::CloseSurface(surface) => self.close_owner_surface(surface),
             Intent::Campaign(action) => {
                 // The requested close/open/new follows a verified Save or
@@ -20931,6 +20937,29 @@ impl State {
                     shell::Mode::Presenter => "shell-mode-presenter",
                 },
                 tx.by_keys(),
+            );
+        }
+    }
+    /// Mode changes after a verified output lifecycle operation still obey
+    /// every clean local-workspace guard. A late IME/editor input must never
+    /// be discarded merely because Play or Stop has been acknowledged.
+    fn transition_shell_after_output(&mut self, mode: shell::Mode) {
+        if self.shell_mode == mode {
+            return;
+        }
+        let status = self.model.status.clone();
+        self.toggle_shell_mode();
+        if self.shell_mode == mode {
+            // Keep the authoritative output acknowledgement/status rather
+            // than replacing it with an ordinary manual-mode-switch notice.
+            self.model.status = status;
+        } else if self.draft_dirty() {
+            self.model.status = format!(
+                "{status} Local draft retained; resolve it before switching workspace modes."
+            );
+        } else {
+            self.model.status = format!(
+                "{status} Current workspace retained until pending local interaction is resolved."
             );
         }
     }
@@ -22589,6 +22618,19 @@ impl State {
         {
             return;
         }
+        if matches!(action, PresenterAction::Play)
+            && !self.model.active()
+            && self.shell_mode == shell::Mode::Gm
+            && self.draft_dirty()
+        {
+            // The automatic GM→Presenter transition is a real navigation.
+            // Resolve its one draft before even creating an output ticket
+            // or a projector window, not after publishing saved content.
+            if self.draft_navigation_prompt_available() {
+                self.begin_draft_transition(crate::draft_navigation::Intent::Play);
+            }
+            return;
+        }
         if !matches!(action, PresenterAction::Play) || self.output_ticket.is_some() {
             self.report(move |m| m.present(action));
             return;
@@ -22639,6 +22681,16 @@ impl State {
         }
     }
     fn request_stop(&mut self) {
+        if self.draft_transition.as_ref().is_some_and(|transition| {
+            matches!(transition.intent, crate::draft_navigation::Intent::Play)
+        }) {
+            // Stop supersedes the not-yet-dispatched Play even if an explicit
+            // Apply or Save is already in flight. Drain that authorized
+            // operation normally; with no transition, never dispatch another
+            // Save or Play and never discard its retained local draft.
+            self.draft_transition = None;
+            self.stop_canceled_play = true;
+        }
         self.note_copy_epoch.revoke();
         self.deferred_gm_navigation = None;
         self.settings = None;
@@ -22656,22 +22708,30 @@ impl State {
             return;
         }
         self.stop_requested = true;
-        self.model.status = "Player cleared immediately. Waiting for authoritative Stop…".into();
+        self.model.status =
+            self.stop_progress("Player cleared immediately. Waiting for authoritative Stop…");
         if !self.busy() {
             self.submit_stop();
+        }
+    }
+    fn stop_progress(&self, detail: impl AsRef<str>) -> String {
+        if self.stop_canceled_play {
+            format!("Pending Play canceled. {}", detail.as_ref())
+        } else {
+            detail.as_ref().into()
         }
     }
     fn submit_stop(&mut self) {
         if self.failed {
             self.model.status =
-                "Player cleared; host unavailable, Stop outcome not confirmed.".into();
+                self.stop_progress("Player cleared; host unavailable, Stop outcome not confirmed.");
             return;
         }
         let reconcile = self.reconcile_required.is_some();
         if reconcile && self.model.npc_draft_dirty() {
             self.recovery_draft = Some(self.model.description.text.clone());
         }
-        if let Err(error) = self.submit(
+        match self.submit(
             Box::new(move |m| {
                 if reconcile {
                     // Valid but unsupported mutation acknowledgement may have
@@ -22686,7 +22746,15 @@ impl State {
             }),
             true,
         ) {
-            self.model.status = format!("Player cleared; Stop not confirmed: {error}");
+            Err(error) => {
+                self.model.status =
+                    self.stop_progress(format!("Player cleared; Stop not confirmed: {error}"));
+            }
+            Ok(()) if self.stop_canceled_play => {
+                self.model.status = self
+                    .stop_progress("Player cleared immediately. Waiting for authoritative Stop…");
+            }
+            Ok(()) => {}
         }
     }
     pub fn confirm_pending(&mut self, decision: Decision) {
@@ -23366,7 +23434,7 @@ impl State {
             self.editor_conflict =
                 Some("Host unavailable; retained draft cannot be retried automatically.".into());
         }
-        self.model.status = error;
+        self.model.status = self.stop_progress(error);
         if let Some(worker) = &mut self.worker {
             worker.shutdown();
         }
@@ -24615,8 +24683,16 @@ impl State {
                 self.reconcile_required = Some("Refresh incomplete".into());
             }
         }
+        let accepted_start = outcome.error.is_none()
+            && !outcome.stopping
+            && prior_playback == Some(Playback::Stopped)
+            && self.model.raise_player;
         if let Some(error) = outcome.error {
-            self.model.status = error;
+            self.model.status = if outcome.stopping {
+                self.stop_progress(error)
+            } else {
+                error
+            };
             if outcome.stopping {
                 self.stop_requested = true;
                 self.close_player_ui();
@@ -24628,6 +24704,9 @@ impl State {
             if std::mem::take(&mut self.stop_from_player_close) {
                 self.model.status =
                     "Player window closed. Presentation stopped; checkpoint retained.".into();
+            }
+            if std::mem::take(&mut self.stop_canceled_play) {
+                self.model.status = "Pending Play canceled. Player output stopped; already accepted changes retained.".into();
             }
             if let Some(quit) = self.confirmed_exit_after_stop.take() {
                 if (self.draft_dirty() || self.recovery_draft.is_some())
@@ -24641,6 +24720,7 @@ impl State {
                 }
                 return;
             }
+            self.transition_shell_after_output(shell::Mode::Gm);
         }
         if self.stop_requested {
             self.close_player_ui();
@@ -24651,6 +24731,24 @@ impl State {
             return;
         }
         self.adopt_player_ui();
+        // Only explicit Play's accepted independent public frame can raise
+        // a player window. Do not switch modes during a delayed/rejected
+        // Play, a re-raise while already active, or lost projector placement.
+        if accepted_start
+            && !self.stop_requested
+            && self.model.active()
+            && self.model.has_accepted_player_frame()
+            && self.output_ticket.is_some_and(|ticket| {
+                self.player_window.as_ref().is_some_and(|connection| {
+                    connection.ticket == ticket
+                        && !connection.closed.load(Ordering::Acquire)
+                        && connection.valid.load(Ordering::Acquire)
+                        && connection.authorized.load(Ordering::Acquire)
+                })
+            })
+        {
+            self.transition_shell_after_output(shell::Mode::Presenter);
+        }
         if !self.busy() {
             if let Some(decision) = self.deferred_confirm.take() {
                 self.confirm_pending(decision);
@@ -25218,11 +25316,21 @@ impl State {
                     changed = true;
                 }
                 Ok(Some(Event::Completed(completion))) => {
+                    let prior_mode = self.shell_mode;
                     match completion.result {
                         Ok(outcome) => self.adopt(completion.ticket, outcome),
                         Err(error) => self.fail_closed(format!(
                             "Host work failed: {error:?}; no automatic retry."
                         )),
+                    }
+                    if self.shell_mode != prior_mode {
+                        tx.focus_when_shown(
+                            match self.shell_mode {
+                                shell::Mode::Gm => "shell-mode-gm",
+                                shell::Mode::Presenter => "shell-mode-presenter",
+                            },
+                            tx.by_keys(),
+                        );
                     }
                     changed = true;
                 }

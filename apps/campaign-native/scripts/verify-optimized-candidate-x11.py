@@ -18,6 +18,7 @@ import tempfile
 import time
 
 from gi.repository import Gio, GLib
+from presenter_mode_proof import return_gm_after_play
 from PIL import Image, ImageChops
 
 A = "org.a11y.atspi.Accessible"
@@ -365,6 +366,7 @@ def main():
             player_ref = wait(lambda:native_ref("Player preview"),"player AT-SPI window")
             xdo("windowmove",player,2000,30)
             xdo("windowactivate","--sync",gm_wid)
+            return_gm_after_play(access,gm)
             wait(lambda:OLD_PUBLIC in public_content() and NAME in public_content(),"initial public card")
             click("pause")
             wait(lambda:enabled("resume") and not enabled("pause"),"paused control state")

@@ -5161,6 +5161,120 @@ fn sidebar_scope_rejects_stale_mode_and_dirty_text_and_uses_independent_default(
     assert!(!ui.shell_mode_allowed());
 }
 #[test]
+fn stopped_play_prompts_before_output_and_ack_mode_switch_never_discards_late_draft() {
+    let mut ui = npc_editor_fixture();
+    ui.model.active_path = Some("/tmp/synthetic.campaign".into());
+    ui.model.presenter = Some(
+        serde_json::from_value(serde_json::json!({
+            "campaignId":"campaign","presentationRevision":7,"status":"stopped",
+            "checkpointPaused":false,"elapsedMs":0,
+            "liveSelection":{"kind":"blank"},"nextSelection":{"kind":"blank"},
+            "live":{"kind":"blank"},"next":{"kind":"blank"}
+        }))
+        .unwrap(),
+    );
+    let workspace_revision = ui.workspace.as_ref().unwrap().workspace_revision;
+    ui.model.description.replace_text("PRIVATE unresolved local description");
+    assert!(ui.draft_dirty());
+    assert!(ui.presenter_action_enabled(PresenterAction::Play));
+    ui.present(PresenterAction::Play);
+    let transition = ui.draft_transition.as_ref().unwrap();
+    assert!(matches!(
+        transition.intent,
+        crate::draft_navigation::Intent::Play
+    ));
+    let epoch = transition.epoch;
+    assert_eq!(ui.shell_mode, shell::Mode::Gm);
+    assert!(ui.output_ticket.is_none() && ui.player_window.is_none());
+    assert!(!ui.model.active());
+    ui.confirm_draft_transition(epoch, Decision::Cancel);
+    assert!(ui.draft_transition.is_none());
+    assert_eq!(ui.description.text, "PRIVATE unresolved local description");
+    // An accepted output may race a late editor callback: mode adoption is
+    // still local and must not discard it. The actual Play acknowledgement
+    // and window guards are exercised in the independent GUI proof.
+    ui.model.status = "Accepted Play".into();
+    ui.transition_shell_after_output(shell::Mode::Presenter);
+    assert_eq!(ui.shell_mode, shell::Mode::Gm);
+    assert_eq!(ui.description.text, "PRIVATE unresolved local description");
+    assert!(ui.status.contains("Local draft retained"));
+    ui.discard_external_draft();
+    assert!(!ui.draft_dirty());
+    ui.model.status = "Accepted Play".into();
+    ui.transition_shell_after_output(shell::Mode::Presenter);
+    assert_eq!(ui.shell_mode, shell::Mode::Presenter);
+    assert_eq!(ui.status, "Accepted Play");
+    ui.model.status = "Accepted Stop".into();
+    ui.transition_shell_after_output(shell::Mode::Gm);
+    assert_eq!(ui.shell_mode, shell::Mode::Gm);
+    assert_eq!(ui.status, "Accepted Stop");
+    assert_eq!(
+        ui.workspace.as_ref().unwrap().workspace_revision,
+        workspace_revision
+    );
+    assert_eq!(ui.presenter.as_ref().unwrap().presentation_revision, 7);
+}
+
+#[test]
+fn sticky_stop_cancels_pending_play_prompt_and_drains_authorized_apply_or_save() {
+    use crate::draft_navigation::{Intent, Phase};
+    let mut ui = npc_editor_fixture();
+    ui.model.active_path = Some("/tmp/synthetic-stop-pending-play.campaign".into());
+    ui.model.presenter = Some(
+        serde_json::from_value(serde_json::json!({
+            "campaignId":"campaign","presentationRevision":7,"status":"stopped",
+            "checkpointPaused":false,"elapsedMs":0,
+            "liveSelection":{"kind":"blank"},"nextSelection":{"kind":"blank"},
+            "live":{"kind":"blank"},"next":{"kind":"blank"}
+        }))
+        .unwrap(),
+    );
+    const DRAFT: &str = "PRIVATE retained despite Stop";
+    ui.model.description.replace_text(DRAFT);
+    ui.present(PresenterAction::Play);
+    assert!(
+        ui.draft_transition.as_ref().is_some_and(|t| {
+            matches!(t.intent, Intent::Play) && matches!(t.phase, Phase::Prompt)
+        })
+    );
+    ui.request_stop();
+    assert!(ui.draft_transition.is_none());
+    assert!(ui.stop_requested && ui.stop_canceled_play);
+    assert_eq!(ui.description.text, DRAFT);
+    assert!(ui.status.starts_with("Pending Play canceled."));
+    assert!(ui.output_ticket.is_none() && ui.player_window.is_none());
+    assert!(!ui.poll_draft_transition());
+
+    // Simulate a fresh already-authorized transition in the fixture. A
+    // real worker owns the accepted ticket and remains busy during Stop;
+    // the test transport intentionally has no host or persistence side effect.
+    for saving in [false, true] {
+        ui.stop_requested = false;
+        ui.stop_canceled_play = false;
+        ui.present(PresenterAction::Play);
+        assert!(ui.draft_transition.is_some());
+        let release = hold_test_worker(&mut ui);
+        let ticket = ui.worker.as_ref().unwrap().outstanding().unwrap().clone();
+        ui.draft_transition.as_mut().unwrap().phase = if saving {
+            Phase::Saving(ticket.clone())
+        } else {
+            Phase::Applying(ticket.clone())
+        };
+        ui.request_stop();
+        assert!(ui.draft_transition.is_none());
+        assert!(ui.stop_requested && ui.stop_canceled_play);
+        assert_eq!(ui.worker.as_ref().unwrap().outstanding(), Some(&ticket));
+        assert_eq!(ui.description.text, DRAFT);
+        assert!(ui.output_ticket.is_none() && ui.player_window.is_none());
+        release_test_worker(&mut ui, release);
+        assert!(
+            !ui.poll_draft_transition(),
+            "drained phase cannot dispatch Play or Save"
+        );
+    }
+}
+
+#[test]
 fn shell_modes_readiness_and_late_private_draft_stay_local() {
     use serde_json::json;
     let mut empty = State::new();
