@@ -344,6 +344,15 @@ pub struct Arrangement {
 pub struct Layout {
     pub id: Id,
     pub name: String,
+    #[serde(default)]
+    pub saved: Option<Arrangement>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentVisit {
+    pub layout_id: Id,
+    pub tab: Tab,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -352,6 +361,8 @@ pub struct WorkspaceState {
     pub active_layout: Id,
     pub layouts: Vec<Layout>,
     pub working: Arrangement,
+    #[serde(default)]
+    pub recently_closed: Vec<RecentVisit>,
     #[serde(default, deserialize_with = "optional_sidebar")]
     pub presenter_sidebar: Option<Sidebar>,
 }
@@ -382,6 +393,35 @@ impl WorkspaceStatus {
             .working
             .tree
             .active_tab(self.state.working.focused_pane)
+    }
+
+    /// Match the exact retained identity, not a name or a mutable index.
+    /// A saved inactive layout might already contain that destination.
+    pub fn recent_reopenable(&self, layout_id: Id, tab_id: Id) -> Option<&RecentVisit> {
+        let mut visits = self
+            .state
+            .recently_closed
+            .iter()
+            .filter(|visit| visit.layout_id == layout_id && visit.tab.id == tab_id);
+        let visit = visits.next()?;
+        if visits.next().is_some() {
+            return None;
+        }
+        let arrangement = if layout_id == self.state.active_layout {
+            &self.state.working
+        } else {
+            self.state
+                .layouts
+                .iter()
+                .find(|layout| layout.id == layout_id)?
+                .saved
+                .as_ref()?
+        };
+        arrangement
+            .tree
+            .destination_tab(&visit.tab.destination)
+            .is_none()
+            .then_some(visit)
     }
 }
 
@@ -418,6 +458,11 @@ pub enum Action {
         tab_id: Id,
     },
     Reopen {
+        disposition: Option<Disposition>,
+    },
+    ReopenRecent {
+        layout_id: Id,
+        tab_id: Id,
         disposition: Option<Disposition>,
     },
     Move {
@@ -489,6 +534,7 @@ impl Action {
     pub fn with_disposition(mut self, value: Disposition) -> Option<Self> {
         match &mut self {
             Self::Reopen { disposition }
+            | Self::ReopenRecent { disposition, .. }
             | Self::Navigate { disposition, .. }
             | Self::CreateLayout { disposition, .. }
             | Self::SwitchLayout { disposition, .. } => *disposition = Some(value),

@@ -8704,6 +8704,8 @@ pub struct State {
     dock_geometry_generation: u64,
     dock_measurements: HashMap<Id, ([f32; 4], f32)>,
     pub(crate) shell_mode: shell::Mode,
+    recent_gm_tabs: Option<palette::Scope>,
+    recent_gm_tabs_epoch: u64,
     preview_hint_bits: u32,
     mode_generation: u64,
     sidebar_drag: Option<sidebar::DragState>,
@@ -9359,6 +9361,8 @@ impl State {
             dock_geometry_generation: 1,
             dock_measurements: HashMap::new(),
             shell_mode: shell::Mode::Gm,
+            recent_gm_tabs: None,
+            recent_gm_tabs_epoch: 0,
             preview_hint_bits: 1f32.to_bits(),
             mode_generation: 1,
             sidebar_drag: None,
@@ -20305,6 +20309,65 @@ impl State {
     }
     pub(crate) fn direct_record_navigation_allowed(&self) -> bool {
         !self.blocked() && (!self.draft_dirty() || self.draft_navigation_prompt_available())
+    }
+    pub(crate) fn recent_gm_tabs_scope(&self) -> Option<(palette::Scope, u64)> {
+        self.palette_scope()
+            .map(|scope| (scope, self.recent_gm_tabs_epoch))
+    }
+    pub(crate) fn recent_gm_tabs_open(&self) -> bool {
+        self.recent_gm_tabs
+            .as_ref()
+            .is_some_and(|scope| Some(scope) == self.palette_scope().as_ref())
+    }
+    pub(crate) fn toggle_recent_gm_tabs(&mut self, scope: &(palette::Scope, u64)) {
+        if self.recent_gm_tabs_scope().as_ref() != Some(scope) {
+            return;
+        }
+        self.recent_gm_tabs = if self.recent_gm_tabs_open() {
+            None
+        } else {
+            Some(scope.0.clone())
+        };
+        self.recent_gm_tabs_epoch = self.recent_gm_tabs_epoch.wrapping_add(1);
+    }
+    pub(crate) fn recent_gm_tab_available(&self, layout_id: Id, tab_id: Id) -> bool {
+        self.workspace
+            .as_ref()
+            .and_then(|status| status.recent_reopenable(layout_id, tab_id))
+            .is_some_and(|visit| match &visit.tab.destination {
+                Destination::Record { .. } => {
+                    visit.tab.destination.record_target().is_some_and(|target| {
+                        self.campaign
+                            .as_ref()
+                            .is_some_and(|campaign| campaign.contains_record(&target))
+                    })
+                }
+                Destination::Directory {
+                    directory: crate::workspace::DirectoryKind::Puzzles,
+                } => false,
+                _ => true,
+            })
+    }
+    pub(crate) fn reopen_recent_gm_tab(
+        &mut self,
+        scope: &(palette::Scope, u64),
+        layout_id: Id,
+        tab_id: Id,
+    ) {
+        if self.recent_gm_tabs_scope().as_ref() != Some(scope)
+            || !self.recent_gm_tabs_open()
+            || !self.direct_record_navigation_allowed()
+            || !self.recent_gm_tab_available(layout_id, tab_id)
+        {
+            return;
+        }
+        self.recent_gm_tabs = None;
+        self.recent_gm_tabs_epoch = self.recent_gm_tabs_epoch.wrapping_add(1);
+        self.request_workspace_action(WorkspaceAction::ReopenRecent {
+            layout_id,
+            tab_id,
+            disposition: None,
+        });
     }
     pub(crate) fn request_workspace_action(&mut self, action: WorkspaceAction) {
         if self.draft_transition.is_some()

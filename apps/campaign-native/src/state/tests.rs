@@ -3487,6 +3487,80 @@ fn npc_editor_fixture() -> State {
     ui.npc_edit_scope = ui.npc_reference_scope();
     ui
 }
+
+#[test]
+fn recent_gm_tabs_are_private_scoped_and_missing_targets_are_not_admitted() {
+    let mut ui = npc_editor_fixture();
+    let recent = |tab_id, destination| {
+        serde_json::from_value(serde_json::json!({
+            "layoutId":1,"paneId":2,"tab":{"id":tab_id,"destination":destination,"position":{}}
+        }))
+        .unwrap()
+    };
+    ui.model.workspace.as_mut().unwrap().state.recently_closed = vec![
+        recent(
+            4,
+            serde_json::json!({"kind":"directory","directory":"characters"}),
+        ),
+        recent(
+            5,
+            serde_json::json!({"kind":"record","recordKind":"npc","recordId":"missing"}),
+        ),
+        recent(
+            6,
+            serde_json::json!({"kind":"directory","directory":"puzzles"}),
+        ),
+    ];
+    let scope = ui.recent_gm_tabs_scope().unwrap();
+    ui.toggle_recent_gm_tabs(&scope);
+    assert!(ui.recent_gm_tabs_open());
+    assert!(ui.recent_gm_tab_available(1, 4));
+    assert!(!ui.recent_gm_tab_available(1, 5));
+    assert!(!ui.recent_gm_tab_available(1, 6));
+    assert!(!ui.recent_gm_tab_available(2, 4));
+    {
+        let visits = &mut ui.model.workspace.as_mut().unwrap().state.recently_closed;
+        visits.push(visits[0].clone());
+    }
+    assert!(!ui.recent_gm_tab_available(1, 4));
+    assert!(
+        ui.model
+            .workspace
+            .as_mut()
+            .unwrap()
+            .state
+            .recently_closed
+            .pop()
+            .is_some()
+    );
+    assert!(ui.recent_gm_tab_available(1, 4));
+    let old_menu = ui.recent_gm_tabs_scope().unwrap();
+    ui.toggle_recent_gm_tabs(&old_menu);
+    let closed_menu = ui.recent_gm_tabs_scope().unwrap();
+    ui.toggle_recent_gm_tabs(&closed_menu);
+    assert!(ui.recent_gm_tabs_open());
+    ui.reopen_recent_gm_tab(&old_menu, 1, 4);
+    assert!(
+        ui.recent_gm_tabs_open(),
+        "old menu click cannot reopen a tab"
+    );
+    ui.generation += 1;
+    assert!(!ui.recent_gm_tabs_open());
+    ui.toggle_recent_gm_tabs(&scope);
+    ui.reopen_recent_gm_tab(&scope, 1, 4);
+    assert!(!ui.recent_gm_tabs_open());
+    assert!(ui.draft_transition.is_none());
+    let current = ui.recent_gm_tabs_scope().unwrap();
+    ui.toggle_recent_gm_tabs(&current);
+    assert!(ui.recent_gm_tabs_open());
+    ui.shell_mode = shell::Mode::Presenter;
+    ui.mode_generation += 1;
+    assert!(!ui.recent_gm_tabs_open());
+    assert!(ui.recent_gm_tabs_scope().is_none());
+    ui.reopen_recent_gm_tab(&current, 1, 4);
+    assert!(ui.draft_transition.is_none());
+}
+
 #[test]
 fn campaign_settings_exact_scope_read_only_and_dirty_priority() {
     let mut ui = npc_editor_fixture();

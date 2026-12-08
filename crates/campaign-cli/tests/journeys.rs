@@ -14446,3 +14446,94 @@ fn confirmed_temporary_note_image_spotlight_preserves_frozen_live_and_checkpoint
             .is_none_or(Vec::is_empty)
     );
 }
+
+#[test]
+fn exact_recent_gm_tab_reopens_nonlatest_duplicate_name_without_public_or_authoring_changes() {
+    let directory = tempfile::tempdir().unwrap();
+    let package = directory.path().join("recent-gm.campaign");
+    let mut host = Client::new();
+    let created = host.ok(
+        "campaign.new",
+        json!({"name":"Recent tabs","expectedRevision":0}),
+    );
+    let first = host.ok(
+        "npc.create",
+        json!({"name":"PRIVATE same-name NPC","expectedRevision":revision(&created)}),
+    );
+    let second = host.ok(
+        "npc.create",
+        json!({"name":"PRIVATE same-name NPC","expectedRevision":revision(&first)}),
+    );
+    host.ok(
+        "campaign.save",
+        json!({"path":package,"expectedRevision":revision(&second)}),
+    );
+    presenter_stage(&mut host, json!({"kind":"inventory"}));
+    presenter_action(&mut host, "presentation.play");
+    let paused = presenter_action(&mut host, "presentation.pause");
+    let held = host.ok("presentation.live", json!({}));
+    let campaign = host.ok("campaign.inspect", json!({}));
+    let history = host.ok("history.status", json!({}));
+    let dest_a = json!({"kind":"record","recordKind":"npc","recordId":first["npc"]["id"]});
+    let dest_b = json!({"kind":"record","recordKind":"npc","recordId":second["npc"]["id"]});
+    assert_ne!(dest_a, dest_b);
+    let opened_a = workspace_action(&mut host, json!({"kind":"open","destination":dest_a}));
+    let layout = opened_a["state"]["activeLayout"].clone();
+    let tab_a = active_workspace_tab(&opened_a)["id"].clone();
+    let remembered_a = workspace_action(
+        &mut host,
+        json!({"kind":"setPosition","tabId":tab_a,"position":{"scrollY":137.5,"filter":"remembered"}}),
+    );
+    let saved_tab = active_workspace_tab(&remembered_a).clone();
+    let opened_b = workspace_action(&mut host, json!({"kind":"open","destination":dest_b}));
+    let tab_b = active_workspace_tab(&opened_b)["id"].clone();
+    workspace_action(&mut host, json!({"kind":"close","tabId":tab_a}));
+    let closed = workspace_action(&mut host, json!({"kind":"close","tabId":tab_b}));
+    let recent = closed["state"]["recentlyClosed"].as_array().unwrap();
+    assert_eq!(recent.len(), 2);
+    assert_eq!(recent[0]["tab"], saved_tab);
+    assert_eq!(recent[1]["tab"]["id"], tab_b);
+    let exact = json!({"kind":"reopenRecent","layoutId":layout,"tabId":tab_a});
+    let stale = host.request(
+        "workspace.apply",
+        workspace_params(&opened_b, exact.clone()),
+    );
+    assert_eq!(error_code(&stale), "conflict");
+    assert_eq!(host.ok("workspace.status", json!({})), closed);
+
+    let reopened = workspace_action(&mut host, exact.clone());
+    assert_eq!(active_workspace_tab(&reopened), &saved_tab);
+    assert_eq!(
+        reopened["state"]["recentlyClosed"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(reopened["state"]["recentlyClosed"][0]["tab"]["id"], tab_b);
+    let replay = host.request("workspace.apply", workspace_params(&reopened, exact));
+    assert_eq!(error_code(&replay), "validation");
+    assert_eq!(host.ok("workspace.status", json!({})), reopened);
+    assert_eq!(host.ok("campaign.inspect", json!({})), campaign);
+    assert_eq!(host.ok("history.status", json!({})), history);
+    assert_eq!(host.ok("presentation.live", json!({})), held);
+    let mut after = host.ok("presentation.status", json!({}));
+    assert!(after["elapsedMs"].as_u64().unwrap() >= paused["elapsedMs"].as_u64().unwrap());
+    after["elapsedMs"] = paused["elapsedMs"].clone();
+    assert_eq!(after, paused);
+    assert!(!held.to_string().contains("PRIVATE"));
+
+    presenter_action(&mut host, "presentation.stop");
+    host.close();
+    let mut fresh = Client::new();
+    fresh.ok(
+        "campaign.open",
+        json!({"path":package,"expectedRevision":0}),
+    );
+    assert_eq!(
+        fresh.ok("workspace.status", json!({}))["state"],
+        reopened["state"]
+    );
+    assert!(fresh.ok("presentation.live", json!({})).is_null());
+    fresh.close();
+}

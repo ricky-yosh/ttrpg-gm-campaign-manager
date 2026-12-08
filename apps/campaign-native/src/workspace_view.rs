@@ -39,6 +39,8 @@ fn button(kit: &Kit, key: &str, label: &str, primary: bool, enabled: bool, actio
 pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
     let status = state.workspace.as_ref()?;
     let active = status.state.active_layout;
+    let recent_scope = state.recent_gm_tabs_scope();
+    let recent_open = state.recent_gm_tabs_open();
     let mut layouts = row().gap(4.0).center_y().scroll_x();
     for layout in &status.state.layouts {
         layouts = layouts.child(button(
@@ -245,6 +247,22 @@ pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
                     .grow(1.0)
                     .min_w(0.0)
                     .key("workspace-status"),
+                )
+                .child(
+                    Button::new(if recent_open {
+                        "Hide recently closed".into()
+                    } else {
+                        format!("Recently closed ({})", status.state.recently_closed.len())
+                    })
+                    .variant(ButtonVariant::Ghost)
+                    .disabled(recent_scope.is_none() || status.state.recently_closed.is_empty())
+                    .on_press(move |state: &mut State| {
+                        if let Some(scope) = &recent_scope {
+                            state.toggle_recent_gm_tabs(scope);
+                        }
+                    })
+                    .build(kit)
+                    .key("workspace-recent-menu"),
                 ),
         )
         .child(
@@ -319,6 +337,57 @@ pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
                     Action::RevertLayout {},
                 )),
         );
+    if recent_open && let Some(scope) = state.recent_gm_tabs_scope() {
+        let mut list = col().key("workspace-recent-list").gap(4.).w_full();
+        let mut shown = std::collections::HashSet::new();
+        for visit in status.state.recently_closed.iter().rev() {
+            let layout_id = visit.layout_id;
+            let tab_id = visit.tab.id;
+            // A malformed older workspace can contain an ambiguous visit.
+            // Show it once as unavailable; never mount duplicate action keys.
+            if !shown.insert((layout_id, tab_id)) {
+                continue;
+            }
+            let available = state.recent_gm_tab_available(layout_id, tab_id);
+            let name = title(state, &visit.tab.destination)
+                .chars()
+                .take(90)
+                .collect::<String>();
+            let kind = match &visit.tab.destination {
+                Destination::Record { record_kind, .. } => record_kind.label(),
+                _ => "Workspace view",
+            };
+            let layout = status
+                .state
+                .layouts
+                .iter()
+                .find(|layout| layout.id == layout_id)
+                .map(|layout| layout.name.chars().take(40).collect::<String>())
+                .unwrap_or_else(|| "Unavailable layout".into());
+            let label = format!(
+                "{} {name} · {kind} · {layout} · tab {tab_id}",
+                if available { "Reopen" } else { "Unavailable:" }
+            );
+            let scope = scope.clone();
+            list = list.child(
+                Button::new(label)
+                    .variant(ButtonVariant::Ghost)
+                    .disabled(!available || !state.direct_record_navigation_allowed())
+                    .on_press(move |state: &mut State| {
+                        state.reopen_recent_gm_tab(&scope, layout_id, tab_id);
+                    })
+                    .build(kit)
+                    .key(format!("workspace-recent-{layout_id}-{tab_id}")),
+            );
+        }
+        panel = panel.child(
+            col()
+                .w_full()
+                .gap(4.)
+                .child(muted("Recently closed GM tabs (newest first)"))
+                .child(list.max_h(180.).scroll(ScrollSpec::default())),
+        );
+    }
     if let Some(pending) = &state.pending_workspace {
         let decision = |key: &str, title: &str, value: Disposition, primary: bool| {
             action_button(kit, key, title, primary, move |state| {
@@ -434,7 +503,17 @@ fn title(state: &State, destination: &Destination) -> String {
                     .as_ref()
                     .filter(|c| c.revision == state.revision)
                     .and_then(|c| c.items.iter().find(|i| i.id == *record_id))
-                    .map_or_else(|| "Unavailable item".into(), |i| i.name.clone())
+                    .map(|i| i.name.clone())
+                    .or_else(|| {
+                        state
+                            .campaign
+                            .as_ref()?
+                            .items
+                            .iter()
+                            .find(|item| item.id == *record_id)
+                            .map(|item| item.name.clone())
+                    })
+                    .unwrap_or_else(|| "Unavailable item".into())
             } else if *record_kind == RecordKind::Session || *record_kind == RecordKind::Thread {
                 state
                     .campaign
