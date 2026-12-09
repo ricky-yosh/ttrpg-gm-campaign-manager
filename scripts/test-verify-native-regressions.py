@@ -61,6 +61,12 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(runner.case_arguments(runner.CASES["records"], evidence, env),
                          ["/tmp/evidence"])
 
+    def test_multiwindow_fixtures_have_bounded_extended_deadline(self):
+        for key in ("lifecycle", "workspace"):
+            self.assertTrue(runner.CASES[key].development_fixture)
+            self.assertEqual(runner.CASES[key].timeout, 1800)
+        self.assertEqual(runner.CASES["records"].timeout, 600)
+
     def test_failure_and_timeout_are_not_passes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
