@@ -2093,6 +2093,9 @@ fn location_link_cards(state: &State, kit: &Kit, owner: &crate::location_faction
             .min_w(0.)
             .gap(4.)
             .child(heading(section.title()));
+        if section == hierarchy::Section::Children {
+            card = card.child(state.child_location_view(kit, owner));
+        }
         match state.location_link_card(section) {
             Err(e) => card = card.child(muted(e)),
             Ok(result) => {

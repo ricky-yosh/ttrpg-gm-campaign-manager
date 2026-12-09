@@ -402,6 +402,7 @@ enum RecoveryEditorExclusion {
     NpcName,
     Dossier,
     Item,
+    ChildLocation,
 }
 impl EditorTarget {
     fn is_archived(&self, campaign: &CampaignOverview) -> bool {
@@ -1303,6 +1304,7 @@ pub struct Model {
     editor_ack: Option<EditorAck>,
     map_measure_ack: Option<(RulerRequest, RulerResult)>,
     map_created: Option<(MapCreateSubmission, u64, serde_json::Value)>,
+    child_location_created: Option<child_location::Submission>,
     editor_discarded: bool,
     pub active_path: Option<PathBuf>,
     pub selected: Option<NpcRecord>,
@@ -1396,6 +1398,7 @@ impl Model {
             editor_ack: None,
             map_measure_ack: None,
             map_created: None,
+            child_location_created: None,
             editor_discarded: false,
             active_path: None,
             selected: None,
@@ -1489,6 +1492,7 @@ impl Model {
             editor_ack: None,
             map_measure_ack: None,
             map_created: None,
+            child_location_created: None,
             editor_discarded: false,
             active_path: self.active_path.clone(),
             selected: self.selected.clone(),
@@ -8944,6 +8948,9 @@ pub struct State {
     stale_inventory: InventoryEditor,
     inventory_edit_scope: Option<InventoryPageScope>,
     pub new_dossier_name: TextEdit,
+    child_location_draft: Option<child_location::Draft>,
+    child_location_epoch: u64,
+    stale_child_location_name: TextEdit,
     hierarchy_memory: hierarchy::Memory,
     hierarchy_mounts: RefCell<BTreeMap<Id, hierarchy::Mount>>,
     hierarchy_next_epoch: Cell<u64>,
@@ -9609,6 +9616,9 @@ impl State {
             stale_inventory: InventoryEditor::default(),
             inventory_edit_scope: None,
             new_dossier_name: TextEdit::new(""),
+            child_location_draft: None,
+            child_location_epoch: 0,
+            stale_child_location_name: Self::initial_child_location_name(),
             hierarchy_memory: hierarchy::Memory::default(),
             hierarchy_mounts: RefCell::new(BTreeMap::new()),
             hierarchy_next_epoch: Cell::new(0),
@@ -12159,7 +12169,8 @@ impl State {
         self.record_editor_dirty_excluding(None)
     }
     fn record_editor_dirty_excluding(&self, excluded: Option<RecoveryEditorExclusion>) -> bool {
-        self.decoration_dirty()
+        (excluded != Some(RecoveryEditorExclusion::ChildLocation) && self.child_location_dirty())
+            || self.decoration_dirty()
             || self.compound_dirty()
             || self.marker_dirty()
             || self.creature_dirty()
@@ -17791,6 +17802,12 @@ impl State {
         &self,
         confirm_inventory_save: bool,
     ) -> Result<Option<EditorSubmission>, String> {
+        if self.child_location_dirty() {
+            return Err(
+                "Create or discard the new child Location explicitly before Save or switching."
+                    .into(),
+            );
+        }
         if self.model.map_label_dirty() {
             return Err("Apply the selected marker visibility explicitly or discard its label draft; Save never infers Show/Hide.".into());
         }
@@ -18079,6 +18096,7 @@ impl State {
         }
     }
     fn discard_all_editors(&mut self) {
+        self.clear_child_location();
         self.atlas_map_draft = None;
         self.decoration_draft = None;
         self.decoration_pending = None;
@@ -18511,6 +18529,12 @@ impl State {
         });
         if discard_authorized {
             self.discard_all_editors();
+        }
+        if !self.child_parent_matches(accepted.as_ref()) {
+            return Err(
+                "New child Location parent changed; copy or discard the retained draft explicitly."
+                    .into(),
+            );
         }
         if self.draft_dirty() {
             if self.thread_editor.is_dirty()
@@ -19325,6 +19349,9 @@ impl State {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.model.description.text.hash(&mut hasher);
         self.editor_generation.hash(&mut hasher);
+        self.child_location_retained_fields()
+            .collect::<Vec<_>>()
+            .hash(&mut hasher);
         if let Some(d) = &self.compound_draft {
             d.retained().hash(&mut hasher);
         }
@@ -20620,6 +20647,12 @@ impl State {
     /// create an unreviewed placement, or confirm an armed destructive action.
     fn apply_specialized_navigation_draft(&mut self) -> bool {
         use crate::draft_navigation::Phase;
+        if self.child_location_dirty() {
+            self.model.status =
+                "Create or discard the new child Location explicitly before navigation Save."
+                    .into();
+            return true;
+        }
         if !self.specialized_navigation_draft() || self.model.map_label_dirty() {
             return false;
         }
@@ -23804,6 +23837,7 @@ impl State {
         let item_created = outcome.model.item_created.take();
         let measure_ack = outcome.model.map_measure_ack.take();
         let map_created = outcome.model.map_created.take();
+        let child_location_created = outcome.model.child_location_created.take();
         let atlas_prepared = outcome.model.atlas_prepared.take();
         let scene_ack = outcome.model.scene_ack.take();
         let discarded = outcome.model.editor_discarded
@@ -24562,7 +24596,10 @@ impl State {
             self.model.blank_player();
             self.close_player_ui();
         }
+        let child_result = child_location_created
+            .map_or(Ok(()), |submission| self.adopt_child_location(submission));
         if let Err(error) = artwork_result
+            .and(child_result)
             .and(relationship_result)
             .and(faction_result)
             .and(card_result)
@@ -24914,7 +24951,9 @@ impl State {
             .collect()
     }
     fn detect_late_dossier(&mut self) -> bool {
-        if !(self.dossier.detached_dirty() || self.stale_dossier.detached_dirty())
+        if !(self.dossier.detached_dirty()
+            || self.stale_dossier.detached_dirty()
+            || self.detached_child_name_dirty())
             || self.editor_conflict.is_some()
         {
             return false;
@@ -24932,6 +24971,7 @@ impl State {
         self.dossier
             .retained_fields()
             .chain(self.stale_dossier.retained_fields())
+            .chain(self.child_location_retained_fields())
     }
     fn detect_late_artwork(&mut self) -> bool {
         if !(self.artwork_editor.has_late_path() || self.stale_artwork_editor.has_late_path())
@@ -25592,7 +25632,9 @@ impl State {
     }
 }
 
+mod child_location;
+mod recovery_draft;
 #[cfg(test)]
 mod tests;
-mod recovery_draft;
+
 mod map_thumbnails;

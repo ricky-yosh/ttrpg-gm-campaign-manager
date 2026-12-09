@@ -1186,6 +1186,19 @@ impl Client {
         )
     }
 
+    pub(crate) fn create_child_location(
+        &mut self,
+        parent_id: &str,
+        name: &str,
+        revision: u64,
+    ) -> Result<EditorRecord, String> {
+        self.dossier_call(
+            DossierKind::Location,
+            "location.create",
+            json!({"name":name,"parentId":parent_id,"expectedRevision":revision}),
+        )
+    }
+
     pub(crate) fn update_dossier(
         &mut self,
         submission: &DossierSubmission,
