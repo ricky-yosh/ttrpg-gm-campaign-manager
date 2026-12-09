@@ -883,6 +883,7 @@ impl Client {
                 | "session.placeBacklinks"
                 | "map.list"
                 | "map.get"
+                | "map.thumbnail"
                 | "map.snap"
                 | "map.measure"
                 | "template.preview"

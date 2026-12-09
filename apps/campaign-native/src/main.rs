@@ -29,6 +29,7 @@ mod map_authoring;
 mod map_canvas;
 mod map_display_tools;
 mod map_pin_location_view;
+mod map_thumbnail;
 mod map_view;
 mod maps;
 mod note_image_authoring;

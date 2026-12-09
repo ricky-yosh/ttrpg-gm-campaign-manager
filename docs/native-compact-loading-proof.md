@@ -119,3 +119,17 @@ Clippy, and 375 actual successful CLI result validations against all 142 adverti
 schemas using the pinned host SHA-256
 `a280d669e5ff0503581a2aeba97c43a26989412f72005446a36781281108a248`.
 Native thumbnail pages are verified separately from this headless contract.
+
+Native Location cards fetch at most eight unique active map previews per page,
+serially and only for their exact GM dossier mount, revision and accepted map
+registry generation. Stable polls skip registry traversal entirely; a changed
+directory invalidates cache entries and in-flight receipts. A failed/empty page
+is not repeatedly derived. The focused cache regression and the other three
+thumbnail unit tests passed. The synthetic actual X11 `location-thumbnails`
+journey also passed with 10 exact requests across scopes/pages, reply sizes
+49,915–50,467 bytes, four distinct exact raster pixel samples, identical held
+player pixels and an unchanged fresh raw campaign. Report SHA-256:
+`10e206ac58658d0d90aa1addfe500314e670099a8d4f30e3906520af96987e42`.
+The pinned native executable for the integrated synthetic proof was
+`dfa18127da8acb97e138e5749250be3945077d85fa34f9d247eefda7de5347af`.
+This is not physical projector qualification.

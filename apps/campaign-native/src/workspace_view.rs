@@ -2165,7 +2165,16 @@ fn location_link_cards(state: &State, kit: &Kit, owner: &crate::location_faction
                         pane_epoch: epoch,
                         target: entry.target,
                     };
-                    card = card
+                    let preview = state.location_map_thumbnail(
+                        owner,
+                        epoch,
+                        &request.target.map_id,
+                        &format!("location-{key}-{i}-thumbnail"),
+                    );
+                    let links = col()
+                        .min_w(0.)
+                        .grow(1.)
+                        .gap(2.)
                         .child(
                             Button::new(entry.caption)
                                 .variant(ButtonVariant::Ghost)
@@ -2179,6 +2188,11 @@ fn location_link_cards(state: &State, kit: &Kit, owner: &crate::location_faction
                                 .key(format!("location-{key}-{i}")),
                         )
                         .child(muted(entry.status.label()));
+                    let mut link_row = rune::row().min_w(0.).w_full().gap(6.).center_y();
+                    if let Some(preview) = preview {
+                        link_row = link_row.child(preview);
+                    }
+                    card = card.child(link_row.child(links));
                 }
                 if shown < result.total {
                     card = card.child(muted(format!(
@@ -2189,6 +2203,53 @@ fn location_link_cards(state: &State, kit: &Kit, owner: &crate::location_faction
             }
         }
         body = body.child(card);
+    }
+    if let Some(info) = state.location_thumbnail_page(owner, epoch) {
+        let previous = owner.clone();
+        let next = owner.clone();
+        body = body.child(
+            col()
+                .key("location-map-thumbnails-page")
+                .w_full()
+                .gap(3.)
+                .child(muted(format!(
+                    "Private map artwork previews · {}–{} of {} unique maps",
+                    info.offset + 1,
+                    info.end,
+                    info.total
+                )))
+                .child(
+                    rune::row()
+                        .gap(4.)
+                        .flex_wrap()
+                        .child(
+                            action_button(
+                                kit,
+                                "location-map-thumbnails-prev",
+                                "Previous previews",
+                                false,
+                                move |s| {
+                                    s.location_thumbnail_page_navigate(
+                                        &previous, epoch, info, false,
+                                    )
+                                },
+                            )
+                            .disabled(state.blocked() || info.offset == 0),
+                        )
+                        .child(
+                            action_button(
+                                kit,
+                                "location-map-thumbnails-next",
+                                "Next previews",
+                                false,
+                                move |s| {
+                                    s.location_thumbnail_page_navigate(&next, epoch, info, true)
+                                },
+                            )
+                            .disabled(state.blocked() || info.end >= info.total),
+                        ),
+                ),
+        );
     }
     let enabled =
         state.gm_navigation_available() && !state.dossier_editing() && !state.draft_dirty();

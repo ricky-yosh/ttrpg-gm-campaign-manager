@@ -1276,6 +1276,7 @@ pub struct Model {
     note_backlinks: Option<(RecordScope, ConnectionPage)>,
     note_spotlight_preview: Option<crate::note_spotlight_ui::Preview>,
     comparison_result: Option<crate::visible_records::Cache>,
+    map_thumbnail_result: Option<Result<crate::map_thumbnail::Thumbnail, String>>,
     navigation_read_ack: bool,
     pub(crate) scene_directory: Option<scene_editor::Directory>,
     scene_verified: Option<scene_editor::Accepted>,
@@ -1327,6 +1328,7 @@ pub struct Model {
     pending_resize: Option<PendingResize>,
     pending_camera: Option<PendingCamera>,
     pub map_directory: Vec<MapSummary>,
+    map_directory_generation: u64,
     pub active_map: Option<ActiveMap>,
     workspace_clock: f64,
     pub status: String,
@@ -1367,6 +1369,7 @@ impl Model {
             note_backlinks: None,
             note_spotlight_preview: None,
             comparison_result: None,
+            map_thumbnail_result: None,
             navigation_read_ack: false,
             scene_directory: None,
             scene_verified: None,
@@ -1418,6 +1421,7 @@ impl Model {
             pending_resize: None,
             pending_camera: None,
             map_directory: Vec::new(),
+            map_directory_generation: 0,
             active_map: None,
             workspace_clock: 0.0,
             status: "Connecting to campaign host…".into(),
@@ -1458,6 +1462,7 @@ impl Model {
             note_backlinks: self.note_backlinks.clone(),
             note_spotlight_preview: self.note_spotlight_preview.clone(),
             comparison_result: None,
+            map_thumbnail_result: None,
             navigation_read_ack: false,
             scene_directory: self.scene_directory.clone(),
             scene_verified: self.scene_verified.clone(),
@@ -1509,6 +1514,7 @@ impl Model {
             pending_resize: self.pending_resize.clone(),
             pending_camera: self.pending_camera.clone(),
             map_directory: self.map_directory.clone(),
+            map_directory_generation: self.map_directory_generation,
             active_map: self.active_map.clone(),
             workspace_clock: self.workspace_clock,
             status: self.status.clone(),
@@ -1704,6 +1710,7 @@ impl Model {
             self.pending_resize = None;
             self.pending_camera = None;
             self.map_directory.clear();
+            self.map_directory_generation = self.map_directory_generation.wrapping_add(1);
             self.active_map = None;
             self.layout_name = TextEdit::new("");
         }
@@ -6989,6 +6996,7 @@ impl Model {
     pub fn refresh_maps(&mut self) -> Result<(), String> {
         if self.campaign.is_none() {
             self.map_directory.clear();
+            self.map_directory_generation = self.map_directory_generation.wrapping_add(1);
             return Ok(());
         }
         let result = self.host()?.map_list()?;
@@ -6996,6 +7004,7 @@ impl Model {
             return Err("Map list revision does not match accepted campaign.".into());
         }
         self.map_directory = result.maps;
+        self.map_directory_generation = self.map_directory_generation.wrapping_add(1);
         Ok(())
     }
 
@@ -8910,6 +8919,9 @@ pub struct State {
     atlas_choice_scope: Option<(DossierPageScope, u64)>,
     atlas_choice_epoch: u64,
     atlas_map_draft: Option<map_authoring::EditIdentity>,
+    atlas_thumbnails: crate::map_thumbnail::Page,
+    map_thumbnail_attempt: Option<map_thumbnails::Attempt>,
+    map_thumbnail_due: Option<Instant>,
     comparison_scroll_visual: Rc<RefCell<BTreeMap<Id, ComparisonScrollVisual>>>,
     comparison_image_mounts: RefCell<BTreeMap<Id, ComparisonImageMount>>,
     directory_next_pane_epoch: Cell<u64>,
@@ -9286,12 +9298,12 @@ impl State {
         }
     }
 
-    fn comparison_read_only(&self) -> bool {
-        self.comparison_pending
-            .as_ref()
-            .is_some_and(|a| self.worker.as_ref().and_then(|w| w.outstanding()) == Some(&a.ticket))
-            && !self.starting
-            && self.projector_start.is_none()
+    fn private_read_only_worker(&self) -> bool {
+        self.map_thumbnail_read_only()
+            || self.comparison_pending.as_ref().is_some_and(|a| {
+                self.worker.as_ref().and_then(|w| w.outstanding()) == Some(&a.ticket)
+            }) && !self.starting
+                && self.projector_start.is_none()
     }
     fn poll_comparison(&mut self) -> bool {
         if self.shell_mode != shell::Mode::Gm {
@@ -9572,6 +9584,9 @@ impl State {
             atlas_choice_scope: None,
             atlas_choice_epoch: 0,
             atlas_map_draft: None,
+            atlas_thumbnails: Default::default(),
+            map_thumbnail_attempt: None,
+            map_thumbnail_due: None,
             comparison_scroll_visual: Rc::new(RefCell::new(BTreeMap::new())),
             comparison_image_mounts: RefCell::new(BTreeMap::new()),
             directory_next_pane_epoch: Cell::new(0),
@@ -11668,6 +11683,7 @@ impl State {
                     && model.note_media_result.is_none()
                     && model.image_job_reply.is_none()
                     && model.comparison_result.is_none()
+                    && model.map_thumbnail_result.is_none()
                     && !model.navigation_read_ack
                     && !model.auto_recovery_ack
                 {
@@ -11899,6 +11915,7 @@ impl State {
         self.start_owned_worker(intent);
     }
     fn retire_submission_tickets(&mut self) {
+        self.clear_map_thumbnails();
         self.navigation_read_pending = None;
         self.deferred_gm_navigation = None;
         self.decoration_pending = None;
@@ -18917,7 +18934,7 @@ impl State {
                     Some(NoteMediaPending::Render(_) | NoteMediaPending::Artwork(_))
                 )
                 && self.image_job_request.is_none()
-                && !self.comparison_read_only()
+                && !self.private_read_only_worker()
                 || self.starting
                 || self.dialog_pending()
                 || self.failed
@@ -20916,7 +20933,7 @@ impl State {
             && self.shell_interaction_gate(
                 !self.blocked()
                     || self.navigation_read_only()
-                    || (self.comparison_read_only()
+                    || (self.private_read_only_worker()
                         || self.elapsed_heartbeat_only()
                         || self.auto_recovery_pending.is_some())
                         && !self.workspace_input_blocked(),
@@ -21236,7 +21253,7 @@ impl State {
             && self.settings.is_none()
             && self.palette_environment(self.shell_interaction_gate(
                 !self.blocked()
-                    || (self.comparison_read_only() || self.elapsed_heartbeat_only())
+                    || (self.private_read_only_worker() || self.elapsed_heartbeat_only())
                         && !self.workspace_input_blocked(),
             ))
             && self.palette_scope().is_some()
@@ -21736,7 +21753,7 @@ impl State {
             || !self.directory_scroll.borrow().is_empty()
             || !self.palette_environment(self.shell_interaction_gate(
                 !self.blocked()
-                    || (self.comparison_read_only() || self.elapsed_heartbeat_only())
+                    || (self.private_read_only_worker() || self.elapsed_heartbeat_only())
                         && !self.workspace_input_blocked(),
             ))
         {
@@ -21770,7 +21787,7 @@ impl State {
                     .as_ref()
                     .is_some_and(|c| &c.statblock_field_set == field)
                 && (!self.blocked()
-                    || (self.comparison_read_only() || self.elapsed_heartbeat_only())
+                    || (self.private_read_only_worker() || self.elapsed_heartbeat_only())
                         && !self.workspace_input_blocked())
                 && !self.settings_draft_blocked()
                 && !self.stop_requested
@@ -21835,7 +21852,7 @@ impl State {
             return false;
         }
         let gm = self.shell_mode == shell::Mode::Gm;
-        let passive = (self.comparison_read_only() && !self.workspace_input_blocked())
+        let passive = (self.private_read_only_worker() && !self.workspace_input_blocked())
             || self.navigation_read_only();
         let elapsed = self.elapsed_heartbeat_only() && !self.workspace_input_blocked();
         let context = shell::Context {
@@ -23432,6 +23449,7 @@ impl State {
     }
 
     fn fail_closed(&mut self, error: String) {
+        self.clear_map_thumbnails();
         self.navigation_read_pending = None;
         self.note_copy_epoch.revoke();
         self.deferred_gm_navigation = None;
@@ -23529,6 +23547,10 @@ impl State {
             } else if let Some(quit) = self.deferred_exit.take() {
                 self.request_exit(quit);
             }
+            return;
+        }
+        if let Some(attempt) = self.map_thumbnail_attempt.take() {
+            self.adopt_map_thumbnail(attempt, ticket, outcome);
             return;
         }
         if let Some(attempt) = self.comparison_pending.take() {
@@ -25557,6 +25579,7 @@ impl State {
             }
         }
         changed |= self.process_image_jobs(tx);
+        changed |= self.poll_map_thumbnails(tx);
         changed |= self.poll_comparison();
         changed
     }
@@ -25565,3 +25588,4 @@ impl State {
 #[cfg(test)]
 mod tests;
 mod recovery_draft;
+mod map_thumbnails;
