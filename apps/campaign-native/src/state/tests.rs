@@ -4244,6 +4244,7 @@ fn mark_recovered_text_review(ui: &mut State, fields: Vec<(String, String)>) {
         .unwrap(),
     );
     ui.recovered_review_campaign = Some("campaign".into());
+    ui.recovered_review_revision = Some(7);
     ui.retired_host_texts = fields;
 }
 
@@ -6860,4 +6861,180 @@ fn display_gesture_ids_view_changes_and_stop_never_apply_fog_implicitly() {
     s.request_stop();
     assert!(s.display_pointer.is_none() && !s.map_tools.can_confirm());
     assert_eq!(s.model.active_map.as_ref().unwrap().raw_record, raw);
+}
+
+const CAPTURE_RECOVERY_FIXTURE_TEXT: &str = "  exact local C draft 🐉\n  ";
+
+fn session_capture_recovery_fixture(text: &str) -> State {
+    let mut ui = session_place_fixture();
+    ui.toggle_session_places();
+    assert!(!ui.show_session_places);
+    ui.session_editor.test_set_capture(text);
+    let fields = ui.capture_session_capture_recovery().unwrap();
+    ui.session_editor.discard_capture();
+    mark_recovered_text_review(&mut ui, fields);
+    ui.recovered_review_revision = Some(7);
+    ui
+}
+
+#[test]
+fn state_session_capture_recovery_rejects_live_ime_composition() {
+    let mut composing = session_place_fixture();
+    composing.toggle_session_places();
+    // Mount the actual Session Read surface directly. The synthetic State
+    // fixture has no worker, so the full shell may hide owner controls.
+    fn capture_view(state: &State, _: &mut rune::Cx<State>) -> rune::El {
+        crate::session_editor::session_read_view(
+            &state.session_editor,
+            &rune_kit::Kit::neutral(true),
+            "session",
+            |state: &mut State| &mut state.session_editor,
+            |_| {},
+            |_| {},
+            |_| {},
+            |_| None,
+            true,
+            |_, _, _, _| {},
+        )
+    }
+    let mut runtime = rune::Runtime::new(
+        composing,
+        capture_view,
+        (1000., 1800.),
+        rune::Env::new(true, 1.),
+    );
+    settle_inventory(&mut runtime);
+    let (x, y) = runtime.find("session-capture-text").expect("capture input");
+    runtime.pointer_move(x, y);
+    runtime.pointer_down(x, y);
+    runtime.pointer_up(x, y);
+    settle_inventory(&mut runtime);
+    runtime.ime(rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+    settle_inventory(&mut runtime);
+    assert_eq!(
+        runtime.state.session_editor.retained_capture_preedit(),
+        Some("未確定")
+    );
+    assert!(runtime.state.capture_session_capture_recovery().is_none());
+}
+
+#[test]
+fn state_session_capture_restore_requires_exact_detached_provenance_and_stays_local() {
+    let mut ui = session_capture_recovery_fixture(CAPTURE_RECOVERY_FIXTURE_TEXT);
+    let before_record = ui.loaded_editor.as_ref().unwrap().record.clone();
+    let fields = ui.retired_host_texts.clone();
+    let offer = ui.session_capture_recovery_offer().expect("exact offer");
+    let stale = ui.stale_session_capture_offer_for_test().unwrap();
+    ui.restore_session_capture_draft(&stale);
+    assert_eq!(ui.retired_host_texts, fields);
+    assert!(!ui.session_editor.capture_dirty());
+    ui.restore_session_capture_draft(&offer);
+    assert!(ui.retired_host_texts.is_empty());
+    assert_eq!(
+        ui.session_editor.retained_capture(),
+        CAPTURE_RECOVERY_FIXTURE_TEXT
+    );
+    assert_eq!(ui.loaded_editor.as_ref().unwrap().record, before_record);
+    assert!(ui.worker.is_none());
+    assert!(ui.model.host.is_none());
+    assert!(ui.session_editor.capture_candidate("campaign", 7).is_ok());
+}
+
+#[test]
+fn state_session_capture_restore_distinguishes_source_and_detached_revision() {
+    let mut ui = session_capture_recovery_fixture(CAPTURE_RECOVERY_FIXTURE_TEXT);
+    // Preserve canonical field order; source revision 6 is independently
+    // carried by the validated recovery summary, host/editor is at revision 7.
+    assert!(
+        ui.retired_host_texts[1]
+            .1
+            .contains("\"capturedRevision\":7")
+    );
+    ui.retired_host_texts[1].1 = ui.retired_host_texts[1]
+        .1
+        .replace("\"capturedRevision\":7", "\"capturedRevision\":6");
+    ui.recovered_review_revision = Some(6);
+    let offer = ui
+        .session_capture_recovery_offer()
+        .expect("source@6 on detached@7");
+    ui.restore_session_capture_draft(&offer);
+    assert_eq!(
+        ui.session_editor.retained_capture(),
+        CAPTURE_RECOVERY_FIXTURE_TEXT
+    );
+}
+
+#[test]
+fn state_session_capture_restore_rejects_changed_source_revision() {
+    let mut ui = session_capture_recovery_fixture(CAPTURE_RECOVERY_FIXTURE_TEXT);
+    let fields = ui.retired_host_texts.clone();
+    ui.recovered_review_revision = Some(6);
+    assert!(ui.session_capture_recovery_offer().is_none());
+    assert_eq!(ui.retired_host_texts, fields);
+}
+
+#[test]
+fn state_session_capture_restore_rejects_changed_loaded_owner() {
+    let mut ui = session_capture_recovery_fixture(CAPTURE_RECOVERY_FIXTURE_TEXT);
+    ui.loaded_editor.as_mut().unwrap().revision += 1;
+    assert!(ui.session_capture_recovery_offer().is_none());
+    ui.loaded_editor.as_mut().unwrap().revision -= 1;
+    ui.loaded_editor.as_mut().unwrap().record["opaque"] = serde_json::json!(true);
+    assert!(ui.session_capture_recovery_offer().is_none());
+}
+
+#[test]
+fn state_session_capture_restore_rejects_wrong_focus_and_archived_owner() {
+    let mut ui = session_capture_recovery_fixture(CAPTURE_RECOVERY_FIXTURE_TEXT);
+    let original_tree = ui
+        .model
+        .workspace
+        .as_ref()
+        .unwrap()
+        .state
+        .working
+        .tree
+        .clone();
+    ui.model.workspace.as_mut().unwrap().state.working.tree = serde_json::from_value(
+        serde_json::json!({"kind":"pane","id":2,"activeTab":3,"tabs":[{"id":3,
+            "destination":{"kind":"record","recordKind":"session","recordId":"other"},"position":{}}]})
+    ).unwrap();
+    assert!(ui.session_capture_recovery_offer().is_none());
+    ui.model.workspace.as_mut().unwrap().state.working.tree = original_tree;
+    ui.model.campaign = Some(
+        serde_json::from_value(serde_json::json!({
+            "id":"campaign","name":"Synthetic","npcs":[],
+            "locations":[{"id":"loc","name":"Quay","parentId":null}],
+            "sessions":[{"id":"session","title":"Market","number":1}],
+            "recordLifecycle":{"archived":[{"kind":"session","id":"session"}]}
+        }))
+        .unwrap(),
+    );
+    assert!(ui.session_capture_recovery_offer().is_none());
+}
+
+#[test]
+fn state_session_capture_restore_rejects_mixed_and_changed_digest() {
+    let mut ui = session_capture_recovery_fixture(CAPTURE_RECOVERY_FIXTURE_TEXT);
+    let offer = ui.session_capture_recovery_offer().expect("exact offer");
+    for extra in [
+        ("Unrelated detached field", "private"),
+        (
+            "Session { id: \"session\" }: Session quick capture (composition)",
+            "preedit",
+        ),
+    ] {
+        ui.retired_host_texts.push((extra.0.into(), extra.1.into()));
+        assert!(ui.session_capture_recovery_offer().is_none());
+        let retained = ui.retired_host_texts.clone();
+        ui.restore_session_capture_draft(&offer);
+        assert_eq!(ui.retired_host_texts, retained);
+        assert!(!ui.session_editor.capture_dirty());
+        ui.retired_host_texts.pop();
+    }
+    let mut changed = session_capture_recovery_fixture("replacement exact C draft");
+    let replacement = changed.retired_host_texts.clone();
+    changed.restore_session_capture_draft(&offer);
+    assert_eq!(changed.retired_host_texts, replacement);
+    assert!(!changed.session_editor.capture_dirty());
 }

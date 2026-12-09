@@ -571,8 +571,59 @@ impl SessionEditor {
     pub(crate) fn retained_capture(&self) -> &str {
         &self.capture.text
     }
+    #[cfg(test)]
+    pub(crate) fn test_set_capture(&mut self, text: &str) {
+        let epoch = self.draft.as_ref().expect("accepted session draft").epoch;
+        self.capture_for(epoch).text = text.to_owned();
+    }
     pub(crate) fn retained_capture_preedit(&self) -> Option<&str> {
         self.capture.preedit().map(|(text, _)| text)
+    }
+    pub(crate) fn matches_clean_capture_owner(
+        &self,
+        campaign_id: &str,
+        revision: u64,
+        session_id: &str,
+        accepted: &Value,
+    ) -> bool {
+        !self.capture_dirty()
+            && self.matches_capture_owner(campaign_id, revision, session_id, accepted)
+    }
+    pub(crate) fn matches_capture_owner(
+        &self,
+        campaign_id: &str,
+        revision: u64,
+        session_id: &str,
+        accepted: &Value,
+    ) -> bool {
+        self.draft.as_ref().is_some_and(|draft| {
+            !self.editing
+                && !self.is_dirty()
+                && draft.campaign_id == campaign_id
+                && draft.revision == revision
+                && draft.id == session_id
+                && &draft.original == accepted
+        })
+    }
+    pub(crate) fn restore_capture_text(
+        &mut self,
+        campaign_id: &str,
+        revision: u64,
+        session_id: &str,
+        accepted: &Value,
+        text: String,
+    ) -> bool {
+        if text.is_empty()
+            || text.len() > MAX_CAPTURE_BYTES
+            || text.chars().count() > MAX_CAPTURE_BYTES
+        {
+            return false;
+        }
+        if !self.matches_clean_capture_owner(campaign_id, revision, session_id, accepted) {
+            return false;
+        }
+        self.capture.replace_text(text);
+        self.capture_dirty()
     }
     pub(crate) fn set_editing(&mut self, editing: bool) -> Result<(), String> {
         if self.editing == editing {
@@ -1515,6 +1566,71 @@ PRIVATE_CAPTURE_CANARY"}]}));
         editor.input(new_epoch, Metadata::Title).text = "dirty whole session".into();
         assert!(editor.set_editing(false).is_err());
         assert!(editor.capture_candidate("campaign-1", 9).is_err());
+    }
+    #[test]
+    fn recovered_private_capture_restores_only_to_exact_clean_read_session() {
+        let mut editor = editor();
+        let original = fixture();
+        let text = "  recovered literal 🐉\nPRIVATE_CAPTURE_CANARY  ".to_owned();
+        assert!(!editor.restore_capture_text(
+            "other-campaign",
+            8,
+            "session-1",
+            &original,
+            text.clone()
+        ));
+        assert!(!editor.restore_capture_text(
+            "campaign-1",
+            9,
+            "session-1",
+            &original,
+            text.clone()
+        ));
+        assert!(!editor.restore_capture_text(
+            "campaign-1",
+            8,
+            "other-session",
+            &original,
+            text.clone()
+        ));
+        assert!(!editor.restore_capture_text(
+            "campaign-1",
+            8,
+            "session-1",
+            &json!({"id":"session-1"}),
+            text.clone()
+        ));
+        assert!(!editor.restore_capture_text(
+            "campaign-1",
+            8,
+            "session-1",
+            &original,
+            "x".repeat(MAX_CAPTURE_BYTES + 1)
+        ));
+        assert!(!editor.capture_dirty());
+        assert!(editor.restore_capture_text("campaign-1", 8, "session-1", &original, text.clone()));
+        assert_eq!(editor.retained_capture(), text);
+        let submission = editor.capture_candidate("campaign-1", 8).unwrap();
+        assert_eq!(submission.params()["text"], text);
+        assert_eq!(original, fixture());
+        assert_eq!(submission.original(), &original);
+
+        editor.discard_capture();
+        editor.set_editing(true).unwrap();
+        let epoch = editor.draft.as_ref().unwrap().epoch;
+        editor.input(epoch, Metadata::Title).text = "another local draft".into();
+        assert!(!editor.restore_capture_text(
+            "campaign-1",
+            8,
+            "session-1",
+            &original,
+            "must remain absent".into()
+        ));
+        assert_eq!(editor.retained_capture(), "");
+        assert_eq!(
+            editor.capture_candidate("campaign-1", 8).unwrap_err(),
+            "Quick Capture requires the clean, exact active session in Read mode."
+        );
     }
     #[test]
     fn accepted_beat_read_events_never_mount_mutable_input_and_revoke_on_mode_change() {

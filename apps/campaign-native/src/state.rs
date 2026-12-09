@@ -1292,6 +1292,7 @@ pub struct Model {
     auto_recovery_ack: bool,
     auto_recovery_incomplete: bool,
     restored_draft_fields: Vec<(String, String)>,
+    restored_draft_revision: Option<u64>,
     artwork_ack: Option<artwork::Ack>,
     artwork_prepared: Option<(artwork::PrepareTicket, Result<artwork::Prepared, String>)>,
     note_media_result: Option<NoteMediaResult>,
@@ -1386,6 +1387,7 @@ impl Model {
             auto_recovery_ack: false,
             auto_recovery_incomplete: false,
             restored_draft_fields: Vec::new(),
+            restored_draft_revision: None,
             artwork_ack: None,
             artwork_prepared: None,
             note_media_result: None,
@@ -1480,6 +1482,7 @@ impl Model {
             auto_recovery_ack: false,
             auto_recovery_incomplete: false,
             restored_draft_fields: Vec::new(),
+            restored_draft_revision: None,
             artwork_ack: None,
             artwork_prepared: None,
             note_media_result: None,
@@ -1917,6 +1920,7 @@ impl Model {
                 self.close_player();
                 self.accept_snapshot(snapshot, true);
                 self.restored_draft_fields = retained;
+                self.restored_draft_revision = Some(summary.captured_revision);
                 self.pending = None;
                 self.status="Recovery restored as a fresh unsaved detached draft. Source and snapshot untouched.".into();
                 let check: Result<(), String> = (|| {
@@ -8980,6 +8984,7 @@ pub struct State {
     pub retired_host_notice: Option<String>,
     pub retired_host_texts: Vec<(String, String)>,
     recovered_review_campaign: Option<String>,
+    recovered_review_revision: Option<u64>,
     failed: bool,
     reconcile_required: Option<String>,
     reconciling: bool,
@@ -9648,6 +9653,7 @@ impl State {
             retired_host_notice: None,
             retired_host_texts: Vec::new(),
             recovered_review_campaign: None,
+            recovered_review_revision: None,
             failed: false,
             reconcile_required: None,
             reconciling: false,
@@ -12123,6 +12129,7 @@ impl State {
         if !self.busy() && !self.dialog_pending() {
             self.retired_host_texts.clear();
             self.recovered_review_campaign = None;
+            self.recovered_review_revision = None;
             if !self.external_dirty() && self.recovery_draft.is_none() {
                 self.editor_conflict = None;
                 self.editor_generation = self.editor_generation.wrapping_add(1);
@@ -23830,6 +23837,7 @@ impl State {
         let had_faction_mutation_ack = matches!(&faction_ack, Some(FactionAck::Mutation(..)));
         let recovery_ack = outcome.model.recovery_ack.take();
         let restored_draft_fields = std::mem::take(&mut outcome.model.restored_draft_fields);
+        let restored_draft_revision = outcome.model.restored_draft_revision.take();
         let artwork_ack = outcome.model.artwork_ack.take();
         let artwork_prepared = outcome.model.artwork_prepared.take();
         let card_ack = outcome.model.card_ack.take();
@@ -24696,6 +24704,7 @@ impl State {
         }
         if !restored_draft_fields.is_empty() {
             self.recovered_review_campaign = self.campaign.as_ref().map(|c| c.id.clone());
+            self.recovered_review_revision = restored_draft_revision;
             self.retired_host_texts.extend(restored_draft_fields);
             self.model.status = "Detached campaign restored with private unapplied editor buffers. Review/copy or explicitly discard; no automatic Apply or Save.".into();
         }
@@ -25032,6 +25041,9 @@ impl State {
         }
         if !self.draft_dirty() {
             return vec![];
+        }
+        if let Some(fields) = self.capture_session_capture_recovery() {
+            return fields;
         }
         if let Some(fields) = self.capture_npc_text_recovery() {
             return fields;

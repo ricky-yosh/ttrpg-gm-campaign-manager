@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 const LABEL: &str = "Native NPC text draft recovery v1";
 const DOSSIER_LABEL: &str = "Native dossier text draft recovery v1";
 const ITEM_LABEL: &str = "Native item typed draft recovery v1";
+const SESSION_CAPTURE_LABEL: &str = "Native session Quick Capture draft recovery v1";
 // Existing NameDraft admits a 4096-byte accepted name, then limits raw
 // user input to 4096 Unicode scalar values. Intermediate values can still
 // fail the ordinary Apply validation (e.g. empty or >4096 UTF-8 bytes).
@@ -16,6 +17,7 @@ const MAX_BASELINE_NAME_BYTES: usize = 4096;
 const MAX_NAME_CHARS: usize = 4096;
 const MAX_DESCRIPTION_BYTES: usize = 256 * 1024;
 const MAX_PRIVATE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_CAPTURE_BYTES: usize = 64 * 1024;
 
 fn bounded_private_fields(fields: Vec<(String, String)>) -> Option<Vec<(String, String)>> {
     let encoded = serde_json::to_vec(&fields).ok()?;
@@ -59,6 +61,61 @@ fn parse_complete_item(fields: &[(String, String)]) -> Option<ItemRecovery> {
     }
     let parsed = serde_json::from_str(envelope).ok()?;
     (complete_item_fields(&parsed)?.as_slice() == fields).then_some(parsed)
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SessionCaptureDraft {
+    version: u8,
+    session_id: String,
+    captured_revision: u64,
+    baseline_record_sha256: String,
+    text: String,
+}
+
+impl SessionCaptureDraft {
+    fn valid(&self) -> bool {
+        self.version == 1
+            && !self.session_id.is_empty()
+            && self.session_id.len() <= 128
+            && !self.session_id.chars().any(char::is_control)
+            && self.captured_revision > 0
+            && self.baseline_record_sha256.len() == 64
+            && self
+                .baseline_record_sha256
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit())
+            && !self.text.is_empty()
+            && self.text.len() <= MAX_CAPTURE_BYTES
+            && self.text.chars().count() <= MAX_CAPTURE_BYTES
+    }
+
+    fn complete_fields(&self) -> Option<Vec<(String, String)>> {
+        if !self.valid() {
+            return None;
+        }
+        let owner = format!("Session {{ id: {:?} }}", self.session_id);
+        let fields = vec![
+            (format!("{owner}: Session quick capture"), self.text.clone()),
+            (
+                SESSION_CAPTURE_LABEL.into(),
+                serde_json::to_string(self).ok()?,
+            ),
+        ];
+        bounded_private_fields(fields)
+    }
+
+    fn parse_complete(fields: &[(String, String)]) -> Option<Self> {
+        if fields.len() != 2 {
+            return None;
+        }
+        let (label, envelope) = fields.last()?;
+        if label != SESSION_CAPTURE_LABEL || envelope.len() > MAX_PRIVATE_BYTES {
+            return None;
+        }
+        let parsed: Self = serde_json::from_str(envelope).ok()?;
+        (parsed.complete_fields()?.as_slice() == fields).then_some(parsed)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -151,6 +208,15 @@ pub(crate) struct ItemRecoveryOffer {
     fields_digest: [u8; 32],
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SessionCaptureRecoveryOffer {
+    campaign_id: String,
+    session_id: String,
+    revision: u64,
+    generation: u64,
+    fields_digest: [u8; 32],
+}
+
 impl State {
     fn selected_npc_matches_accepted(&self, npc: &NpcRecord) -> bool {
         self.loaded_editor.as_ref().is_some_and(|accepted| {
@@ -160,6 +226,64 @@ impl State {
                 && accepted.record["presentation"] == npc.presentation
         })
     }
+    // Quick Capture is a single literal text buffer. Capture it as a typed
+    // C draft only when it is the sole local input and is bound to the exact
+    // clean, focused Session accepted by this host revision.
+    pub(super) fn capture_session_capture_recovery(&self) -> Option<Vec<(String, String)>> {
+        if !self.session_editor.capture_dirty()
+            || self.session_editor.retained_capture_preedit().is_some()
+            || self.session_editor.editing()
+            || self.session_editor.is_dirty()
+            || self.record_editor_dirty()
+            || self.model.npc_draft_dirty()
+            || self.model.map_label_dirty()
+            || self.stale_description.is_composing()
+            || !self.stale_description.text.is_empty()
+            || !self.retired_host_texts.is_empty()
+            || self.recovery_draft.is_some()
+            || self.editor_conflict.is_some()
+            || self.recovered_review_campaign.is_some()
+            || self.artwork_editor.guard().is_some()
+            || self.model.active()
+            || self.busy()
+            || self.stop_requested
+        {
+            return None;
+        }
+        let campaign = self.campaign.as_ref()?;
+        let accepted = self.loaded_editor.as_ref()?;
+        let EditorTarget::Session { id } = &accepted.target else {
+            return None;
+        };
+        if campaign.id != accepted.campaign_id
+            || campaign.id != self.session_editor.identity()?.0
+            || id != self.session_editor.identity()?.1
+            || accepted.revision != self.revision
+            || self.model.focused_editor_target().as_ref() != Some(&accepted.target)
+            || campaign.is_archived("session", id)
+            || !self.session_editor.matches_capture_owner(
+                &campaign.id,
+                self.revision,
+                id,
+                &accepted.record,
+            )
+        {
+            return None;
+        }
+        let baseline_record_sha256 = format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&accepted.record).ok()?)
+        );
+        SessionCaptureDraft {
+            version: 1,
+            session_id: id.clone(),
+            captured_revision: self.revision,
+            baseline_record_sha256,
+            text: self.session_editor.retained_capture().to_owned(),
+        }
+        .complete_fields()
+    }
+
     // The name and public description are ordinary app-owned text fields.
     // All other editor state, composing text, previous-host text and late
     // callbacks are excluded, falling back to the generic review collector.
@@ -329,7 +453,9 @@ impl State {
         let Some(campaign) = self.campaign.as_ref() else {
             return false;
         };
-        if self.recovered_review_campaign.as_ref() != Some(&campaign.id) {
+        if self.recovered_review_campaign.as_ref() != Some(&campaign.id)
+            || self.recovered_review_revision.is_none()
+        {
             return false;
         }
         self.presenter.as_ref().is_some_and(|presenter| {
@@ -427,6 +553,7 @@ impl State {
         let index = self.dossier_recovery_index(&recovery);
         let retained = std::mem::take(&mut self.retired_host_texts);
         let campaign = self.recovered_review_campaign.take();
+        let captured_revision = self.recovered_review_revision.take();
         // Ordinary Edit creates a new scoped draft incarnation. Revalidate
         // all local fields and parent against that newly mounted clean draft.
         self.begin_dossier_edit(&offer.scope);
@@ -439,6 +566,7 @@ impl State {
             self.dossier_edit_scope = None;
             self.retired_host_texts = retained;
             self.recovered_review_campaign = campaign;
+            self.recovered_review_revision = captured_revision;
             return;
         }
         self.model.external_draft_dirty = self.external_dirty();
@@ -482,6 +610,103 @@ impl State {
         self.eligible_item_recovery().map(|(offer, _)| offer)
     }
 
+    fn eligible_session_capture_recovery(
+        &self,
+    ) -> Option<(SessionCaptureRecoveryOffer, SessionCaptureDraft)> {
+        if !self.recovered_text_context_eligible() {
+            return None;
+        }
+        let recovery = SessionCaptureDraft::parse_complete(&self.retired_host_texts)?;
+        let campaign = self.campaign.as_ref()?;
+        let accepted = self.loaded_editor.as_ref()?;
+        let target = EditorTarget::Session {
+            id: recovery.session_id.clone(),
+        };
+        if self.recovered_review_revision != Some(recovery.captured_revision)
+            || accepted.campaign_id != campaign.id
+            || accepted.revision != self.revision
+            || accepted.target != target
+            || recovery.baseline_record_sha256
+                != format!(
+                    "{:x}",
+                    Sha256::digest(serde_json::to_vec(&accepted.record).ok()?)
+                )
+            || self.model.focused_editor_target().as_ref() != Some(&target)
+            || campaign.is_archived("session", &recovery.session_id)
+            || self.artwork_editor.guard().is_some()
+            || !self.session_editor.matches_clean_capture_owner(
+                &campaign.id,
+                self.revision,
+                &recovery.session_id,
+                &accepted.record,
+            )
+        {
+            return None;
+        }
+        let fields_digest =
+            Sha256::digest(serde_json::to_vec(&self.retired_host_texts).ok()?).into();
+        Some((
+            SessionCaptureRecoveryOffer {
+                campaign_id: campaign.id.clone(),
+                session_id: recovery.session_id.clone(),
+                revision: self.revision,
+                generation: self.editor_generation,
+                fields_digest,
+            },
+            recovery,
+        ))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stale_session_capture_offer_for_test(
+        &self,
+    ) -> Option<SessionCaptureRecoveryOffer> {
+        self.session_capture_recovery_offer()
+            .map(|offer| SessionCaptureRecoveryOffer {
+                generation: offer.generation.wrapping_add(1),
+                ..offer
+            })
+    }
+
+    pub(crate) fn session_capture_recovery_offer(&self) -> Option<SessionCaptureRecoveryOffer> {
+        self.eligible_session_capture_recovery()
+            .map(|(offer, _)| offer)
+    }
+
+    pub(crate) fn is_session_capture_recovery_metadata(label: &str) -> bool {
+        label == SESSION_CAPTURE_LABEL
+    }
+
+    pub(crate) fn restore_session_capture_draft(&mut self, expected: &SessionCaptureRecoveryOffer) {
+        let Some((offer, recovery)) = self.eligible_session_capture_recovery() else {
+            return;
+        };
+        if &offer != expected {
+            return;
+        }
+        let Some(accepted) = self.loaded_editor.as_ref() else {
+            return;
+        };
+        if !self.session_editor.restore_capture_text(
+            &offer.campaign_id,
+            offer.revision,
+            &offer.session_id,
+            &accepted.record,
+            recovery.text,
+        ) {
+            return;
+        }
+        // The parser accepts exactly the complete two-field value. Consume
+        // it only after the local capture buffer confirms the restored text.
+        self.retired_host_texts.clear();
+        self.recovered_review_campaign = None;
+        self.recovered_review_revision = None;
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        self.model.external_draft_dirty = self.external_dirty();
+        self.model.status =
+            "Quick Capture text restored locally. Review or discard; nothing submitted.".into();
+    }
+
     pub(crate) fn is_item_recovery_metadata(label: &str) -> bool {
         label == ITEM_LABEL
     }
@@ -495,6 +720,7 @@ impl State {
         }
         let retained = std::mem::take(&mut self.retired_host_texts);
         let campaign = self.recovered_review_campaign.take();
+        let captured_revision = self.recovered_review_revision.take();
         self.begin_item_edit(&offer.scope);
         let restored = self.item_editing()
             && self.loaded_editor.as_ref().is_some_and(|accepted| {
@@ -510,6 +736,7 @@ impl State {
             self.item_edit_scope = None;
             self.retired_host_texts = retained;
             self.recovered_review_campaign = campaign;
+            self.recovered_review_revision = captured_revision;
             return;
         }
         self.model.external_draft_dirty = self.external_dirty();
@@ -531,10 +758,12 @@ impl State {
         // review bytes and leave the owner unchanged.
         let retained = std::mem::take(&mut self.retired_host_texts);
         let campaign = self.recovered_review_campaign.take();
+        let captured_revision = self.recovered_review_revision.take();
         self.begin_npc_edit(&offer.scope);
         if !self.npc_editing() {
             self.retired_host_texts = retained;
             self.recovered_review_campaign = campaign;
+            self.recovered_review_revision = captured_revision;
             return;
         }
         if let Some(name) = envelope.name_input {
@@ -544,6 +773,7 @@ impl State {
                 self.npc_edit_scope = None;
                 self.retired_host_texts = retained;
                 self.recovered_review_campaign = campaign;
+                self.recovered_review_revision = captured_revision;
                 return;
             };
             edit.replace_text(name);
@@ -561,6 +791,101 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_capture_recovery_is_exact_bounded_and_manual_on_mixed_fields() {
+        let recovery = SessionCaptureDraft {
+            version: 1,
+            session_id: "session-7".into(),
+            captured_revision: 42,
+            baseline_record_sha256: "ab".repeat(32),
+            text: "  literal 🐉\nPRIVATE_CAPTURE_CANARY  ".into(),
+        };
+        let fields = recovery.complete_fields().unwrap();
+        assert_eq!(
+            SessionCaptureDraft::parse_complete(&fields),
+            Some(recovery.clone())
+        );
+        assert_eq!(
+            fields[0].0,
+            "Session { id: \"session-7\" }: Session quick capture"
+        );
+
+        let mut mixed = fields.clone();
+        mixed.insert(
+            0,
+            ("Unrelated detached text".into(), "leave visible".into()),
+        );
+        assert!(SessionCaptureDraft::parse_complete(&mixed).is_none());
+        let mut composing = fields.clone();
+        composing.insert(
+            1,
+            (
+                "Session { id: \"session-7\" }: Session quick capture (composition)".into(),
+                "preedit".into(),
+            ),
+        );
+        assert!(SessionCaptureDraft::parse_complete(&composing).is_none());
+        let mut partial = fields.clone();
+        partial.pop();
+        assert!(SessionCaptureDraft::parse_complete(&partial).is_none());
+        let mut wrong_owner = fields.clone();
+        wrong_owner[0].0 = "Session { id: \"other\" }: Session quick capture".into();
+        assert!(SessionCaptureDraft::parse_complete(&wrong_owner).is_none());
+        let mut changed_text = fields.clone();
+        changed_text[0].1.push_str(" changed");
+        assert!(SessionCaptureDraft::parse_complete(&changed_text).is_none());
+        let mut unknown = fields.clone();
+        let mut value: serde_json::Value = serde_json::from_str(&unknown[1].1).unwrap();
+        value["unknown"] = serde_json::json!(true);
+        unknown[1].1 = value.to_string();
+        assert!(SessionCaptureDraft::parse_complete(&unknown).is_none());
+        let mut wrong_revision = recovery;
+        wrong_revision.captured_revision += 1;
+        assert_ne!(wrong_revision.complete_fields().unwrap(), fields);
+        assert!(
+            SessionCaptureDraft {
+                version: 1,
+                session_id: "session-7".into(),
+                captured_revision: 42,
+                baseline_record_sha256: "ab".repeat(32),
+                text: "x".repeat(MAX_CAPTURE_BYTES + 1),
+            }
+            .complete_fields()
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn session_capture_offer_binds_revision_owner_generation_and_digest() {
+        let offer = SessionCaptureRecoveryOffer {
+            campaign_id: "detached-campaign".into(),
+            session_id: "session-7".into(),
+            revision: 42,
+            generation: 9,
+            fields_digest: [7; 32],
+        };
+        for stale in [
+            SessionCaptureRecoveryOffer {
+                revision: 41,
+                ..offer.clone()
+            },
+            SessionCaptureRecoveryOffer {
+                session_id: "other-session".into(),
+                ..offer.clone()
+            },
+            SessionCaptureRecoveryOffer {
+                generation: 10,
+                ..offer.clone()
+            },
+            SessionCaptureRecoveryOffer {
+                fields_digest: [8; 32],
+                ..offer.clone()
+            },
+        ] {
+            assert_ne!(offer, stale);
+        }
+    }
 
     fn example() -> NpcTextDraft {
         NpcTextDraft {

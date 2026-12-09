@@ -2726,6 +2726,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         let npc_recovery = state.npc_text_recovery_offer();
         let dossier_recovery = state.dossier_recovery_offer();
         let item_recovery = state.item_recovery_offer();
+        let session_capture_recovery = state.session_capture_recovery_offer();
         let mut drafts = col()
             .padding(8.)
             .child(muted("Retained local text (copy before explicit discard)"));
@@ -2733,6 +2734,8 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
             if (npc_recovery.is_some() && State::is_npc_text_recovery_metadata(label))
                 || (dossier_recovery.is_some() && State::is_dossier_recovery_metadata(label))
                 || (item_recovery.is_some() && State::is_item_recovery_metadata(label))
+                || (session_capture_recovery.is_some()
+                    && State::is_session_capture_recovery_metadata(label))
             {
                 continue;
             }
@@ -2799,6 +2802,15 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                 "Restore item draft",
                 true,
                 move |s| s.restore_item_draft(&offer),
+            ));
+        }
+        if let Some(offer) = session_capture_recovery {
+            review = review.child(action_button(
+                &kit,
+                "restore-session-capture-draft",
+                "Restore session Quick Capture",
+                true,
+                move |s| s.restore_session_capture_draft(&offer),
             ));
         }
         layout = layout.child(

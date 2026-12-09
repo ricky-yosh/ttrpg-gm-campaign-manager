@@ -139,6 +139,7 @@ CASES = {
     "auto-recovery": Case("verify-auto-recovery-x11.py", "system-python", group="recovery", exact_sibling=True),
     "local-draft-recovery": Case("verify-local-draft-recovery-x11.py", "system-python", group="recovery", exact_sibling=True),
     "item-typed-recovery": Case("verify-local-draft-recovery-x11.py", "system-python", args=("--item-rehydrate",), timeout=900, group="recovery", exact_sibling=True),
+    "session-quick-capture-recovery": Case("verify-session-quick-capture-recovery-x11.py", "system-python", timeout=900, group="recovery", exact_sibling=True),
     "npc-text-recovery": Case("verify-local-draft-recovery-x11.py", "system-python", args=("--npc-text-rehydrate",), timeout=900, group="recovery", exact_sibling=True),
     "location-dossier-recovery": Case("verify-local-draft-recovery-x11.py", "system-python", args=("--dossier-rehydrate","location"), timeout=900, group="recovery", exact_sibling=True),
     "faction-dossier-recovery": Case("verify-local-draft-recovery-x11.py", "system-python", args=("--dossier-rehydrate","faction"), timeout=900, group="recovery", exact_sibling=True),
