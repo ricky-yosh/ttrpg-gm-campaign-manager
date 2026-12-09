@@ -213,17 +213,41 @@ def main():
                 ref=keyed(key)
                 return ref if ref and common.props(access,ref).get("Name")=="Private GM map artwork preview" else None
             def check_pixels(key,color,label):
-                ref=common.wait(lambda:image_ready(key),key)
-                bounds=common.call(access,ref,COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0]
-                x,y,w,h=bounds
-                # Fixture is intentionally tall enough that sampled previews
-                # should be visible in the GM window. Do not sample stale/clipped pixels.
-                assert w>=60 and h>=40 and 0<x<2000 and 0<y<2300,(key,bounds)
-                pixels=capture("root",label)
-                with Image.open(pixels) as image:
-                    actual=image.convert("RGB").getpixel((int(x+w/2),int(y+h/2)))
-                assert max(abs(a-b) for a,b in zip(actual,color))<=6,(key,bounds,actual,color)
-                return dict(key=key,bounds=bounds,pixel=actual,expected=color)
+                # A current accessibility mount can precede settled geometry
+                # or its root raster. Observe only, never replay navigation.
+                observations=[]
+                previous=None
+                def observe():
+                    nonlocal previous
+                    last=previous
+                    previous=None
+                    ref=image_ready(key)
+                    if not ref:
+                        previous=None
+                        return None
+                    bounds=tuple(common.call(access,ref,COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0])
+                    x,y,w,h=bounds
+                    if not (w>=60 and h>=40 and 0<x<2000 and 0<y<2300):
+                        previous=None
+                        return None
+                    pixels=capture("root",f"{label}-observation-{len(observations)+1}")
+                    with Image.open(pixels) as image:
+                        actual=image.convert("RGB").getpixel((int(x+w/2),int(y+h/2)))
+                    after=image_ready(key)
+                    stable=after==ref and tuple(common.call(access,ref,COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0])==bounds
+                    observation=dict(key=key,ref=list(ref),bounds=bounds,pixel=actual,expected=color,
+                                     stableBounds=stable,capture=pixels.name)
+                    observations.append(observation)
+                    (out/(label+"-observations.json")).write_text(json.dumps(observations,indent=2)+"\n")
+                    valid=stable and max(abs(a-b) for a,b in zip(actual,color))<=6
+                    current=(ref,bounds,actual) if valid else None
+                    if current and current==last:
+                        (out/(label+".png")).write_bytes(pixels.read_bytes())
+                        return dict(key=key,bounds=bounds,pixel=actual,expected=color,
+                                    settledObservations=len(observations),observationEvidence=label+"-observations.json")
+                    previous=current
+                    return None
+                return common.wait(observe,key+" two exact stable center-pixel observations",30)
             click("open-campaign");common.wait(lambda:receipts("campaign.open") and enabled("stage-npc"),"saved NPC ready")
             click("stage-npc");common.wait(lambda:receipts("presentation.stage"),"NPC staged")
             click("play");common.wait(lambda:receipts("presentation.play"),"play")
