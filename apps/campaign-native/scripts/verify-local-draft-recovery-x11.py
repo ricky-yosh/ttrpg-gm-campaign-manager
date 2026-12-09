@@ -378,7 +378,7 @@ def main():
                 replace("item-field-3-value",hidden);click("item-field-3-unset")
                 click("item-field-4-set")
                 click("item-field-5-set")
-                click("item-field-6-set");replace("item-field-6-value",latent);click("item-field-6-unset")
+                click("item-field-6-set");replace("item-field-6-value",latent,"Value");click("item-field-6-unset")
                 state_dir=private/"state"/"ttrpg-gm-campaign-manager-recovery-v1"
                 def checkpoint(note,number,cid=None):
                     expected_buffers={
@@ -460,7 +460,7 @@ def main():
                 wait(lambda:item_read() and text_present(local_name) and text_present(reviewed_note),"explicit item Apply")
                 assert value("dirty-indicator")=="UNSAVED CHANGES" and not detached.exists() and not window("Player preview")
                 capture(gm_wid,"applied-item-before-save")
-                replace("save-path",str(detached));click("save-campaign")
+                replace("save-path",str(detached),"New package folder path");click("save-campaign")
                 wait(lambda:detached.is_dir() and value("dirty-indicator")=="NATIVE RUNE","explicit detached Save")
                 close(p,gm_wid)
                 expected=copy.deepcopy(accepted_items)
@@ -601,7 +601,7 @@ def main():
                 wait(lambda:dossier_read() and text_present(local_name) and text_present(reviewed_note),"explicit dossier Apply")
                 assert value("dirty-indicator")=="UNSAVED CHANGES" and not detached.exists() and not window("Player preview")
                 capture(gm_wid,"applied-dossier-before-save")
-                replace("save-path",str(detached));click("save-campaign")
+                replace("save-path",str(detached),"New package folder path");click("save-campaign")
                 wait(lambda:detached.is_dir() and value("dirty-indicator")=="NATIVE RUNE","explicit detached Save")
                 close(p,gm_wid)
                 expected=copy.deepcopy(accepted_records)
@@ -663,7 +663,7 @@ def main():
             reviewed_description=local_note+" (reviewed)"
             if args.npc_text_rehydrate:
                 replace("npc-identity-name",local_name)
-                replace("description-field",local_note)
+                replace("description-field",local_note,"Description for Players")
             else:
                 replace("npc-notes-leaf-0-c0",local_note,"Note text leaf")
             state_dir = private/"state"/"ttrpg-gm-campaign-manager-recovery-v1"

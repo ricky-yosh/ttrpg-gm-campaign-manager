@@ -18,13 +18,15 @@ The native replacement has a standalone Rust/Turso core, portable `.campaign` pa
 The 95a53b9 frozen debug regression evidence now includes all 99 non-fixture
 results (89 passed, 10 failed) and a failed fixture timeout, with the other
 fixture unobserved. Both fixture cases subsequently passed isolated retests
-on their separate exact fixture pair. Eight of the ten non-fixture failures have already passed
+on their separate exact fixture pair. Nine of the ten non-fixture failures have already passed
 separate exact-pair corrected reruns; original failures remain visible in the
 [regression dispositions](native-regression-dispositions.md). This is not a
 complete current-branch pass. The local Location-directory headless slice
 passed 285 default / 327 all-feature tests, strict Clippy both, and 398 actual
-successful CLI results across 142 schemas. The native directory and nested
-note integration is still undergoing build and acceptance checks.
+successful CLI results across 142 schemas. The integrated native directory and
+nested note product passed 507 default/all-feature tests (two ignored), strict
+Clippy both, and [actual public directory](native-public-directory-links-proof.md)
+and [nested-column](native-nested-column-insertion-proof.md) journeys.
 
 A clean, locked, offline optimized Linux engineering stage has now been built
 from the immutable 95a53b9 revision, using the default-off diagnostics policy.

@@ -343,6 +343,24 @@ there is no claim that the current branch registry has passed as a whole.
   (`/tmp/map-fog-retest/final-run`; commit `40bdc9e`). Original failure
   remains; no product mechanics changed.
 
-The public-cards and local-draft-recovery original failures still
-require complete corrected fresh dispositions. No claim of a single
+- `local-draft-recovery`: the original focused NPC name field held only a
+  truncated prefix after fast typing, before NPC creation or subsequent Save.
+  The verifier now observes exact focus and full prior selection where Text
+  exists, types once at 50ms per key, and requires exact complete Text before
+  dispatch. For explicitly known-empty synthetic fields only, it requires
+  the exact accessible label and permits the empty field's Text interface to
+  materialize after typing; exact full value is still mandatory before action.
+  Fresh full no-proxy exact-pair recovery passed, including original package
+  equality, explicit detached review/Save and crash recovery. Report SHA-256
+  `05445468fc6635d3e1af35475ffe78139857f060d3556edc50d27ffe89946aa0`
+  (commit `71c4623`). Four specialized follow-up cases with their explicit
+  known-empty input callsites also passed the same pinned pair: typed Item,
+  NPC text, Location dossier and Faction dossier, with exact candidate hashes
+  and original source/readback/privacy assertions. Retained reports:
+  `/tmp/local-draft-specialized-reruns/{item,npc,location,faction}/report.json`.
+  Empty-field accessibility remains a broader product UX gate; no product
+  mutation or accessibility implementation changed.
+
+The public-cards original failure still requires a complete corrected fresh
+disposition. No claim of a single
 all-passing current regression run is made.
