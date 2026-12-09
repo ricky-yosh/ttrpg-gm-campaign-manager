@@ -270,3 +270,14 @@ The current parity branch will run the expanded suite separately.
   Wire SHA-256 `4b87f7cc450e4f517416184eb6769d98631b15b8d691c2032444a8a7e6ef9cc8`;
   final tree SHA-256 `678bb9ff0eee0f0752286cc45bb64f3e5cc970fbe001a5b0d054b316ab018bd8`.
   No product mechanics changed; original failure remains recorded.
+
+- Expanded frozen run `location-thumbnails`: all exact thumbnail samples and
+  Locate acknowledgement were reached, but an immediate read-only AT-SPI
+  negative lookup encountered an object removed during the map view remount.
+  The verifier now waits for a complete current tree containing the expected
+  page/canvas mount and lacking the old preview keys; only the read-only
+  observation retries, never the action. Same pinned pair fresh rerun passed
+  all 10 exact bounded requests (49,915–50,467 byte replies), page/scope and
+  pixel assertions, unchanged raw campaign and held-player equality.
+  Report SHA-256 `ec5a4ac0fb56f3133278aa4b999efaba7e41ccb48bb7c40dd3d47e4a900b2819`.
+  The original failure remains recorded; the cache product code is unchanged.

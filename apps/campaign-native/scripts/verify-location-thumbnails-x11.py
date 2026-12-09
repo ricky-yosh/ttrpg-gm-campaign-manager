@@ -188,6 +188,16 @@ def main():
                 found=[r for r in common.tree(access,gm) if r["id"]==key]
                 assert len(found)<=1
                 return tuple(found[0]["ref"]) if found else None
+            def settled_mount(required, absent, description):
+                # A workspace acknowledgement can precede the native AT-SPI
+                # remount. Read a complete current tree, requiring both the
+                # new visible context and absence of old thumbnail keys.
+                # Only read-only observation is retried, never an action.
+                def observed():
+                    rows=common.tree(access,gm)
+                    ids={r["id"] for r in rows}
+                    return all(key in ids for key in required) and all(key not in ids for key in absent)
+                common.wait(observed,description)
             def enabled(key):
                 return (ref:=keyed(key)) and common.ENABLED in common.states(access,ref)
             def click(key):
@@ -226,24 +236,24 @@ def main():
             common.wait(lambda:active() and active()["destination"].get("recordId")==owner["id"],"exact owner Location")
             common.wait(lambda:len(receipts("map.thumbnail"))==8 and all(image_ready(f"location-maps-of-{i}-thumbnail") for i in range(8)),"bounded first preview page",90)
             assert image_ready("location-appears-on-0-thumbnail") and image_ready("location-appears-on-1-thumbnail")
-            assert not keyed("location-maps-of-8-thumbnail") and not keyed("location-maps-of-9-thumbnail")
+            settled_mount(["location-maps-of-0-thumbnail"],["location-maps-of-8-thumbnail","location-maps-of-9-thumbnail"],"first page exact mount")
             samples=[check_pixels("location-maps-of-0-thumbnail",maps[0]["color"],"first-preview"),
                      check_pixels("location-maps-of-1-thumbnail",maps[1]["color"],"second-preview")]
             time.sleep(.4);assert len(receipts("map.thumbnail"))==8
             click("location-map-thumbnails-next")
             common.wait(lambda:len(receipts("map.thumbnail"))==9 and image_ready("location-maps-of-8-thumbnail"),"ninth preview page")
-            assert not keyed("location-maps-of-0-thumbnail") and not keyed("location-maps-of-9-thumbnail")
+            settled_mount(["location-maps-of-8-thumbnail"],["location-maps-of-0-thumbnail","location-maps-of-9-thumbnail"],"next page exact mount")
             samples.append(check_pixels("location-maps-of-8-thumbnail",maps[8]["color"],"next-preview"))
             click(f"t-tab-{tabs['other']}")
             common.wait(lambda:active() and active()["destination"].get("recordId")==other["id"],"exact other Location")
             common.wait(lambda:len(receipts("map.thumbnail"))==10 and image_ready("location-maps-of-0-thumbnail"),"new scope preview")
-            assert not keyed("location-maps-of-1-thumbnail")
+            settled_mount(["location-maps-of-0-thumbnail"],["location-maps-of-1-thumbnail"],"other Location exact mount")
             samples.append(check_pixels("location-maps-of-0-thumbnail",maps[10]["color"],"other-preview"))
             assert image_ready("location-appears-on-0-thumbnail")
             click("location-appears-on-0")
             common.wait(lambda:active() and active()["destination"].get("recordId")==maps[10]["id"]
                         and active()["position"]["selectedPinId"]=="other-pin","exact Locate preserved")
-            assert not keyed("location-maps-of-0-thumbnail")
+            settled_mount(["gm-map-canvas"],["location-maps-of-0-thumbnail"],"located map mount with no old private thumbnail")
             held_after=capture(player,"held-after")
             assert common.same_pixels(held_before,held_after)
             click("stop");common.wait(lambda:receipts("presentation.stop") and not window("Player preview"),"confirmed Stop")
