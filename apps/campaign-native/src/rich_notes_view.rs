@@ -44,6 +44,7 @@ enum Selection {
         guard: Guard,
         info: SelectionInfo,
         armed: bool,
+        width: Option<Box<TextEdit>>,
     },
     Leaf {
         guard: MarkGuard,
@@ -64,6 +65,8 @@ enum Event {
     KeepContinuous,
     DiscardContinuous,
     ContinuousMark(rune::Mark),
+    ApplyWidth,
+    DiscardWidth,
     OpenCopy,
     CloseCopy,
     BeginRange(usize),
@@ -417,6 +420,21 @@ impl RichNotesEditor {
                 ));
             }
         }
+        if let Some(Selection::Block {
+            guard,
+            width: Some(width),
+            ..
+        }) = &self.selection
+            && (!width.text.is_empty() || width.is_composing())
+        {
+            fields.push((
+                format!("{label} private width input {:?}", guard.path()),
+                width.text.clone(),
+            ));
+            if let Some((preedit, _)) = width.preedit() {
+                fields.push((format!("{label} private width composition"), preedit.into()));
+            }
+        }
         fields
     }
     pub(crate) fn detached_dirty(&self) -> bool {
@@ -448,6 +466,7 @@ impl RichNotesEditor {
                 .as_ref()
                 .and_then(|w| w.run.as_ref())
                 .is_some_and(|r| r.edit.is_composing())
+            || matches!(&self.selection, Some(Selection::Block { width: Some(width), .. }) if width.is_composing())
     }
     pub(crate) fn image_history_retained(&self) -> bool {
         self.image_history_retained
@@ -456,7 +475,10 @@ impl RichNotesEditor {
         self.image_work.is_some()
     }
     pub(crate) fn range_edit_pending(&self) -> bool {
-        self.range_work.is_some() || self.continuous_work.is_some()
+        self.range_work.is_some() || self.continuous_work.is_some() || self.width_pending()
+    }
+    fn width_pending(&self) -> bool {
+        matches!(&self.selection, Some(Selection::Block { width: Some(width), .. }) if !width.text.is_empty() || width.is_composing())
     }
     pub(crate) fn image_removal_armed(&self) -> bool {
         matches!(&self.selection, Some(Selection::Block { info, armed: true, .. })
@@ -467,6 +489,7 @@ impl RichNotesEditor {
             || self.image_work.is_some()
             || self.range_work.is_some()
             || self.continuous_work.is_some()
+            || self.width_pending()
             || self.detached_dirty()
             || self
                 .drafts
@@ -488,6 +511,9 @@ impl RichNotesEditor {
         }
         if self.continuous_work.is_some() {
             return Err(NoteError::ContinuousDraftPending);
+        }
+        if self.width_pending() {
+            return Err(NoteError::WidthDraftPending);
         }
         self.image_document()
     }
@@ -1422,6 +1448,73 @@ impl RichNotesEditor {
         let result = self.apply_event(event);
         self.error = result.err();
     }
+    fn width_input(&mut self, g: UiGuard, path: &NotePath, admitted: bool) -> &mut TextEdit {
+        if admitted
+            && self.ui_guard() == g
+            && self.editing_structure
+            && self.image_work.is_none()
+            && self.copy_mode.is_none()
+            && self.range_work.is_none()
+            && self.continuous_work.is_none()
+            && let Some(Selection::Block {
+                guard,
+                width: Some(width),
+                ..
+            }) = &mut self.selection
+            && guard.path() == path
+        {
+            return width;
+        }
+        &mut self.stale_input
+    }
+    fn width_action(&self) -> Result<(Guard, Action), String> {
+        if !self.editing_structure
+            || self.image_work.is_some()
+            || self.copy_mode.is_some()
+            || self.range_work.is_some()
+            || self.continuous_work.is_some()
+        {
+            return Err("Close the other private editor operation before applying width.".into());
+        }
+        let Some(Selection::Block {
+            guard,
+            info,
+            width: Some(width),
+            ..
+        }) = &self.selection
+        else {
+            return Err("Select an exact private width block first.".into());
+        };
+        let control = info
+            .width
+            .as_ref()
+            .ok_or("Private width controls unavailable.")?;
+        Ok((guard.clone(), control.parse(&width.text)?))
+    }
+    fn discard_width(&mut self) {
+        if let Some(Selection::Block {
+            width: Some(width), ..
+        }) = &mut self.selection
+        {
+            **width = TextEdit::new("").with_input_budget(rune::InputBudget::chars(16));
+        }
+    }
+    fn preview_width_candidate(&self, g: UiGuard) -> Result<serde_json::Value, String> {
+        if self.ui_guard() != g {
+            return Err("Private width selection changed.".into());
+        }
+        let doc = self.image_document().map_err(|e| e.to_string())?;
+        let (guard, action) = self.width_action()?;
+        self.history.preview_width_edit(&doc, &guard, action)
+    }
+    fn keep_width(&mut self) -> Result<(), String> {
+        let doc = self.image_document().map_err(|e| e.to_string())?;
+        let (guard, action) = self.width_action()?;
+        let change = self.history.apply(&doc, &guard, action)?;
+        self.discard_width();
+        self.install(change);
+        Ok(())
+    }
     /// Compute the exact prepared image candidate without modifying this note
     /// or its history; a compound owner may impose an aggregate preflight.
     fn preview_image_candidate(&self, guard: UiGuard) -> Result<serde_json::Value, String> {
@@ -1451,6 +1544,7 @@ impl RichNotesEditor {
             guard,
             armed: true,
             info,
+            ..
         }) = &self.selection
         else {
             return Err("Confirm removal explicitly.".into());
@@ -1467,6 +1561,18 @@ impl RichNotesEditor {
     }
     fn apply_event(&mut self, event: Event) -> Result<(), String> {
         match event {
+            Event::ApplyWidth => return self.keep_width(),
+            Event::DiscardWidth => {
+                self.discard_width();
+                return Ok(());
+            }
+            Event::DiscardDetached if self.width_pending() => {
+                self.discard_detached();
+                return Ok(());
+            }
+            _ if self.width_pending() => {
+                return Err("Apply or discard the pending private width input first.".into());
+            }
             Event::OpenContinuous => return self.open_continuous(),
             Event::ChooseContinuous(choice) => return self.choose_continuous(choice),
             Event::KeepContinuous => return self.keep_continuous(),
@@ -1619,10 +1725,14 @@ impl RichNotesEditor {
             Event::SelectBlock(path) => {
                 let guard = self.history.guard(&doc, path)?;
                 let info = self.history.selection_info(&doc, &guard)?;
+                let width = info.width.as_ref().map(|_| {
+                    Box::new(TextEdit::new("").with_input_budget(rune::InputBudget::chars(16)))
+                });
                 self.selection = Some(Selection::Block {
                     guard,
                     info,
                     armed: false,
+                    width,
                 });
             }
             Event::SelectLeaf(path) => {
@@ -1658,7 +1768,10 @@ impl RichNotesEditor {
             }
 
             Event::ArmRemove => {
-                let Some(Selection::Block { guard, info, armed }) = &mut self.selection else {
+                let Some(Selection::Block {
+                    guard, info, armed, ..
+                }) = &mut self.selection
+                else {
                     return Err("Select a sibling block.".into());
                 };
                 match info.removal {
@@ -1733,6 +1846,8 @@ impl RichNotesEditor {
             | Event::KeepContinuous
             | Event::DiscardContinuous
             | Event::ContinuousMark(_)
+            | Event::ApplyWidth
+            | Event::DiscardWidth
             | Event::OpenCopy
             | Event::CloseCopy
             | Event::BeginRange(_)
@@ -2148,6 +2263,20 @@ pub(crate) fn retained_note_view(editor: &RichNotesEditor, prefix: &str) -> El {
                 );
         }
     }
+    if editor.width_pending()
+        && let Some(Selection::Block {
+            width: Some(width), ..
+        }) = &editor.selection
+    {
+        panel = panel
+            .child(muted(
+                "Unapplied private width input · retained for review, not applied.",
+            ))
+            .child(text(&width.text).selectable(true).wrap());
+        if let Some((preedit, _)) = width.preedit() {
+            panel = panel.child(text(preedit).selectable(true).wrap());
+        }
+    }
     if let Some(work) = &editor.image_work {
         panel = panel.child(muted("Unapplied private note image filename · copy if needed, never inserted automatically."))
             .child(text(&work.path.text).selectable(true).wrap());
@@ -2198,6 +2327,7 @@ impl<S: 'static> Renderer<'_, S> {
                                 | Event::DiscardImage
                                 | Event::DiscardRange
                                 | Event::DiscardContinuous
+                                | Event::DiscardWidth
                         )
                     || (self.editor.image_work.is_some()
                         && !matches!(
@@ -2208,6 +2338,11 @@ impl<S: 'static> Renderer<'_, S> {
                                 | Event::PasteImage
                                 | Event::ApplyImage
                                 | Event::DiscardImage
+                        ))
+                    || (self.editor.width_pending()
+                        && !matches!(
+                            event,
+                            Event::ApplyWidth | Event::DiscardWidth | Event::DiscardDetached
                         )),
             )
             .on_press(move |s: &mut S| {
@@ -2220,6 +2355,7 @@ impl<S: 'static> Renderer<'_, S> {
                             | Event::Apply(Action::RemoveImage { .. })
                             | Event::ConfirmRange(_)
                             | Event::KeepContinuous
+                            | Event::ApplyWidth
                     ) && let Some(check) = &preflight
                     {
                         // No mutation until both the exact local candidate
@@ -2230,6 +2366,8 @@ impl<S: 'static> Renderer<'_, S> {
                             lens(s).preview_range_candidate(guard, *kind)
                         } else if matches!(event, Event::KeepContinuous) {
                             lens(s).preview_continuous_candidate(guard)
+                        } else if matches!(event, Event::ApplyWidth) {
+                            lens(s).preview_width_candidate(guard)
                         } else {
                             lens(s).preview_image_removal(guard)
                         };
@@ -2747,13 +2885,83 @@ impl<S: 'static> Renderer<'_, S> {
     fn path_suffix(&self, path: &NotePath) -> String {
         leaf_key("", path).trim_start_matches("-leaf-").to_owned()
     }
+    fn width_controls(
+        &self,
+        path: &NotePath,
+        control: &structure::WidthControl,
+        edit: &TextEdit,
+    ) -> El {
+        let (current, hint, label) = match control {
+            structure::WidthControl::Image { current } => (
+                format!("Private image display width: {current}"),
+                "Enter auto, 1–100%, or 1–700px. Only the display width changes; image bytes and caption are retained.",
+                "Private image display width",
+            ),
+            structure::WidthControl::TwoColumns { left, right } => (
+                format!("Private two-column widths: {left} / {right}"),
+                "Enter the left-column ratio from 5–95%; the right column receives the remainder. All content and metadata remain.",
+                "Private left-column ratio",
+            ),
+        };
+        let suffix = self.path_suffix(path);
+        let path = path.clone();
+        let guard = self.editor.ui_guard();
+        let lens = Rc::clone(self.lens.as_ref().expect("mounted width editor lens"));
+        let notification = Rc::clone(&lens);
+        let admission = Rc::clone(self.admission.as_ref().expect("mounted width admission"));
+        col()
+            .w_full()
+            .min_w(0.)
+            .gap(4.)
+            .child(muted(current).key(format!("{}-width-current-{suffix}", self.prefix)))
+            .child(muted(hint))
+            .child(
+                text_input(edit, TextStyle::new(13., 400.))
+                    .key(format!("{}-width-input-{suffix}", self.prefix))
+                    .label(label)
+                    .w_full()
+                    .min_w(0.)
+                    .min_h(30.)
+                    .padding(5.)
+                    .fill(tint("#27343b"))
+                    .border(1., tint("#52686e"))
+                    .color(tint("#eee7da"))
+                    .max_len(16)
+                    .on_edit(move |state: &mut S| {
+                        let admitted = admission(state);
+                        lens(state).width_input(guard, &path, admitted)
+                    })
+                    .on_input_change(move |state: &mut S, _| {
+                        notification(state).revoke_copy_if_detached();
+                    }),
+            )
+            .child(
+                row()
+                    .gap(4.)
+                    .child(self.button(
+                        &format!("width-apply-{suffix}"),
+                        "Apply private width",
+                        !edit.text.trim().is_empty(),
+                        Event::ApplyWidth,
+                    ))
+                    .child(self.button(
+                        &format!("width-discard-{suffix}"),
+                        "Discard width input",
+                        !edit.text.is_empty() || edit.is_composing(),
+                        Event::DiscardWidth,
+                    )),
+            )
+    }
     fn block_controls(&self, path: &NotePath) -> El {
         let suffix = self.path_suffix(path);
         let mut controls = col().w_full().gap(3.);
         let selected = match self.editor.selection.as_ref() {
-            Some(Selection::Block { guard, info, armed }) if guard.path() == path => {
-                Some((info, *armed))
-            }
+            Some(Selection::Block {
+                guard,
+                info,
+                armed,
+                width,
+            }) if guard.path() == path => Some((info, *armed, width.as_deref())),
             _ => None,
         };
         controls = controls.child(self.button(
@@ -2766,13 +2974,22 @@ impl<S: 'static> Renderer<'_, S> {
             true,
             Event::SelectBlock(path.clone()),
         ));
-        if let Some((info, armed)) = selected {
+        if let Some((info, armed, width)) = selected {
             controls = controls.child(muted(format!(
                 "Selected {} · sibling {} of {}",
                 info.label,
                 info.index + 1,
                 info.siblings
             )));
+            if self.editor.image_work.is_none()
+                && let (Some(control), Some(edit)) = (&info.width, width)
+            {
+                controls = controls.child(self.width_controls(path, control, edit));
+            } else if matches!(info.label.as_str(), "img" | "column_group" | "columnGroup")
+                && info.width.is_none()
+            {
+                controls = controls.child(muted("Width controls unavailable for unsupported sizing values or block shape; original retained."));
+            }
             let mut move_row = row().gap(3.);
             if info.index > 0 {
                 move_row = move_row.child(self.button(
@@ -3829,6 +4046,51 @@ mod tests {
         assert_eq!(editor.candidate(), Err(NoteError::DetachedInput));
         editor.discard_detached();
         assert_eq!(editor.candidate().unwrap().as_value(), &raw);
+    }
+
+    #[test]
+    fn actual_rune_private_width_draft_requires_apply_or_discard() {
+        let raw = json!([{"type":"p","children":[{"text":"Root"}]},
+        {"type":"column_group","future":true,"children":[
+            {"type":"column","width":"40%","children":[{"type":"p","children":[{"text":"Left"}]}]},
+            {"type":"column","width":"60%","children":[{"type":"p","children":[{"text":"Right"}]}]}
+        ]}]);
+        let mut rt = Runtime::new(
+            Fixture {
+                editor: RichNotesEditor::new(RichNoteDocument::from_value(raw.clone()).unwrap()),
+            },
+            view,
+            (1200., 2200.),
+            Env::new(true, 1.),
+        );
+        settle(&mut rt);
+        click(&mut rt, "notes-structure-toggle");
+        click(&mut rt, "notes-select-block-1");
+        rt.update(|_, tx| tx.focus_when_shown("notes-width-input-1", true));
+        settle(&mut rt);
+        rt.paste("101%");
+        settle(&mut rt);
+        assert!(rt.state.editor.width_pending());
+        assert!(rt.state.editor.candidate().is_err());
+        click(&mut rt, "notes-width-apply-1");
+        assert!(rt.state.editor.error.is_some());
+        assert!(rt.state.editor.width_pending());
+        click(&mut rt, "notes-width-discard-1");
+        assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &raw);
+        rt.update(|_, tx| tx.focus_when_shown("notes-width-input-1", true));
+        settle(&mut rt);
+        rt.paste("65%");
+        settle(&mut rt);
+        assert!(rt.state.editor.width_pending());
+        click(&mut rt, "notes-width-apply-1");
+        let mut expected = raw.clone();
+        expected[1]["children"][0]["width"] = json!("65%");
+        expected[1]["children"][1]["width"] = json!("35%");
+        assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &expected);
+        click(&mut rt, "notes-structure-undo");
+        assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &raw);
+        click(&mut rt, "notes-structure-redo");
+        assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &expected);
     }
 
     #[test]

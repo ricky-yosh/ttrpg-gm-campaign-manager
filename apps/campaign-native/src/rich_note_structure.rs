@@ -9,7 +9,7 @@
 //! After a structural edit the UI remaps/rebuilds mounted field paths and
 //! rejects callbacks carrying the obsolete epoch.
 
-use crate::rich_notes::{NotePath, PathStep, RichNoteDocument};
+use crate::rich_notes::{DisplayWidth, NotePath, PathStep, RichNoteDocument};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -92,6 +92,73 @@ pub(crate) enum Action {
     RemoveImage {
         confirmed: bool,
     },
+    SetImageWidth(ImageWidth),
+    SetColumnRatio {
+        left_percent: u8,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ImageWidth {
+    Auto,
+    Percent(u8),
+    Pixels(u16),
+}
+impl ImageWidth {
+    fn value(self) -> Result<Option<Value>, String> {
+        match self {
+            Self::Auto => Ok(None),
+            Self::Percent(value @ 1..=100) => Ok(Some(json!(format!("{value}%")))),
+            Self::Pixels(value @ 1..=700) => Ok(Some(json!(value))),
+            _ => Err("Image width must be auto, 1–100%, or 1–700px.".into()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum WidthControl {
+    Image { current: String },
+    TwoColumns { left: String, right: String },
+}
+impl WidthControl {
+    pub(crate) fn parse(&self, input: &str) -> Result<Action, String> {
+        let input = input.trim();
+        match self {
+            Self::Image { .. } => {
+                let width = if input.eq_ignore_ascii_case("auto") {
+                    ImageWidth::Auto
+                } else if let Some(percent) = input.strip_suffix('%') {
+                    ImageWidth::Percent(
+                        percent
+                            .parse()
+                            .map_err(|_| "Enter a whole image width percent.")?,
+                    )
+                } else if let Some(px) = input.strip_suffix("px") {
+                    ImageWidth::Pixels(
+                        px.parse()
+                            .map_err(|_| "Enter a whole image width in pixels.")?,
+                    )
+                } else {
+                    return Err("Enter auto, 1–100%, or 1–700px (including the unit).".into());
+                };
+                width.value()?;
+                Ok(Action::SetImageWidth(width))
+            }
+            Self::TwoColumns { .. } => {
+                let left = input
+                    .strip_suffix('%')
+                    .unwrap_or(input)
+                    .parse::<u8>()
+                    .map_err(|_| "Enter a whole left-column percent.")?;
+                if !(5..=95).contains(&left) {
+                    return Err(
+                        "Left column must be 5–95%; the right column gets the remainder.".into(),
+                    );
+                }
+                Ok(Action::SetColumnRatio { left_percent: left })
+            }
+        }
+    }
 }
 
 /// Explicit formatting only; raw unknown marks are never interpreted.
@@ -157,6 +224,7 @@ pub(crate) struct SelectionInfo {
     pub removal: Removal,
     pub text_style: bool,
     pub label: String,
+    pub width: Option<WidthControl>,
 }
 #[derive(Clone, Debug)]
 pub(crate) struct Guard {
@@ -369,6 +437,125 @@ fn note_path(path: &[usize]) -> NotePath {
 }
 fn node_kind(value: &Value) -> Option<&str> {
     value.get("type").and_then(Value::as_str)
+}
+
+/// Store only width fields in local inverse history, never duplicate an
+/// embedded raster, caption, unknown metadata, or an entire column subtree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum WidthSnapshot {
+    Image(Option<Value>),
+    TwoColumns([Option<Value>; 2]),
+}
+fn checked_width(node: &Value) -> Option<Option<Value>> {
+    let Some(raw) = node.get("width") else {
+        return Some(None);
+    };
+    if raw.as_str().is_some_and(|s| s.len() > 32) {
+        return None;
+    }
+    DisplayWidth::from_value(Some(raw))?;
+    Some(Some(raw.clone()))
+}
+fn width_snapshot(raw: &Value) -> Option<WidthSnapshot> {
+    if crate::note_image_authoring::removable_image(raw) {
+        return Some(WidthSnapshot::Image(checked_width(raw)?));
+    }
+    if raw.get("text").is_some() || !matches!(node_kind(raw), Some("column_group" | "columnGroup"))
+    {
+        return None;
+    }
+    let columns = raw.get("children")?.as_array()?;
+    let [left, right] = columns.as_slice() else {
+        return None;
+    };
+    for column in [left, right] {
+        if node_kind(column) != Some("column")
+            || column.get("text").is_some()
+            || column.get("children")?.as_array()?.is_empty()
+        {
+            return None;
+        }
+    }
+    Some(WidthSnapshot::TwoColumns([
+        checked_width(left)?,
+        checked_width(right)?,
+    ]))
+}
+fn width_label(width: &Option<Value>) -> String {
+    match width {
+        None => "auto".into(),
+        Some(raw) => raw
+            .as_str()
+            .map_or_else(|| format!("{raw}px"), str::to_owned),
+    }
+}
+impl WidthSnapshot {
+    fn control(&self) -> WidthControl {
+        match self {
+            Self::Image(width) => WidthControl::Image {
+                current: width_label(width),
+            },
+            Self::TwoColumns([left, right]) => WidthControl::TwoColumns {
+                left: width_label(left),
+                right: width_label(right),
+            },
+        }
+    }
+    fn changed(&self, action: Action) -> Result<Self, String> {
+        match (self, action) {
+            (Self::Image(_), Action::SetImageWidth(width)) => Ok(Self::Image(width.value()?)),
+            (
+                Self::TwoColumns(_),
+                Action::SetColumnRatio {
+                    left_percent: left @ 5..=95,
+                },
+            ) => Ok(Self::TwoColumns([
+                Some(json!(format!("{left}%"))),
+                Some(json!(format!("{}%", 100 - left))),
+            ])),
+            _ => Err("Width control does not match this exact supported block or ratio.".into()),
+        }
+    }
+    fn install(&self, raw: &mut Value) -> Result<(), String> {
+        fn set(node: &mut Value, width: &Option<Value>) -> Result<(), String> {
+            let object = node
+                .as_object_mut()
+                .ok_or("Width block is no longer an object.")?;
+            if let Some(width) = width {
+                object.insert("width".into(), width.clone());
+            } else {
+                object.remove("width");
+            }
+            Ok(())
+        }
+        match self {
+            Self::Image(width) => set(raw, width),
+            Self::TwoColumns(widths) => {
+                let columns = raw
+                    .get_mut("children")
+                    .and_then(Value::as_array_mut)
+                    .ok_or("Column group changed.")?;
+                if columns.len() != 2 {
+                    return Err("Exact two-column group changed.".into());
+                }
+                for (column, width) in columns.iter_mut().zip(widths) {
+                    set(column, width)?;
+                }
+                Ok(())
+            }
+        }
+    }
+    fn retained_bytes(&self) -> Result<usize, String> {
+        let values: &[Option<Value>] = match self {
+            Self::Image(width) => std::slice::from_ref(width),
+            Self::TwoColumns(widths) => widths,
+        };
+        values.iter().flatten().try_fold(0usize, |bytes, value| {
+            bytes
+                .checked_add(fingerprint(value)?.1)
+                .ok_or_else(|| "Width history budget exceeded.".into())
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -894,6 +1081,12 @@ enum Patch {
         before: Arc<Vec<Value>>,
         after: Arc<Vec<Value>>,
     },
+    WidthFields {
+        parent: Indices,
+        index: usize,
+        before: WidthSnapshot,
+        after: WidthSnapshot,
+    },
     MarkLeaf {
         path: NotePath,
         before: Arc<Value>,
@@ -995,6 +1188,30 @@ impl Patch {
                 nodes.splice(*index..end, replacement.iter().cloned());
                 Ok(Self::node_path(parent, *index))
             }
+            Self::WidthFields {
+                parent,
+                index,
+                before,
+                after,
+            } => {
+                let (expected, replacement) = if forward {
+                    (before, after)
+                } else {
+                    (after, before)
+                };
+                let (_, kind) = siblings(document, parent)?;
+                if kind != Container::Blocks {
+                    return Err("Private width target is not in a block container.".into());
+                }
+                let raw = siblings_mut(document, parent)?
+                    .get_mut(*index)
+                    .ok_or("Private width target is unavailable.")?;
+                if width_snapshot(raw).as_ref() != Some(expected) {
+                    return Err("Exact private width target or values changed.".into());
+                }
+                replacement.install(raw)?;
+                Ok(Self::node_path(parent, *index))
+            }
             Self::MarkLeaf {
                 path,
                 before,
@@ -1027,7 +1244,8 @@ impl Patch {
             | Self::Remove { parent, .. }
             | Self::Move { parent, .. }
             | Self::ReplaceBlock { parent, .. }
-            | Self::ReplaceBlockRange { parent, .. } => parent,
+            | Self::ReplaceBlockRange { parent, .. }
+            | Self::WidthFields { parent, .. } => parent,
             Self::MarkLeaf { .. } => &[],
         }
     }
@@ -1066,11 +1284,16 @@ impl Patch {
                     Some(index - before.len() + after.len())
                 }
             }
-            Self::MarkLeaf { .. } | Self::ReplaceBlock { .. } => Some(index),
+            Self::MarkLeaf { .. } | Self::ReplaceBlock { .. } | Self::WidthFields { .. } => {
+                Some(index)
+            }
         }
     }
     fn remap_created(&self, created: &CreatedPaths) -> Result<CreatedPaths, String> {
-        if matches!(self, Self::MarkLeaf { .. } | Self::ReplaceBlock { .. }) {
+        if matches!(
+            self,
+            Self::MarkLeaf { .. } | Self::ReplaceBlock { .. } | Self::WidthFields { .. }
+        ) {
             return Ok(created.clone());
         }
         let parent = self.parent();
@@ -1098,6 +1321,19 @@ impl Patch {
         Ok(out)
     }
     fn retained_bytes(&self) -> Result<usize, String> {
+        if let Self::WidthFields {
+            parent,
+            before,
+            after,
+            ..
+        } = self
+        {
+            return before
+                .retained_bytes()?
+                .checked_add(after.retained_bytes()?)
+                .and_then(|n| n.checked_add(std::mem::size_of_val(parent.as_slice()) + 128))
+                .ok_or("Width history budget exceeded.".into());
+        }
         if let Self::ReplaceBlockRange {
             parent,
             before,
@@ -1350,7 +1586,43 @@ impl StructureHistory {
                 .chars()
                 .take(80)
                 .collect(),
+            width: (container == Container::Blocks)
+                .then(|| width_snapshot(raw).map(|width| width.control()))
+                .flatten(),
         })
+    }
+    fn width_patch(
+        &self,
+        document: &RichNoteDocument,
+        guard: &Guard,
+        action: Action,
+    ) -> Result<Patch, String> {
+        let (path, container, raw, _) = self.current(document, guard)?;
+        if container != Container::Blocks {
+            return Err("Private width edits require a root or recognized column block.".into());
+        }
+        let (parent, index) = split_node(&path)?;
+        let before = width_snapshot(raw)
+            .ok_or("Unsupported private width values or block shape; original retained.")?;
+        let after = before.changed(action)?;
+        Ok(Patch::WidthFields {
+            parent: parent.to_vec(),
+            index,
+            before,
+            after,
+        })
+    }
+    pub(crate) fn preview_width_edit(
+        &self,
+        document: &RichNoteDocument,
+        guard: &Guard,
+        action: Action,
+    ) -> Result<Value, String> {
+        let patch = self.width_patch(document, guard, action)?;
+        let mut raw = document.as_value().clone();
+        patch.apply(&mut raw, true)?;
+        fingerprint(&raw)?;
+        Ok(raw)
     }
     pub(crate) fn apply(
         &mut self,
@@ -1441,6 +1713,9 @@ impl StructureHistory {
                     index,
                     node: Arc::clone(&guard.expected),
                 }
+            }
+            Action::SetImageWidth(_) | Action::SetColumnRatio { .. } => {
+                self.width_patch(document, guard, action)?
             }
         };
         self.commit_patch(document, guard.document, guard.path.clone(), patch)
@@ -2944,6 +3219,87 @@ next"
             json!({"text":"","code":true})
         );
     }
+    #[test]
+    fn private_width_fields_exact_reversible_and_fail_closed() {
+        let image = json!({"type":"img","url":"assets/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.webp",
+            "caption":[{"text":"private caption","future":null}],"children":[{"text":""}],
+            "width":"25%","future":{"keep":[null,7]}});
+        let raw = json!([p("root"),{"type":"column_group","future":true,"children":[
+            {"type":"column","width":"40%","future":"left","children":[image,p("left")]},
+            {"type":"column","width":"60%","future":"right","children":[p("right")]}
+        ]}, {"type":"img","url":"https://invalid.example/x.png","width":"10%","children":[{"text":""}]}]);
+        let original = document(raw.clone());
+        let mut history = StructureHistory::default();
+        let path = NotePath::root(1).child(0).child(0);
+        let guard = history.guard(&original, path.clone()).unwrap();
+        let control = history
+            .selection_info(&original, &guard)
+            .unwrap()
+            .width
+            .unwrap();
+        assert!(control.parse("101%").is_err());
+        assert!(control.parse("701px").is_err());
+        let action = control.parse("67%").unwrap();
+        let mut expected = raw.clone();
+        expected[1]["children"][0]["children"][0]["width"] = json!("67%");
+        assert_eq!(
+            history
+                .preview_width_edit(&original, &guard, action)
+                .unwrap(),
+            expected
+        );
+        let changed = history.apply(&original, &guard, action).unwrap().document;
+        assert_eq!(changed.as_value(), &expected);
+        assert!(history.apply(&changed, &guard, action).is_err());
+        let group = history.guard(&changed, NotePath::root(1)).unwrap();
+        let control = history
+            .selection_info(&changed, &group)
+            .unwrap()
+            .width
+            .unwrap();
+        assert!(control.parse("4%").is_err());
+        let action = control.parse("65%").unwrap();
+        expected[1]["children"][0]["width"] = json!("65%");
+        expected[1]["children"][1]["width"] = json!("35%");
+        let resized = history.apply(&changed, &group, action).unwrap().document;
+        assert_eq!(resized.as_value(), &expected);
+        assert_eq!(history.undo(&resized).unwrap().document, changed);
+        assert_eq!(history.undo(&changed).unwrap().document, original);
+        assert_eq!(history.redo(&original).unwrap().document, changed);
+        assert_eq!(history.redo(&changed).unwrap().document, resized);
+        let bad = history.guard(&resized, NotePath::root(2)).unwrap();
+        assert!(
+            history
+                .selection_info(&resized, &bad)
+                .unwrap()
+                .width
+                .is_none()
+        );
+        assert!(
+            history
+                .apply(&resized, &bad, Action::SetImageWidth(ImageWidth::Auto))
+                .is_err()
+        );
+        let mut malformed = raw;
+        malformed[1]["children"][0]["children"][0]["width"] = json!(null);
+        let malformed = document(malformed);
+        let mut history = StructureHistory::default();
+        let guard = history.guard(&malformed, path).unwrap();
+        assert!(
+            history
+                .selection_info(&malformed, &guard)
+                .unwrap()
+                .width
+                .is_none()
+        );
+        assert!(
+            history
+                .apply(&malformed, &guard, Action::SetImageWidth(ImageWidth::Auto))
+                .is_err()
+        );
+        assert!(!history.can_undo());
+    }
+
     #[test]
     fn canonical_root_two_columns_and_nested_block_edit_preserve_widths() {
         let original = fixture();
