@@ -419,7 +419,25 @@ def main():
             click("apply")
             wait(lambda:read_mode() and value("dirty-indicator")=="UNSAVED CHANGES","applied owner edit")
             assert same_pixels(held,player_shot("held-after-apply"))
-            click("save-campaign")
+            # The presenter heartbeat temporarily blocks authoritative Save.
+            # Require a fresh elapsed label (published by a completed heartbeat)
+            # after Apply, then admit one click through the exact enabled Action
+            # interface. Never retry a dispatched click.
+            prior_elapsed = value("presenter-elapsed")
+            def elapsed_seconds(label):
+                prefix, suffix = "Checkpoint elapsed: ", " s"
+                if not isinstance(label, str) or not label.startswith(prefix) or not label.endswith(suffix):
+                    return None
+                raw = label[len(prefix):-len(suffix)]
+                return int(raw) if raw.isdigit() else None
+            def fresh_elapsed():
+                label = value("presenter-elapsed")
+                return label if label != prior_elapsed and elapsed_seconds(label) is not None else None
+            admitted_elapsed = wait(fresh_elapsed, "fresh presenter heartbeat after Apply")
+            click("save-campaign", ready=lambda:value("presenter-elapsed")==admitted_elapsed
+                  and elapsed_seconds(admitted_elapsed) is not None)
+            store("save-admission",dict(priorElapsed=prior_elapsed,admittedElapsed=admitted_elapsed,
+                                        seconds=elapsed_seconds(admitted_elapsed),singleDispatch=True))
             wait(lambda:value("dirty-indicator")=="NATIVE RUNE","explicit save clean")
             assert PUBLIC in public_content()
             assert same_pixels(held,player_shot("held-after-save"))
