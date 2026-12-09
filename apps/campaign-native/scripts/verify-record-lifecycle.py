@@ -62,7 +62,7 @@ def seed():
     return path, npc, location, item, map_record, definition, instance, presenter
 
 
-def launch(name, path, compose, at_offset):
+def launch(name, path, compose, at_offset, tree_times=()):
     events = []
     def tap(t, key): events.append(dict(t=t, type="tap", key=key, hold=.03, window="gm"))
     def type_at(t, text): events.append(dict(t=t, type="type", text=text, every=.018, window="gm"))
@@ -80,15 +80,22 @@ def launch(name, path, compose, at_offset):
     env = dict(os.environ, CAMPAIGN_HOST=str(proxy), CAMPAIGN_REAL_HOST=host,
                CAMPAIGN_WORKER_TEST_MODE="pass-through", CAMPAIGN_WORKER_TEST_LOG=str(out / f"{name}-wire.jsonl"))
     env.pop("CAMPAIGN_DEVELOPMENT_FIXTURE_PATH", None)
+    args = [binary, "--realtime", "--window", "gm", "--size", "1800x1480", "--scale", "1",
+            "--script", str(script), "--at", str(t+at_offset), "--snap", str(out/f"{name}.png"),
+            "--tree", str(out/f"{name}.json")]
+    if tree_times:
+        args.extend(["--tree-at", ",".join(str(t+offset) for offset in tree_times)])
     with (out / f"{name}.log").open("w") as log:
-        subprocess.run([binary, "--realtime", "--window", "gm", "--size", "1800x1480", "--scale", "1",
-                        "--script", str(script), "--at", str(t+at_offset), "--snap", str(out/f"{name}.png"),
-                        "--tree", str(out/f"{name}.json")], env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
+        subprocess.run(args, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
     return json.loads((out/f"{name}.json").read_text())
 
 
 def methods(name):
     return [row["method"] for row in map(json.loads, (out/f"{name}-wire.jsonl").read_text().splitlines()) if row["phase"]=="sent"]
+
+
+def wire_rows(name):
+    return [json.loads(line) for line in (out/f"{name}-wire.jsonl").read_text().splitlines()]
 
 
 def keys(tree):
@@ -182,10 +189,42 @@ def map_readonly(t,tap,replace):
     tap(t+4.4,"record-search-submit")
     tap(t+5.5,"record-search-result-0")
     tap(t+6.8,"record-restore")
-    tap(t+8.2,"record-archive")
-    tap(t+9.6,"save-campaign")
-    tap(t+10.8,"stage-archived-disabled")
-tree=launch("archived-map",path,map_readonly,12.0)
+    # Restore refreshes the record, lifecycle summary, map, and workspace.
+    # Admit Archive only after a same-run snapshot can observe that the map is
+    # active and the exact enabled Archive control is mounted.
+    tap(t+10.0,"record-archive")
+    tap(t+13.6,"save-campaign")
+    # Leave time for the saved archived lifecycle response to replace the
+    # active map view before the disabled archived-stage assertion.
+    tap(t+17.2,"stage-archived-disabled")
+tree=launch("archived-map",path,map_readonly,19.5,tree_times=(9.3,12.8,16.4))
+restore_ready=json.loads((out/"archived-map.0.json").read_text())
+archive_ready=json.loads((out/"archived-map.1.json").read_text())
+stage_ready=json.loads((out/"archived-map.2.json").read_text())
+restore_rows=keys(restore_ready)
+assert "record-restore" not in restore_rows and "map-reveal-left" in restore_rows
+assert restore_rows.get("record-archive",{}).get("focusable") is True, restore_rows.get("record-archive")
+archive_rows=keys(archive_ready)
+assert "record-restore" in archive_rows and "stage-archived-disabled" in archive_rows
+assert archive_rows["record-restore"].get("focusable") is True, archive_rows["record-restore"]
+assert archive_rows["stage-archived-disabled"].get("focusable") is False, archive_rows["stage-archived-disabled"]
+stage_rows=keys(stage_ready)
+assert "record-restore" in stage_rows and "stage-archived-disabled" in stage_rows
+assert stage_rows["stage-archived-disabled"].get("focusable") is False, stage_rows["stage-archived-disabled"]
+archived_map_wire=wire_rows("archived-map")
+assert len(archived_map_wire)%2==0
+for sent_row,ack_row in zip(archived_map_wire[::2],archived_map_wire[1::2]):
+    assert sent_row["phase"]=="sent" and ack_row["phase"]=="ack"
+    assert sent_row["method"]==ack_row["method"] and ack_row["ok"], (sent_row,ack_row)
+archived_map_methods=[r["method"] for r in archived_map_wire if r["phase"]=="sent"]
+restore_at=archived_map_methods.index("record.restore")
+archive_at=archived_map_methods.index("record.archive")
+save_at=archived_map_methods.index("campaign.save")
+assert restore_at<archive_at<save_at
+assert archived_map_methods.count("record.restore")==1
+assert archived_map_methods.count("record.archive")==1
+assert archived_map_methods.count("campaign.save")==1
+assert "presentation.stage" not in archived_map_methods
 assert "record-restore" in keys(tree) and "map-reveal-left" not in keys(tree)
 assert "presentation.stage" not in methods("archived-map")
 assert methods("archived-map").count("record.restore")==1 and methods("archived-map").count("record.archive")==1
