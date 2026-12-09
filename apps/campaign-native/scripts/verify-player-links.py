@@ -14,6 +14,7 @@ import sys
 import tempfile
 
 from PIL import Image
+from presenter_mode_proof import return_gm_after_play, wait_mode
 
 app=Path(__file__).resolve().parent.parent
 host=Path(os.environ.get("CAMPAIGN_PLAYER_LINK_REAL_HOST",os.environ.get("CAMPAIGN_HOST",app.parent.parent/"target/debug/campaign"))).resolve()
@@ -104,7 +105,7 @@ def seed(name):
     lt=next(t["id"] for t in tabs if t["destination"].get("recordId")==loc["id"])
     ws({"kind":"focus","tabId":ft})
     p.stdin.close();assert p.wait()==0
-    ids=dict(faction=faction["id"],parent=parent["id"],scout=scout["id"],location=loc["id"],map=map_id,ft=ft,lt=lt)
+    ids=dict(faction=faction["id"],parent=parent["id"],scout=scout["id"],location=loc["id"],map=map_id,pin="PIN_VISIBLE_PRIVATE",ft=ft,lt=lt)
     return work,package,ids,original
 
 def readback(pkg,ids):
@@ -274,7 +275,7 @@ def player_summaries(tree):
     return [row["name"]for row in tree if row["id"].startswith("public-link-")]
 def public_only(tree,ids):
     serial=json.dumps(tree,ensure_ascii=False)
-    assert "PRIVATE_"not in serial and all(ids[k]not in serial for k in ("faction","parent","scout","location","map"))
+    assert "PRIVATE_"not in serial and all(ids[k]not in serial for k in ("faction","parent","scout","location","map","pin"))
     assert all(7 not in r["states"]and ACTION not in r["interfaces"]and "org.a11y.atspi.EditableText"not in r["interfaces"]for r in tree)
 
 with tempfile.TemporaryDirectory(prefix="campaign-link-x11-")as private:
@@ -288,6 +289,7 @@ with tempfile.TemporaryDirectory(prefix="campaign-link-x11-")as private:
         desk.action("player-link-set-0","Authorize player link","playerLink.set")
         desk.action("player-link-set-2","Authorize player link","playerLink.set")
         desk.action("stage-faction","Stage saved faction","presentation.stage");desk.action("play","Play","presentation.play")
+        wait_mode(desk.c,desk.gm_ref,"presenter");return_gm_after_play(desk.c,desk.gm_ref)
         before=desk.snapshot("Player preview","player-before-save",lambda t:player_summaries(t)==[] and any(r["id"]=="public-name"and r["name"]=="Harbor Guild"for r in t));assert player_summaries(before)==[];public_only(before,ids)
         desk.action("save-campaign","Save","campaign.save")
         faction=desk.snapshot("Player preview","player-faction",lambda t:player_summaries(t)==["Parent faction: Public Parent","Member: Public Scout"])
@@ -342,7 +344,7 @@ with tempfile.TemporaryDirectory(prefix="campaign-link-x11-")as private:
         saved=r[0]["campaign"];saved.pop("updatedAt");saved.pop("playerLinkReveals");original.pop("updatedAt")
         assert saved==original and r[-1] is None
         # Reopened exact saved checkpoint explicitly Play restores public-only.
-        desk.open("reopen",pkg);desk.action("play","Play","presentation.play")
+        desk.open("reopen",pkg);desk.action("play","Play","presentation.play");wait_mode(desk.c,desk.gm_ref,"presenter")
         opened=desk.snapshot("Player preview","player-restored",lambda t:player_summaries(t)==player_summaries(location))
         assert player_summaries(opened)==player_summaries(location);public_only(opened,ids)
         desk.action("stop","Stop","presentation.stop");desk.close_native()
