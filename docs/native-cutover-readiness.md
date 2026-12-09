@@ -52,8 +52,12 @@ The latest clean optimized product stage is now built from `5a7f37e` (the
 subsequent `4ae4bae` commit changes only verifiers and documentation). Its
 packaged CLI synthetic Save/Close/reopen passed. Current exact stage/build
 and inventory hashes are in the [latest local notice review](linux-parity-candidate-notice-review.md).
-The complete current 103-case GUI registry and additional optimized GUI
-qualification are running separately; there is no current release clearance.
+The nine compatible focused optimized checks passed; an initially invoked
+development-only nested verifier was rejected (as intended) by the release
+binary and a separate actual X11 nested journey passed on that same stage.
+See the [latest optimized stage proof](native-latest-optimized-stage-proof.md).
+The complete current 103-case GUI registry is running separately; there is no
+current release clearance.
 
 ## Owner decisions and implementation gates
 
