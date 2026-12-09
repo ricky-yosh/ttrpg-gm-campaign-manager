@@ -42,6 +42,13 @@ def proxy():
                             if time.monotonic()>=deadline:
                                 raise AssertionError("Held synthetic image Start exceeded verifier budget")
                             time.sleep(.025)
+                    elif mode=="scene-cancel-start":
+                        release=Path(os.environ["IMAGE_JOB_RELEASE"])
+                        deadline=time.monotonic()+30
+                        while not release.exists():
+                            if time.monotonic()>=deadline:
+                                raise AssertionError("Held synthetic Scene Start exceeded verifier budget")
+                            time.sleep(.025)
                     else:
                         time.sleep(3)
                 if mode == "bad-start" and method == "operation.start" and "result" in row:
@@ -91,6 +98,19 @@ def capture(mode):
     rpc([("campaign.new", {"name":"Image job synthetic","expectedRevision":0}),
          ("npc.create", {"name":"Public Guide","expectedRevision":1}),
          ("campaign.save", {"path":str(package),"expectedRevision":2})])
+    wire=out/(mode+"-wire.jsonl")
+    if mode=="scene-cancel-start":
+        helper=Path(__file__).with_name("verify-image-jobs-scene-x11.py")
+        env=dict(os.environ,CAMPAIGN_REAL_HOST=str(host),CAMPAIGN_NATIVE_BIN=str(binary),
+                 IMAGE_JOB_PROXY_SCRIPT=str(Path(__file__).resolve()))
+        subprocess.run([sys.executable,str(helper),str(work),str(package),str(artwork),str(wire)],
+                       env=env,check=True,timeout=120)
+        trace=[json.loads(line) for line in wire.read_text().splitlines()]
+        final=json.loads((work/"scene-cancel-start.json").read_text())
+        opened, maps, live = rpc([("campaign.open",{"path":str(package),"expectedRevision":0}),("map.list",{}),("presentation.live",{})])
+        assert maps["maps"]==[] and live is None,(maps,live)
+        assert len(opened["campaign"]["npcs"])==1 and not opened["campaign"].get("scenes",[])
+        return trace,final
     events = []
     def tap(t,key):
         events.append(dict(t=t,type="tap",key=key,hold=.04,window="gm"))
@@ -102,12 +122,7 @@ def capture(mode):
         tap(2.8,"npc-0");tap(4.1,"stage-npc");tap(5.4,"play")
         tap(7.2,"shell-mode-gm")
         t=6
-    if mode=="scene-cancel-start":
-        tap(2.9,"workspace-scenes");tap(3.7,"scene-library-new")
-        tap(4.4,"scene-name");events.append(dict(t=4.6,type="type",text="PRIVATE_SCENE_CUE",every=0,window="gm"))
-        tap(5.3,"scene-browse");answer(5.8,artwork)
-        tap(6.8,"scene-prepare");tap(7.3,"scene-cancel-prepare")
-    else:
+    if mode!="scene-cancel-start":
         tap(t+2.9,"workspace-maps");tap(t+3.8,"new-map")
         tap(t+4.5,"browse-map-image");answer(t+5,artwork)
         tap(t+5.6,"new-map-name");events.append(dict(t=t+5.8,type="type",text="Prepared map",every=0,window="gm"))

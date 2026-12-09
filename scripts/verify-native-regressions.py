@@ -127,7 +127,7 @@ CASES = {
     "compound-pin-recovery": Case("verify-compound-pin.py", args=("--recovery",), group="atlas"),
     "map-authoring": Case("verify-map-authoring.py", group="atlas"),
     "pin-session-history": Case("verify-pin-session-history-x11.py", "system-python", timeout=900, group="atlas"),
-    "image-jobs": Case("verify-image-jobs.py", timeout=900, group="atlas"),
+    "image-jobs": Case("verify-image-jobs.py", "system-python", timeout=900, group="atlas"),
     "map-display": Case("verify-map-display-tools.py", group="atlas"),
     "map-fog": Case("verify-map.py", timeout=900, group="atlas"),
     # The parent launches an AT-SPI helper that imports Gio/GLib (`gi`).
