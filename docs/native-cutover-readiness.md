@@ -18,7 +18,7 @@ The native replacement has a standalone Rust/Turso core, portable `.campaign` pa
 The 95a53b9 frozen debug regression evidence now includes all 99 non-fixture
 results (89 passed, 10 failed) and a failed fixture timeout, with the other
 fixture unobserved. Both fixture cases subsequently passed isolated retests
-on their separate exact fixture pair. Nine of the ten non-fixture failures have already passed
+on their separate exact fixture pair. All ten non-fixture failures have now passed
 separate exact-pair corrected reruns; original failures remain visible in the
 [regression dispositions](native-regression-dispositions.md). This is not a
 complete current-branch pass. The local Location-directory headless slice

@@ -361,6 +361,26 @@ there is no claim that the current branch registry has passed as a whole.
   Empty-field accessibility remains a broader product UX gate; no product
   mutation or accessibility implementation changed.
 
-The public-cards original failure still requires a complete corrected fresh
-disposition. No claim of a single
-all-passing current regression run is made.
+- `public-cards`: original fixed-time journey attempted to select a
+  Presenter composition source before the expected control was admitted.
+  The corrected GM journey observes the exact source, Save and Thread Stage
+  checkpoints and retains all configure/reveal/save/stage counts. Separate
+  actual two-window X11/AT-SPI player journeys now admit one action at a time,
+  correlate its method-specific receipt baseline, observe exact public title,
+  description and spotlight, and sample a focused settled full raster. Fresh
+  independent held/revoked and resumed packages retain exact closed wire
+  pairs, saved public/raw data and privacy, with no action replay. All original
+  GM and uncertainty paths also passed the full default rerun. Final evidence
+  `/tmp/native-parity-public-cards-private-final9/evidence` on the exact frozen
+  pair; main/helper SHA-256 respectively
+  `7500c3aecff9f051525c293cfc1df9c960a99a302d89d703b4abe19b5f75a989` and
+  `0d4bbcd5c201a30c0f96e0266f0e437c8a5cb96deb58ce6b8b9320d024b5cbc5`.
+  Held PNG SHA-256 `1292cbbcb3c1929649ac8c8c603105d6b1acbe213491cce5fb0a38c067bafd7a`
+  matches across the independent before/after runs and the resumed case's held
+  captures; resumed PNG differs (`57eab963b53a25813966b3e512d5505a9df6e302e339f9d2b59201167cabf489`).
+  Original failure remains recorded; no product code changed.
+
+All ten original non-fixture failures now have separate complete corrected
+passes on the frozen pair, and both fixtures passed separate retests. These
+are not a rewritten original aggregate or a single all-passing current
+regression run.
