@@ -230,9 +230,20 @@ def main():
                         return None
                     actions = [call(access,ref,ACTION,"GetName",GLib.Variant("(i)",(i,)))[0]
                                for i in range(props(access,ref,ACTION)["NActions"])]
+                    if key=="restore-dossier-text-draft":
+                        if actions.count("click")!=1 or keyed(key)!=ref or ENABLED not in states(access,ref):
+                            return None
+                        current_actions=[call(access,ref,ACTION,"GetName",GLib.Variant("(i)",(i,)))[0]
+                                         for i in range(props(access,ref,ACTION)["NActions"])]
+                        if current_actions!=actions or keyed(key)!=ref or ENABLED not in states(access,ref):
+                            return None
                     return (ref,actions.index("click")) if "click" in actions else None
                 ref,index = wait(admitted,key+" enabled click interface")
+                # Observation is retryable before this one dispatch; never
+                # repeat an action even if its expected UI transition fails.
                 assert call(access,ref,ACTION,"DoAction",GLib.Variant("(i)",(index,)))[0],key
+                if key=="restore-dossier-text-draft":
+                    store("dossier-restore-admission",dict(key=key,ref=list(ref),actionIndex=index,singleDispatch=True))
             def exact_input(key, text):
                 ref = keyed(key)
                 return ref and EDITABLE in states(access,ref) and call(access,ref,TEXT,"GetText",GLib.Variant("(ii)",(0,-1)))[0]==text
