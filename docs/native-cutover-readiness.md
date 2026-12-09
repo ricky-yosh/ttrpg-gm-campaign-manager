@@ -36,10 +36,15 @@ and ignored development-fixture startup. Staged host/native hashes:
 Artifact directory `/tmp/native-parity-release/manager` is local staging only.
 The no-proxy optimized lifecycle also passed held pixels, saved-only Next,
 resumed player and exact fresh CLI/GUI readback. Separate optimized automatic
-crash recovery and temporary note-image spotlight journeys also passed. Further optimized
-qualification is running, and this artifact predates the
-latest parity changes. No distribution, physical hardware, owner-package, or
-current-HEAD release acceptance is asserted.
+crash recovery, temporary note-image spotlight, large aggregate transport,
+typed Item recovery, note widths, child Location, private artwork, Item
+catalog aggregate, benchmark and synthetic copy-only qualification also passed.
+The original qualification chain exited 1 on an older thumbnail verifier's
+read-only remount race; the exact staged pair passed the corrected isolated
+rerun. See the [expanded optimized stage proof](native-parity-optimized-stage-proof.md)
+for exact evidence and timing scope. This artifact predates the latest parity
+changes. No distribution, physical hardware, owner-package, or current-HEAD
+release acceptance is asserted.
 
 ## Owner decisions and implementation gates
 
