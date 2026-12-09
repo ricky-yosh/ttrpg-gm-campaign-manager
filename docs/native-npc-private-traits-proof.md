@@ -98,3 +98,11 @@ not full cold crash/recovery of trait editing. No other feature groups,
 arbitrary field sets, rule automation, physical projector, representative
 owner package, or release readiness qualification implied. Preserve
 legacy and original data.
+
+The clean exact `a15afc3` frozen registered selection independently passed all
+three cases on the same pair: NPC reference (170.74s), private Traits (69.54s),
+and prior literal metadata (103.36s), aggregate exit0. The full immutable
+wrapper report SHA-256
+`7b235b33b813597c79bd25afbb954d1d280f4a1f814504a84d022fd23b45d739`
+is at `/tmp/native-parity-npc-traits-registered/evidence/report.json`.
+It is a selected actual regression pass, not the whole-current registry.
