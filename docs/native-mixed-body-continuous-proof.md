@@ -97,7 +97,7 @@ The initial launch is a synthetic tracing pass-through host proxy using the
 exact real sibling; fresh reopen is direct. The Rune debug log still shows a
 pre-existing read-to-ordinary-edit unkeyed root alias (two read root blocks vs
 the ordinary editor toolbar), independently diagnosed separately from the
-mixed controls. Stable distinct root keys are a follow-up; no claim of
+mixed controls. Stable distinct root keys were subsequently corrected and verified in the [Read/Edit root identity proof](native-note-mode-root-keys-proof.md); no claim of
 universally warning-free accessibility, full arbitrary mixed headings/lists,
 cross-column editing, arbitrary HTML/RTF/physical IME, structural local-draft
 rehydration or release/physical projector acceptance. The registered

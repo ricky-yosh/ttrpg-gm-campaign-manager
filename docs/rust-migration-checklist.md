@@ -142,12 +142,19 @@ historical receipt detail and earlier references.
   [Thread private note leaf recovery](native-thread-note-leaf-recovery-proof.md),
   [selected map marker metadata](native-selected-marker-preview-proof.md), and
   [Linux directory accessibility correction](native-directory-a11y-diagnostic.md).
+  The subsequent [Read/Edit root identity correction](native-note-mode-root-keys-proof.md)
+  passed 596 native all-feature tests (two ignores), 327 headless tests,
+  both strict Clippy/format checks and the same actual mixed journey, with
+  the exact prior warning absent. The earlier clean mixed product also
+  passed all six selected registered cases.
   The current registry has 120 cases, not a whole-current pass. Earlier frozen
   aggregates remain nonpassing (107 cases: 101 pass; 110 cases: 103 pass).
   The latest completed clean optimized stage is older product
   [7387368, 20 focused passes](native-7387368-optimized-stage-proof.md);
   a clean stage for 81298de stopped at its disk reserve safeguard, and a
-  separate retry is underway. Its exact newer evidence and later mixed
+  separate retry built successfully, validated 400 actual CLI outputs against
+  all 142 schemas, and began focused GUI qualification. Its exact newer
+  evidence and later mixed
   editor have not yet completed release qualification. The [large aggregate
   transport fix](native-large-aggregate-transport-proof.md) verifies valid
   image-bearing campaigns beyond the former 128 MiB response limit. None

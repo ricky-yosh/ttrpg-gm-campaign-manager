@@ -2269,7 +2269,7 @@ fn rich_notes_view_inner<S: 'static>(
         }
         return body;
     }
-    let mut body=col().w_full().min_w(0.).gap(8.)
+    let mut body=col().w_full().min_w(0.).gap(8.).key(format!("{prefix}-edit-root"))
         .child(muted("Private notes · edit text fields or open explicit structure and formatting controls. Apply the owner draft to commit.").key(format!("{prefix}-intro")))
         .child(row().gap(4.)
             .child(renderer.button("structure-toggle",if editor.editing_structure {"Close structure controls"} else {"Structure & format"},true,Event::Toggle))
@@ -2419,7 +2419,9 @@ pub(crate) fn rich_notes_read_with_navigation<S: 'static>(
         read_bytes: 512 * 1024,
         render_private_images: true,
     };
-    renderer.stack(&editor.working.nodes(), Style::default())
+    renderer
+        .stack(&editor.working.nodes(), Style::default())
+        .key(format!("{prefix}-read-root"))
 }
 /// Immutable accepted document projection: no editor mount, callbacks, or cache.
 pub(crate) fn accepted_document_view(doc: &Arc<RichNoteDocument>, prefix: &str) -> El {
@@ -3841,13 +3843,97 @@ mod tests {
         )
     }
 
-    fn settle(rt: &mut Runtime<Fixture>) {
+    fn settle<S: 'static>(rt: &mut Runtime<S>) {
         for _ in 0..300 {
             if !rt.frame(1.0 / 60.0) && !rt.has_pending_input() {
                 return;
             }
         }
         panic!("Rune note fixture never settled");
+    }
+
+    #[test]
+    fn read_and_edit_roots_are_distinct_and_edit_focus_survives_rerender() {
+        use rune::{Key, KeyEvent, Mods};
+
+        struct ModeFixture {
+            editor: RichNotesEditor,
+            editing: bool,
+            pulse: bool,
+        }
+
+        fn mode_view(s: &ModeFixture, _: &mut Cx<ModeFixture>) -> El {
+            let content = if s.editing {
+                rich_notes_view(
+                    &s.editor,
+                    "notes",
+                    |s: &mut ModeFixture| &mut s.editor,
+                    |_| true,
+                )
+            } else {
+                rich_notes_read_with_navigation::<ModeFixture>(&s.editor, "notes", None)
+            };
+            col()
+                .key("mode-test-shell")
+                .w_full()
+                .gap(8.)
+                .child(muted(if s.pulse { "Pulse one" } else { "Pulse zero" }).key("pulse"))
+                .child(content)
+        }
+
+        let raw = json!([
+            {"type":"p","children":[{"text":"Accepted"}]},
+            {"type":"futureRoot","children":[{"text":"Opaque"}],"metadata":{"keep":true}}
+        ]);
+        let mut rt = Runtime::new(
+            ModeFixture {
+                editor: RichNotesEditor::new(RichNoteDocument::from_value(raw.clone()).unwrap()),
+                editing: false,
+                pulse: false,
+            },
+            mode_view,
+            (900., 800.),
+            Env::new(true, 1.),
+        );
+        settle(&mut rt);
+        assert!(rt.find("notes-read-root").is_some());
+        assert!(rt.find("notes-edit-root").is_none());
+
+        rt.update(|s, _| s.editing = true);
+        settle(&mut rt);
+        assert!(rt.find("notes-edit-root").is_some());
+        assert!(rt.find("notes-read-root").is_none());
+        assert!(rt.find("notes-leaf-0-c0").is_some());
+        rt.update(|_, tx| tx.focus_when_shown("notes-leaf-0-c0", true));
+        settle(&mut rt);
+        rt.key(KeyEvent {
+            key: Key::End,
+            mods: Mods::default(),
+        });
+        settle(&mut rt);
+        rt.paste(" one");
+        settle(&mut rt);
+        let mut expected = raw.clone();
+        expected[0]["children"][0]["text"] = json!("Accepted one");
+        assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &expected);
+
+        // A same-mode update must not retire the focused input.
+        rt.update(|s, _| s.pulse = true);
+        settle(&mut rt);
+        rt.paste(" two");
+        settle(&mut rt);
+        expected[0]["children"][0]["text"] = json!("Accepted one two");
+        assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &expected);
+        assert_eq!(rt.state.editor.document().as_value(), &raw);
+
+        rt.update(|s, _| {
+            s.editor.discard();
+            s.editing = false;
+        });
+        settle(&mut rt);
+        assert!(rt.find("notes-read-root").is_some());
+        assert!(rt.find("notes-edit-root").is_none());
+        assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &raw);
     }
 
     #[test]
