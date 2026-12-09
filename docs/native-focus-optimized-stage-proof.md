@@ -1,6 +1,6 @@
 # Optimized Linux stage qualification: commit 01d8fb2
 
-**Status: local engineering candidate only.** This proof records a locked, offline, default-off optimized Linux stage and twelve bounded synthetic qualification cases. It is not full native parity, a user-data acceptance, a physical-device or other-OS qualification, redistribution clearance, or authorization to release. The stage manifest explicitly records `local-staging-only`; its build evidence is `local-review-only`.
+**Status: local engineering candidate only (2026-12-09 evidence snapshot).** This proof records a locked, offline, default-off optimized Linux stage and twelve bounded synthetic qualification cases. It is not full native parity, a user-data acceptance, a physical-device or other-OS qualification, redistribution clearance, or authorization to release. The stage manifest explicitly records `local-staging-only`; its build evidence is `local-review-only`.
 
 ## Exact stage identity
 
@@ -13,7 +13,7 @@
 
 ## Twelve focused qualification cases
 
-The aggregate `/tmp/native-parity-focus-stage/qualification.exit` is `0`; all twelve individual case exit files are `0`. Cases used synthetic campaign data in isolated Linux X11 environments. A case pass is scoped to its journey, not a substitute for the complete GUI regression registry.
+The aggregate `/tmp/native-parity-focus-stage/qualification.exit` is `0`; all twelve individual case exit files are `0`. The qualification command sequence is `/tmp/native-parity-focus-stage/run-qualification.sh` (SHA-256 `e02fbaeea93c2469744e4913af518c896b7923685215a4fbedc4ead2ddd6b3c9`) and its final binary pair file is SHA-256 `644699b05d5345730625af53b2eecd7064e3784c34e3dddccc673931391b55bf`. There is no single aggregate JSON report; the individual logs, case reports, and exit markers are the evidence. Cases used synthetic campaign data in isolated Linux X11 environments. A case pass is scoped to its journey, not a substitute for the complete GUI regression registry.
 
 | Case | Focused evidence | Summary evidence SHA-256 |
 |---|---|---|
