@@ -109,7 +109,7 @@ GM-operated isolation boundary; the
 [feasibility research](puzzle-runtime-feasibility.md) does not authorize
 runtime selection or arbitrary plugin execution.
 
-Other remaining bounded parity limitations include complete direct continuous/nested rich editing, integrated cut and HTML/RTF clipboard interoperation, complete set of literal fictional stat fields, specialized workspace/camera/catalog coordination, full per-pane editing, and additional directory/card/window fidelity. Proposed crafting, external bestiary/providers/import, inventory automation, additional rules/fields, and companion/network features are not silently promoted into requirements. Consult checklist rows for exact implemented, partial, proposed and deferred status.
+Other remaining bounded parity limitations include complete direct continuous/nested rich editing, integrated cut and HTML/RTF clipboard interoperation, complete set of literal fictional stat fields beyond the [bounded descriptive Traits editor](native-npc-private-traits-proof.md), specialized workspace/camera/catalog coordination, full per-pane editing, and additional directory/card/window fidelity. Proposed crafting, external bestiary/providers/import, inventory automation, additional rules/fields, and companion/network features are not silently promoted into requirements. Consult checklist rows for exact implemented, partial, proposed and deferred status.
 
 ## Linux accessibility correction
 

@@ -25376,6 +25376,18 @@ impl State {
             for (name, value, preedit) in reference.retained_fields() {
                 add(name, value, preedit);
             }
+            for (name, value, preedit) in reference.retained_trait_fields() {
+                add(&name, value, preedit);
+            }
+        }
+        for (index, (value, preedit)) in self.retained_reference_input().into_iter().enumerate() {
+            if !value.is_empty() || preedit.is_some() {
+                add(
+                    &format!("Detached private reference input {}", index + 1),
+                    value,
+                    preedit,
+                );
+            }
         }
         for (name, value, preedit) in self.retained_dossier_fields() {
             add(name, value, preedit);

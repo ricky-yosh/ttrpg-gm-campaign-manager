@@ -93,6 +93,7 @@ CASES = {
     "private-mentions": Case("verify-private-mentions-x11.py", "system-python", exact_sibling=True),
     "note-images": Case("verify-note-images.py", timeout=1800),
     "npc-reference": Case("verify-npc-private-reference.py", timeout=1800),
+    "npc-private-traits": Case("verify-npc-traits-x11.py", "system-python", timeout=900, exact_sibling=True),
     "npc-identity-links": Case("verify-npc-identity-links-x11.py", "system-python", timeout=900),
     "deferred-gm-navigation": Case("verify-deferred-gm-navigation-x11.py", "system-python", timeout=900, group="shell"),
     "local-elapsed-edit": Case("verify-local-elapsed-edit-x11.py", "system-python", timeout=900, group="shell"),

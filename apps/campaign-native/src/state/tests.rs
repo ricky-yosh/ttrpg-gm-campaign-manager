@@ -6401,6 +6401,59 @@ fn type_npc(runtime: &mut rune::Runtime<State>, key: &str, text: &str) {
     settle_inventory(runtime);
 }
 #[test]
+fn retained_trait_and_detached_input_are_visible_and_captured_privately() {
+    let mut ui = npc_reference_fixture();
+    let scope = ui.npc_reference_scope().unwrap();
+    ui.begin_npc_edit(&scope);
+    let draft = ui.npc_reference.as_mut().unwrap();
+    let id = draft.test_add_trait();
+    let input = draft.test_trait_name_input(id);
+    ui.npc_reference_input(&input)
+        .replace_text("PRIVATE retained trait");
+    ui.npc_reference.as_mut().unwrap().test_add_trait(); // retire old generation
+    let stale = ui.npc_reference_input(&input);
+    stale.replace_text("PRIVATE detached trait input");
+    stale.ime(&rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+    assert!(ui.npc_reference_dirty() && ui.npc_reference_detached_dirty());
+    let fields = ui.recovery_buffer_fields();
+    assert!(
+        fields
+            .iter()
+            .any(|(label, value)| label.contains("Private trait")
+                && value == "PRIVATE retained trait")
+    );
+    assert!(fields.iter().any(
+        |(label, value)| label.contains("Detached private reference input")
+            && value == "PRIVATE detached trait input"
+    ));
+    assert!(fields.iter().any(
+        |(label, value)| label.contains("Detached private reference input")
+            && label.contains("composition")
+            && value == "未確定"
+    ));
+    let unique = fields
+        .iter()
+        .map(|(label, _)| label)
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(unique.len(), fields.len());
+    ui.editor_conflict = Some("Retain private draft".into());
+    let mut rt = rune::Runtime::new(ui, npc_test_view, (1450., 2400.), rune::Env::new(true, 1.));
+    settle_inventory(&mut rt);
+    assert!(rt.find("retained-npc-trait-0").is_some());
+    assert!(
+        rt.find("retained-npc-reference-detached-0").is_some()
+            || rt.find("retained-npc-reference-detached-1").is_some()
+    );
+    assert!(
+        rt.find("retained-npc-reference-detached-preedit-0")
+            .is_some()
+            || rt
+                .find("retained-npc-reference-detached-preedit-1")
+                .is_some()
+    );
+}
+
+#[test]
 fn npc_page_read_default_explicit_edit_cancel_and_pane_measurement() {
     let mut ui = npc_reference_fixture();
     assert!(!ui.npc_editing());

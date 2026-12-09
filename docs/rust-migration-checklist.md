@@ -48,7 +48,7 @@ historical receipt detail and earlier references.
 
 | ID | Requirement and source | Current status |
 | --- | --- | --- |
-| B1 | NPC identity/dossier, editable rich notes, public description and distinct banner/portrait/token art, GM reference/statblock (D&D 5.5e), stable links. [NPC design](npc-presentation-design.md), [data model](data-model.md#statblock-field-sets) | **Partial** — dossier, private/public boundaries, supported reference fields, and artwork drafts have evidence; complete rich-note and mechanical field-set parity remain. [Records audit](audit-records.md) |
+| B1 | NPC identity/dossier, editable rich notes, public description and distinct banner/portrait/token art, GM reference/statblock (D&D 5.5e), stable links. [NPC design](npc-presentation-design.md), [data model](data-model.md#statblock-field-sets) | **Partial** — dossier, private/public boundaries, supported reference fields, [bounded repeatable private descriptive traits](native-npc-private-traits-proof.md), and artwork drafts have evidence; complete rich-note and broader field-set authoring remain (not derived rules). [Records audit](audit-records.md) |
 | B2 | Location hierarchy/tree, parent-cycle prevention, breadcrumbs, maps-of/appears-on, private/public dossier and contextual associations. [Locations](locations.md) | **Partial** — hierarchy, dossier and typed map navigation are verified in bounded paths; [exact contextual child creation](native-location-child-proof.md) and [bounded scoped GM map thumbnails](native-compact-loading-proof.md#narrow-private-map-thumbnail-reads) have synthetic acceptance; broader tree/context flows remain. [Records audit](audit-records.md) |
 | B3 | Faction basics and stable NPC affiliation, plus hierarchy, chart/member/ally/rival relationships and visibility. [Factions](factions.md) | **Partial** — canonical membership, directed links, private banner and bounded public summaries are verified; legacy chart/subgroups and full editor parity remain. [Records audit](audit-records.md) |
 | B4 | Shared party inventory; validated quantities/gold, public notes; draft/save/cancel; player-safe live/paused view. [Inventory](inventory.md) | **Verified bounded** — native inventory authoring and saved-only/paused output have exact evidence; catalog awards, transfers, and individual inventories remain outside confirmed scope. [Records audit](audit-records.md) |
@@ -147,7 +147,11 @@ historical receipt detail and earlier references.
   both strict Clippy/format checks and the same actual mixed journey, with
   the exact prior warning absent. The earlier clean mixed product also
   passed all six selected registered cases.
-  The current registry has 120 cases, not a whole-current pass. Earlier frozen
+  The subsequent [private descriptive Traits editor](native-npc-private-traits-proof.md)
+  passed 604 native all-feature tests (two ignores), 327 headless tests,
+  both strict Clippy/format checks and the actual duplicate-row, Cancel,
+  exact Apply/Save, held Player and fresh reopen journey.
+  The current registry has 121 cases, not a whole-current pass. Earlier frozen
   aggregates remain nonpassing (107 cases: 101 pass; 110 cases: 103 pass).
   The latest completed clean optimized stage is older product
   [7387368, 20 focused passes](native-7387368-optimized-stage-proof.md);
