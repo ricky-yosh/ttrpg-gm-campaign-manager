@@ -161,11 +161,16 @@ def main():
                 assert "click" in actions,(key,actions)
                 assert call(access,ref,ACTION,"DoAction",GLib.Variant("(i)",(actions.index("click"),)))[0],key
             def physical_click(key):
+                # AT-SPI screen coordinates and xdotool global pointer coordinates
+                # share an origin; do not combine Window coordinates with --window.
                 ref = wait(lambda:keyed(key) if enabled(key) else None,key+" enabled")
-                x,y,w,h=call(access,ref,COMPONENT,"GetExtents",GLib.Variant("(u)",(1,)))[0]
+                x,y,w,h=call(access,ref,COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0]
                 assert w>0 and h>0,(key,x,y,w,h)
-                report.setdefault("physical",[]).append(dict(key=key, extents=[x,y,w,h]))
-                xdo("mousemove","--window",gm_wid,x+w//2,y+h//2,"click","1")
+                assert keyed(key)==ref and ENABLED in states(access,ref),(key,"action admission changed")
+                point=[x+w//2,y+h//2]
+                report.setdefault("physical",[]).append(dict(key=key, coordinateType="screen", extents=[x,y,w,h], point=point))
+                # Exactly one physical click; caller gates on the observed selected mode.
+                xdo("mousemove","--sync",str(point[0]),str(point[1]),"click","1")
             def replace(key,text):
                 ref = wait(lambda:keyed(key) if enabled(key) else None,key)
                 assert EDITABLE in states(access,ref)
