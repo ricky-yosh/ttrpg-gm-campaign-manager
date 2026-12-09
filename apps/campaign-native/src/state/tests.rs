@@ -1296,6 +1296,244 @@ fn success_outcome(model: Model) -> Outcome {
     }
 }
 
+fn thread_reminder_live_editor() -> State {
+    let mut model = Model::connect();
+    model.campaign_name = TextEdit::new("Synthetic private reminder recovery");
+    model.request_new().unwrap();
+    model
+        .create_story(RecordKind::Thread, "Missing ship".into())
+        .unwrap();
+    model.refresh_record_controls().unwrap();
+    // No host is present: these State-level tests can prove local recovery
+    // without any path capable of sending a mutation.
+    model.host = None;
+    let mut accepted = model.editor_record.clone().unwrap();
+    accepted.record["playerReminder"] = serde_json::json!("Existing GM reminder");
+    model.editor_record = Some(accepted);
+    let mut ui = State::new();
+    ui.starting = false;
+    ui.model = model;
+    ui.sync_editors(false).unwrap();
+    let read = ui.thread_page_scope().expect("focused clean Thread Read");
+    ui.begin_thread_edit(&read);
+    assert!(ui.thread_editing());
+    ui
+}
+
+fn thread_reminder_recovery_fixture(text: &str) -> State {
+    let mut ui = thread_reminder_live_editor();
+    ui.thread_editor.test_set_reminder(text);
+    let fields = ui
+        .capture_thread_reminder_recovery()
+        .expect("sole literal reminder");
+    ui.thread_editor.discard();
+    ui.thread_edit_scope = None;
+    let source_revision = ui.revision;
+    mark_recovered_text_review(&mut ui, fields);
+    let campaign_id = ui.campaign.as_ref().unwrap().id.clone();
+    ui.recovered_review_campaign = Some(campaign_id.clone());
+    ui.model.presenter.as_mut().unwrap().campaign_id = campaign_id;
+    ui.recovered_review_revision = Some(source_revision);
+    ui
+}
+
+#[test]
+fn state_thread_reminder_recovery_capture_is_exact_and_excludes_other_drafts() {
+    use sha2::Digest;
+    let mut ui = thread_reminder_live_editor();
+    let accepted = ui.loaded_editor.as_ref().unwrap().record.clone();
+    let source_revision = ui.revision;
+    ui.thread_editor
+        .test_set_reminder("  Read this privately 🐉\nREMINDER_CANARY  ");
+    let fields = ui
+        .capture_thread_reminder_recovery()
+        .expect("exact reminder capture");
+    assert_eq!(fields.len(), 2);
+    assert_eq!(
+        fields[0].0,
+        format!(
+            "Thread {{ id: {:?} }}: Player reminder",
+            accepted["id"].as_str().unwrap()
+        )
+    );
+    assert_eq!(fields[0].1, "  Read this privately 🐉\nREMINDER_CANARY  ");
+    assert!(State::is_thread_reminder_recovery_metadata(&fields[1].0));
+    let envelope: serde_json::Value = serde_json::from_str(&fields[1].1).unwrap();
+    assert_eq!(envelope["version"], 1);
+    assert_eq!(envelope["threadId"], accepted["id"]);
+    assert_eq!(envelope["capturedRevision"], source_revision);
+    assert_eq!(envelope["baselineReminder"], "Existing GM reminder");
+    assert_eq!(envelope["text"], fields[0].1);
+    assert_eq!(
+        envelope["baselineRecordSha256"],
+        format!(
+            "{:x}",
+            sha2::Sha256::digest(serde_json::to_vec(&accepted).unwrap())
+        )
+    );
+    assert_eq!(ui.loaded_editor.as_ref().unwrap().record, accepted);
+    assert!(ui.worker.is_none() && ui.model.host.is_none());
+
+    for disqualify in ["title", "status", "origin", "notes", "preedit", "too-long"] {
+        let mut draft = thread_reminder_live_editor();
+        draft.thread_editor.test_set_reminder("Local reminder");
+        match disqualify {
+            "title" => draft.thread_editor.test_set_title("Changed title"),
+            "status" => draft.thread_editor.test_change_status(),
+            "origin" => draft.thread_editor.test_change_origin(),
+            "notes" => draft.thread_editor.test_make_current_notes_dirty(),
+            "preedit" => draft.thread_editor.test_preedit_reminder("未確定"),
+            "too-long" => draft.thread_editor.test_set_reminder(&"x".repeat(16_385)),
+            _ => unreachable!(),
+        }
+        assert!(
+            draft.capture_thread_reminder_recovery().is_none(),
+            "admitted {disqualify}"
+        );
+    }
+}
+
+#[test]
+fn state_thread_reminder_recovery_restores_locally_and_rejects_stale_or_changed_review() {
+    let mut ui = thread_reminder_recovery_fixture("Recovered private 🐉\nexact");
+    // The provenance revision describes the source checkpoint; the accepted
+    // detached read is independently bound to its current revision.
+    let source_revision = ui.revision.wrapping_add(1);
+    ui.retired_host_texts[1].1 = ui.retired_host_texts[1].1.replace(
+        &format!("\"capturedRevision\":{}", ui.revision),
+        &format!("\"capturedRevision\":{source_revision}"),
+    );
+    ui.recovered_review_revision = Some(source_revision);
+    let accepted = ui.loaded_editor.as_ref().unwrap().record.clone();
+    let model_record = ui.model.editor_record.as_ref().unwrap().record.clone();
+    let raw_review = ui.retired_host_texts.clone();
+    let offer = ui
+        .thread_reminder_recovery_offer()
+        .expect("exact current clean Thread offer");
+    let stale = ui.stale_thread_reminder_offer_for_test().unwrap();
+    ui.restore_thread_reminder_draft(&stale);
+    assert!(!ui.thread_editing());
+    assert_eq!(ui.retired_host_texts, raw_review);
+    ui.restore_thread_reminder_draft(&offer);
+    assert!(ui.thread_editing());
+    assert_eq!(
+        ui.thread_editor.single_dirty_reminder(),
+        Some((
+            accepted["id"].as_str().unwrap().into(),
+            "Existing GM reminder".into(),
+            "Recovered private 🐉\nexact".into(),
+        ))
+    );
+    assert_eq!(ui.loaded_editor.as_ref().unwrap().record, accepted);
+    assert_eq!(
+        ui.model.editor_record.as_ref().unwrap().record,
+        model_record
+    );
+    assert!(ui.retired_host_texts.is_empty());
+    assert!(ui.recovered_review_campaign.is_none() && ui.recovered_review_revision.is_none());
+    assert!(ui.worker.is_none() && ui.model.host.is_none());
+    let detached = ui.capture_thread_reminder_recovery().unwrap();
+    let detached_json: serde_json::Value = serde_json::from_str(&detached[1].1).unwrap();
+    assert_eq!(detached_json["capturedRevision"], ui.revision);
+    assert_eq!(detached_json["text"], "Recovered private 🐉\nexact");
+    assert_eq!(ui.loaded_editor.as_ref().unwrap().record, accepted);
+
+    let mut changed = thread_reminder_recovery_fixture("Recovered reminder");
+    let offer = changed.thread_reminder_recovery_offer().unwrap();
+    changed.retired_host_texts[0].1.push('!');
+    let retained_after_change = changed.retired_host_texts.clone();
+    assert!(changed.thread_reminder_recovery_offer().is_none());
+    changed.restore_thread_reminder_draft(&offer);
+    assert!(!changed.thread_editing());
+    assert_eq!(changed.retired_host_texts, retained_after_change);
+
+    let mut digest_changed = thread_reminder_recovery_fixture("Recovered reminder");
+    let stale_digest_offer = digest_changed.thread_reminder_recovery_offer().unwrap();
+    let previous = digest_changed.retired_host_texts[0].1.clone();
+    let replacement = "New exact recovered reminder";
+    digest_changed.retired_host_texts[0].1 = replacement.into();
+    digest_changed.retired_host_texts[1].1 = digest_changed.retired_host_texts[1].1.replace(
+        &format!("\"text\":{}", serde_json::to_string(&previous).unwrap()),
+        &format!("\"text\":{}", serde_json::to_string(&replacement).unwrap()),
+    );
+    let exact_new_review = digest_changed.retired_host_texts.clone();
+    let fresh = digest_changed
+        .thread_reminder_recovery_offer()
+        .expect("updated complete envelope");
+    digest_changed.restore_thread_reminder_draft(&stale_digest_offer);
+    assert!(!digest_changed.thread_editing());
+    assert_eq!(digest_changed.retired_host_texts, exact_new_review);
+    digest_changed.restore_thread_reminder_draft(&fresh);
+    assert!(digest_changed.thread_editing());
+    assert_eq!(
+        digest_changed
+            .thread_editor
+            .single_dirty_reminder()
+            .unwrap()
+            .2,
+        replacement
+    );
+}
+
+#[test]
+fn state_thread_reminder_recovery_rejects_wrong_owner_revision_focus_archive_and_mixed_fields() {
+    for scenario in [
+        "wrong_owner",
+        "stale_source",
+        "stale_current",
+        "changed_baseline",
+        "wrong_focus",
+        "archived",
+        "mixed",
+    ] {
+        let mut ui = thread_reminder_recovery_fixture("Recovered reminder");
+        match scenario {
+            "wrong_owner" => {
+                ui.retired_host_texts[0].0 =
+                    "Thread { id: \"wrong-owner\" }: Player reminder".into();
+            }
+            "stale_source" => {
+                ui.recovered_review_revision = Some(ui.revision.wrapping_add(1));
+            }
+            "stale_current" => {
+                ui.revision = ui.revision.wrapping_add(1);
+            }
+            "changed_baseline" => {
+                let mut changed = ui.loaded_editor.as_ref().unwrap().record.clone();
+                changed["title"] = serde_json::json!("Changed elsewhere");
+                ui.loaded_editor.as_mut().unwrap().record = changed.clone();
+                ui.model.editor_record.as_mut().unwrap().record = changed;
+            }
+            "wrong_focus" => {
+                ui.model.workspace.as_mut().unwrap().state.working.tree = serde_json::from_value(serde_json::json!({
+        "kind":"pane","id":2,"activeTab":3,"tabs":[{"id":3,"destination":{"kind":"record","recordKind":"thread","recordId":"other"},"position":{}}]
+    })).unwrap();
+            }
+            "archived" => {
+                let id = ui.loaded_editor.as_ref().unwrap().target.clone();
+                let thread_id = match id {
+                    EditorTarget::Thread { id } => id,
+                    _ => unreachable!(),
+                };
+                let campaign_id = ui.campaign.as_ref().unwrap().id.clone();
+                ui.campaign = Some(serde_json::from_value(serde_json::json!({
+        "id":campaign_id,"name":"Synthetic","npcs":[],"threads":[{"id":thread_id,"title":"Missing ship"}],
+        "recordLifecycle":{"archived":[{"kind":"thread","id":thread_id}]}
+    })).unwrap());
+            }
+            "mixed" => {
+                ui.retired_host_texts
+                    .push(("Thread composition".into(), "未確定".into()));
+            }
+            _ => unreachable!(),
+        }
+        assert!(
+            ui.thread_reminder_recovery_offer().is_none(),
+            "admitted {scenario}"
+        );
+    }
+}
+
 #[test]
 fn thread_page_owner_ime_stale_and_compound_receipt() {
     let mut model = Model::connect();

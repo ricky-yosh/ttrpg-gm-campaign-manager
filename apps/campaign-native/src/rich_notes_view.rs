@@ -361,6 +361,14 @@ impl RichNotesEditor {
     pub(crate) fn document(&self) -> &RichNoteDocument {
         &self.document
     }
+    #[cfg(test)]
+    pub(crate) fn test_make_dirty(&mut self) {
+        if let Some(draft) = self.drafts.first_mut() {
+            draft.edit.text.push('x');
+        } else {
+            self.working_changed = true;
+        }
+    }
     pub(crate) fn patches(&self) -> Vec<TextPatch> {
         self.drafts
             .iter()

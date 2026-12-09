@@ -419,6 +419,22 @@ impl ThreadEditor {
         Ok(())
     }
 
+    pub(crate) fn matches_clean_owner(
+        &self,
+        campaign_id: &str,
+        revision: u64,
+        id: &str,
+        accepted: &Value,
+    ) -> bool {
+        self.draft.as_ref().is_some_and(|draft| {
+            draft.campaign_id == campaign_id
+                && draft.revision == revision
+                && draft.id == id
+                && &draft.original == accepted
+                && !self.is_dirty()
+        })
+    }
+
     pub(crate) fn identity(&self) -> Option<(&str, &str)> {
         self.draft
             .as_ref()
@@ -427,6 +443,133 @@ impl ThreadEditor {
 
     pub(crate) fn is_dirty(&self) -> bool {
         self.detached_dirty() || self.draft.as_ref().is_some_and(ThreadDraft::dirty)
+    }
+    #[cfg(test)]
+    pub(crate) fn test_set_reminder(&mut self, text: &str) {
+        let draft = self.draft.as_mut().expect("test thread draft");
+        draft
+            .fields
+            .iter_mut()
+            .find(|field| field.field == Field::Reminder)
+            .expect("reminder field")
+            .edit
+            .text = text.into();
+    }
+    #[cfg(test)]
+    pub(crate) fn test_preedit_reminder(&mut self, text: &str) {
+        let draft = self.draft.as_mut().expect("test thread draft");
+        draft
+            .fields
+            .iter_mut()
+            .find(|field| field.field == Field::Reminder)
+            .expect("reminder field")
+            .edit
+            .ime(&rune::Ime::Preedit(text.into(), None, Vec::new()));
+    }
+    #[cfg(test)]
+    pub(crate) fn test_set_title(&mut self, text: &str) {
+        let draft = self.draft.as_mut().expect("test thread draft");
+        draft
+            .fields
+            .iter_mut()
+            .find(|field| field.field == Field::Title)
+            .expect("title field")
+            .edit
+            .text = text.into();
+    }
+    #[cfg(test)]
+    pub(crate) fn test_change_status(&mut self) {
+        let draft = self.draft.as_mut().expect("test thread draft");
+        draft.status = if draft.original_status == Status::Idea {
+            Status::Active
+        } else {
+            Status::Idea
+        };
+    }
+    #[cfg(test)]
+    pub(crate) fn test_change_origin(&mut self) {
+        self.draft
+            .as_mut()
+            .expect("test thread draft")
+            .origin_ref
+            .test_choose_clear();
+    }
+    #[cfg(test)]
+    pub(crate) fn test_make_current_notes_dirty(&mut self) {
+        self.draft
+            .as_mut()
+            .expect("test thread draft")
+            .current
+            .test_make_dirty();
+    }
+    // Return a recoverable local draft only when the Player reminder is the
+    // sole changed Thread field. Composition, rich notes, status, origin and
+    // every other field remain outside this literal recovery contract.
+    pub(crate) fn single_dirty_reminder(&self) -> Option<(String, String, String)> {
+        if self.detached_dirty() {
+            return None;
+        }
+        let draft = self.draft.as_ref()?;
+        if draft.status != draft.original_status
+            || draft.current.is_dirty()
+            || draft.possibilities.is_dirty()
+            || draft.origin_ref.is_dirty()
+        {
+            return None;
+        }
+        let changed: Vec<_> = draft.fields.iter().filter(|field| field.dirty()).collect();
+        if changed.len() != 1
+            || changed[0].field != Field::Reminder
+            || changed[0].edit.is_composing()
+        {
+            return None;
+        }
+        Some((
+            draft.id.clone(),
+            changed[0].original.clone(),
+            changed[0].edit.text.clone(),
+        ))
+    }
+
+    pub(crate) fn restore_reminder_draft(
+        &mut self,
+        campaign_id: &str,
+        revision: u64,
+        id: &str,
+        accepted: &Value,
+        baseline: &str,
+        text: &str,
+    ) -> bool {
+        if self.is_dirty() || self.detached_dirty() {
+            return false;
+        }
+        let Some(draft) = self.draft.as_mut() else {
+            return false;
+        };
+        if draft.campaign_id != campaign_id
+            || draft.revision != revision
+            || draft.id != id
+            || &draft.original != accepted
+        {
+            return false;
+        }
+        let Some(field) = draft
+            .fields
+            .iter_mut()
+            .find(|field| field.field == Field::Reminder)
+        else {
+            return false;
+        };
+        if field.original != baseline
+            || !field.editable
+            || text == baseline
+            || text.chars().count() > MAX_FIELD_CHARS
+            || field.edit.is_composing()
+        {
+            return false;
+        }
+        field.edit.text = text.to_owned();
+        true
     }
     pub(crate) fn epoch(&self) -> Option<u64> {
         self.draft.as_ref().map(|d| d.epoch)
@@ -1084,6 +1227,28 @@ mod tests {
     fn edit(editor: &mut ThreadEditor, field: Field, value: &str) {
         let epoch = epoch(editor);
         editor.input_for(epoch, field).text = value.into();
+    }
+
+    #[test]
+    fn reminder_recovery_requires_the_sole_literal_field() {
+        let mut editor = opened();
+        let accepted = fixture();
+        let id = "thread-1";
+        let baseline = "The ship did not arrive.";
+        let text = "Read this reminder";
+        edit(&mut editor, Field::Reminder, text);
+        assert_eq!(
+            editor.single_dirty_reminder(),
+            Some((id.into(), baseline.into(), text.into()))
+        );
+        editor.discard();
+        assert!(editor.restore_reminder_draft("campaign-1", 7, id, &accepted, baseline, text));
+        assert_eq!(
+            editor.single_dirty_reminder(),
+            Some((id.into(), baseline.into(), text.into()))
+        );
+        edit(&mut editor, Field::Title, "Mixed title");
+        assert!(editor.single_dirty_reminder().is_none());
     }
 
     #[test]

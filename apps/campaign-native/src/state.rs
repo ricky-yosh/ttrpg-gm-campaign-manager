@@ -443,6 +443,7 @@ enum RecoveryEditorExclusion {
     Dossier,
     Item,
     SessionBeatTitle,
+    ThreadReminder,
     ChildLocation,
 }
 impl EditorTarget {
@@ -12535,7 +12536,8 @@ impl State {
             || (excluded != Some(RecoveryEditorExclusion::SessionBeatTitle)
                 && self.session_editor.is_dirty())
             || self.scene_editor.is_dirty()
-            || self.thread_editor.is_dirty()
+            || (excluded != Some(RecoveryEditorExclusion::ThreadReminder)
+                && self.thread_editor.is_dirty())
             || self.stale_thread_editor.detached_dirty()
             || (excluded != Some(RecoveryEditorExclusion::Item) && self.item_editor.is_dirty())
             || self.stale_item_editor.detached_dirty()
@@ -25140,6 +25142,9 @@ impl State {
             return fields;
         }
         if let Some(fields) = self.capture_session_beat_title_recovery() {
+            return fields;
+        }
+        if let Some(fields) = self.capture_thread_reminder_recovery() {
             return fields;
         }
         if let Some(fields) = self.capture_npc_text_recovery() {

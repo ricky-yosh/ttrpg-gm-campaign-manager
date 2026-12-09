@@ -11,6 +11,7 @@ const DOSSIER_LABEL: &str = "Native dossier text draft recovery v1";
 const ITEM_LABEL: &str = "Native item typed draft recovery v1";
 const SESSION_CAPTURE_LABEL: &str = "Native session Quick Capture draft recovery v1";
 const SESSION_BEAT_TITLE_LABEL: &str = "Native session beat title draft recovery v1";
+const THREAD_REMINDER_LABEL: &str = "Native Thread player reminder draft recovery v1";
 // Existing NameDraft admits a 4096-byte accepted name, then limits raw
 // user input to 4096 Unicode scalar values. Intermediate values can still
 // fail the ordinary Apply validation (e.g. empty or >4096 UTF-8 bytes).
@@ -20,6 +21,7 @@ const MAX_DESCRIPTION_BYTES: usize = 256 * 1024;
 const MAX_PRIVATE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CAPTURE_BYTES: usize = 64 * 1024;
 const MAX_SESSION_BEAT_TITLE_CHARS: usize = 16 * 1024;
+const MAX_THREAD_REMINDER_CHARS: usize = 16 * 1024;
 
 fn bounded_private_fields(fields: Vec<(String, String)>) -> Option<Vec<(String, String)>> {
     let encoded = serde_json::to_vec(&fields).ok()?;
@@ -177,6 +179,65 @@ impl SessionBeatTitleDraft {
         let parsed: Self = serde_json::from_str(envelope).ok()?;
         (parsed.complete_fields()?.as_slice() == fields).then_some(parsed)
     }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ThreadReminderDraft {
+    version: u8,
+    thread_id: String,
+    captured_revision: u64,
+    baseline_record_sha256: String,
+    baseline_reminder: String,
+    text: String,
+}
+impl ThreadReminderDraft {
+    fn valid(&self) -> bool {
+        let valid_id =
+            |s: &str| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control);
+        self.version == 1
+            && valid_id(&self.thread_id)
+            && self.captured_revision > 0
+            && self.baseline_record_sha256.len() == 64
+            && self
+                .baseline_record_sha256
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit())
+            && self.baseline_reminder.chars().count() <= MAX_THREAD_REMINDER_CHARS
+            && self.text.chars().count() <= MAX_THREAD_REMINDER_CHARS
+            && self.text != self.baseline_reminder
+    }
+    fn complete_fields(&self) -> Option<Vec<(String, String)>> {
+        if !self.valid() {
+            return None;
+        }
+        let owner = format!("Thread {{ id: {:?} }}", self.thread_id);
+        bounded_private_fields(vec![
+            (format!("{owner}: Player reminder"), self.text.clone()),
+            (
+                THREAD_REMINDER_LABEL.into(),
+                serde_json::to_string(self).ok()?,
+            ),
+        ])
+    }
+    fn parse_complete(fields: &[(String, String)]) -> Option<Self> {
+        if fields.len() != 2 {
+            return None;
+        }
+        let (label, envelope) = fields.last()?;
+        if label != THREAD_REMINDER_LABEL || envelope.len() > MAX_PRIVATE_BYTES {
+            return None;
+        }
+        let parsed: Self = serde_json::from_str(envelope).ok()?;
+        (parsed.complete_fields()?.as_slice() == fields).then_some(parsed)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ThreadReminderRecoveryOffer {
+    scope: ThreadPageScope,
+    generation: u64,
+    fields_digest: [u8; 32],
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -350,6 +411,50 @@ impl State {
             captured_revision: self.revision,
             baseline_record_sha256,
             text: self.session_editor.retained_capture().to_owned(),
+        }
+        .complete_fields()
+    }
+
+    pub(super) fn capture_thread_reminder_recovery(&self) -> Option<Vec<(String, String)>> {
+        if !self.thread_editing()
+            || self.record_editor_dirty_excluding(Some(RecoveryEditorExclusion::ThreadReminder))
+            || self.stale_thread_editor.detached_dirty()
+            || self.session_editor.capture_dirty()
+            || self.model.npc_draft_dirty()
+            || self.model.map_label_dirty()
+            || self.stale_description.is_composing()
+            || !self.stale_description.text.is_empty()
+            || !self.retired_host_texts.is_empty()
+            || self.recovery_draft.is_some()
+            || self.editor_conflict.is_some()
+            || self.recovered_review_campaign.is_some()
+            || self.artwork_editor.guard().is_some()
+            || self.model.active()
+            || self.busy()
+            || self.stop_requested
+        {
+            return None;
+        }
+        let (id, baseline_reminder, text) = self.thread_editor.single_dirty_reminder()?;
+        let scope = self.thread_page_scope()?;
+        let accepted = self.loaded_editor.as_ref()?;
+        if id != scope.id
+            || accepted.revision != self.revision
+            || accepted.target != (EditorTarget::Thread { id: id.clone() })
+            || accepted.record["playerReminder"].as_str().unwrap_or("") != baseline_reminder
+        {
+            return None;
+        }
+        ThreadReminderDraft {
+            version: 1,
+            thread_id: id,
+            captured_revision: self.revision,
+            baseline_record_sha256: format!(
+                "{:x}",
+                Sha256::digest(serde_json::to_vec(&accepted.record).ok()?)
+            ),
+            baseline_reminder,
+            text,
         }
         .complete_fields()
     }
@@ -864,6 +969,108 @@ impl State {
             "Session beat title restored locally. Review or cancel; nothing submitted.".into();
     }
 
+    fn eligible_thread_reminder_recovery(
+        &self,
+    ) -> Option<(ThreadReminderRecoveryOffer, ThreadReminderDraft)> {
+        if !self.recovered_text_context_eligible() {
+            return None;
+        }
+        let recovery = ThreadReminderDraft::parse_complete(&self.retired_host_texts)?;
+        let campaign = self.campaign.as_ref()?;
+        let accepted = self.loaded_editor.as_ref()?;
+        let target = EditorTarget::Thread {
+            id: recovery.thread_id.clone(),
+        };
+        let reminder = accepted.record["playerReminder"].as_str().unwrap_or("");
+        if self.recovered_review_revision != Some(recovery.captured_revision)
+            || accepted.campaign_id != campaign.id
+            || accepted.revision != self.revision
+            || accepted.target != target
+            || recovery.baseline_reminder != reminder
+            || recovery.baseline_record_sha256
+                != format!(
+                    "{:x}",
+                    Sha256::digest(serde_json::to_vec(&accepted.record).ok()?)
+                )
+            || self.model.focused_editor_target().as_ref() != Some(&target)
+            || campaign.is_archived("thread", &recovery.thread_id)
+            || self.artwork_editor.guard().is_some()
+            || self.show_public_card
+            || self.show_relationships
+            || !self.thread_editor.matches_clean_owner(
+                &campaign.id,
+                self.revision,
+                &recovery.thread_id,
+                &accepted.record,
+            )
+        {
+            return None;
+        }
+        let scope = self.thread_page_scope()?;
+        let fields_digest =
+            Sha256::digest(serde_json::to_vec(&self.retired_host_texts).ok()?).into();
+        Some((
+            ThreadReminderRecoveryOffer {
+                scope,
+                generation: self.editor_generation,
+                fields_digest,
+            },
+            recovery,
+        ))
+    }
+    pub(crate) fn thread_reminder_recovery_offer(&self) -> Option<ThreadReminderRecoveryOffer> {
+        self.eligible_thread_reminder_recovery()
+            .map(|(offer, _)| offer)
+    }
+    pub(crate) fn is_thread_reminder_recovery_metadata(label: &str) -> bool {
+        label == THREAD_REMINDER_LABEL
+    }
+    #[cfg(test)]
+    pub(crate) fn stale_thread_reminder_offer_for_test(
+        &self,
+    ) -> Option<ThreadReminderRecoveryOffer> {
+        self.thread_reminder_recovery_offer()
+            .map(|offer| ThreadReminderRecoveryOffer {
+                generation: offer.generation.wrapping_add(1),
+                ..offer
+            })
+    }
+    pub(crate) fn restore_thread_reminder_draft(&mut self, expected: &ThreadReminderRecoveryOffer) {
+        let Some((offer, recovery)) = self.eligible_thread_reminder_recovery() else {
+            return;
+        };
+        if &offer != expected {
+            return;
+        }
+        let Some(accepted) = self.loaded_editor.as_ref().map(|a| a.record.clone()) else {
+            return;
+        };
+        let retained = std::mem::take(&mut self.retired_host_texts);
+        let campaign = self.recovered_review_campaign.take();
+        let source_revision = self.recovered_review_revision.take();
+        self.begin_thread_edit(&offer.scope);
+        let restored = self.thread_editing()
+            && self.thread_editor.restore_reminder_draft(
+                &offer.scope.campaign_id,
+                offer.scope.revision,
+                &offer.scope.id,
+                &accepted,
+                &recovery.baseline_reminder,
+                &recovery.text,
+            );
+        if !restored {
+            self.thread_edit_scope = None;
+            self.thread_editor.discard();
+            self.retired_host_texts = retained;
+            self.recovered_review_campaign = campaign;
+            self.recovered_review_revision = source_revision;
+            return;
+        }
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        self.model.external_draft_dirty = self.external_dirty();
+        self.model.status = "Thread player reminder restored locally. Review and Apply or Cancel; nothing submitted.".into();
+    }
+
     fn eligible_session_capture_recovery(
         &self,
     ) -> Option<(SessionCaptureRecoveryOffer, SessionCaptureDraft)> {
@@ -1045,6 +1252,49 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thread_reminder_recovery_is_exact_literal_and_rejects_mixed_fields() {
+        let recovery = ThreadReminderDraft {
+            version: 1,
+            thread_id: "thread-7".into(),
+            captured_revision: 42,
+            baseline_record_sha256: "ef".repeat(32),
+            baseline_reminder: "Existing private reminder".into(),
+            text: "  Read this privately 🐉\nPLAYER_REMINDER_CANARY  ".into(),
+        };
+        let fields = recovery.complete_fields().unwrap();
+        assert_eq!(
+            ThreadReminderDraft::parse_complete(&fields),
+            Some(recovery.clone())
+        );
+        assert_eq!(fields[0].0, "Thread { id: \"thread-7\" }: Player reminder");
+        let mut mixed = fields.clone();
+        mixed.insert(
+            1,
+            (
+                "Thread { id: \"thread-7\" }: Title".into(),
+                "changed".into(),
+            ),
+        );
+        assert!(ThreadReminderDraft::parse_complete(&mixed).is_none());
+        let mut wrong_owner = fields.clone();
+        wrong_owner[0].0 = "Thread { id: \"other\" }: Player reminder".into();
+        assert!(ThreadReminderDraft::parse_complete(&wrong_owner).is_none());
+        let mut changed = fields.clone();
+        changed[0].1.push('!');
+        assert!(ThreadReminderDraft::parse_complete(&changed).is_none());
+        let mut unknown = fields.clone();
+        let mut json: serde_json::Value = serde_json::from_str(&unknown[1].1).unwrap();
+        json["unknown"] = serde_json::json!(true);
+        unknown[1].1 = json.to_string();
+        assert!(ThreadReminderDraft::parse_complete(&unknown).is_none());
+        let unchanged = ThreadReminderDraft {
+            text: "Existing private reminder".into(),
+            ..recovery
+        };
+        assert!(unchanged.complete_fields().is_none());
+    }
 
     #[test]
     fn session_capture_recovery_is_exact_bounded_and_manual_on_mixed_fields() {
