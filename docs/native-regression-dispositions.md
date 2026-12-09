@@ -257,3 +257,16 @@ The current parity branch will run the expanded suite separately.
   exact synthetic snapshot artifact SHA-256
   `0ff5226b2886816c15715c9110e50378f600f4a843b0344df751ef0e7e546ec3`.
   Original failure is retained; no mutation was retried.
+
+- Expanded frozen run `creature-markers`: a timed local synthetic instance
+  edit was still awaiting confirmation when navigation was attempted, so
+  the later map directory row was never rendered. No expected update or
+  subsequent marker operation was sent in that failing segment. The revised
+  verifier widens only the existing admission intervals and proves the same
+  run's review control, accepted revised instance and rendered directory row
+  before further steps. Fresh exact pinned-pair rerun passed all original
+  synthetic saved-state and private canary assertions, exact wire counts
+  (including one instance update and one explicit Save), and readback.
+  Wire SHA-256 `4b87f7cc450e4f517416184eb6769d98631b15b8d691c2032444a8a7e6ef9cc8`;
+  final tree SHA-256 `678bb9ff0eee0f0752286cc45bb64f3e5cc970fbe001a5b0d054b316ab018bd8`.
+  No product mechanics changed; original failure remains recorded.

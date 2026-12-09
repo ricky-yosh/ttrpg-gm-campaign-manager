@@ -60,23 +60,34 @@ tap(7.8,"creature-catalog-review");tap(8.6,"save-campaign");tap(9.5,"creature-ca
 tap(11.5,"creature-catalog-definition-0")
 tap(12.2,"creature-catalog-name");select(12.35);typ(12.5,"Paper Fox One")
 tap(13.2,"creature-catalog-notes");typ(13.35,"PRIVATE_LOCAL_NOTES")
-tap(14.1,"creature-catalog-review");tap(14.8,"creature-catalog-confirm")
-tap(17,"creature-catalog-instance-0");tap(17.7,"creature-catalog-name");select(17.85);typ(18.,"Paper Fox Revised")
-tap(18.8,"creature-catalog-review");tap(19.6,"creature-catalog-confirm")
-tap(22.,"close-creature-catalog");tap(22.8,"workspace-maps")
+tap(14.1,"creature-catalog-review");tap(15.6,"creature-catalog-confirm")
+tap(19.5,"creature-catalog-instance-0");tap(20.4,"creature-catalog-name");select(20.55);typ(20.8,"Paper Fox Revised")
+tap(22.2,"creature-catalog-review");tap(26.5,"creature-catalog-confirm")
+# Let the owner acknowledgement settle before closing its editor or switching
+# directories. The checkpoints below prove the accepted update and Maps state.
+tap(29.0,"close-creature-catalog");tap(30.5,"workspace-maps")
 # Current map is opened explicitly from the map directory.
-tap(25.2,"directory-2-map-0")
-tap(27.,"map-markers")
-tap(28.8,"marker-source-1");tap(29.5,"gm-map-canvas")
-tap(30.4,"marker-cancel")
-tap(31.3,"marker-source-1");tap(32.,"gm-map-canvas");tap(32.9,"marker-confirm")
-tap(35.,"marker-remove-0");tap(35.8,"marker-confirm")
-tap(38.,"save-campaign")
+tap(33.5,"directory-2-map-0")
+tap(36.0,"map-markers")
+tap(38.0,"marker-source-1");tap(39.0,"gm-map-canvas")
+tap(40.2,"marker-cancel")
+tap(42.0,"marker-source-1");tap(43.0,"gm-map-canvas");tap(44.2,"marker-confirm")
+tap(47.0,"marker-remove-0");tap(48.2,"marker-confirm")
+tap(51.0,"save-campaign")
 script=work/"journey.json";script.write_text(json.dumps(dict(events=events)))
 wire=out/"wire.jsonl"
 env=dict(os.environ,CAMPAIGN_HOST=str(app/"scripts/worker-host-proxy.py"),CAMPAIGN_REAL_HOST=str(host),CAMPAIGN_WORKER_TEST_MODE="pass-through",CAMPAIGN_WORKER_TEST_LOG=str(wire))
-args=[binary,"--realtime","--window","gm","--size","1600x1500","--fps","30","--scale","1","--script",script,"--at","40","--snap",out/"final.png","--tree",out/"final.json","--tree-at","4.3,8.9,11.1,16.6,21.6,24.8,28.5,30.1,32.6,34.8,37.8"]
+args=[binary,"--realtime","--window","gm","--size","1600x1500","--fps","30","--scale","1","--script",script,"--at","53","--snap",out/"final.png","--tree",out/"final.json","--tree-at","4.3,9.0,11.1,16.8,24.8,28.0,32.0,35.0,40.8,45.5,49.0,52.0"]
 with (out/"gui.log").open("w") as log:subprocess.run(args,env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
+checkpoints=[json.loads((out/f"final.{i}.json").read_text()) for i in range(12)]
+def keyed(tree,key):
+    return [e for e in tree["elements"] if e.get("key")==key]
+review=checkpoints[4]
+assert keyed(review,"creature-catalog-confirm"),"instance review must be ready before its confirmation step"
+accepted=checkpoints[5]
+assert not keyed(accepted,"creature-catalog-confirm") and not keyed(accepted,"creature-catalog-cancel"),"instance update confirmation must finish before directory navigation"
+assert any("Paper Fox Revised" in e.get("label","") for e in keyed(accepted,"creature-catalog-instance-0")),"updated instance must appear in the accepted catalog before navigation"
+assert keyed(checkpoints[6],"directory-2-map-0"),"current map row must be rendered before its selection step"
 rows=[json.loads(l) for l in wire.read_text().splitlines()]
 def count(method):return sum(r["phase"]=="sent"and r["method"]==method for r in rows)
 assert count("creature.definition.create")==1
