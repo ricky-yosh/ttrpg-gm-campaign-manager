@@ -1,11 +1,13 @@
 //! Bounded lossless bridge from strictly canonical private Plate paragraph
-//! runs in recognized root/column containers to Rune's native rich buffer.
+//! runs and single H2 blocks in recognized root/column containers to Rune.
 //! No HTML roundtrip of campaign data:
 //! opaque nodes, unsupported metadata and non-canonical empty/false leaves
 //! are barriers and never enter the editor. Existing leaf/structure controls
 //! remain available for the rest of the document.
 
-use crate::rich_note_structure::{canonical_paragraph_leaves, continuous_block_siblings};
+use crate::rich_note_structure::{
+    canonical_h2_leaves, canonical_paragraph_leaves, continuous_block_siblings,
+};
 use crate::rich_notes::RichNoteDocument;
 use rune::{Block, InputBudget, Mark, MarkRange, TextEdit};
 use serde_json::{Value, json};
@@ -28,10 +30,25 @@ const MARKS: [(&str, Mark); 5] = [
     ("code", Mark::Code),
 ];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RunKind {
+    Paragraph,
+    Heading2,
+}
+impl RunKind {
+    fn node(self) -> &'static str {
+        match self {
+            Self::Paragraph => "p",
+            Self::Heading2 => "h2",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Choice {
     /// Empty for roots; otherwise exact alternating group and column indices.
     pub parent: Vec<usize>,
+    pub kind: RunKind,
     pub start: usize,
     pub count: usize,
 }
@@ -46,16 +63,19 @@ impl Choice {
         if self.parent.is_empty() {
             label.push_str("Root ");
         }
-        label.push_str(&format!(
-            "paragraphs {}–{}",
-            self.start + 1,
-            self.start + self.count
-        ));
+        match self.kind {
+            RunKind::Paragraph => label.push_str(&format!(
+                "paragraphs {}–{}",
+                self.start + 1,
+                self.start + self.count
+            )),
+            RunKind::Heading2 => label.push_str(&format!("H2 heading {}", self.start + 1)),
+        }
         label
     }
 
     pub(crate) fn key(&self) -> String {
-        if self.parent.is_empty() {
+        if self.kind == RunKind::Paragraph && self.parent.is_empty() {
             return format!("continuous-run-{}", self.start);
         }
         let path = self
@@ -64,7 +84,18 @@ impl Choice {
             .map(usize::to_string)
             .collect::<Vec<_>>()
             .join("-");
-        format!("continuous-run-column-{path}-start-{}", self.start)
+        let suffix = if self.kind == RunKind::Heading2 {
+            "-h2"
+        } else {
+            ""
+        };
+        if self.parent.is_empty() {
+            return format!("continuous-run-h2-{}", self.start);
+        }
+        format!(
+            "continuous-run-column-{path}-start-{}{}",
+            self.start, suffix
+        )
     }
 }
 
@@ -85,8 +116,11 @@ impl Bounds {
     }
 }
 
-fn paragraph_bounds(value: &Value) -> Option<Bounds> {
-    let leaves = canonical_paragraph_leaves(value)?;
+fn block_bounds(value: &Value, kind: RunKind) -> Option<Bounds> {
+    let leaves = match kind {
+        RunKind::Paragraph => canonical_paragraph_leaves(value)?,
+        RunKind::Heading2 => canonical_h2_leaves(value)?,
+    };
     if leaves.len() > MAX_RUN_LEAVES {
         return None;
     }
@@ -100,6 +134,7 @@ fn paragraph_bounds(value: &Value) -> Option<Bounds> {
         // False marks and empty marked leaves cannot be represented by Rune's
         // mark ranges; do not normalize or discard such stored distinctions.
         if literal.is_empty() && (leaves.len() != 1 || leaf.as_object()?.len() != 1)
+            || kind == RunKind::Heading2 && literal.contains('\n')
             || MARKS
                 .iter()
                 .any(|(key, _)| leaf.get(key) == Some(&Value::Bool(false)))
@@ -125,17 +160,19 @@ fn consume_nodes(remaining: &mut usize, count: usize) -> Result<(), String> {
 fn push_choice(
     choices: &mut Vec<Choice>,
     parent: &[usize],
+    kind: RunKind,
     start: usize,
     count: usize,
 ) -> Result<(), String> {
     if choices.len() >= 64 {
         return Err(
-            "Too many separate paragraph runs for this editor; use the existing note fields."
+            "Too many separate rich text runs for this editor; use the existing note fields."
                 .into(),
         );
     }
     choices.push(Choice {
         parent: parent.to_vec(),
+        kind,
         start,
         count,
     });
@@ -153,7 +190,7 @@ fn collect_choices(
     let mut count = 0;
     let mut bounds = Bounds::default();
     for (index, raw) in siblings.iter().enumerate() {
-        if let Some(next) = paragraph_bounds(raw) {
+        if let Some(next) = block_bounds(raw, RunKind::Paragraph) {
             if count == 0 {
                 start = index;
             }
@@ -161,14 +198,19 @@ fn collect_choices(
             bounds.include(next);
         } else {
             if count > 0 && bounds.fits() {
-                push_choice(choices, parent, start, count)?;
+                push_choice(choices, parent, RunKind::Paragraph, start, count)?;
             }
             count = 0;
             bounds = Bounds::default();
+            // One exact H2 is its own run, in sibling document order. Never
+            // invent heading split or mixed heading/body semantics.
+            if block_bounds(raw, RunKind::Heading2).is_some() {
+                push_choice(choices, parent, RunKind::Heading2, index, 1)?;
+            }
         }
     }
     if count > 0 && bounds.fits() {
-        push_choice(choices, parent, start, count)?;
+        push_choice(choices, parent, RunKind::Paragraph, start, count)?;
     }
     if parent.len() + 2 > MAX_COLUMN_PATH {
         return Ok(());
@@ -214,7 +256,7 @@ pub(crate) fn choices(doc: &RichNoteDocument) -> Result<Vec<Choice>, String> {
     collect_choices(doc, &[], &mut remaining, &mut choices)?;
     if choices.is_empty() {
         return Err(
-            "No bounded canonical paragraph runs; existing fields retain this note unchanged."
+            "No bounded canonical paragraph or H2 runs; existing fields retain this note unchanged."
                 .into(),
         );
     }
@@ -224,6 +266,7 @@ pub(crate) fn choices(doc: &RichNoteDocument) -> Result<Vec<Choice>, String> {
 pub(crate) struct Run {
     pub parent: Vec<usize>,
     pub start: usize,
+    pub kind: RunKind,
     pub before: Vec<Value>,
     baseline: Vec<Value>,
     pub edit: TextEdit,
@@ -231,10 +274,13 @@ pub(crate) struct Run {
 impl Run {
     pub(crate) fn open(doc: &RichNoteDocument, choice: Choice) -> Result<Self, String> {
         if !choices(doc)?.contains(&choice) {
-            return Err("The chosen private paragraph run changed.".into());
+            return Err("The chosen private text run changed.".into());
         }
         let siblings = continuous_block_siblings(doc, &choice.parent)?;
         let before = siblings[choice.start..choice.start + choice.count].to_vec();
+        if choice.kind == RunKind::Heading2 && before.len() != 1 {
+            return Err("Continuous H2 mode edits one exact heading block.".into());
+        }
         let mut text = String::new();
         let mut marks = Vec::new();
         let mut soft_breaks = Vec::new();
@@ -244,7 +290,11 @@ impl Run {
                 text.push('\n');
                 line += 1;
             }
-            for leaf in canonical_paragraph_leaves(raw).expect("checked paragraphs") {
+            let leaves = match choice.kind {
+                RunKind::Paragraph => canonical_paragraph_leaves(raw),
+                RunKind::Heading2 => canonical_h2_leaves(raw),
+            };
+            for leaf in leaves.expect("checked canonical block") {
                 let literal = leaf["text"].as_str().expect("checked text");
                 let start = text.len();
                 text.push_str(literal);
@@ -264,12 +314,20 @@ impl Run {
             .allow_marks(MARKS.iter().map(|(_, mark)| mark.clone()))
             .allow_blocks([Block::Paragraph])
             .with_input_budget(InputBudget::chars(MAX_RUN_BYTES));
+        if choice.kind == RunKind::Heading2 {
+            // Rune Heading blocks deliberately strip explicit redundant Bold
+            // ranges. Plate preserves those literal marks, so use a bounded
+            // paragraph model for the one-line input and retain the exact H2
+            // node kind independently in the scoped replacement.
+            edit.set_return_inserts_newline(false);
+        }
         edit.set_marks(marks);
         edit.set_soft_breaks(soft_breaks);
-        let baseline = encode(&edit)?;
+        let baseline = encode(&edit, choice.kind)?;
         Ok(Self {
             parent: choice.parent,
             start: choice.start,
+            kind: choice.kind,
             before,
             baseline,
             edit,
@@ -279,6 +337,7 @@ impl Run {
         Choice {
             parent: self.parent.clone(),
             start: self.start,
+            kind: self.kind,
             count: self.before.len(),
         }
         .label()
@@ -288,7 +347,7 @@ impl Run {
     /// For real edits, retain untouched canonical-equivalent root prefix and
     /// suffix blocks (including their original adjacent leaf segmentation).
     pub(crate) fn replacement(&self) -> Result<Vec<Value>, String> {
-        let mut after = encode(&self.edit)?;
+        let mut after = encode(&self.edit, self.kind)?;
         let prefix = self
             .baseline
             .iter()
@@ -328,7 +387,7 @@ impl Run {
         // plain fallback disagrees with parsed text, refuse the ambiguous
         // rich paste rather than quietly normalizing away whitespace.
         let probe = TextEdit::from_html_with_color(html);
-        encode(&probe)?;
+        encode(&probe, self.kind)?;
         if probe.text.is_empty() {
             return Err("Rich clipboard has no supported paragraph text to paste.".into());
         }
@@ -342,7 +401,7 @@ impl Run {
         // mark-free rich fragment's soft-break distinction.
         candidate.paste_html(html, "");
         candidate.set_input_budget(Some(InputBudget::chars(MAX_RUN_BYTES)));
-        encode(&candidate)?;
+        encode(&candidate, self.kind)?;
         self.edit = candidate;
         Ok(())
     }
@@ -353,7 +412,7 @@ impl Run {
     pub(crate) fn recovery_text(&self) -> String {
         let mut edit = self.edit.clone();
         edit.cancel_composition();
-        encode(&edit)
+        encode(&edit, self.kind)
             .map(|blocks| Value::Array(blocks).to_string())
             .unwrap_or_else(|_| self.edit.text.clone())
     }
@@ -363,7 +422,7 @@ impl Run {
 /// paragraph separators become root boundaries; soft breaks remain literal
 /// LF in their paragraph. Marks are clipped to each paragraph and segmented
 /// only at valid UTF-8 mark boundaries; unsupported native tokens are rejected.
-fn encode(edit: &TextEdit) -> Result<Vec<Value>, String> {
+fn encode(edit: &TextEdit, kind: RunKind) -> Result<Vec<Value>, String> {
     if edit.is_composing() {
         return Err("Finish the private input composition before keeping this edit.".into());
     }
@@ -380,8 +439,14 @@ fn encode(edit: &TextEdit) -> Result<Vec<Value>, String> {
                 .into(),
         );
     }
-    if edit.blocks().iter().any(|b| *b != Block::Paragraph) {
-        return Err("Only native paragraph blocks are supported in this mode.".into());
+    if edit.blocks().iter().any(|b| *b != Block::Paragraph)
+        || kind == RunKind::Heading2 && (edit.blocks().len() != 1 || edit.text.contains('\n'))
+    {
+        return Err(match kind {
+            RunKind::Paragraph => "Only native paragraph blocks are supported in this mode.",
+            RunKind::Heading2 => "H2 editing is single-line; undo the block change or newline.",
+        }
+        .into());
     }
     for range in edit.marks() {
         if range.start >= range.end
@@ -404,6 +469,9 @@ fn encode(edit: &TextEdit) -> Result<Vec<Value>, String> {
         } else {
             paragraphs.push(paragraph.range);
         }
+    }
+    if kind == RunKind::Heading2 && paragraphs.len() != 1 {
+        return Err("H2 editing accepts one heading; hard paragraph splits are refused.".into());
     }
     let mut blocks = Vec::new();
     let mut leaf_count = 0;
@@ -442,7 +510,7 @@ fn encode(edit: &TextEdit) -> Result<Vec<Value>, String> {
         if leaf_count > MAX_RUN_LEAVES {
             return Err("Too many formatted text runs; undo or simplify the formatting.".into());
         }
-        blocks.push(json!({"type": "p", "children": leaves}));
+        blocks.push(json!({"type": kind.node(), "children": leaves}));
     }
     Ok(blocks)
 }
@@ -450,6 +518,154 @@ fn encode(edit: &TextEdit) -> Result<Vec<Value>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_canonical_h2_retains_type_when_filled() {
+        let raw = json!([{"type":"h2","children":[{"text":""}]}]);
+        let doc = RichNoteDocument::from_value(raw.clone()).unwrap();
+        let choice = choices(&doc).unwrap().pop().unwrap();
+        assert_eq!(choice.kind, RunKind::Heading2);
+        let mut run = Run::open(&doc, choice).unwrap();
+        assert_eq!(run.replacement().unwrap(), raw.as_array().unwrap().clone());
+        run.edit.insert("New private heading");
+        assert_eq!(
+            run.replacement().unwrap(),
+            vec![json!({"type":"h2","children":[{"text":"New private heading"}]})]
+        );
+    }
+
+    #[test]
+    fn canonical_h2_is_single_block_lossless_and_hard_split_is_refused() {
+        let raw = json!([
+            {"type":"h2","children":[{"text":"PRIVATE title ","bold":true},{"text":"β"}]},
+            {"type":"p","children":[{"text":"untouched paragraph"}]},
+            {"type":"h2","children":[{"text":"metadata barrier"}],"future":{"keep":true}},
+            {"type":"column_group","metadata":{"keep":true},"children":[
+                {"type":"column","width":"37%","children":[{"type":"h2","children":[{"text":"left heading"}]}]},
+                {"type":"column","width":"63%","children":[{"type":"h2","children":[{"text":"right heading"}]}]}
+            ]}
+        ]);
+        let doc = RichNoteDocument::from_value(raw.clone()).unwrap();
+        let choices = choices(&doc).unwrap();
+        assert_eq!(choices[0].kind, RunKind::Heading2);
+        assert_eq!(choices[0].start, 0);
+        assert_eq!(choices[1].kind, RunKind::Paragraph);
+        assert_eq!(choices[1].start, 1);
+        assert!(choices.contains(&Choice {
+            kind: RunKind::Heading2,
+            parent: vec![],
+            start: 0,
+            count: 1
+        }));
+        assert!(choices.contains(&Choice {
+            kind: RunKind::Heading2,
+            parent: vec![3, 0],
+            start: 0,
+            count: 1
+        }));
+        assert!(choices.contains(&Choice {
+            kind: RunKind::Heading2,
+            parent: vec![3, 1],
+            start: 0,
+            count: 1
+        }));
+        let mut left = Run::open(
+            &doc,
+            Choice {
+                kind: RunKind::Heading2,
+                parent: vec![3, 0],
+                start: 0,
+                count: 1,
+            },
+        )
+        .unwrap();
+        assert_eq!(left.parent, [3, 0]);
+        left.edit.set_caret(left.edit.text.len());
+        left.edit.insert("!");
+        assert_eq!(left.replacement().unwrap()[0]["type"], "h2");
+        assert_eq!(
+            left.replacement().unwrap()[0]["children"][0]["text"],
+            "left heading!"
+        );
+        assert!(
+            Run::open(
+                &doc,
+                Choice {
+                    kind: RunKind::Heading2,
+                    parent: vec![],
+                    start: 2,
+                    count: 1
+                }
+            )
+            .is_err()
+        );
+        let mut run = Run::open(
+            &doc,
+            Choice {
+                kind: RunKind::Heading2,
+                parent: vec![],
+                start: 0,
+                count: 1,
+            },
+        )
+        .unwrap();
+        assert_eq!(run.edit.blocks(), &[Block::Paragraph]);
+        assert_eq!(run.replacement().unwrap(), vec![raw[0].clone()]);
+        run.edit.set_selection(0, run.edit.text.len());
+        run.edit.toggle_mark(Mark::Italic);
+        let changed = run.replacement().unwrap();
+        assert_eq!(changed[0]["type"], "h2");
+        assert_eq!(
+            changed[0]["children"][0],
+            json!({"text":"PRIVATE title ","bold":true,"italic":true})
+        );
+        assert_eq!(
+            raw[1],
+            json!({"type":"p","children":[{"text":"untouched paragraph"}]})
+        );
+        run.edit.undo();
+        assert_eq!(run.replacement().unwrap(), vec![raw[0].clone()]);
+        run.edit.redo();
+        assert_eq!(run.replacement().unwrap()[0]["type"], "h2");
+
+        let mut paste = Run::open(
+            &doc,
+            Choice {
+                kind: RunKind::Heading2,
+                parent: vec![],
+                start: 0,
+                count: 1,
+            },
+        )
+        .unwrap();
+        let paste_before = paste.edit.text.clone();
+        assert!(
+            paste
+                .paste_html("<h2>One</h2><h2>Two</h2>", "One\nTwo")
+                .is_err()
+        );
+        // Rune's H2 HTML parser can discard explicit redundant Bold; refuse
+        // that block wrapper rather than accepting normalized markup.
+        assert!(paste.paste_html("<h2><b>One</b></h2>", "One").is_err());
+        assert_eq!(paste.edit.text, paste_before);
+
+        // The UI uses a single-line field. The encoder is the final guard
+        // if another operation introduces a hard split into the paragraph
+        // input model: it must never convert the second block to a separate p.
+        let mut split = Run::open(
+            &doc,
+            Choice {
+                kind: RunKind::Heading2,
+                parent: vec![],
+                start: 0,
+                count: 1,
+            },
+        )
+        .unwrap();
+        split.edit.set_caret(4);
+        split.edit.insert("\n");
+        assert!(split.replacement().is_err());
+    }
 
     #[test]
     fn exact_round_trip_false_empty_metadata_barriers_and_soft_breaks() {
@@ -466,11 +682,13 @@ mod tests {
             choices(&doc).unwrap(),
             [
                 Choice {
+                    kind: RunKind::Paragraph,
                     parent: vec![],
                     start: 0,
                     count: 2
                 },
                 Choice {
+                    kind: RunKind::Paragraph,
                     parent: vec![],
                     start: 5,
                     count: 1
@@ -480,6 +698,7 @@ mod tests {
         let run = Run::open(
             &doc,
             Choice {
+                kind: RunKind::Paragraph,
                 parent: vec![],
                 start: 0,
                 count: 2,
@@ -493,6 +712,7 @@ mod tests {
             Run::open(
                 &doc,
                 Choice {
+                    kind: RunKind::Paragraph,
                     parent: vec![],
                     start: 0,
                     count: 3
@@ -528,6 +748,7 @@ mod tests {
         ]);
         let doc = RichNoteDocument::from_value(raw).unwrap();
         let choice = |parent: &[usize], start, count| Choice {
+            kind: RunKind::Paragraph,
             parent: parent.to_vec(),
             start,
             count,
@@ -563,6 +784,7 @@ mod tests {
         let mut run = Run::open(
             &doc,
             Choice {
+                kind: RunKind::Paragraph,
                 parent: vec![],
                 start: 0,
                 count: 3,
@@ -595,6 +817,7 @@ mod tests {
         let mut run = Run::open(
             &doc,
             Choice {
+                kind: RunKind::Paragraph,
                 parent: vec![],
                 start: 0,
                 count: 1,

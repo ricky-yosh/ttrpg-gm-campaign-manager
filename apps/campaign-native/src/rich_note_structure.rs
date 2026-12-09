@@ -670,6 +670,11 @@ pub(crate) fn canonical_paragraph_leaves(value: &Value) -> Option<&[Value]> {
     let leaves = exact_element(value, "p")?;
     leaves.iter().all(simple_leaf).then_some(leaves.as_slice())
 }
+/// Canonical H2 block accepted by the bounded continuous heading editor.
+pub(crate) fn canonical_h2_leaves(value: &Value) -> Option<&[Value]> {
+    let leaves = exact_element(value, "h2")?;
+    leaves.iter().all(simple_leaf).then_some(leaves.as_slice())
+}
 /// A narrow mutation subset of copyable paragraphs: every direct leaf
 /// is nonempty so boundary offsets cannot silently consume empty marked
 /// leaves. Refuse opaque metadata and preserve each surviving raw leaf.
@@ -2072,8 +2077,8 @@ impl StructureHistory {
         self.apply_range_plan(document, plan)
     }
     /// Continuous native rich editing is a local replacement of exactly one
-    /// previously admitted canonical paragraph run in a recognized root or
-    /// column block container. It never reconstructs sibling blocks or
+    /// previously admitted canonical paragraph run or single H2 in a
+    /// recognized root or column block container. It never reconstructs sibling blocks or
     /// parent metadata or weakens the exact raw + epoch checks.
     fn continuous_patch(
         &self,
@@ -2088,10 +2093,11 @@ impl StructureHistory {
         let choices = crate::rich_notes_view::continuous::choices(document)?;
         if !choices.contains(&crate::rich_notes_view::continuous::Choice {
             parent: run.parent.clone(),
+            kind: run.kind,
             start: run.start,
             count: run.before.len(),
         }) {
-            return Err("The exact canonical paragraph run is unavailable.".into());
+            return Err("The exact canonical text run is unavailable.".into());
         }
         Ok(Patch::ReplaceBlockRange {
             parent: run.parent.clone(),

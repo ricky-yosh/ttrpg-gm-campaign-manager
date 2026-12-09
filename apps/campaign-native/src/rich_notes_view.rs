@@ -2482,7 +2482,7 @@ impl<S: 'static> Renderer<'_, S> {
             .gap(8.)
             .key(format!("{}-continuous-{}", self.prefix, work.nonce))
             .child(muted(
-                "Private continuous paragraphs · select and edit across text and paragraph boundaries in one root or column block run. Bold, italic, underline and other basic marks use native formatting, clipboard and local Undo/Redo. Other columns, images, mentions, opaque blocks and unsupported marks stay separate.",
+                "Private continuous text · edit one canonical paragraph run or one H2 heading in a root or column block. Basic marks use native formatting, clipboard and local Undo/Redo. Other columns, images, mentions, opaque blocks and unsupported marks stay separate.",
             ))
             .child(self.button(
                 "continuous-discard",
@@ -2520,7 +2520,7 @@ impl<S: 'static> Renderer<'_, S> {
         }
         let Some(run) = &work.run else {
             panel = panel.child(muted(
-                "Choose one contiguous paragraph run. Other content stays unchanged.",
+                "Choose one canonical paragraph run or one H2 heading. Other content stays unchanged.",
             ));
             for choice in &work.choices {
                 panel = panel.child(self.button(
@@ -2563,30 +2563,51 @@ impl<S: 'static> Renderer<'_, S> {
         let paste_lens = Rc::clone(&lens);
         let paste_admission = Rc::clone(&admission);
         let nonce = work.nonce;
-        let field = text_input(&run.edit, TextStyle::new(14., 400.))
-            .key(format!("{}-continuous-input", self.prefix))
-            .label("Continuous private note paragraphs")
-            .w_full()
-            .min_w(0.)
-            .min_h(96.)
-            .padding(7.)
-            .radius(4.)
-            .fill(tint("#27343b"))
-            .border(1., tint("#52686e"))
-            .color(tint("#eee7da"))
-            .max_len(continuous::MAX_RUN_BYTES)
-            .return_inserts_newline(true)
-            .on_edit(move |s: &mut S| {
-                let allowed = admission(s);
-                lens(s).continuous_input(nonce, allowed)
-            })
-            .on_input_paste(move |s: &mut S, content, _| {
-                let allowed = paste_admission(s);
-                paste_lens(s).paste_continuous(nonce, allowed, content)
-            })
-            .on_input_change(move |s: &mut S, _| {
-                notification_lens(s).revoke_copy_if_detached();
-            });
+        let mut field = text_input(
+            &run.edit,
+            TextStyle::new(
+                if run.kind == continuous::RunKind::Heading2 {
+                    18.
+                } else {
+                    14.
+                },
+                400.,
+            ),
+        )
+        .key(format!("{}-continuous-input", self.prefix))
+        .label(if run.kind == continuous::RunKind::Heading2 {
+            "Continuous private H2 heading"
+        } else {
+            "Continuous private note paragraphs"
+        })
+        .w_full()
+        .min_w(0.)
+        .min_h(if run.kind == continuous::RunKind::Heading2 {
+            42.
+        } else {
+            96.
+        })
+        .padding(7.)
+        .radius(4.)
+        .fill(tint("#27343b"))
+        .border(1., tint("#52686e"))
+        .color(tint("#eee7da"))
+        .max_len(continuous::MAX_RUN_BYTES)
+        .return_inserts_newline(run.kind == continuous::RunKind::Paragraph)
+        .on_edit(move |s: &mut S| {
+            let allowed = admission(s);
+            lens(s).continuous_input(nonce, allowed)
+        })
+        .on_input_paste(move |s: &mut S, content, _| {
+            let allowed = paste_admission(s);
+            paste_lens(s).paste_continuous(nonce, allowed, content)
+        })
+        .on_input_change(move |s: &mut S, _| {
+            notification_lens(s).revoke_copy_if_detached();
+        });
+        if run.kind == continuous::RunKind::Heading2 {
+            field = field.single_line();
+        }
         panel
             .child(muted(format!(
                 "Editing original {} · Keep only updates the owner draft, not the campaign or player output.",
@@ -4261,6 +4282,101 @@ mod tests {
             raw[1]["children"][0]["children"][2].clone(),
             raw[1]["children"][0]["children"][3].clone()
         ]);
+        assert_eq!(
+            rt.state
+                .editor
+                .preview_continuous_candidate(rt.state.editor.ui_guard())
+                .unwrap(),
+            expected
+        );
+        click(&mut rt, "notes-continuous-keep");
+        assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &expected);
+        assert_eq!(rt.state.editor.document().as_value(), &raw);
+        click(&mut rt, "notes-structure-undo");
+        assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &raw);
+        click(&mut rt, "notes-structure-redo");
+        assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &expected);
+    }
+
+    #[test]
+    fn actual_rune_single_h2_edit_blocks_hard_split_and_keeps_exact_type_history() {
+        use rune::{Key, KeyEvent, Mods};
+        let mut raw = fixture();
+        raw[0] = serde_json::json!({"type":"h2","children":[{"text":"Session prep"}]});
+        let mut editor = RichNotesEditor::new(RichNoteDocument::from_value(raw.clone()).unwrap());
+        let scope = copy_scope_for(&editor);
+        editor.bind_images(Some(scope.owner.clone()));
+        editor.bind_copy(Some(scope));
+        let mut rt = Runtime::new(Fixture { editor }, view, (1000., 1700.), Env::new(true, 1.));
+        settle(&mut rt);
+        click(&mut rt, "notes-continuous-open");
+        assert!(rt.find("notes-continuous-run-h2-0").is_some());
+        click(&mut rt, "notes-continuous-run-h2-0");
+        let (kind, blocks, original_text) = {
+            let active = rt
+                .state
+                .editor
+                .continuous_work
+                .as_ref()
+                .unwrap()
+                .run
+                .as_ref()
+                .unwrap();
+            (
+                active.kind,
+                active.edit.blocks().to_vec(),
+                active.edit.text.clone(),
+            )
+        };
+        assert_eq!(kind, continuous::RunKind::Heading2);
+        assert_eq!(blocks, [rune::Block::Paragraph]);
+        rt.update(|_, tx| tx.focus_when_shown("notes-continuous-input", true));
+        settle(&mut rt);
+        rt.key(KeyEvent {
+            key: Key::End,
+            mods: Mods::default(),
+        });
+        settle(&mut rt);
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default(),
+        });
+        settle(&mut rt);
+        assert_eq!(
+            rt.state
+                .editor
+                .continuous_work
+                .as_ref()
+                .unwrap()
+                .run
+                .as_ref()
+                .unwrap()
+                .edit
+                .text,
+            original_text
+        );
+        assert_eq!(
+            rt.state
+                .editor
+                .continuous_work
+                .as_ref()
+                .unwrap()
+                .run
+                .as_ref()
+                .unwrap()
+                .edit
+                .blocks(),
+            &[rune::Block::Paragraph]
+        );
+        rt.update(|_, tx| tx.focus_when_shown("notes-continuous-input", true));
+        settle(&mut rt);
+        rt.key(KeyEvent {
+            key: Key::Text(" edited".into()),
+            mods: Mods::default(),
+        });
+        settle(&mut rt);
+        let mut expected = raw.clone();
+        expected[0]["children"][0]["text"] = "Session prep edited".into();
         assert_eq!(
             rt.state
                 .editor
