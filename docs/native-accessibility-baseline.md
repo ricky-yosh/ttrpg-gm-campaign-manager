@@ -85,6 +85,23 @@ and EditableText interfaces. Once focused, native keyboard typing works.
 The relationship label's non-empty entry does expose both interfaces.
 These observations are retained in the summary; they are not claimed fixed.
 
+Later exact X11 recovery journeys reproduced the blank-field limitation for
+multiple short and multiline inputs. They verify exact focused entry and
+full text after input, but that does not repair the initially missing
+interfaces. Read-only source audit of pinned Rune revision
+`7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a` traced the behavior to
+`crates/rune/src/a11y/text.rs`: a blank textbox emits no `Role::TextRun`
+children when its visual line list is empty. The pinned AccessKit consumer
+0.39.3 `src/text.rs` `supports_text_ranges` requires a TextRun; Linux AT-SPI
+therefore omits Text/EditableText on that blank textbox. Rune's existing
+Linux field-selection guard also avoids invalid empty TextRun endpoints.
+An upstream or explicitly reviewed pinned Rune change is needed to expose
+a valid zero-length range/geometry without fake content or invalid selection.
+Application labels and placeholders alone cannot supply those interfaces.
+No dependency override or synthetic placeholder text was introduced. This
+remains an accessibility integration gate, alongside real assistive-tech
+and physical IME testing.
+
 This does not verify all controls' naming/disabled states, screen-reader
 speech and announcements, keyboard-only navigation of all workspace/map
 gestures, contrast, scaling, font enlargement, switch access, IME behavior
