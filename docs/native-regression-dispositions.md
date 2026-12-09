@@ -281,3 +281,53 @@ The current parity branch will run the expanded suite separately.
   pixel assertions, unchanged raw campaign and held-player equality.
   Report SHA-256 `ec5a4ac0fb56f3133278aa4b999efaba7e41ccb48bb7c40dd3d47e4a900b2819`.
   The original failure remains recorded; the cache product code is unchanged.
+
+## Expanded frozen 95a53b9 run — original outcomes retained
+
+The clean frozen source `95a53b90d4a5f0828fde48bc27a969f1c7bd33fc`
+selected 99 non-fixture cases across three shards and two fixture-only cases
+on the separate development fixture build. All 99 non-fixture results were
+observed: **89 passed, 10 failed**. The original fixture lifecycle invocation
+was terminated at its 600-second deadline, so the workspace fixture did not
+run in that batch. The validated original aggregate is **100/101 observed,
+89 passed, 11 failed, incomplete**. Do not replace the original report with
+later targeted evidence. Summary SHA-256:
+`44347158c8ff35066152a54ef129b112e2491444d5e03023fb4c061a321a49e3`.
+
+The production-candidate debug host/native SHA-256 values are respectively
+`a280d669e5ff0503581a2aeba97c43a26989412f72005446a36781281108a248`
+and `15e54e0a73a3965cc46f073184e5fa7fb0ec0b005395a6f316d93eefbb2fc23f`.
+The separate development-fixture native SHA-256 is
+`1189b922be6872e25f2804c4e669c0ca8deef9a83ff9d2372f691e3ec2280f1a`.
+This frozen selection predates the additional Item catalog aggregate case;
+there is no claim that the current branch registry has passed as a whole.
+
+- `player-links`: original failed to locate the GM permission refresh after
+  Play's intentional automatic Presenter workspace switch. The corrected
+  verifier observes Presenter, performs one enabled GM-return action, and
+  observes GM before authoring; reopen observes Presenter before Player
+  readback. Fresh selected-only actual exact-pair rerun passed the original
+  selected-card, saved/held, privacy, raw readback and all uncertainty cases
+  (`/tmp/player-links-selected-only-retry`; commit `92cd31a`). The new
+  directory integration is a separate pending acceptance slice.
+- `decorative-outlines`: original before screenshot was an inactive,
+  unfocused transitional raster despite the intended accessibility subtree.
+  The revised verifier observes the exact player card/title/raster, active
+  X11 and AT-SPI focus, intended title pixels, and three identical complete
+  captures in succession. An additional local preview admission correction
+  waits for exact Armed and selected-point status plus the unique enabled
+  Preview action, without repeating a click. Fresh full synthetic exact-pair
+  rerun passed all prior assertions, including identical before/held PNG
+  SHA-256 `9efacae29a59aa73a7144527591d5bb6f092deca2ec19724d76a9920899e7281`
+  (`/tmp/decorative-outlines-settled-point-admission-20261209`; commit `65fe0f0`).
+  No product mechanics changed.
+- `lifecycle` fixture: original timeout remains a failed case; `workspace`
+  was unobserved. The two multi-window fixture deadlines are now finite
+  1,800 seconds rather than 600 seconds, and timeout still fails the case
+  and stops its batch. No fixture script or assertion changed. The exact
+  historical fixture pair is queued for separate fresh retests; no fixture
+  pass is claimed here (commit `8c5b56f`).
+
+The public-cards, map/fog, and local-draft-recovery original failures still
+require complete corrected fresh dispositions. No claim of a single
+all-passing current regression run is made.

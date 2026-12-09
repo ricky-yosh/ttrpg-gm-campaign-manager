@@ -13,6 +13,30 @@ The native replacement has a standalone Rust/Turso core, portable `.campaign` pa
 - Historical pre-owner-decision targeted debug snapshot: **23/25 PASS**, including all nine new registered workflow cases and full corrected note-image and Location preparation runs; two strict scroll workflow failures retained. Their final narrower same-state/physical Edit follow-up was **0/2**, leaving the historical scroll/remount/UI admission gates unresolved. The current v30 nonfocused-directory strict rerun now passes (see [proof](native-nonfocused-directory-positions-proof.md)); the focused-record strict rerun also passes (see [proof](native-record-editor-view-positions-proof.md)). The historical Faction verifier conversion failed before mutation at an unavailable empty-field accessibility Text interface. The v30 follow-up resolved that observation and a false aggregate-generation status warning ([proof](native-faction-current-v30-proof.md)); the complete current Faction normal/fresh-player/adverse verifier now passes. Prior passing actual membership and scroll workflows remain separately documented. Do not claim the entire native regression suite passes.
 - Historical optimized Linux local candidate (general host plus native GUI, featureless locked/offline x86_64): both checksum manifests, packaged CLI, real sibling startup with development fixture ignored, no-proxy normal actual GUI persistence, player held/Next/Resume/Stop and **combined first Save** all passed under private virtual X11. See [historical optimized proof](native-current-optimized-linux-candidate-proof.md). Local candidate directory: `/tmp/final-linux-candidate-43cf2fc/manager` (not a redistribution artifact).
 
+## Expanded local verification milestone
+
+The 95a53b9 frozen debug regression evidence now includes all 99 non-fixture
+results (89 passed, 10 failed) and a failed fixture timeout, with the other
+fixture unobserved. Seven of the ten non-fixture failures have already passed
+separate exact-pair corrected reruns; original failures remain visible in the
+[regression dispositions](native-regression-dispositions.md). This is not a
+complete current-branch pass. The local Location-directory headless slice
+passed 285 default / 327 all-feature tests, strict Clippy both, and 398 actual
+successful CLI results across 142 schemas. The native directory and nested
+note integration is still undergoing build and acceptance checks.
+
+A clean, locked, offline optimized Linux engineering stage has now been built
+from the immutable 95a53b9 revision, using the default-off diagnostics policy.
+The stage verifier passed checksum/manifest and exact packaged CLI synthetic
+save/reopen, actual isolated X11 GUI writer lock, exact sibling host trace,
+and ignored development-fixture startup. Staged host/native hashes:
+`d324d1e92ebbe2a3c5280e17c94670ad708585eba100c60457dc64c969354526` /
+`839ffd9555b52831a0bf6fc351ac2fadc62f174738693d5d2f9741e67c7d0757`.
+Artifact directory `/tmp/native-parity-release/manager` is local staging only.
+Further optimized qualification is running, and this artifact predates the
+latest parity changes. No distribution, physical hardware, owner-package, or
+current-HEAD release acceptance is asserted.
+
 ## Owner decisions and implementation gates
 
 The owner has confirmed Linux first, Apache-2.0 application license,
