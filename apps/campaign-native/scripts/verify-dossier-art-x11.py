@@ -7,12 +7,12 @@ if os.environ.get("CAMPAIGN_DOSSIER_ART_PROXY"):
         try:
             for line in sys.stdin:
                 req=json.loads(line)
-                log.write(json.dumps(dict(method=req["method"],phase="sent",params=req["params"]))+"\n")
+                log.write(json.dumps(dict(id=req.get("id"),method=req["method"],phase="sent",params=req["params"]))+"\n")
                 child.stdin.write(line);child.stdin.flush()
                 response=child.stdout.readline()
                 if not response:break
                 row=json.loads(response)
-                evidence=dict(method=req["method"],phase="ack",ok="result" in row,result=row.get("result"))
+                evidence=dict(id=row.get("id"),requestId=req.get("id"),method=req["method"],phase="ack",ok="result" in row,result=row.get("result"))
                 if "error" in row:
                     evidence["error"]=row["error"]
                 log.write(json.dumps(evidence)+"\n")
@@ -473,6 +473,203 @@ def proof():
                     xdo("mousemove",int(x+w/2),int(y+h/2));xdo("click",1)
                 if ART_PAGE:
                     assert not enabled("artwork-slot-NpcBanner")
+                def prepare_npc_artwork_once(slot):
+                    # Admit one physical Prepare click only after current visible
+                    # ownership, exact slot/path, a fresh held heartbeat, closed
+                    # wire and stable enabled control bounds are observed.
+                    source, _asset, _raw = REPLACEMENTS[slot]
+                    expected_path=str(source)
+                    expected_record=BASELINE["npcs"][0]["name"]
+                    expected_label={"NpcBanner":"NPC banner (GM)",
+                                    "NpcPortrait":"NPC portrait (player-card eligible)"}[slot]
+                    heartbeat_before=wire_count("presentation.heartbeat")
+                    save_before=wire_count("campaign.save",sent=True)
+                    update_before=wire_count("npc.update",sent=True)
+                    assert save_before==0 and update_before==0
+                    tab_key=f"t-tab-{TABS['npc']}"
+                    rejections=[]
+                    rejection_counts={}
+                    def reject(reason, **details):
+                        rejection_counts[reason]=rejection_counts.get(reason,0)+1
+                        rejections.append(dict(reason=reason, **details))
+                        del rejections[:-12]
+                        return None
+                    def record_rejections():
+                        (OUT/("prepare-"+slot.lower()+"-admission-rejections.json")).write_text(
+                            json.dumps(dict(counts=rejection_counts,lastSamples=rejections),indent=2)+"\n")
+                    def read_wire():
+                        raw=WIRE.read_text()
+                        assert not raw or raw.endswith("\n"),"incomplete wire line"
+                        return [json.loads(line) for line in raw.splitlines()]
+                    def closed(wire):
+                        if len(wire)%2:
+                            return False
+                        ids=[]
+                        for sent,ack in zip(wire[::2],wire[1::2],strict=True):
+                            if (sent.get("phase")!="sent" or ack.get("phase")!="ack"
+                                    or sent.get("id") is None or sent.get("id")!=ack.get("id")
+                                    or ack.get("requestId")!=sent.get("id")
+                                    or sent.get("method")!=ack.get("method")
+                                    or not ack.get("ok") or "error" in ack):
+                                return False
+                            ids.append(sent["id"])
+                        return len(ids)==len(set(ids))
+                    def fresh(wire, sample):
+                        if not closed(wire):
+                            return reject("wire-not-closed-successful",sample=sample,rows=len(wire))
+                        beats=[r for r in wire if r["phase"]=="ack" and r["method"]=="presentation.heartbeat"]
+                        if len(beats)<=heartbeat_before:
+                            return reject("no-fresh-heartbeat",sample=sample,beats=len(beats),before=heartbeat_before)
+                        for method,before in (("campaign.save",save_before),("npc.update",update_before)):
+                            actual=sum(r["phase"]=="sent" and r["method"]==method for r in wire)
+                            if actual!=before:
+                                return reject("unexpected-mutation",sample=sample,method=method,actual=actual,before=before)
+                        heartbeat=beats[-1]
+                        result=heartbeat.get("result") or {}
+                        elapsed=result.get("elapsedMs")
+                        sent=next(r for r in wire if r["phase"]=="sent" and r["id"]==heartbeat["id"])
+                        if (not isinstance(elapsed,int) or result.get("checkpointed") is not True
+                                or result.get("campaignId")!=CID or sent.get("params",{}).get("campaignId")!=CID
+                                or result.get("presentationRevision")!=sent.get("params",{}).get("expectedPresentationRevision")):
+                            return reject("heartbeat-receipt-mismatch",sample=sample,heartbeatId=heartbeat["id"])
+                        return heartbeat,elapsed
+                    def admitted():
+                        try:
+                            wire_before=read_wire()
+                            recent=fresh(wire_before,"before")
+                            if recent is None:
+                                return None
+                            # One lightweight tree establishes current unique keys.
+                            # Directory/other tabs may repeat NPC names legitimately.
+                            tree=light_rows()
+                            by_id={}
+                            for row in tree:
+                                if row["id"]:by_id.setdefault(row["id"],[]).append(row)
+                            keys=("record-artwork-path","record-artwork-prepare","dirty-indicator",
+                                  "artwork-open-panel","presenter-status","shell-mode-gm","presenter-elapsed",
+                                  tab_key,"record-lifecycle","pane-2-viewport","status")
+                            missing={key:len(by_id.get(key,[])) for key in keys if len(by_id.get(key,[]))!=1}
+                            if missing:
+                                return reject("missing-or-ambiguous-key",counts=missing)
+                            path_row,button_row,dirty_row,panel_row,status_row,gm_row,elapsed_row,tab_row,lifecycle,viewport,footer=(by_id[key][0] for key in keys)
+                            headings=[r for r in tree if not r["id"] and r["name"]==expected_record]
+                            labels=[r for r in tree if not r["id"] and r["name"]==expected_label]
+                            if len(headings)!=1 or len(labels)!=1:
+                                return reject("dossier-heading-or-slot-label",headings=len(headings),labels=len(labels))
+                            # The current fixture's exact selected tab and open
+                            # artwork panel own this record, not its sidebar row.
+                            heading=headings[0];label=labels[0]
+                            positions=[tree.index(r) for r in (viewport,lifecycle,heading,panel_row,label,path_row,button_row)]
+                            if positions!=sorted(positions) or len(set(positions))!=len(positions):
+                                return reject("dossier-order",positions=positions)
+                            def ref(row):return tuple(row["ref"])
+                            def name(row):return properties(access,ref(row),A).get("Name","")
+                            if tab_row["name"]!=expected_record or 23 not in state(access,ref(tab_row)):
+                                return reject("wrong-selected-tab",tab=tab_key,observed=tab_row["name"])
+                            if path_row["name"]!="Explicit artwork file path":
+                                return reject("wrong-path-label",actual=path_row["name"])
+                            path_node=node(access,ref(path_row))
+                            if path_node.get("text")!=expected_path:
+                                return reject("wrong-path-text",actual=path_node.get("text"))
+                            if (status_row["name"]!="Paused • Live held" or 20 not in state(access,ref(gm_row))
+                                    or dirty_row["name"]!="UNSAVED CHANGES"):
+                                return reject("wrong-gm-held-dirty-state",status=status_row["name"],dirty=dirty_row["name"])
+                            button=node(access,ref(button_row))
+                            if (button["id"]!="record-artwork-prepare" or button["name"]!="Prepare image"
+                                    or button["role"] not in (BUTTON,37,62) or ENABLED not in button["states"]
+                                    or button.get("actions",[]).count("click")!=1):
+                                return reject("prepare-not-exact-enabled-action",name=button["name"],states=button["states"],actions=button.get("actions"))
+                            first=call(access,ref(button_row),COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0]
+                            time.sleep(.15)
+                            # Recheck the already admitted references directly;
+                            # no second full tree or assumption of fixed heartbeat ID.
+                            current=node(access,ref(button_row))
+                            if (ref(current)!=ref(button) or current["id"]!="record-artwork-prepare"
+                                    or current["name"]!="Prepare image" or ENABLED not in current["states"]
+                                    or current.get("actions",[]).count("click")!=1):
+                                return reject("prepare-changed")
+                            second=call(access,ref(current),COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0]
+                            if first!=second or first[2]<=0 or first[3]<=0:
+                                return reject("prepare-bounds-changed",first=first,second=second)
+                            if (23 not in state(access,ref(tab_row)) or name(tab_row)!=expected_record
+                                    or name(heading)!=expected_record or name(label)!=expected_label
+                                    or name(status_row)!="Paused • Live held" or 20 not in state(access,ref(gm_row))
+                                    or name(dirty_row)!="UNSAVED CHANGES"):
+                                return reject("scope-changed")
+                            if call(access,ref(path_row),TEXT,"GetText",GLib.Variant("(ii)",(0,-1)))[0]!=expected_path:
+                                return reject("path-changed")
+                            elapsed_name=name(elapsed_row)
+                            pre_status=name(footer)
+                            wire_after=read_wire()
+                            latest=fresh(wire_after,"after")
+                            if latest is None:
+                                return None
+                            old_nonheart=[r for r in wire_before if r["method"]!="presentation.heartbeat"]
+                            new_nonheart=[r for r in wire_after if r["method"]!="presentation.heartbeat"]
+                            if old_nonheart!=new_nonheart:
+                                return reject("non-heartbeat-wire-changed")
+                            if latest[1]<recent[1] or elapsed_name!=f"Checkpoint elapsed: {latest[1]//1000} s":
+                                return reject("elapsed-mismatch",label=elapsed_name,elapsedMs=latest[1],previousMs=recent[1])
+                            return current,dict(slot=slot,path=expected_path,slotLabel=expected_label,
+                                record=expected_record,selectedTab=tab_key,selectedTabState=23,
+                                editDraft=dirty_row["name"],panel=panel_row["id"],preStatus=pre_status,
+                                presenterStatus=status_row["name"],ref=list(current["ref"]),bounds=list(first),
+                                heartbeatId=latest[0]["id"],elapsedMs=latest[1],wireRows=len(wire_after),
+                                singlePhysicalDispatch=True)
+                        except (GLib.Error,AssertionError,KeyError,IndexError,json.JSONDecodeError) as exc:
+                            return reject("transient-admission-exception",exception=repr(exc))
+                    try:
+                        button,admission=wait(admitted,seconds=20)
+                    except AssertionError:
+                        record_rejections()
+                        capture(gm_wid,"prepare-"+slot.lower()+"-admission-timeout")
+                        raise AssertionError("Prepare admission timeout; reasons: "+repr(rejection_counts))
+                    record_rejections()
+                    capture(gm_wid,"prepare-"+slot.lower()+"-before")
+                    (OUT/("prepare-"+slot.lower()+"-before.json")).write_text(json.dumps(admission,indent=2)+"\n")
+                    x,y,w,h=admission["bounds"]
+                    xdo("mousemove",int(x+w/2),int(y+h/2))
+                    pre_status=admission["preStatus"]
+                    xdo("click",1)
+                    # Observe immediately: preparation may be pending, or a
+                    # small file may finish before the first pending frame.
+                    # Capture either success path or an explicit warning/error;
+                    # never replay Prepare when no state transition is visible.
+                    def witnessed():
+                        try:
+                            current_tree=rows()
+                            def one(key):
+                                found=[r for r in current_tree if r["id"]==key]
+                                return node(access,tuple(found[0]["ref"])) if len(found)==1 else None
+                            pending=one("record-artwork-cancel-prepare")
+                            apply=one("record-artwork-apply")
+                            status=one("status")
+                            if pending is None or apply is None or status is None:
+                                return None
+                            if ENABLED in pending["states"]:
+                                return dict(kind="pending",status=status["name"])
+                            if ENABLED in apply["states"]:
+                                return dict(kind="prepared",status=status["name"])
+                            if status["name"]!=pre_status:
+                                return dict(kind="warning",status=status["name"])
+                            return None
+                        except (GLib.Error,AssertionError,KeyError,IndexError):
+                            return None
+                    try:
+                        witness=wait(witnessed,seconds=3)
+                    except AssertionError:
+                        capture(gm_wid,"prepare-"+slot.lower()+"-no-witness")
+                        (OUT/("prepare-"+slot.lower()+"-no-witness.json")).write_text(
+                            json.dumps(rows(),indent=2)+"\n")
+                        raise AssertionError("Single physical Prepare produced no immediate pending/prepared/warning witness")
+                    capture(gm_wid,"prepare-"+slot.lower()+"-witness")
+                    (OUT/("prepare-"+slot.lower()+"-witness.json")).write_text(json.dumps(witness,indent=2)+"\n")
+                    if witness["kind"]=="warning":
+                        raise AssertionError("Artwork Prepare produced a warning: "+witness["status"])
+                    if (wire_count("campaign.save",sent=True)!=save_before
+                            or wire_count("npc.update",sent=True)!=update_before):
+                        raise AssertionError("Prepare dispatched a campaign or NPC mutation")
+
                 def stage_slot(slot, *, cancel=False):
                     click("artwork-slot-"+slot)
                     try:wait(lambda:exists("record-artwork-path"),3)
@@ -491,7 +688,7 @@ def proof():
                     else:
                         replace("record-artwork-path",str(REPLACEMENTS[slot][0]))
                         passive_ready()
-                        click("record-artwork-prepare")
+                        prepare_npc_artwork_once(slot)
                     try:wait(lambda:enabled("record-artwork-apply"))
                     except AssertionError:
                         capture(gm_wid,"failed-prepare-"+slot)
@@ -539,50 +736,114 @@ def proof():
                     click("shell-mode-gm")
                     wait(lambda:enabled("npc-edit"))
                 def art_page_save_once(before):
-                    # Actual Save after accepted owner work (not the
-                    # deliberately blocked Save while local artwork is staged).
-                    # Observe exact settled heartbeat, current GM/read scope,
-                    # dirty state and one stable enabled Action before dispatch.
+                    # Admission uses one scoped AT-SPI tree snapshot per sample.
+                    # Heartbeats are asynchronous: match the displayed label to
+                    # the latest completed heartbeat, but do not require elapsed
+                    # milliseconds or total wire length to remain frozen while
+                    # walking the tree.
                     heartbeat_before=wire_count("presentation.heartbeat")
                     previous=None
                     def admitted():
                         nonlocal previous
                         last=previous
                         previous=None
-                        rows_wire=[json.loads(x) for x in WIRE.read_text().splitlines() if x.endswith("}")]
-                        if len(rows_wire)%2 or any(a["phase"]!="sent" or b["phase"]!="ack"
-                                or a["method"]!=b["method"] or not b["ok"]
-                                for a,b in zip(rows_wire[::2],rows_wire[1::2],strict=True)):
+                        try:
+                            wire_rows=[json.loads(x) for x in WIRE.read_text().splitlines() if x.endswith("}")]
+                            def closed(rows_wire):
+                                if len(rows_wire)%2:
+                                    return False
+                                ids=[]
+                                for sent,ack in zip(rows_wire[::2],rows_wire[1::2],strict=True):
+                                    if (sent.get("phase")!="sent" or ack.get("phase")!="ack"
+                                            or sent.get("id") is None or sent.get("id")!=ack.get("id")
+                                            or sent.get("method")!=ack.get("method") or not ack.get("ok")
+                                            or "error" in ack):
+                                        return False
+                                    ids.append(sent["id"])
+                                return len(ids)==len(set(ids))
+                            if not closed(wire_rows):
+                                return None
+                            if wire_count("presentation.heartbeat")<=heartbeat_before:
+                                return None
+                            if (wire_count("campaign.save",sent=True)!=before
+                                    or wire_count("campaign.save")!=before):
+                                return None
+                            # Take exactly one accessibility tree snapshot. Resolve
+                            # controls by unique id in that same scope, then read
+                            # their full states/actions from the stable references.
+                            tree=rows()
+                            def unique(key):
+                                found=[row for row in tree if row["id"]==key]
+                                return found[0] if len(found)==1 else None
+                            refs={key:unique(key) for key in (
+                                "presenter-elapsed","presenter-status","shell-mode-gm",
+                                "dirty-indicator","npc-edit","save-campaign")}
+                            description_rows=[row for row in tree if row["id"]=="description-field"]
+                            if any(refs[k] is None for k in ("presenter-elapsed","presenter-status",
+                                    "shell-mode-gm","dirty-indicator","npc-edit","save-campaign")):
+                                return None
+                            def detailed(key):
+                                row=refs[key]
+                                return node(access,tuple(row["ref"]))
+                            elapsed_node=detailed("presenter-elapsed")
+                            status_node=detailed("presenter-status")
+                            gm_node=detailed("shell-mode-gm")
+                            dirty_node=detailed("dirty-indicator")
+                            edit_node=detailed("npc-edit")
+                            save=detailed("save-campaign")
+                            if description_rows:
+                                return None
+                            if (status_node["name"]!="Paused • Live held"
+                                    or 20 not in gm_node["states"]
+                                    or dirty_node["name"]!="UNSAVED CHANGES"
+                                    or ENABLED not in edit_node["states"]):
+                                return None
+                            save_ref=save["ref"]
+                            if (save["id"]!="save-campaign" or save["name"]!="Save"
+                                    or tuple(refs["save-campaign"]["ref"])!=tuple(save_ref)
+                                    or ENABLED not in save["states"]
+                                    or save.get("actions",[]).count("click")!=1):
+                                return None
+                            # Re-read the closed stream after tree inspection.
+                            # Only asynchronous heartbeat pairs may have been
+                            # added while the snapshot was being described.
+                            latest_rows=[json.loads(x) for x in WIRE.read_text().splitlines() if x.endswith("}")]
+                            if not closed(latest_rows):
+                                return None
+                            old_non_heart=[r for r in wire_rows if r["method"]!="presentation.heartbeat"]
+                            new_non_heart=[r for r in latest_rows if r["method"]!="presentation.heartbeat"]
+                            if old_non_heart!=new_non_heart:
+                                return None
+                            heartbeat=next(r for r in reversed(latest_rows)
+                                           if r["phase"]=="ack" and r["method"]=="presentation.heartbeat")
+                            elapsed=heartbeat["result"]["elapsedMs"]
+                            label=f"Checkpoint elapsed: {elapsed//1000} s"
+                            if elapsed_node["name"]!=label:
+                                return None
+                            token=(tuple(save_ref),tuple(save.get("actions",[])),elapsed)
+                            previous=token
+                            if (last is None or token[0]!=last[0] or token[1]!=last[1]
+                                    or token[2]<last[2]):
+                                return None
+                            return save,dict(beforeSave=before,heartbeatBefore=heartbeat_before,
+                                heartbeatAfter=wire_count("presentation.heartbeat"),elapsedMs=elapsed,
+                                elapsedLabel=label,ref=list(save_ref),requestAckIds=[r["id"] for r in latest_rows[::2]],
+                                wireRows=len(latest_rows),singleDispatch=True)
+                        except (GLib.Error,AssertionError,KeyError,IndexError,json.JSONDecodeError):
                             return None
-                        if wire_count("presentation.heartbeat")<=heartbeat_before:
-                            return None
-                        if wire_count("campaign.save",sent=True)!=before or wire_count("campaign.save")!=before:
-                            return None
-                        heartbeat=next(r for r in reversed(rows_wire) if r["phase"]=="ack" and r["method"]=="presentation.heartbeat")
-                        elapsed=heartbeat["result"]["elapsedMs"]
-                        label=f"Checkpoint elapsed: {elapsed//1000} s"
-                        if (keyed("presenter-elapsed")["name"]!=label
-                                or keyed("presenter-status")["name"]!="Paused • Live held"
-                                or 20 not in keyed("shell-mode-gm")["states"]
-                                or keyed("dirty-indicator")["name"]!="UNSAVED CHANGES"
-                                or not enabled("npc-edit") or exists("description-field")):
-                            return None
-                        save=keyed("save-campaign")
-                        ref=tuple(save["ref"])
-                        current=node(access,ref)
-                        if (current["id"]!="save-campaign" or current["ref"]!=save["ref"]
-                                or ENABLED not in current["states"] or current.get("actions",[]).count("click")!=1
-                                or keyed("save-campaign")["ref"]!=save["ref"]
-                                or [json.loads(x) for x in WIRE.read_text().splitlines() if x.endswith("}")]!=rows_wire):
-                            return None
-                        previous=(ref,label,elapsed,len(rows_wire))
-                        if previous!=last:
-                            return None
-                        return current,dict(beforeSave=before,heartbeatBefore=heartbeat_before,
-                            heartbeatAfter=wire_count("presentation.heartbeat"),elapsedMs=elapsed,elapsedLabel=label,
-                            ref=list(ref),wireRows=len(rows_wire),singleDispatch=True)
                     save,admission=wait(admitted,seconds=30)
-                    do_click(access,save)
+                    current_tree=rows()
+                    current_save_rows=[row for row in current_tree if row["id"]=="save-campaign"]
+                    if len(current_save_rows)!=1 or tuple(current_save_rows[0]["ref"])!=tuple(save["ref"]):
+                        raise AssertionError("Save control changed before dispatch")
+                    current=node(access,tuple(save["ref"]))
+                    if (current["id"]!="save-campaign" or current["name"]!="Save"
+                            or tuple(current["ref"])!=tuple(save["ref"]) or ENABLED not in current["states"]
+                            or current.get("actions",[]).count("click")!=1
+                            or wire_count("campaign.save",sent=True)!=before
+                            or wire_count("campaign.save")!=before):
+                        raise AssertionError("Save admission became stale before dispatch")
+                    do_click(access,current)
                     (OUT/f"art-page-save-{before+1}-admission.json").write_text(json.dumps(admission,indent=2)+"\n")
                     wait(lambda:wire_count("campaign.save",sent=True)==before+1 and wire_count("campaign.save")==before+1)
                 if ART_PAGE:
