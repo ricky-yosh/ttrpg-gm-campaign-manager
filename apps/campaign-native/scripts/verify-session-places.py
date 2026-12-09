@@ -105,32 +105,44 @@ def readback():
 e=opening()
 tap(e,3,"session-places-open")
 tap(e,4.2,"session-places-new-visit");tap(e,5,"session-places-note");typ(e,5.15,literal)
-tap(e,6,"session-places-choice-3");tap(e,7,"session-places-review")
-tap(e,8,"workspace-threads");tap(e,8.5,"draft-nav-cancel");tap(e,9,"save-campaign");tap(e,10,"session-places-confirm")
-tap(e,12.2,"session-places-visit-0-edit");tap(e,13,"session-places-note");select_all(e,13.1);typ(e,13.25,corrected)
-tap(e,14.1,"session-places-review");tap(e,15.2,"session-places-confirm")
-tap(e,17.4,"session-places-visit-0-edit");tap(e,18.5,"session-places-choice-2")
-tap(e,19.5,"session-places-review");tap(e,20.5,"session-places-confirm")
-tap(e,22.7,"session-places-beat-0");tap(e,23.7,"session-places-clear-beat")
-tap(e,24.7,"session-places-review");tap(e,25.7,"session-places-confirm")
-tap(e,27.9,"session-places-beat-0");tap(e,29,"session-places-choice-3")
-tap(e,30,"session-places-review");tap(e,31,"session-places-confirm")
-tap(e,33.2,"session-places-visit-2-up");tap(e,34.2,"session-places-confirm")
-tap(e,36.4,"session-places-visit-2-remove");tap(e,37.4,"session-places-confirm")
-tap(e,39.6,"story-history-undo");tap(e,41.8,"story-history-redo");tap(e,44,"save-campaign")
-tree,wire=run("places",e,45.8,"6.8,9.6,11.8,16.9,22.2,27.4,33,36,39,43.7")
+tap(e,7.6,"session-places-choice-3");tap(e,9.5,"session-places-review")
+tap(e,10.5,"workspace-threads");tap(e,11,"draft-nav-cancel");tap(e,11.5,"save-campaign");tap(e,13,"session-places-confirm")
+tap(e,15.2,"session-places-visit-0-edit");tap(e,16,"session-places-note");select_all(e,16.1);typ(e,16.25,corrected)
+tap(e,17.1,"session-places-review");tap(e,18.2,"session-places-confirm")
+tap(e,20.4,"session-places-visit-0-edit");tap(e,21.5,"session-places-choice-2")
+tap(e,22.5,"session-places-review");tap(e,23.5,"session-places-confirm")
+tap(e,25.7,"session-places-beat-0");tap(e,26.7,"session-places-clear-beat")
+tap(e,27.7,"session-places-review");tap(e,28.7,"session-places-confirm")
+tap(e,30.9,"session-places-beat-0");tap(e,32,"session-places-choice-3")
+tap(e,33,"session-places-review");tap(e,34,"session-places-confirm")
+tap(e,36.2,"session-places-visit-2-up");tap(e,37.2,"session-places-confirm")
+tap(e,39.4,"session-places-visit-2-remove");tap(e,40.4,"session-places-confirm")
+tap(e,42.6,"story-history-undo");tap(e,44.8,"story-history-redo");tap(e,47,"save-campaign")
+tree,wire=run("places",e,48.8,"8.4,8.8,12.6,14.8,19.9,25.2,30.4,36,39,42,46.7")
 assert sent(wire,"session.visit.record")==1 and sent(wire,"session.visit.update")==2
 assert sent(wire,"session.beat.setPlace")==2 and sent(wire,"session.visit.reorder")==1 and sent(wire,"session.visit.remove")==1
 assert sent(wire,"history.undo")==1 and sent(wire,"history.redo")==1 and sent(wire,"campaign.save")==1
 assert sent(wire,"session.update")==0 and sent(wire,"session.capture")==0
-choices=[x.get("label","") for x in frame(0)["elements"] if str(x.get("key")).startswith("session-places-choice-")]
+frame0=frame(0)
+choice3=next(x for x in frame0["elements"] if x.get("key")=="session-places-choice-3")
+review0=next(x for x in frame0["elements"] if x.get("key")=="session-places-review")
+assert choice3.get("fill")=="#eff0f2ff" and "Map B" in choice3.get("label","") and "same pin" in choice3.get("label","")
+assert review0.get("focusable") is True,"exact selected choice did not enable Review"
+assert next(x for x in frame0["elements"] if x.get("key")=="session-places-note").get("text")==literal
+choices=[x.get("label","") for x in frame0["elements"] if str(x.get("key")).startswith("session-places-choice-")]
 assert len(choices)==4 and all("Archived secret" not in label for label in choices)
 assert any("Map A" in label and "same pin" in label for label in choices)
 assert any("Map B" in label and "same pin" in label for label in choices)
-assert has(frame(1),"Confirm or cancel the session place draft explicitly before Save, Apply or switching.")
-assert has(frame(3),"Source unavailable or relinked; historical location retained.") and has(frame(3),"PRIVATE_NOTE_ONLY literal")
-assert has(frame(4),"Source still resolves to recorded location.")
-assert has(frame(5),"No planned place")
+# Timed scripts cannot gate the next event on an observed tree. This exact
+# same-run checkpoint at 8.8s precedes Review at 9.5s; fail closed if the
+# selected composite choice did not enable the exact form action.
+choice_before_review=next(x for x in frame(1)["elements"] if x.get("key")=="session-places-choice-3")
+review_before_review=next(x for x in frame(1)["elements"] if x.get("key")=="session-places-review")
+assert choice_before_review.get("fill")=="#eff0f2ff" and review_before_review.get("focusable") is True
+assert has(frame(2),"Confirm or cancel the session place draft explicitly before Save, Apply or switching.")
+assert has(frame(4),"Source unavailable or relinked; historical location retained.") and has(frame(4),"PRIVATE_NOTE_ONLY literal")
+assert has(frame(5),"Source still resolves to recorded location.")
+assert has(frame(6),"No planned place")
 opened,actual,places,present,live=readback()
 expected=json.loads(json.dumps(session))
 expected["visits"][0]["note"]=corrected
