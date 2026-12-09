@@ -324,9 +324,13 @@ there is no claim that the current branch registry has passed as a whole.
 - `lifecycle` fixture: original timeout remains a failed case; `workspace`
   was unobserved. The two multi-window fixture deadlines are now finite
   1,800 seconds rather than 600 seconds, and timeout still fails the case
-  and stops its batch. No fixture script or assertion changed. The exact
-  historical fixture pair is queued for separate fresh retests; no fixture
-  pass is claimed here (commit `8c5b56f`).
+  and stops its batch. No fixture script or assertion changed (commit
+  `8c5b56f`). Both fresh isolated tests on the exact historical fixture pair
+  then passed: lifecycle in 499.37s (report SHA-256
+  `e8b59f194bf563071685611aec6c1b4c36e4cf366b623c09b2824fb211d4cab7`)
+  and workspace in 216.49s (report SHA-256
+  `4d8ad6e9372cdf9e570c744cb30342f5d415506e2a01c7016c5557cdab73a54a`).
+  These are separate clean-checkout retests, not a rewritten original batch.
 
 - `map-fog`: the original final timed journey successfully accepted the fog
   edit, but did not send the second Save. The verifier now allows separate

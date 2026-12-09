@@ -17,7 +17,8 @@ The native replacement has a standalone Rust/Turso core, portable `.campaign` pa
 
 The 95a53b9 frozen debug regression evidence now includes all 99 non-fixture
 results (89 passed, 10 failed) and a failed fixture timeout, with the other
-fixture unobserved. Eight of the ten non-fixture failures have already passed
+fixture unobserved. Both fixture cases subsequently passed isolated retests
+on their separate exact fixture pair. Eight of the ten non-fixture failures have already passed
 separate exact-pair corrected reruns; original failures remain visible in the
 [regression dispositions](native-regression-dispositions.md). This is not a
 complete current-branch pass. The local Location-directory headless slice
@@ -34,7 +35,8 @@ and ignored development-fixture startup. Staged host/native hashes:
 `839ffd9555b52831a0bf6fc351ac2fadc62f174738693d5d2f9741e67c7d0757`.
 Artifact directory `/tmp/native-parity-release/manager` is local staging only.
 The no-proxy optimized lifecycle also passed held pixels, saved-only Next,
-resumed player and exact fresh CLI/GUI readback. Further optimized
+resumed player and exact fresh CLI/GUI readback. Separate optimized automatic
+crash recovery and temporary note-image spotlight journeys also passed. Further optimized
 qualification is running, and this artifact predates the
 latest parity changes. No distribution, physical hardware, owner-package, or
 current-HEAD release acceptance is asserted.
