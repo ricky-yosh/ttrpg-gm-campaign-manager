@@ -670,9 +670,12 @@ pub(crate) fn canonical_paragraph_leaves(value: &Value) -> Option<&[Value]> {
     let leaves = exact_element(value, "p")?;
     leaves.iter().all(simple_leaf).then_some(leaves.as_slice())
 }
-/// Canonical H2 block accepted by the bounded continuous heading editor.
-pub(crate) fn canonical_h2_leaves(value: &Value) -> Option<&[Value]> {
-    let leaves = exact_element(value, "h2")?;
+/// Canonical heading block accepted by the bounded continuous heading editor.
+pub(crate) fn canonical_heading_leaves<'a>(value: &'a Value, heading: &str) -> Option<&'a [Value]> {
+    if !matches!(heading, "h1" | "h2" | "h3") {
+        return None;
+    }
+    let leaves = exact_element(value, heading)?;
     leaves.iter().all(simple_leaf).then_some(leaves.as_slice())
 }
 /// A narrow mutation subset of copyable paragraphs: every direct leaf

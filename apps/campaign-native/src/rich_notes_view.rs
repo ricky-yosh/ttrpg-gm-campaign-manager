@@ -920,9 +920,6 @@ impl RichNotesEditor {
             // change. Consume it without writing into any replacement field.
             return true;
         }
-        let Some(html) = content.html() else {
-            return false; // normal bounded plain input
-        };
         let run = self
             .continuous_work
             .as_mut()
@@ -930,6 +927,20 @@ impl RichNotesEditor {
             .run
             .as_mut()
             .expect("checked run");
+        let Some(html) = content.html() else {
+            // Rune's single-line input normalizes pasted line breaks to
+            // spaces before the encoder can see them. Refuse such a paste
+            // instead of silently changing the user's literal heading text.
+            if run.kind.heading_level().is_some()
+                && content.text().chars().any(|c| matches!(c, '\r' | '\n'))
+            {
+                self.error = Some(
+                    "Heading editing is single-line; undo the block change or newline.".into(),
+                );
+                return true;
+            }
+            return false; // normal bounded plain input
+        };
         self.error = run.paste_html(html, content.text()).err();
         true
     }
@@ -2482,7 +2493,7 @@ impl<S: 'static> Renderer<'_, S> {
             .gap(8.)
             .key(format!("{}-continuous-{}", self.prefix, work.nonce))
             .child(muted(
-                "Private continuous text · edit one canonical paragraph run or one H2 heading in a root or column block. Basic marks use native formatting, clipboard and local Undo/Redo. Other columns, images, mentions, opaque blocks and unsupported marks stay separate.",
+                "Private continuous text · edit one canonical paragraph run or one H1/H2/H3 heading in a root or column block. Basic marks use native formatting, clipboard and local Undo/Redo. Other columns, images, mentions, opaque blocks and unsupported marks stay separate.",
             ))
             .child(self.button(
                 "continuous-discard",
@@ -2520,7 +2531,7 @@ impl<S: 'static> Renderer<'_, S> {
         }
         let Some(run) = &work.run else {
             panel = panel.child(muted(
-                "Choose one canonical paragraph run or one H2 heading. Other content stays unchanged.",
+                "Choose one canonical paragraph run or one H1/H2/H3 heading. Other content stays unchanged.",
             ));
             for choice in &work.choices {
                 panel = panel.child(self.button(
@@ -2566,23 +2577,23 @@ impl<S: 'static> Renderer<'_, S> {
         let mut field = text_input(
             &run.edit,
             TextStyle::new(
-                if run.kind == continuous::RunKind::Heading2 {
-                    18.
-                } else {
-                    14.
+                match run.kind.heading_level() {
+                    Some(1) => 20.,
+                    Some(2) => 18.,
+                    Some(3) => 16.,
+                    _ => 14.,
                 },
                 400.,
             ),
         )
         .key(format!("{}-continuous-input", self.prefix))
-        .label(if run.kind == continuous::RunKind::Heading2 {
-            "Continuous private H2 heading"
-        } else {
-            "Continuous private note paragraphs"
+        .label(match run.kind.heading_level() {
+            Some(level) => format!("Continuous private H{level} heading"),
+            None => "Continuous private note paragraphs".to_string(),
         })
         .w_full()
         .min_w(0.)
-        .min_h(if run.kind == continuous::RunKind::Heading2 {
+        .min_h(if run.kind.heading_level().is_some() {
             42.
         } else {
             96.
@@ -2605,7 +2616,7 @@ impl<S: 'static> Renderer<'_, S> {
         .on_input_change(move |s: &mut S, _| {
             notification_lens(s).revoke_copy_if_detached();
         });
-        if run.kind == continuous::RunKind::Heading2 {
+        if run.kind.heading_level().is_some() {
             field = field.single_line();
         }
         panel
@@ -4391,6 +4402,152 @@ mod tests {
         assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &raw);
         click(&mut rt, "notes-structure-redo");
         assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &expected);
+    }
+
+    #[test]
+    fn actual_rune_h1_and_h3_edits_stay_single_line_and_keep_exact_type_history() {
+        use rune::{ClipboardContent, Key, KeyEvent, Mods};
+        for (node, key, kind) in [
+            (
+                "h1",
+                "notes-continuous-run-h1-0",
+                continuous::RunKind::Heading1,
+            ),
+            (
+                "h2",
+                "notes-continuous-run-h2-0",
+                continuous::RunKind::Heading2,
+            ),
+            (
+                "h3",
+                "notes-continuous-run-h3-0",
+                continuous::RunKind::Heading3,
+            ),
+        ] {
+            let mut raw = fixture();
+            raw[0] = serde_json::json!({
+                "type": node,
+                "children": [
+                    {"text": "Session prep", "bold": true},
+                    {"text": " end"}
+                ]
+            });
+            let mut editor =
+                RichNotesEditor::new(RichNoteDocument::from_value(raw.clone()).unwrap());
+            let scope = copy_scope_for(&editor);
+            editor.bind_images(Some(scope.owner.clone()));
+            editor.bind_copy(Some(scope));
+            let mut rt = Runtime::new(Fixture { editor }, view, (1000., 1700.), Env::new(true, 1.));
+            settle(&mut rt);
+            click(&mut rt, "notes-continuous-open");
+            assert!(rt.find(key).is_some(), "missing exact {node} choice");
+            click(&mut rt, key);
+            let active = rt
+                .state
+                .editor
+                .continuous_work
+                .as_ref()
+                .unwrap()
+                .run
+                .as_ref()
+                .unwrap();
+            assert_eq!(active.kind, kind);
+            assert_eq!(active.edit.blocks(), &[rune::Block::Paragraph]);
+            let original = active.edit.text.clone();
+            rt.update(|_, tx| tx.focus_when_shown("notes-continuous-input", true));
+            settle(&mut rt);
+            rt.key(KeyEvent {
+                key: Key::End,
+                mods: Mods::default(),
+            });
+            settle(&mut rt);
+            rt.key(KeyEvent {
+                key: Key::Enter,
+                mods: Mods::default(),
+            });
+            settle(&mut rt);
+            assert_eq!(
+                rt.state
+                    .editor
+                    .continuous_work
+                    .as_ref()
+                    .unwrap()
+                    .run
+                    .as_ref()
+                    .unwrap()
+                    .edit
+                    .text,
+                original
+            );
+            rt.update(|_, tx| tx.focus_when_shown("notes-continuous-input", true));
+            settle(&mut rt);
+            rt.paste_content(ClipboardContent::new(" pasted"));
+            settle(&mut rt);
+            let mut expected = raw.clone();
+            expected[0]["children"] = serde_json::json!([
+                {"text": "Session prep", "bold": true},
+                {"text": " end pasted"}
+            ]);
+            assert_eq!(
+                rt.state
+                    .editor
+                    .preview_continuous_candidate(rt.state.editor.ui_guard())
+                    .unwrap(),
+                expected
+            );
+            let current_edit = |r: &Runtime<Fixture>| {
+                r.state
+                    .editor
+                    .continuous_work
+                    .as_ref()
+                    .unwrap()
+                    .run
+                    .as_ref()
+                    .unwrap()
+                    .edit
+                    .clone()
+            };
+            let before_invalid = current_edit(&rt);
+            rt.paste_content(
+                ClipboardContent::new("Heading wrapper")
+                    .with_html(format!("<{node}>Heading wrapper</{node}>")),
+            );
+            settle(&mut rt);
+            assert_eq!(current_edit(&rt), before_invalid);
+            rt.paste_content(
+                ClipboardContent::new("One\nTwo")
+                    .with_html(format!("<{node}>One</{node}><{node}>Two</{node}>")),
+            );
+            settle(&mut rt);
+            assert_eq!(current_edit(&rt), before_invalid);
+            rt.paste_content(
+                ClipboardContent::new("First\nSecond").with_html("<p>First</p><p>Second</p>"),
+            );
+            settle(&mut rt);
+            assert_eq!(current_edit(&rt), before_invalid);
+            rt.paste_content(ClipboardContent::new("\nSecond line"));
+            settle(&mut rt);
+            assert_eq!(current_edit(&rt), before_invalid);
+            assert_eq!(
+                rt.state.editor.error.as_deref(),
+                Some("Heading editing is single-line; undo the block change or newline.")
+            );
+            assert_eq!(rt.state.editor.document().as_value(), &raw);
+            assert_eq!(
+                rt.state
+                    .editor
+                    .preview_continuous_candidate(rt.state.editor.ui_guard())
+                    .unwrap(),
+                expected
+            );
+            click(&mut rt, "notes-continuous-keep");
+            assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &expected);
+            assert_eq!(rt.state.editor.document().as_value(), &raw);
+            click(&mut rt, "notes-structure-undo");
+            assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &raw);
+            click(&mut rt, "notes-structure-redo");
+            assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &expected);
+        }
     }
 
     #[test]
