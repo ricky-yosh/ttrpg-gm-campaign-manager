@@ -178,11 +178,51 @@ struct ProjectorStart {
     startup: Startup,
 }
 
+fn resize_focus_key_matches(by_keys: bool, focused_key: Option<&str>, split_id: Id) -> bool {
+    by_keys && focused_key == Some(format!("split-handle-{split_id}").as_str())
+}
+
+struct ResizeFocusCurrent<'a> {
+    split_id: Id,
+    focused_key: Option<&'a str>,
+    gm_mode: bool,
+    camera_only: bool,
+    blocked: bool,
+    campaign_id: Option<&'a str>,
+    workspace_revision: Option<u64>,
+    layout_id: Option<Id>,
+    split_present: bool,
+}
+
+fn resize_focus_scope_is_current(
+    scope: &ResizeFocusScope,
+    current: ResizeFocusCurrent<'_>,
+) -> bool {
+    current.gm_mode
+        && !current.camera_only
+        && !current.blocked
+        && current.focused_key == Some(scope.key.as_str())
+        && scope.key == format!("split-handle-{}", current.split_id)
+        && current.campaign_id == Some(scope.campaign_id.as_str())
+        && current.workspace_revision == Some(scope.workspace_revision)
+        && current.layout_id == Some(scope.layout_id)
+        && current.split_present
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ResizeFocusScope {
+    key: String,
+    campaign_id: String,
+    workspace_revision: u64,
+    layout_id: Id,
+}
+
 #[derive(Clone)]
 struct PendingResize {
     split_id: Id,
     ratio: f32,
     due: f64,
+    keyboard_focus: Option<ResizeFocusScope>,
 }
 
 #[derive(Clone)]
@@ -7552,7 +7592,7 @@ impl Model {
             .map_or(accepted as f32, |pending| pending.ratio)
     }
 
-    fn preview_split_resize(&mut self, split_id: Id, ratio: f32) {
+    fn preview_split_resize(&mut self, split_id: Id, ratio: f32, focused_key: Option<String>) {
         if self
             .pending_resize
             .as_ref()
@@ -7560,10 +7600,23 @@ impl Model {
         {
             self.report(Self::flush_workspace_resize);
         }
+        let keyboard_focus = focused_key
+            .filter(|key| resize_focus_key_matches(true, Some(key), split_id))
+            .and_then(|key| {
+                let workspace = self.workspace.as_ref()?;
+                workspace.state.working.tree.split_ratio(split_id)?;
+                Some(ResizeFocusScope {
+                    key,
+                    campaign_id: workspace.campaign_id.clone(),
+                    workspace_revision: workspace.workspace_revision,
+                    layout_id: workspace.state.active_layout,
+                })
+            });
         self.pending_resize = Some(PendingResize {
             split_id,
             ratio: ratio.clamp(0.05, 0.95),
             due: self.workspace_clock + 0.15,
+            keyboard_focus,
         });
         // Local visual feedback during drag. Coalesce a burst of divider
         // movement into the final semantic resize instead of writing on every
@@ -23092,6 +23145,40 @@ impl State {
             }
         }
     }
+    fn pending_resize_focus_restore_key(
+        &self,
+        pending: &PendingResize,
+        focused_key: Option<&str>,
+    ) -> Option<String> {
+        pending
+            .keyboard_focus
+            .as_ref()
+            .filter(|scope| {
+                let workspace = self.model.workspace.as_ref();
+                let ratio_changes = workspace
+                    .and_then(|w| w.state.working.tree.split_ratio(pending.split_id))
+                    .is_some_and(|current| (current - f64::from(pending.ratio)).abs() >= 1e-6);
+                ratio_changes
+                    && resize_focus_scope_is_current(
+                        scope,
+                        ResizeFocusCurrent {
+                            split_id: pending.split_id,
+                            focused_key,
+                            gm_mode: self.shell_mode == shell::Mode::Gm,
+                            camera_only: self.camera_only_input(),
+                            blocked: self.blocked(),
+                            campaign_id: workspace.map(|w| w.campaign_id.as_str()),
+                            workspace_revision: workspace.map(|w| w.workspace_revision),
+                            layout_id: workspace.map(|w| w.state.active_layout),
+                            split_present: workspace.is_some_and(|w| {
+                                w.state.working.tree.split_ratio(pending.split_id).is_some()
+                            }),
+                        },
+                    )
+            })
+            .map(|scope| scope.key.clone())
+    }
+
     pub fn preview_split_resize(&mut self, split_id: Id, ratio: f32, tx: &mut Tx) {
         if self.blocked() {
             return;
@@ -23105,7 +23192,12 @@ impl State {
             self.report(Model::flush_workspace_resize);
             return;
         }
-        self.model.preview_split_resize(split_id, ratio);
+        let focused_key = tx
+            .by_keys()
+            .then(|| tx.focused().map(str::to_owned))
+            .flatten();
+        self.model
+            .preview_split_resize(split_id, ratio, focused_key);
         tx.wake_after(Duration::from_millis(150));
     }
     fn close_player_ui(&mut self) {
@@ -25587,7 +25679,22 @@ impl State {
             }
             if let Some(p) = &self.model.pending_resize {
                 if now >= p.due {
+                    let restore_focus = self.pending_resize_focus_restore_key(p, tx.focused());
+                    let was_idle = self
+                        .worker
+                        .as_ref()
+                        .is_some_and(|worker| worker.outstanding().is_none());
                     self.report(Model::flush_workspace_resize);
+                    let submitted = was_idle
+                        && self
+                            .worker
+                            .as_ref()
+                            .is_some_and(|worker| worker.outstanding().is_some());
+                    if submitted && let Some(key) = restore_focus {
+                        // The workspace is inert while the worker is outstanding. Rune waits
+                        // until this exact handle is focusable and cancels if the user takes over.
+                        tx.focus_when_shown(key, true);
+                    }
                     return true;
                 }
                 tx.wake_after(Duration::from_secs_f64((p.due - now).max(0.001)));

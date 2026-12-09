@@ -7038,3 +7038,294 @@ fn state_session_capture_restore_rejects_mixed_and_changed_digest() {
     assert_eq!(changed.retired_host_texts, replacement);
     assert!(!changed.session_editor.capture_dirty());
 }
+
+#[test]
+fn pending_resize_focus_scope_is_exact_and_stale_safe() {
+    let scope = super::ResizeFocusScope {
+        key: "split-handle-17".into(),
+        campaign_id: "campaign-a".into(),
+        workspace_revision: 4,
+        layout_id: 2,
+    };
+    assert_eq!(scope.key, "split-handle-17");
+    assert!(super::resize_focus_key_matches(
+        true,
+        Some("split-handle-17"),
+        17
+    ));
+    assert!(!super::resize_focus_key_matches(
+        false,
+        Some("split-handle-17"),
+        17
+    ));
+    assert!(!super::resize_focus_key_matches(true, None, 17));
+    assert!(!super::resize_focus_key_matches(
+        true,
+        Some("split-handle-18"),
+        17
+    ));
+    assert_ne!(scope.key, "split-handle-18");
+    let changed_campaign = super::ResizeFocusScope {
+        campaign_id: "campaign-b".into(),
+        ..scope.clone()
+    };
+    let changed_revision = super::ResizeFocusScope {
+        workspace_revision: 5,
+        ..scope.clone()
+    };
+    let changed_layout = super::ResizeFocusScope {
+        layout_id: 3,
+        ..scope.clone()
+    };
+    assert_ne!(scope, changed_campaign);
+    assert_ne!(scope, changed_revision);
+    assert_ne!(scope, changed_layout);
+    let current = || super::ResizeFocusCurrent {
+        split_id: 17,
+        focused_key: Some("split-handle-17"),
+        gm_mode: true,
+        camera_only: false,
+        blocked: false,
+        campaign_id: Some("campaign-a"),
+        workspace_revision: Some(4),
+        layout_id: Some(2),
+        split_present: true,
+    };
+    let matches = |current| super::resize_focus_scope_is_current(&scope, current);
+    assert!(matches(current()));
+    assert!(!matches(super::ResizeFocusCurrent {
+        gm_mode: false,
+        ..current()
+    }));
+    assert!(!matches(super::ResizeFocusCurrent {
+        camera_only: true,
+        ..current()
+    }));
+    assert!(!matches(super::ResizeFocusCurrent {
+        blocked: true,
+        ..current()
+    }));
+    assert!(!matches(super::ResizeFocusCurrent {
+        focused_key: Some("other-control"),
+        ..current()
+    }));
+    assert!(!matches(super::ResizeFocusCurrent {
+        campaign_id: Some("campaign-b"),
+        ..current()
+    }));
+    assert!(!matches(super::ResizeFocusCurrent {
+        workspace_revision: Some(5),
+        ..current()
+    }));
+    assert!(!matches(super::ResizeFocusCurrent {
+        layout_id: Some(3),
+        ..current()
+    }));
+    assert!(!matches(super::ResizeFocusCurrent {
+        split_present: false,
+        ..current()
+    }));
+    assert!(!matches(super::ResizeFocusCurrent {
+        split_id: 18,
+        ..current()
+    }));
+}
+
+#[test]
+fn model_resize_records_keyboard_scope_and_pointer_or_invalid_handle_clears_it() {
+    let mut model = Model::empty();
+    model.workspace = Some(
+        serde_json::from_value(serde_json::json!({
+            "campaignId":"campaign-a","workspaceRevision":4,"persisted":true,"layoutDirty":false,
+            "canGoBack":false,"canGoForward":false,
+            "state":{"activeLayout":2,"layouts":[{"id":2,"name":"Default"}],
+                "working":{"focusedPane":2,"sidebar":{"open":true,"width":240},
+                    "tree":{"kind":"split","id":17,"axis":"horizontal","ratio":0.5,
+                        "first":{"kind":"pane","id":2,"activeTab":3,"tabs":[{"id":3,"destination":{"kind":"inventory"},"position":{}}]},
+                        "second":{"kind":"pane","id":4,"activeTab":5,"tabs":[{"id":5,"destination":{"kind":"directory","directory":"characters"},"position":{}}]}}}}
+        })).unwrap(),
+    );
+    model.preview_split_resize(17, 0.6, Some("split-handle-17".into()));
+    let focus = model
+        .pending_resize
+        .as_ref()
+        .unwrap()
+        .keyboard_focus
+        .as_ref()
+        .unwrap();
+    assert_eq!(focus.key, "split-handle-17");
+    assert_eq!(focus.campaign_id, "campaign-a");
+    assert_eq!(focus.workspace_revision, 4);
+    assert_eq!(focus.layout_id, 2);
+
+    // A pointer-origin update replaces the debounce and deliberately drops the
+    // keyboard-origin focus lease.
+    model.preview_split_resize(17, 0.65, None);
+    assert!(
+        model
+            .pending_resize
+            .as_ref()
+            .unwrap()
+            .keyboard_focus
+            .is_none()
+    );
+
+    // A keyboard event cannot attach a focus lease to an absent/stale split.
+    model.preview_split_resize(99, 0.7, Some("split-handle-99".into()));
+    assert!(
+        model
+            .pending_resize
+            .as_ref()
+            .unwrap()
+            .keyboard_focus
+            .is_none()
+    );
+}
+
+#[test]
+fn rune_waiting_split_focus_is_cancelled_by_user_key_and_pointer() {
+    use rune::{Cx, El, Env, Key, KeyEvent, Mods, Runtime, col, el};
+
+    #[derive(Default)]
+    struct WaitingFocus {
+        show_split: bool,
+        workspace_inert: bool,
+    }
+    fn view(state: &WaitingFocus, _: &mut Cx<WaitingFocus>) -> El {
+        let root = col().w_full().h_full().child(
+            el().key("other-control")
+                .size(100.0, 40.0)
+                .role("button")
+                .label("Other control")
+                .focusable(true)
+                .on_press(|_: &mut WaitingFocus| {}),
+        );
+        let root = if state.show_split {
+            root.child(
+                el().key("split-handle-17")
+                    .size(100.0, 40.0)
+                    .role("separator")
+                    .label("Resize panes")
+                    .focusable(true),
+            )
+        } else {
+            root
+        };
+        if state.workspace_inert {
+            root.inert()
+        } else {
+            root
+        }
+    }
+    fn focused_key(state: &Runtime<WaitingFocus>) -> Option<String> {
+        state
+            .elements()
+            .into_iter()
+            .find(|element| element.focused)
+            .and_then(|element| element.key)
+    }
+    fn make_runtime() -> Runtime<WaitingFocus> {
+        let mut runtime = Runtime::new(
+            WaitingFocus::default(),
+            view,
+            (240.0, 120.0),
+            Env::new(true, 1.0),
+        );
+        runtime.frame(0.0);
+        runtime.update(|_, tx| tx.focus_when_shown("split-handle-17", true));
+        runtime.frame(0.0);
+        runtime
+    }
+
+    // Positive control: the exact target exists beneath an inert workspace;
+    // focus_when_shown waits until the workspace becomes interactive.
+    let mut shown = Runtime::new(
+        WaitingFocus {
+            show_split: true,
+            workspace_inert: true,
+        },
+        view,
+        (240.0, 120.0),
+        Env::new(true, 1.0),
+    );
+    shown.frame(0.0);
+    shown.update(|_, tx| tx.focus_when_shown("split-handle-17", true));
+    shown.frame(0.0);
+    assert_ne!(focused_key(&shown).as_deref(), Some("split-handle-17"));
+    shown.update(|state, _| state.workspace_inert = false);
+    shown.frame(0.0);
+    assert_eq!(focused_key(&shown).as_deref(), Some("split-handle-17"));
+
+    let mut by_key = make_runtime();
+    by_key.key(KeyEvent {
+        key: Key::Tab,
+        mods: Mods::default(),
+    });
+    by_key.frame(0.0);
+    by_key.update(|state, _| state.show_split = true);
+    by_key.frame(0.0);
+    assert_ne!(focused_key(&by_key).as_deref(), Some("split-handle-17"));
+
+    let mut by_pointer = make_runtime();
+    by_pointer.pointer_down(10.0, 10.0);
+    by_pointer.frame(0.0);
+    by_pointer.pointer_up(10.0, 10.0);
+    by_pointer.frame(0.0);
+    by_pointer.update(|state, _| state.show_split = true);
+    by_pointer.frame(0.0);
+    assert_ne!(focused_key(&by_pointer).as_deref(), Some("split-handle-17"));
+}
+
+#[test]
+fn state_resize_timer_only_restores_focus_for_current_scope_and_focus() {
+    let mut state = State::new();
+    state.starting = false;
+    state.shell_mode = crate::shell_shortcuts::Mode::Gm;
+    state.model.workspace = Some(
+        serde_json::from_value(serde_json::json!({
+            "campaignId":"campaign-a","workspaceRevision":4,"persisted":true,"layoutDirty":false,
+            "canGoBack":false,"canGoForward":false,
+            "state":{"activeLayout":2,"layouts":[{"id":2,"name":"Default"}],
+                "working":{"focusedPane":2,"sidebar":{"open":true,"width":240},
+                    "tree":{"kind":"split","id":17,"axis":"horizontal","ratio":0.5,
+                        "first":{"kind":"pane","id":2,"activeTab":3,"tabs":[{"id":3,"destination":{"kind":"inventory"},"position":{}}]},
+                        "second":{"kind":"pane","id":4,"activeTab":5,"tabs":[{"id":5,"destination":{"kind":"directory","directory":"characters"},"position":{}}]}}}}
+        })).unwrap(),
+    );
+    let pending = PendingResize {
+        split_id: 17,
+        ratio: 0.6,
+        due: 1.0,
+        keyboard_focus: Some(ResizeFocusScope {
+            key: "split-handle-17".into(),
+            campaign_id: "campaign-a".into(),
+            workspace_revision: 4,
+            layout_id: 2,
+        }),
+    };
+    assert_eq!(
+        state
+            .pending_resize_focus_restore_key(&pending, Some("split-handle-17"))
+            .as_deref(),
+        Some("split-handle-17"),
+    );
+    assert!(
+        state
+            .pending_resize_focus_restore_key(&pending, Some("other-control"))
+            .is_none()
+    );
+
+    state.model.workspace.as_mut().unwrap().workspace_revision += 1;
+    assert!(
+        state
+            .pending_resize_focus_restore_key(&pending, Some("split-handle-17"))
+            .is_none()
+    );
+    state.model.workspace.as_mut().unwrap().workspace_revision -= 1;
+    state.model.workspace.as_mut().unwrap().state.active_layout += 1;
+    assert!(
+        state
+            .pending_resize_focus_restore_key(&pending, Some("split-handle-17"))
+            .is_none()
+    );
+}
