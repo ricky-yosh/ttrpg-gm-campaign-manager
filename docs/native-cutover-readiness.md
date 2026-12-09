@@ -48,6 +48,13 @@ for exact evidence and timing scope. This artifact predates the latest parity
 changes. No distribution, physical hardware, owner-package, or current-HEAD
 release acceptance is asserted.
 
+The latest clean optimized product stage is now built from `5a7f37e` (the
+subsequent `4ae4bae` commit changes only verifiers and documentation). Its
+packaged CLI synthetic Save/Close/reopen passed. Current exact stage/build
+and inventory hashes are in the [latest local notice review](linux-parity-candidate-notice-review.md).
+The complete current 103-case GUI registry and additional optimized GUI
+qualification are running separately; there is no current release clearance.
+
 ## Owner decisions and implementation gates
 
 The owner has confirmed Linux first, Apache-2.0 application license,
