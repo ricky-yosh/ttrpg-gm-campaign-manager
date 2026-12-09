@@ -187,7 +187,7 @@ comparison-image, connected-sessions, image-jobs, public-cards and
 hint-fade. The old artwork-knowledge case did not start because the
 extracted portal path was not configured; note-images and NPC reference
 exhausted inner rendering deadlines, not observed record assertions.
-The current parity branch will run the expanded suite separately.
+The parity branch later ran the expanded frozen suite separately (see below).
 
 - Hint fade baseline missed the early plateau sample, and a fourth-pair
   rerun caught only two distinct intermediate pixel opacities despite
@@ -294,7 +294,7 @@ run in that batch. The validated original aggregate is **100/101 observed,
 later targeted evidence. Summary SHA-256:
 `44347158c8ff35066152a54ef129b112e2491444d5e03023fb4c061a321a49e3`.
 
-The production-candidate debug host/native SHA-256 values are respectively
+The frozen debug host/native SHA-256 values are respectively
 `a280d669e5ff0503581a2aeba97c43a26989412f72005446a36781281108a248`
 and `15e54e0a73a3965cc46f073184e5fa7fb0ec0b005395a6f316d93eefbb2fc23f`.
 The separate development-fixture native SHA-256 is
@@ -328,6 +328,17 @@ there is no claim that the current branch registry has passed as a whole.
   historical fixture pair is queued for separate fresh retests; no fixture
   pass is claimed here (commit `8c5b56f`).
 
-The public-cards, map/fog, and local-draft-recovery original failures still
+- `map-fog`: the original final timed journey successfully accepted the fog
+  edit, but did not send the second Save. The verifier now allows separate
+  observation intervals, with exact rendered unsaved fog status before the
+  scheduled Save and saved status afterward; these are timed observations,
+  not a conditional dispatch gate. Fresh full synthetic exact-pair rerun
+  passed exact fog-then-Save wire order, held and resumed player raster,
+  private marker exclusion, saved raw and independent restored camera.
+  Final wire SHA-256 `d28dd284e97044e7043770e10b2ea366d0fe2c79c01cf5a096d70680112067f1`
+  (`/tmp/map-fog-retest/final-run`; commit `40bdc9e`). Original failure
+  remains; no product mechanics changed.
+
+The public-cards and local-draft-recovery original failures still
 require complete corrected fresh dispositions. No claim of a single
 all-passing current regression run is made.
