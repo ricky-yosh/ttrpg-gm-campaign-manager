@@ -369,6 +369,12 @@ impl RichNotesEditor {
             self.working_changed = true;
         }
     }
+    #[cfg(test)]
+    pub(crate) fn test_set_first_leaf_text(&mut self, text: &str) {
+        if let Some(draft) = self.drafts.first_mut() {
+            draft.edit.text = text.to_owned();
+        }
+    }
     pub(crate) fn patches(&self) -> Vec<TextPatch> {
         self.drafts
             .iter()
@@ -379,6 +385,79 @@ impl RichNotesEditor {
                 replacement: draft.edit.text.clone(),
             })
             .collect()
+    }
+    /// Return the one changed plain text leaf eligible for the deliberately
+    /// narrow Session recovery path. This never materializes or applies JSON.
+    pub(crate) fn single_dirty_literal_leaf(&self) -> Option<(NotePath, String, String)> {
+        if self.working_changed
+            || self.has_composition()
+            || self.detached_dirty()
+            || self.image_work.is_some()
+            || self.range_work.is_some()
+            || self.continuous_work.is_some()
+            || self.width_pending()
+            || self.selection.is_some()
+        {
+            return None;
+        }
+        let mut patches = self.patches().into_iter();
+        let patch = patches.next()?;
+        if patches.next().is_some()
+            || patch.expected.chars().any(|c| c == '\n' || c == '\r')
+            || patch.replacement.chars().any(|c| c == '\n' || c == '\r')
+            || patch.expected.chars().any(char::is_control)
+            || patch.replacement.chars().any(char::is_control)
+        {
+            return None;
+        }
+        let mut leaves = self.document.text_leaves().into_iter();
+        let leaf = leaves.find(|leaf| leaf.path == patch.path)?;
+        if leaf.text != patch.expected || leaf.caption || leaf.marks != Default::default() {
+            return None;
+        }
+        Some((patch.path, patch.expected, patch.replacement))
+    }
+
+    /// Restore only a literal leaf into the existing mounted edit buffer.
+    /// The accepted document and working JSON remain untouched.
+    pub(crate) fn restore_literal_leaf(
+        &mut self,
+        path: &NotePath,
+        expected: &str,
+        replacement: &str,
+    ) -> bool {
+        if self.is_dirty()
+            || self.has_composition()
+            || self.image_work.is_some()
+            || self.range_work.is_some()
+            || self.continuous_work.is_some()
+            || self.width_pending()
+            || self.selection.is_some()
+            || self.working_changed
+            || replacement == expected
+            || expected.chars().any(|c| c == '\n' || c == '\r')
+            || replacement.chars().any(|c| c == '\n' || c == '\r')
+            || expected.chars().any(char::is_control)
+            || replacement.chars().any(char::is_control)
+        {
+            return false;
+        }
+        let Some(leaf) = self
+            .document
+            .text_leaves()
+            .into_iter()
+            .find(|leaf| &leaf.path == path)
+        else {
+            return false;
+        };
+        if leaf.text != expected || leaf.caption || leaf.marks != Default::default() {
+            return false;
+        }
+        let Some(&index) = self.indices.get(path) else {
+            return false;
+        };
+        self.drafts[index].edit.text = replacement.to_owned();
+        true
     }
     /// Private crash-recovery text only. Never resolves media or applies a patch.
     pub(crate) fn recovery_fields(&self, label: &str) -> Vec<(String, String)> {
@@ -3736,6 +3815,76 @@ mod tests {
             }
         }
         panic!("Rune note fixture never settled");
+    }
+
+    #[test]
+    fn session_recovery_leaf_api_rejects_marks_captions_opaque_and_composition() {
+        let plain = json!([{"type":"p","children":[{"text":"accepted"}]}]);
+        let mut editor = RichNotesEditor::new(RichNoteDocument::from_value(plain.clone()).unwrap());
+        editor.drafts[0].edit.text = "recovered".into();
+        let (path, baseline, text) = editor.single_dirty_literal_leaf().unwrap();
+        assert_eq!(
+            (baseline.as_str(), text.as_str()),
+            ("accepted", "recovered")
+        );
+        let mut clean = RichNotesEditor::new(RichNoteDocument::from_value(plain).unwrap());
+        assert!(clean.restore_literal_leaf(&path, "accepted", "recovered"));
+        assert_eq!(
+            clean.document().as_value(),
+            &json!([{"type":"p","children":[{"text":"accepted"}]}])
+        );
+        assert_eq!(clean.patches().len(), 1);
+
+        for raw in [
+            json!([{"type":"p","children":[{"text":"accepted","bold":true}]}]),
+            json!([{"type":"img","url":"opaque","children":[{"text":""}],"caption":[{"text":"caption"}]}]),
+            json!([{"type":"future","children":[{"text":"opaque"}]}]),
+        ] {
+            let mut candidate = RichNotesEditor::new(RichNoteDocument::from_value(raw).unwrap());
+            if let Some(draft) = candidate.drafts.first_mut() {
+                draft.edit.text.push('!');
+            }
+            assert!(candidate.single_dirty_literal_leaf().is_none());
+        }
+        use rune::Ime;
+        let mut composing = Runtime::new(
+            Fixture {
+                editor: RichNotesEditor::new(
+                    RichNoteDocument::from_value(
+                        json!([{"type":"p","children":[{"text":"accepted"}]}]),
+                    )
+                    .unwrap(),
+                ),
+            },
+            view,
+            (600., 400.),
+            Env::new(true, 1.),
+        );
+        settle(&mut composing);
+        composing.update(|_, tx| tx.focus_when_shown("notes-leaf-0-c0", true));
+        settle(&mut composing);
+        composing.ime(Ime::Preedit("preedit".into(), None, Vec::new()));
+        settle(&mut composing);
+        assert!(composing.state.editor.has_composition());
+        assert!(composing.state.editor.single_dirty_literal_leaf().is_none());
+        assert!(
+            !composing
+                .state
+                .editor
+                .restore_literal_leaf(&path, "accepted", "recovered")
+        );
+
+        let raw = json!([
+            {"type":"img","url":"legacy","children":[{"text":""}]},
+            {"type":"p","children":[{"text":"accepted"}]}
+        ]);
+        let mut media_pending = RichNotesEditor::new(RichNoteDocument::from_value(raw).unwrap());
+        select_image(&mut media_pending, media::Edit::ReplaceImage);
+        assert!(!media_pending.restore_literal_leaf(
+            &NotePath::root(1).child(0),
+            "accepted",
+            "recovered"
+        ));
     }
 
     #[test]

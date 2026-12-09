@@ -3,6 +3,7 @@
 //! leaves. Visits, planned places, references and opaque fields are retained.
 //! The host owns revision validation, update RPC and persistence.
 
+use crate::rich_notes::{NotePath, PathStep};
 use crate::{
     rich_notes::RichNoteDocument,
     rich_notes_view::{OwnerActions, RichNotesEditor, rich_notes_view},
@@ -75,6 +76,13 @@ struct Draft {
     notes: [RichNotesEditor; 4],
     beats: Option<beats::Editor>,
     beat_error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RecoveryNotePath {
+    pub root: usize,
+    /// `false` is a child step. Caption paths are deliberately unsupported.
+    pub children: Vec<usize>,
 }
 
 fn string(record: &Value, key: &str) -> Result<String, String> {
@@ -599,6 +607,83 @@ impl SessionEditor {
         let beats = draft.beats.as_ref()?;
         let (id, baseline, text) = beats.single_dirty_title()?;
         Some((id.to_owned(), baseline.to_owned(), text.to_owned()))
+    }
+
+    pub(crate) fn detached_input_dirty(&self) -> bool {
+        !self.stale_input.text.is_empty() || self.stale_input.is_composing()
+    }
+    #[cfg(test)]
+    pub(crate) fn test_set_detached_input(&mut self, text: &str) {
+        self.stale_input.text = text.to_owned();
+    }
+    pub(crate) fn single_dirty_where_left_off_leaf(
+        &self,
+    ) -> Option<(RecoveryNotePath, String, String)> {
+        if !self.editing
+            || self.capture_dirty()
+            || self.detached_input_dirty()
+            || self.stale_beat_title_dirty()
+            || self.stale_notes.detached_dirty()
+        {
+            return None;
+        }
+        let draft = self.draft.as_ref()?;
+        if draft.title.dirty()
+            || draft.number.dirty()
+            || draft.date.dirty()
+            || draft.previous != draft.original_previous
+            || draft.notes.iter().skip(1).any(RichNotesEditor::is_dirty)
+            || draft.beats.as_ref().is_some_and(beats::Editor::is_dirty)
+        {
+            return None;
+        }
+        let (path, baseline, text) = draft.notes[0].single_dirty_literal_leaf()?;
+        let children = path
+            .steps
+            .into_iter()
+            .map(|step| match step {
+                PathStep::Child(index) => Some(index),
+                PathStep::Caption(_) => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some((
+            RecoveryNotePath {
+                root: path.root,
+                children,
+            },
+            baseline,
+            text,
+        ))
+    }
+    #[cfg(test)]
+    pub(crate) fn test_set_where_left_off_text(&mut self, text: &str) {
+        self.draft.as_mut().expect("session draft").notes[0].test_set_first_leaf_text(text);
+    }
+
+    pub(crate) fn restore_where_left_off_leaf(
+        &mut self,
+        campaign_id: &str,
+        revision: u64,
+        session_id: &str,
+        accepted: &Value,
+        (path, baseline, text): (&RecoveryNotePath, &str, &str),
+    ) -> bool {
+        if !self.editing
+            || self.capture_dirty()
+            || self.is_dirty()
+            || self.detached_input_dirty()
+            || !self.matches_owner(campaign_id, revision, session_id, accepted)
+        {
+            return false;
+        }
+        let Some(draft) = self.draft.as_mut() else {
+            return false;
+        };
+        let path = NotePath {
+            root: path.root,
+            steps: path.children.iter().copied().map(PathStep::Child).collect(),
+        };
+        draft.notes[0].restore_literal_leaf(&path, baseline, text)
     }
     pub(crate) fn restore_beat_title_draft(
         &mut self,
@@ -1415,6 +1500,50 @@ mod tests {
         editor.open("campaign-1".into(), 8, fixture()).unwrap();
         editor.mount_beats(1, None, (1, 2, 3), vec![]);
         editor
+    }
+
+    #[test]
+    fn exact_where_left_off_literal_recovers_only_in_local_edit_buffer() {
+        let mut accepted = fixture();
+        accepted["whereLeftOff"] = json!([{"type":"p","children":[{"text":"Accepted baseline"}]}]);
+        let mut editor = SessionEditor::default();
+        editor
+            .open("campaign-1".into(), 8, accepted.clone())
+            .unwrap();
+        editor.set_editing(true).unwrap();
+        editor.test_set_where_left_off_text("Local recovered 🐉");
+        let (path, baseline, text) = editor.single_dirty_where_left_off_leaf().unwrap();
+        assert_eq!(
+            (baseline.as_str(), text.as_str()),
+            ("Accepted baseline", "Local recovered 🐉")
+        );
+        editor.discard();
+        editor
+            .open("campaign-1".into(), 8, accepted.clone())
+            .unwrap();
+        editor.set_editing(true).unwrap();
+        assert!(editor.restore_where_left_off_leaf(
+            "campaign-1",
+            8,
+            "session-1",
+            &accepted,
+            (&path, &baseline, &text)
+        ));
+        assert_eq!(
+            editor.candidate("campaign-1", 8).unwrap().session["whereLeftOff"],
+            json!([{"type":"p","children":[{"text":"Local recovered 🐉"}]}])
+        );
+        assert_eq!(
+            accepted["whereLeftOff"],
+            json!([{"type":"p","children":[{"text":"Accepted baseline"}]}])
+        );
+        assert!(!editor.restore_where_left_off_leaf(
+            "campaign-1",
+            9,
+            "session-1",
+            &accepted,
+            (&path, &baseline, &text)
+        ));
     }
 
     #[test]

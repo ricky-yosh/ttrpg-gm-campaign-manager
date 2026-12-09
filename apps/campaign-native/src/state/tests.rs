@@ -7327,6 +7327,150 @@ fn session_beat_title_recovery_fixture(text: &str) -> State {
     ui
 }
 
+fn session_note_leaf_recovery_fixture(text: &str) -> State {
+    use serde_json::json;
+    let mut ui = session_place_fixture();
+    ui.toggle_session_places();
+    let mut accepted = ui.model.editor_record.clone().unwrap();
+    accepted.record["whereLeftOff"] = json!([{"type":"p","children":[{"text":"Accepted note"}]}]);
+    ui.model.editor_record = Some(accepted);
+    ui.session_editor.clear().unwrap();
+    ui.loaded_editor = None;
+    ui.sync_editors(false).unwrap();
+    ui.edit_session_mode();
+    ui.session_editor.test_set_where_left_off_text(text);
+    ui
+}
+
+#[test]
+fn state_session_note_leaf_recovery_captures_only_one_literal_where_left_off_leaf() {
+    let ui = session_note_leaf_recovery_fixture("Recovered note 🐉");
+    let fields = ui
+        .capture_session_note_leaf_recovery()
+        .expect("one exact leaf");
+    assert_eq!(fields.len(), 2);
+    assert_eq!(fields[0].1, "Recovered note 🐉");
+    let mixed = session_note_leaf_recovery_fixture("line one\nline two");
+    assert!(mixed.capture_session_note_leaf_recovery().is_none());
+    let mut multiline = session_note_leaf_recovery_fixture("Recovered note");
+    multiline.session_editor.test_set_capture("mixed capture");
+    assert!(multiline.capture_session_note_leaf_recovery().is_none());
+}
+
+fn recovered_session_note_leaf_fixture(text: &str) -> State {
+    let mut ui = session_note_leaf_recovery_fixture(text);
+    let fields = ui
+        .capture_session_note_leaf_recovery()
+        .expect("exact note recovery");
+    ui.session_editor.discard();
+    ui.read_session_mode();
+    mark_recovered_text_review(&mut ui, fields);
+    ui.recovered_review_revision = Some(7);
+    ui
+}
+
+#[test]
+fn state_session_note_leaf_recovery_binds_revision_hash_path_and_stale_offer() {
+    let mut ui = recovered_session_note_leaf_fixture("Recovered note");
+    let fields = ui.retired_host_texts.clone();
+    let stale_offer = ui
+        .stale_session_note_leaf_offer_for_test()
+        .expect("stale offer");
+    ui.restore_session_note_leaf_draft(&stale_offer);
+    assert_eq!(ui.retired_host_texts, fields);
+    assert!(!ui.session_editor.editing());
+    let offer = ui
+        .session_note_leaf_recovery_offer()
+        .expect("current exact offer");
+    ui.restore_session_note_leaf_draft(&offer);
+    assert!(ui.session_editor.editing());
+    assert!(ui.retired_host_texts.is_empty());
+    assert_eq!(
+        ui.session_editor
+            .candidate("campaign", ui.revision)
+            .unwrap()
+            .session()["whereLeftOff"],
+        serde_json::json!([{"type":"p","children":[{"text":"Recovered note"}]}])
+    );
+    assert!(ui.worker.is_none());
+}
+
+#[test]
+fn state_session_note_leaf_recovery_changed_offer() {
+    let mut changed_review = recovered_session_note_leaf_fixture("Recovered note");
+    let old_offer = changed_review.session_note_leaf_recovery_offer().unwrap();
+    changed_review.retired_host_texts[0].1 = "Other valid text".into();
+    changed_review.retired_host_texts[1].1 = changed_review.retired_host_texts[1]
+        .1
+        .replace(r#""text":"Recovered note""#, r#""text":"Other valid text""#);
+    let changed_fields = changed_review.retired_host_texts.clone();
+    assert!(changed_review.session_note_leaf_recovery_offer().is_some());
+    changed_review.restore_session_note_leaf_draft(&old_offer);
+    assert_eq!(changed_review.retired_host_texts, changed_fields);
+    assert!(!changed_review.session_editor.editing());
+}
+
+#[test]
+fn state_session_note_leaf_recovery_rejects_detached_input_after_offer() {
+    let mut ui = recovered_session_note_leaf_fixture("Recovered note");
+    let offer = ui.session_note_leaf_recovery_offer().unwrap();
+    let fields = ui.retired_host_texts.clone();
+    ui.session_editor.test_set_detached_input("late input");
+    assert!(ui.session_note_leaf_recovery_offer().is_none());
+    ui.restore_session_note_leaf_draft(&offer);
+    assert_eq!(ui.retired_host_texts, fields);
+    assert!(!ui.session_editor.editing());
+    assert!(ui.session_editor.detached_input_dirty());
+}
+
+#[test]
+fn state_session_note_leaf_recovery_wrong_path() {
+    let mut wrong_path = recovered_session_note_leaf_fixture("Recovered note");
+    wrong_path.retired_host_texts[1].1 = wrong_path.retired_host_texts[1]
+        .1
+        .replace("\"root\":0", "\"root\":1");
+    let retained = wrong_path.retired_host_texts.clone();
+    assert!(wrong_path.session_note_leaf_recovery_offer().is_none());
+    assert_eq!(wrong_path.retired_host_texts, retained);
+}
+
+#[test]
+fn state_session_note_leaf_recovery_wrong_revision() {
+    let mut wrong_source_revision = recovered_session_note_leaf_fixture("Recovered note");
+    wrong_source_revision.retired_host_texts[1].1 = wrong_source_revision.retired_host_texts[1]
+        .1
+        .replace("\"capturedRevision\":7", "\"capturedRevision\":6");
+    let retained = wrong_source_revision.retired_host_texts.clone();
+    assert!(
+        wrong_source_revision
+            .session_note_leaf_recovery_offer()
+            .is_none()
+    );
+    assert_eq!(wrong_source_revision.retired_host_texts, retained);
+}
+
+#[test]
+fn state_session_note_leaf_recovery_changed_record() {
+    let mut changed_record = recovered_session_note_leaf_fixture("Recovered note");
+    changed_record.loaded_editor.as_mut().unwrap().record["title"] =
+        serde_json::json!("Changed accepted record");
+    assert!(changed_record.session_note_leaf_recovery_offer().is_none());
+}
+
+#[test]
+fn state_session_note_leaf_recovery_wrong_hash() {
+    let mut wrong_hash = recovered_session_note_leaf_fixture("Recovered note");
+    let envelope: serde_json::Value =
+        serde_json::from_str(&wrong_hash.retired_host_texts[1].1).unwrap();
+    let original = envelope["baselineRecordSha256"].as_str().unwrap();
+    let mut bad = original.to_owned();
+    bad.replace_range(..1, if original.starts_with("0") { "1" } else { "0" });
+    wrong_hash.retired_host_texts[1].1 = wrong_hash.retired_host_texts[1].1.replace(original, &bad);
+    let retained = wrong_hash.retired_host_texts.clone();
+    assert!(wrong_hash.session_note_leaf_recovery_offer().is_none());
+    assert_eq!(wrong_hash.retired_host_texts, retained);
+}
+
 #[test]
 fn state_session_beat_title_recovery_refuses_live_rune_preedit() {
     let mut ui = session_place_fixture();
