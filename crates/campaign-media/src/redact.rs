@@ -84,7 +84,7 @@ impl HiddenTiles {
 /// Authored coordinates are never silently rotated or reflected: artwork with
 /// nonidentity orientation metadata needs an explicit normalization/remapping
 /// policy before it can be projected.
-fn decode_still_map(bytes: &[u8]) -> Result<DynamicImage, String> {
+pub(crate) fn decode_still_map(bytes: &[u8]) -> Result<DynamicImage, String> {
     if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
         return Err("Map image must be between 1 byte and 10 MiB.".into());
     }

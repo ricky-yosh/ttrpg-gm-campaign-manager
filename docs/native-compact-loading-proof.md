@@ -103,3 +103,19 @@ results matched exactly, as did full 11-map artwork hashes and on-demand
 map readbacks, null Live, and source DB/asset bytes. The deterministic
 read-count regression is the stable performance constraint; the timing is
 not a portable release budget.
+
+## Narrow private map thumbnail reads
+
+The additive `map.thumbnail` method requires the exact campaign ID, map ID and
+accepted revision. Unlike a full map response, it returns only a bounded fitted
+WebP image with the source dimensions and verified source digest. Managed media
+is verified against its package-local immutable asset before decoding; unsupported,
+archived, stale, corrupt or oversized sources are rejected rather than substituted.
+The endpoint is read-only and is not advertised as a player projection method.
+
+The headless verification for this slice passed 322 all-feature tests (including
+70 CLI journeys, 223 core tests and 23 media tests), strict all-target/all-feature
+Clippy, and 375 actual successful CLI result validations against all 142 advertised
+schemas using the pinned host SHA-256
+`a280d669e5ff0503581a2aeba97c43a26989412f72005446a36781281108a248`.
+Native thumbnail pages are verified separately from this headless contract.

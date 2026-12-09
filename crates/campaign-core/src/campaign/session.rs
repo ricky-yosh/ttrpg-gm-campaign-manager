@@ -1806,6 +1806,7 @@ impl Session {
         method!("session.beat.setPlace" => SetSessionBeatPlace, SessionResult<'static>);
         method!("map.list" => MapViewInput, MapListReply<'static>);
         method!("map.get" => GetMap, MapResult<'static>);
+        method!("map.thumbnail" => map_thumbnail::ThumbnailInput, map_thumbnail::ThumbnailResult<'static>);
         method!("template.preview" => PreviewTemplate, TemplatePreviewResult<'static>);
         method!("template.list" => GetMap, TemplateListResult<'static>);
         method!("template.get" => GetTemplate, TemplateGetResult<'static>);
@@ -1862,7 +1863,7 @@ impl Session {
                 "session.list", "session.get", "session.references", "session.backlinks",
                 "record.search", "record.references", "record.backlinks", "record.lifecycle.get", "record.lifecycle.list", "record.deletePreview",
                 "session.places", "session.placeBacklinks",
-                "map.list", "map.get", "map.snap", "map.measure",
+                "map.list", "map.get", "map.thumbnail", "map.snap", "map.measure",
                 "template.preview", "template.list", "template.get",
                 "scene.list", "scene.get", "creature.definition.list", "creature.definition.get",
                 "creature.instance.list", "creature.instance.get",
@@ -2709,6 +2710,7 @@ impl Session {
                 }
             }
             "map.get" => self.map_get(parse::<GetMap>(params)?),
+            "map.thumbnail" => self.map_thumbnail(parse::<map_thumbnail::ThumbnailInput>(params)?),
             "template.preview" => self.template_preview(parse::<PreviewTemplate>(params)?),
             "template.list" => self.template_list(parse::<GetMap>(params)?),
             "template.get" => self.template_get(parse::<GetTemplate>(params)?),
@@ -4830,6 +4832,42 @@ impl Session {
         })
     }
 
+    fn map_thumbnail(&self, input: map_thumbnail::ThumbnailInput) -> Result<Value, CoreError> {
+        self.check_revision(input.expected_revision)?;
+        if [&input.campaign_id, &input.map_id]
+            .iter()
+            .any(|id| id.is_empty() || id.len() > 4096)
+        {
+            return Err(CoreError::new(
+                "invalid_params",
+                "Invalid map thumbnail identity.",
+            ));
+        }
+        let campaign = self.campaign()?;
+        if campaign.id != input.campaign_id {
+            return Err(CoreError::new(
+                "conflict",
+                "Map thumbnail campaign identity changed.",
+            ));
+        }
+        require_active(campaign, LifecycleKind::Map, &input.map_id)?;
+        let map = campaign
+            .maps
+            .iter()
+            .find(|map| map.id == input.map_id)
+            .ok_or_else(|| CoreError::new("not_found", "Map not found."))?;
+        let reply = map_thumbnail::render(
+            &campaign.id,
+            self.revision,
+            map,
+            self.storage
+                .as_ref()
+                .map(|storage| storage.folder.as_path()),
+        )
+        .map_err(|error| CoreError::new("validation", error))?;
+        encode_output(reply)
+    }
+
     fn map_pin_create_with_location(
         &mut self,
         input: CreateLocationPin,
@@ -6642,6 +6680,7 @@ mod discovery_tests {
             "session.get",
             "map.list",
             "map.get",
+            "map.thumbnail",
             "scene.list",
             "scene.get",
             "creature.definition.list",

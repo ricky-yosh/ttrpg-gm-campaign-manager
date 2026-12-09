@@ -147,6 +147,61 @@ pub(super) fn read_image_data_url(url: &str, folder: &Path) -> Result<String, St
     Ok(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
 }
 
+/// Read only a bounded, exact accepted GM map's still raster. Private
+/// thumbnail preparation must not resolve external URLs, use unverified
+/// package paths, or inherit player projection behavior.
+pub(super) fn read_gm_thumbnail_source(
+    url: &str,
+    folder: Option<&Path>,
+) -> Result<(Vec<u8>, &'static str), String> {
+    const MAX_BYTES: usize = 10 * 1024 * 1024;
+    if url.starts_with("data:") {
+        let (header, encoded) = url.split_once(',').ok_or("Invalid map artwork data.")?;
+        let mime = match header {
+            "data:image/png;base64" => "image/png",
+            "data:image/jpeg;base64" => "image/jpeg",
+            "data:image/webp;base64" => "image/webp",
+            _ => return Err("Private map thumbnail requires still raster artwork.".into()),
+        };
+        if encoded.is_empty() || encoded.len() > MAX_BYTES.div_ceil(3) * 4 {
+            return Err("Private map thumbnail source exceeds its size limit.".into());
+        }
+        let bytes = STANDARD
+            .decode(encoded)
+            .map_err(|_| "Invalid map artwork data.")?;
+        if bytes.is_empty() || bytes.len() > MAX_BYTES {
+            return Err("Private map thumbnail source exceeds its size limit.".into());
+        }
+        return Ok((bytes, mime));
+    }
+    let folder = folder.ok_or("Managed map artwork requires a saved campaign.")?;
+    let (path, mime) = asset_file(url, folder)?;
+    if !matches!(mime, "image/png" | "image/jpeg" | "image/webp") {
+        return Err("Private map thumbnail requires still raster artwork.".into());
+    }
+    let check = |metadata: fs::Metadata| {
+        if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_BYTES as u64 {
+            return Err("Private map thumbnail source exceeds its size limit.".to_owned());
+        }
+        Ok(())
+    };
+    check(fs::metadata(&path).map_err(|e| e.to_string())?)?;
+    let file = fs::File::open(path).map_err(|e| e.to_string())?;
+    check(file.metadata().map_err(|e| e.to_string())?)?;
+    let mut bytes = Vec::new();
+    file.take((MAX_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.is_empty() || bytes.len() > MAX_BYTES {
+        return Err("Private map thumbnail source exceeds its size limit.".into());
+    }
+    let expected = format!("assets/{:x}.{}", Sha256::digest(&bytes), image_type(mime)?);
+    if expected != url {
+        return Err("Map artwork hash does not match its accepted asset reference.".into());
+    }
+    Ok((bytes, mime))
+}
+
 /// Hydrate a player raster under both an individual raw limit and the
 /// caller's remaining serialized URL budget. Check file size before reading
 /// and cap the read itself so a concurrent size change cannot amplify it.

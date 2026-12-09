@@ -10,6 +10,7 @@ mod image_operations;
 mod items;
 mod map_geometry;
 mod map_templates;
+mod map_thumbnail;
 mod map_visibility;
 mod native_workspace;
 mod party_knowledge;

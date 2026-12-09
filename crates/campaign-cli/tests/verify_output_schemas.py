@@ -44,7 +44,7 @@ EXPECTED = {
     "workspace.status", "workspace.apply", "npc.list", "npc.get",
     "location.list", "location.get", "faction.list", "faction.get",
     "item.list", "item.get", "thread.list", "thread.get", "session.list", "session.get",
-    "map.list", "map.get", "scene.list", "scene.get",
+    "map.list", "map.get", "map.thumbnail", "scene.list", "scene.get",
     "creature.definition.list", "creature.definition.get",
     "creature.instance.list", "creature.instance.get", "inventory.get",
     "knowledge.list", "knowledge.get", "knowledge.set",
@@ -422,6 +422,25 @@ def main():
                                 party={"x": 0.25, "y": 0.75}, expectedRevision=rev)
             rev = map_record["revision"]
             map_id = map_record["map"]["id"]
+            thumb_before = c.call("campaign.inspect")
+            thumb_history = c.call("history.status")
+            thumb = c.call("map.thumbnail", campaignId=new["campaign"]["id"],
+                           expectedRevision=rev, mapId=map_id)
+            assert thumb["kind"] == "gmMapThumbnail" and thumb["revision"] == rev
+            assert thumb["mapId"] == map_id and thumb["campaignId"] == new["campaign"]["id"]
+            assert (thumb["sourceWidth"],thumb["sourceHeight"]) == (image["width"],image["height"])
+            import base64
+            assert thumb["sourceSha256"] == hashlib.sha256(base64.b64decode(image["dataUrl"].split(",",1)[1])).hexdigest()
+            assert set(thumb["image"]) == {"dataUrl","width","height"} and thumb["image"]["width"] == image["width"]
+            assert thumb["image"]["height"] == image["height"] and thumb["image"]["dataUrl"].startswith("data:image/webp;base64,")
+            assert c.call("campaign.inspect") == thumb_before and c.call("history.status") == thumb_history
+            assert c.call("presentation.live") is None
+            for field,value in (("kind","map"),("sourceSha256","INVALID"),("map",map_record["map"])):
+                malformed = dict(thumb, **{field:value})
+                c.reject("map.thumbnail", malformed)
+            malformed = copy.deepcopy(thumb)
+            malformed["image"]["width"] = 161
+            c.reject("map.thumbnail", malformed)
             compound = c.call("map.pin.createWithLocation", mapId=map_id,
                               location={"name": "Separate new place"}, pin={"point": {"x": 0.5, "y": 0.75}},
                               expectedRevision=rev)
