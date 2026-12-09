@@ -3,7 +3,10 @@
 //! campaign record, host command, or automatic merge/apply.
 use super::*;
 use crate::{
-    item_editor::ItemRecovery, location_faction::DossierRecovery, session_editor::RecoveryNotePath,
+    item_editor::ItemRecovery,
+    location_faction::DossierRecovery,
+    session_editor::RecoveryNotePath,
+    thread_editor::{NoteSection as ThreadNoteSection, ThreadNoteLeafInput},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -16,6 +19,7 @@ const SESSION_CAPTURE_LABEL: &str = "Native session Quick Capture draft recovery
 const SESSION_BEAT_TITLE_LABEL: &str = "Native session beat title draft recovery v1";
 const SESSION_NOTE_LABEL: &str = "Native Session note leaf draft recovery v1";
 const THREAD_REMINDER_LABEL: &str = "Native Thread player reminder draft recovery v1";
+const THREAD_NOTE_LABEL: &str = "Native Thread private note leaf draft recovery v1";
 // Existing NameDraft admits a 4096-byte accepted name, then limits raw
 // user input to 4096 Unicode scalar values. Intermediate values can still
 // fail the ordinary Apply validation (e.g. empty or >4096 UTF-8 bytes).
@@ -27,6 +31,7 @@ const MAX_CAPTURE_BYTES: usize = 64 * 1024;
 const MAX_SESSION_BEAT_TITLE_CHARS: usize = 16 * 1024;
 const MAX_SESSION_NOTE_CHARS: usize = 16 * 1024;
 const MAX_THREAD_REMINDER_CHARS: usize = 16 * 1024;
+const MAX_THREAD_NOTE_CHARS: usize = 16 * 1024;
 const MAX_NPC_NOTE_CHARS: usize = 16 * 1024;
 
 fn bounded_private_fields(fields: Vec<(String, String)>) -> Option<Vec<(String, String)>> {
@@ -302,6 +307,90 @@ impl ThreadReminderDraft {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ThreadReminderRecoveryOffer {
+    scope: ThreadPageScope,
+    generation: u64,
+    fields_digest: [u8; 32],
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ThreadNoteLeafDraft {
+    version: u8,
+    thread_id: String,
+    captured_revision: u64,
+    baseline_record_sha256: String,
+    section: ThreadNoteSection,
+    root: usize,
+    children: Vec<usize>,
+    baseline: String,
+    text: String,
+}
+
+impl ThreadNoteLeafDraft {
+    fn valid(&self) -> bool {
+        !self.thread_id.is_empty()
+            && self.thread_id.len() <= 128
+            && !self.thread_id.chars().any(char::is_control)
+            && self.version == 1
+            && self.captured_revision > 0
+            && self.baseline_record_sha256.len() == 64
+            && self
+                .baseline_record_sha256
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit())
+            && self.root < 4096
+            && !self.children.is_empty()
+            && self.children.len() <= 64
+            && self.children.iter().all(|index| *index < 4096)
+            && self.baseline.chars().count() <= MAX_THREAD_NOTE_CHARS
+            && self.text.chars().count() <= MAX_THREAD_NOTE_CHARS
+            && self.baseline != self.text
+            && !self.baseline.chars().any(char::is_control)
+            && !self.text.chars().any(char::is_control)
+    }
+
+    fn complete_fields(&self) -> Option<Vec<(String, String)>> {
+        if !self.valid() {
+            return None;
+        }
+        let owner = format!("Thread {{ id: {:?} }}", self.thread_id);
+        bounded_private_fields(vec![
+            (
+                format!("{owner}: {}", self.section.recovery_label()),
+                self.text.clone(),
+            ),
+            (THREAD_NOTE_LABEL.into(), serde_json::to_string(self).ok()?),
+        ])
+    }
+
+    fn parse_complete(fields: &[(String, String)]) -> Option<Self> {
+        if fields.len() != 2 {
+            return None;
+        }
+        let (label, envelope) = fields.last()?;
+        if label != THREAD_NOTE_LABEL || envelope.len() > MAX_PRIVATE_BYTES {
+            return None;
+        }
+        let parsed: Self = serde_json::from_str(envelope).ok()?;
+        (parsed.complete_fields()?.as_slice() == fields).then_some(parsed)
+    }
+
+    fn input(&self) -> ThreadNoteLeafInput {
+        let mut path = crate::rich_notes::NotePath::root(self.root);
+        for child in &self.children {
+            path = path.child(*child);
+        }
+        ThreadNoteLeafInput {
+            section: self.section,
+            path,
+            baseline: self.baseline.clone(),
+            text: self.text.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ThreadNoteLeafRecoveryOffer {
     scope: ThreadPageScope,
     generation: u64,
     fields_digest: [u8; 32],
@@ -595,6 +684,77 @@ impl State {
             ),
             baseline_reminder,
             text,
+        }
+        .complete_fields()
+    }
+
+    pub(super) fn capture_thread_note_leaf_recovery(&self) -> Option<Vec<(String, String)>> {
+        if !self.thread_editing()
+            || self.record_editor_dirty_excluding(Some(RecoveryEditorExclusion::ThreadNoteLeaf))
+            || self.stale_thread_editor.detached_dirty()
+            || self.session_editor.capture_dirty()
+            || self.model.npc_draft_dirty()
+            || self.model.map_label_dirty()
+            || self.stale_description.is_composing()
+            || !self.stale_description.text.is_empty()
+            || !self.retired_host_texts.is_empty()
+            || self.recovery_draft.is_some()
+            || self.editor_conflict.is_some()
+            || self.recovered_review_campaign.is_some()
+            || self.artwork_editor.guard().is_some()
+            || self.show_public_card
+            || self.show_relationships
+            || self.model.active()
+            || self.player_window.is_some()
+            || self.busy()
+            || self.stop_requested
+        {
+            return None;
+        }
+        let scope = self.thread_page_scope()?;
+        let accepted = self.loaded_editor.as_ref()?;
+        let campaign = self.campaign.as_ref()?;
+        if scope.campaign_id != campaign.id
+            || scope.revision != self.revision
+            || accepted.campaign_id != campaign.id
+            || accepted.revision != self.revision
+            || accepted.target
+                != (EditorTarget::Thread {
+                    id: scope.id.clone(),
+                })
+            || accepted.record["id"].as_str() != Some(scope.id.as_str())
+            || self.model.focused_editor_target().as_ref() != Some(&accepted.target)
+            || campaign.is_archived("thread", &scope.id)
+        {
+            return None;
+        }
+        let leaf = self.thread_editor.single_dirty_note_leaf(
+            &scope.campaign_id,
+            scope.revision,
+            &scope.id,
+            &accepted.record,
+        )?;
+        ThreadNoteLeafDraft {
+            version: 1,
+            thread_id: scope.id,
+            captured_revision: self.revision,
+            baseline_record_sha256: format!(
+                "{:x}",
+                Sha256::digest(serde_json::to_vec(&accepted.record).ok()?)
+            ),
+            section: leaf.section,
+            root: leaf.path.root,
+            children: leaf
+                .path
+                .steps
+                .into_iter()
+                .map(|step| match step {
+                    crate::rich_notes::PathStep::Child(index) => Some(index),
+                    crate::rich_notes::PathStep::Caption(_) => None,
+                })
+                .collect::<Option<Vec<_>>>()?,
+            baseline: leaf.baseline,
+            text: leaf.text,
         }
         .complete_fields()
     }
@@ -1565,6 +1725,119 @@ impl State {
         self.model.status = "Thread player reminder restored locally. Review and Apply or Cancel; nothing submitted.".into();
     }
 
+    fn eligible_thread_note_leaf_recovery(
+        &self,
+    ) -> Option<(ThreadNoteLeafRecoveryOffer, ThreadNoteLeafDraft)> {
+        if !self.recovered_text_context_eligible()
+            || self.artwork_editor.guard().is_some()
+            || self.show_public_card
+            || self.show_relationships
+            || self.stale_thread_editor.detached_dirty()
+        {
+            return None;
+        }
+        let recovery = ThreadNoteLeafDraft::parse_complete(&self.retired_host_texts)?;
+        let campaign = self.campaign.as_ref()?;
+        let accepted = self.loaded_editor.as_ref()?;
+        let scope = self.thread_page_scope()?;
+        let target = EditorTarget::Thread {
+            id: recovery.thread_id.clone(),
+        };
+        if self.recovered_review_revision != Some(recovery.captured_revision)
+            || accepted.campaign_id != campaign.id
+            || accepted.revision != self.revision
+            || accepted.target != target
+            || accepted.record["id"].as_str() != Some(recovery.thread_id.as_str())
+            || scope.campaign_id != campaign.id
+            || scope.revision != self.revision
+            || scope.id != recovery.thread_id
+            || recovery.baseline_record_sha256
+                != format!(
+                    "{:x}",
+                    Sha256::digest(serde_json::to_vec(&accepted.record).ok()?)
+                )
+            || self.model.focused_editor_target().as_ref() != Some(&target)
+            || campaign.is_archived("thread", &recovery.thread_id)
+            || !self.thread_editor.can_restore_note_leaf(
+                &campaign.id,
+                self.revision,
+                &recovery.thread_id,
+                &accepted.record,
+                &recovery.input(),
+            )
+        {
+            return None;
+        }
+        let fields_digest =
+            Sha256::digest(serde_json::to_vec(&self.retired_host_texts).ok()?).into();
+        Some((
+            ThreadNoteLeafRecoveryOffer {
+                scope,
+                generation: self.editor_generation,
+                fields_digest,
+            },
+            recovery,
+        ))
+    }
+
+    pub(crate) fn thread_note_leaf_recovery_offer(&self) -> Option<ThreadNoteLeafRecoveryOffer> {
+        self.eligible_thread_note_leaf_recovery()
+            .map(|(offer, _)| offer)
+    }
+
+    pub(crate) fn is_thread_note_leaf_recovery_metadata(label: &str) -> bool {
+        label == THREAD_NOTE_LABEL
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stale_thread_note_leaf_offer_for_test(
+        &self,
+    ) -> Option<ThreadNoteLeafRecoveryOffer> {
+        self.thread_note_leaf_recovery_offer()
+            .map(|offer| ThreadNoteLeafRecoveryOffer {
+                generation: offer.generation.wrapping_add(1),
+                ..offer
+            })
+    }
+
+    pub(crate) fn restore_thread_note_leaf_draft(
+        &mut self,
+        expected: &ThreadNoteLeafRecoveryOffer,
+    ) {
+        let Some((offer, recovery)) = self.eligible_thread_note_leaf_recovery() else {
+            return;
+        };
+        if &offer != expected {
+            return;
+        }
+        let Some(accepted) = self.loaded_editor.as_ref().map(|a| a.record.clone()) else {
+            return;
+        };
+        let retained = std::mem::take(&mut self.retired_host_texts);
+        let campaign = self.recovered_review_campaign.take();
+        let source_revision = self.recovered_review_revision.take();
+        self.begin_thread_edit(&offer.scope);
+        let restored = self.thread_editing()
+            && self.thread_editor.restore_note_leaf_draft(
+                &offer.scope.campaign_id,
+                offer.scope.revision,
+                &offer.scope.id,
+                &accepted,
+                &recovery.input(),
+            );
+        if !restored {
+            self.thread_edit_scope = None;
+            self.thread_editor.discard();
+            self.retired_host_texts = retained;
+            self.recovered_review_campaign = campaign;
+            self.recovered_review_revision = source_revision;
+            return;
+        }
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        self.model.external_draft_dirty = self.external_dirty();
+        self.model.status = "Thread private note leaf restored locally. Review and Apply or Cancel; nothing submitted.".into();
+    }
+
     fn eligible_session_capture_recovery(
         &self,
     ) -> Option<(SessionCaptureRecoveryOffer, SessionCaptureDraft)> {
@@ -1971,6 +2244,77 @@ mod tests {
             ..recovery
         };
         assert!(changed_baseline.complete_fields().is_none());
+    }
+
+    #[test]
+    fn thread_note_leaf_recovery_requires_exact_section_order_and_literal_content() {
+        let recovery = ThreadNoteLeafDraft {
+            version: 1,
+            thread_id: "thread-1".into(),
+            captured_revision: 7,
+            baseline_record_sha256: "ab".repeat(32),
+            section: ThreadNoteSection::Current,
+            root: 0,
+            children: vec![0],
+            baseline: "Accepted clue".into(),
+            text: "Recovered private 🐉".into(),
+        };
+        let fields = recovery.complete_fields().unwrap();
+        assert_eq!(
+            ThreadNoteLeafDraft::parse_complete(&fields),
+            Some(recovery.clone())
+        );
+        assert_eq!(
+            fields[0].0,
+            "Thread { id: \"thread-1\" }: Where things stand note leaf"
+        );
+        let mut changed = fields.clone();
+        changed[1].1 = fields[1].1.replace("currentSituation", "gmPossibilities");
+        assert!(ThreadNoteLeafDraft::parse_complete(&changed).is_none());
+        changed[0].0 = fields[0]
+            .0
+            .replace("Where things stand", "GM possibilities");
+        assert_eq!(
+            ThreadNoteLeafDraft::parse_complete(&changed)
+                .unwrap()
+                .section,
+            ThreadNoteSection::Possibilities
+        );
+        changed[1].1 = fields[1].1.replace("currentSituation", "unknownSection");
+        assert!(ThreadNoteLeafDraft::parse_complete(&changed).is_none());
+        let mut mixed = fields.clone();
+        mixed.push(("Other input".into(), "Unrelated".into()));
+        assert!(ThreadNoteLeafDraft::parse_complete(&mixed).is_none());
+        let mut changed = fields.clone();
+        changed[1].1.insert(1, ' ');
+        assert!(ThreadNoteLeafDraft::parse_complete(&changed).is_none());
+        let mut changed = fields.clone();
+        changed[1].1.insert_str(1, "\"unknown\":true,");
+        assert!(ThreadNoteLeafDraft::parse_complete(&changed).is_none());
+        assert!(
+            ThreadNoteLeafDraft {
+                text: "two\nlines".into(),
+                ..recovery.clone()
+            }
+            .complete_fields()
+            .is_none()
+        );
+        assert!(
+            ThreadNoteLeafDraft {
+                children: vec![],
+                ..recovery.clone()
+            }
+            .complete_fields()
+            .is_none()
+        );
+        assert!(
+            ThreadNoteLeafDraft {
+                text: recovery.baseline.clone(),
+                ..recovery
+            }
+            .complete_fields()
+            .is_none()
+        );
     }
 
     #[test]

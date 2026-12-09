@@ -1475,6 +1475,321 @@ fn thread_reminder_recovery_fixture(text: &str) -> State {
     ui
 }
 
+fn thread_note_leaf_live_editor(marked: bool) -> State {
+    use serde_json::json;
+    let mut model = Model::connect();
+    model.campaign_name = TextEdit::new("Synthetic private Thread leaf recovery");
+    model.request_new().unwrap();
+    model
+        .create_story(RecordKind::Thread, "Missing ship".into())
+        .unwrap();
+    model.refresh_record_controls().unwrap();
+    // This fixture deliberately retains no live worker/host mutation path.
+    model.host = None;
+    let mut accepted = model.editor_record.clone().unwrap();
+    accepted.record["playerReminder"] = json!("Existing GM reminder");
+    accepted.record["currentSituation"] = json!([
+        {"type":"p","children":[{"text":"Accepted current clue"}]}
+    ]);
+    if marked {
+        accepted.record["currentSituation"][0]["children"][0]["bold"] = json!(true);
+    }
+    accepted.record["gmPossibilities"] = json!([
+        {"type":"p","children":[{"text":"Accepted possibility"}]}
+    ]);
+    model.editor_record = Some(accepted);
+    let mut ui = State::new();
+    ui.starting = false;
+    ui.model = model;
+    ui.sync_editors(false).unwrap();
+    let scope = ui.thread_page_scope().expect("exact focused Thread Read");
+    ui.begin_thread_edit(&scope);
+    assert!(ui.thread_editing());
+    ui
+}
+
+fn thread_note_leaf_recovery_fixture(index: usize, text: &str) -> State {
+    let mut ui = thread_note_leaf_live_editor(false);
+    ui.thread_editor
+        .image_notes_mut(index)
+        .unwrap()
+        .test_set_first_leaf_text(text);
+    let fields = ui
+        .capture_thread_note_leaf_recovery()
+        .expect("sole literal Thread leaf");
+    ui.thread_editor.discard();
+    ui.thread_edit_scope = None;
+    let source_revision = ui.revision;
+    mark_recovered_text_review(&mut ui, fields);
+    let campaign_id = ui.campaign.as_ref().unwrap().id.clone();
+    ui.recovered_review_campaign = Some(campaign_id.clone());
+    ui.model.presenter.as_mut().unwrap().campaign_id = campaign_id;
+    ui.recovered_review_revision = Some(source_revision);
+    ui
+}
+
+#[test]
+fn thread_note_leaf_recovery_captures_exact_current_and_rejects_mixed_drafts() {
+    use sha2::Digest;
+    let mut ui = thread_note_leaf_live_editor(false);
+    let accepted = ui.loaded_editor.as_ref().unwrap().record.clone();
+    let text = "Recovered private current 🐉";
+    ui.thread_editor
+        .image_notes_mut(0)
+        .unwrap()
+        .test_set_first_leaf_text(text);
+    let fields = ui.capture_thread_note_leaf_recovery().unwrap();
+    assert_eq!(fields.len(), 2);
+    assert_eq!(
+        fields[0].0,
+        format!(
+            "Thread {{ id: {:?} }}: Where things stand note leaf",
+            accepted["id"].as_str().unwrap()
+        )
+    );
+    assert_eq!(fields[0].1, text);
+    assert!(State::is_thread_note_leaf_recovery_metadata(&fields[1].0));
+    let envelope: serde_json::Value = serde_json::from_str(&fields[1].1).unwrap();
+    assert_eq!(envelope["version"], 1);
+    assert_eq!(envelope["threadId"], accepted["id"]);
+    assert_eq!(envelope["capturedRevision"], ui.revision);
+    assert_eq!(envelope["section"], "currentSituation");
+    assert_eq!(envelope["root"], 0);
+    assert_eq!(envelope["children"], serde_json::json!([0]));
+    assert_eq!(envelope["baseline"], "Accepted current clue");
+    assert_eq!(envelope["text"], text);
+    assert_eq!(
+        envelope["baselineRecordSha256"],
+        format!(
+            "{:x}",
+            sha2::Sha256::digest(serde_json::to_vec(&accepted).unwrap())
+        )
+    );
+    assert_eq!(ui.recovery_buffer_fields(), fields);
+    assert_eq!(ui.loaded_editor.as_ref().unwrap().record, accepted);
+    assert!(ui.worker.is_none() && ui.model.host.is_none());
+
+    ui.thread_editor
+        .image_notes_mut(1)
+        .unwrap()
+        .test_set_first_leaf_text("Mixed second section");
+    assert!(ui.capture_thread_note_leaf_recovery().is_none());
+    ui.thread_editor
+        .image_notes_mut(1)
+        .unwrap()
+        .test_set_first_leaf_text("Accepted possibility");
+    ui.thread_editor.test_set_reminder("Mixed reminder");
+    assert!(ui.capture_thread_note_leaf_recovery().is_none());
+    ui.thread_editor.test_set_reminder("Existing GM reminder");
+    ui.thread_editor.test_set_title("Mixed title");
+    assert!(ui.capture_thread_note_leaf_recovery().is_none());
+    ui.thread_editor.test_set_title("Missing ship");
+    ui.thread_editor.test_change_status();
+    assert!(ui.capture_thread_note_leaf_recovery().is_none());
+    ui.thread_editor.test_reset_status();
+    ui.thread_editor
+        .test_set_detached_input("Detached private text");
+    assert!(ui.capture_thread_note_leaf_recovery().is_none());
+    ui.thread_editor.test_set_detached_input("");
+    ui.stale_thread_editor
+        .test_set_detached_input("Earlier owner callback");
+    assert!(ui.capture_thread_note_leaf_recovery().is_none());
+    ui.stale_thread_editor.test_set_detached_input("");
+    assert_eq!(ui.capture_thread_note_leaf_recovery(), Some(fields));
+    ui.thread_editor.test_preedit_reminder("未確定");
+    assert!(ui.capture_thread_note_leaf_recovery().is_none());
+}
+
+#[test]
+fn thread_note_leaf_recovery_captures_possibilities_restores_only_local_and_cancels() {
+    let text = "Recovered possibility 🐉";
+    let mut ui = thread_note_leaf_recovery_fixture(1, text);
+    let accepted = ui.loaded_editor.as_ref().unwrap().record.clone();
+    let fields = ui.retired_host_texts.clone();
+    assert_eq!(
+        fields[0].0,
+        format!(
+            "Thread {{ id: {:?} }}: GM possibilities note leaf",
+            accepted["id"].as_str().unwrap()
+        )
+    );
+    let envelope: serde_json::Value = serde_json::from_str(&fields[1].1).unwrap();
+    assert_eq!(envelope["section"], "gmPossibilities");
+    assert_eq!(envelope["baseline"], "Accepted possibility");
+    let stale = ui.stale_thread_note_leaf_offer_for_test().unwrap();
+    ui.restore_thread_note_leaf_draft(&stale);
+    assert!(!ui.thread_editing());
+    assert_eq!(ui.retired_host_texts, fields);
+    let offer = ui.thread_note_leaf_recovery_offer().unwrap();
+    ui.restore_thread_note_leaf_draft(&offer);
+    assert!(ui.thread_editing());
+    assert!(ui.retired_host_texts.is_empty());
+    assert!(ui.recovered_review_campaign.is_none() && ui.recovered_review_revision.is_none());
+    assert!(ui.worker.is_none() && ui.model.host.is_none());
+    assert!(ui.player_window.is_none());
+    assert_eq!(
+        ui.presenter.as_ref().unwrap().live,
+        PublicFrame::Base(crate::client::PublicBaseFrame::Blank {})
+    );
+    let current = ui
+        .thread_editor
+        .image_notes(0)
+        .unwrap()
+        .candidate()
+        .unwrap();
+    let possibilities = ui
+        .thread_editor
+        .image_notes(1)
+        .unwrap()
+        .candidate()
+        .unwrap();
+    assert_eq!(current.as_value(), &accepted["currentSituation"]);
+    assert_eq!(possibilities.as_value()[0]["children"][0]["text"], text);
+    assert_eq!(ui.loaded_editor.as_ref().unwrap().record, accepted);
+    assert_eq!(ui.model.editor_record.as_ref().unwrap().record, accepted);
+    assert_eq!(ui.capture_thread_note_leaf_recovery().unwrap()[0].1, text);
+    let scope = ui.thread_page_scope().unwrap();
+    ui.cancel_thread_edit(&scope);
+    assert!(!ui.thread_editing());
+    assert!(!ui.draft_dirty());
+    assert!(ui.recovery_buffer_fields().is_empty());
+    assert_eq!(ui.loaded_editor.as_ref().unwrap().record, accepted);
+    assert_eq!(
+        ui.thread_editor
+            .image_notes(1)
+            .unwrap()
+            .document()
+            .as_value(),
+        &accepted["gmPossibilities"]
+    );
+}
+
+#[test]
+fn thread_note_leaf_recovery_rejects_stale_path_section_hash_and_replaced_review() {
+    let mut ui = thread_note_leaf_recovery_fixture(0, "Recovered current");
+    let fields = ui.retired_host_texts.clone();
+    ui.retired_host_texts[1].1 = fields[1].1.replace("\"root\":0", "\"root\":1");
+    assert!(ui.thread_note_leaf_recovery_offer().is_none());
+    ui.retired_host_texts = fields.clone();
+    ui.retired_host_texts[0].0 = fields[0]
+        .0
+        .replace("Where things stand", "GM possibilities");
+    ui.retired_host_texts[1].1 = fields[1].1.replace("currentSituation", "gmPossibilities");
+    assert!(ui.thread_note_leaf_recovery_offer().is_none());
+    ui.retired_host_texts = fields.clone();
+    let source_revision = ui.recovered_review_revision.unwrap();
+    ui.recovered_review_revision = Some(source_revision.wrapping_add(1));
+    assert!(ui.thread_note_leaf_recovery_offer().is_none());
+    ui.recovered_review_revision = Some(source_revision);
+    let envelope: serde_json::Value = serde_json::from_str(&fields[1].1).unwrap();
+    ui.retired_host_texts[1].1 = fields[1].1.replace(
+        envelope["baselineRecordSha256"].as_str().unwrap(),
+        &"cd".repeat(32),
+    );
+    assert!(ui.thread_note_leaf_recovery_offer().is_none());
+    ui.retired_host_texts = fields.clone();
+    let offer = ui.thread_note_leaf_recovery_offer().unwrap();
+    ui.retired_host_texts[0].1 = "Exact changed review".into();
+    ui.retired_host_texts[1].1 = fields[1]
+        .1
+        .replace("Recovered current", "Exact changed review");
+    assert!(ui.thread_note_leaf_recovery_offer().is_some());
+    let replacement = ui.retired_host_texts.clone();
+    ui.restore_thread_note_leaf_draft(&offer);
+    assert!(!ui.thread_editing());
+    assert_eq!(ui.retired_host_texts, replacement);
+    ui.stale_thread_editor
+        .test_set_detached_input("Late disconnected input");
+    assert!(ui.thread_note_leaf_recovery_offer().is_none());
+    assert_eq!(ui.retired_host_texts, replacement);
+    ui.stale_thread_editor.test_set_detached_input("");
+    let accepted = ui.loaded_editor.as_ref().unwrap().record.clone();
+    let fresh = ui.thread_note_leaf_recovery_offer().unwrap();
+    ui.restore_thread_note_leaf_draft(&fresh);
+    assert!(ui.thread_editing());
+    assert_eq!(
+        ui.thread_editor
+            .image_notes(0)
+            .unwrap()
+            .candidate()
+            .unwrap()
+            .as_value()[0]["children"][0]["text"],
+        "Exact changed review"
+    );
+    assert_eq!(
+        ui.thread_editor
+            .image_notes(1)
+            .unwrap()
+            .candidate()
+            .unwrap()
+            .as_value(),
+        &accepted["gmPossibilities"]
+    );
+    assert_eq!(ui.loaded_editor.as_ref().unwrap().record, accepted);
+    assert!(ui.worker.is_none() && ui.model.host.is_none());
+}
+
+#[test]
+fn thread_note_leaf_recovery_rejects_wrong_owner_focus_and_archive() {
+    let mut ui = thread_note_leaf_recovery_fixture(0, "Recovered current");
+    let fields = ui.retired_host_texts.clone();
+    let envelope: serde_json::Value = serde_json::from_str(&fields[1].1).unwrap();
+    let thread_id = envelope["threadId"].as_str().unwrap();
+    ui.retired_host_texts[0].0 = fields[0].0.replace(thread_id, "other-owner");
+    ui.retired_host_texts[1].1 = fields[1].1.replace(thread_id, "other-owner");
+    assert!(ui.thread_note_leaf_recovery_offer().is_none());
+    ui.retired_host_texts = fields.clone();
+    let prior_tree = ui
+        .model
+        .workspace
+        .as_ref()
+        .unwrap()
+        .state
+        .working
+        .tree
+        .clone();
+    ui.model.workspace.as_mut().unwrap().state.working.tree = serde_json::from_value(serde_json::json!({
+        "kind":"pane","id":2,"activeTab":3,"tabs":[{"id":3,"destination":{"kind":"record","recordKind":"thread","recordId":"other"},"position":{}}]
+    })).unwrap();
+    assert!(ui.thread_note_leaf_recovery_offer().is_none());
+    ui.model.workspace.as_mut().unwrap().state.working.tree = prior_tree;
+    assert!(ui.thread_note_leaf_recovery_offer().is_some());
+    let campaign_id = ui.campaign.as_ref().unwrap().id.clone();
+    ui.campaign = Some(serde_json::from_value(serde_json::json!({
+        "id":campaign_id,"name":"Synthetic","npcs":[],"threads":[{"id":thread_id,"title":"Missing ship"}],
+        "recordLifecycle":{"archived":[{"kind":"thread","id":thread_id}]}
+    })).unwrap());
+    assert!(ui.thread_note_leaf_recovery_offer().is_none());
+    assert_eq!(ui.retired_host_texts, fields);
+    assert!(!ui.thread_editing());
+}
+
+#[test]
+fn thread_note_leaf_recovery_refuses_marked_leaf_and_nonsingle_line() {
+    let mut ui = thread_note_leaf_live_editor(true);
+    ui.thread_editor
+        .image_notes_mut(0)
+        .unwrap()
+        .test_set_first_leaf_text("Changed marked leaf");
+    assert!(ui.capture_thread_note_leaf_recovery().is_none());
+    ui.thread_editor
+        .image_notes_mut(0)
+        .unwrap()
+        .test_set_first_leaf_text("Accepted current clue");
+    ui.thread_editor
+        .image_notes_mut(1)
+        .unwrap()
+        .test_set_first_leaf_text("Two\nlines");
+    assert!(ui.capture_thread_note_leaf_recovery().is_none());
+    ui.thread_editor
+        .image_notes_mut(1)
+        .unwrap()
+        .test_set_first_leaf_text("Changed literal possibility");
+    assert!(ui.capture_thread_note_leaf_recovery().is_some());
+    ui.thread_editor.test_change_origin();
+    assert!(ui.capture_thread_note_leaf_recovery().is_none());
+}
+
 #[test]
 fn state_thread_reminder_recovery_capture_is_exact_and_excludes_other_drafts() {
     use sha2::Digest;

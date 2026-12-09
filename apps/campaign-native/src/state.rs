@@ -446,6 +446,7 @@ enum RecoveryEditorExclusion {
     SessionBeatTitle,
     SessionWhereLeftOff,
     ThreadReminder,
+    ThreadNoteLeaf,
     ChildLocation,
 }
 impl EditorTarget {
@@ -12653,6 +12654,7 @@ impl State {
                 && self.session_editor.is_dirty())
             || self.scene_editor.is_dirty()
             || (excluded != Some(RecoveryEditorExclusion::ThreadReminder)
+                && excluded != Some(RecoveryEditorExclusion::ThreadNoteLeaf)
                 && self.thread_editor.is_dirty())
             || self.stale_thread_editor.detached_dirty()
             || (excluded != Some(RecoveryEditorExclusion::Item) && self.item_editor.is_dirty())
@@ -25298,6 +25300,9 @@ impl State {
             return fields;
         }
         if let Some(fields) = self.capture_thread_reminder_recovery() {
+            return fields;
+        }
+        if let Some(fields) = self.capture_thread_note_leaf_recovery() {
             return fields;
         }
         if let Some(fields) = self.capture_npc_text_recovery() {
