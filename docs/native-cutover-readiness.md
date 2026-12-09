@@ -66,9 +66,13 @@ The planned intermediate 105-case registry was superseded before any GUI action
 by the newer product `30a5f0f`, which adds exact local Session beat-title
 recovery and bounded canonical H2 continuous editing. Both have focused
 actual proofs ([beat title](native-session-beat-title-recovery-proof.md),
-[H2](native-h2-continuous-proof.md)). A clean optimized stage for that
-exact newer source is building; its full 107-case registry is queued with
-a separately built development-fixture pair.
+[H2](native-h2-continuous-proof.md)). A clean optimized stage for that exact newer source has now built and passed
+13 of 14 focused checks initially; the failed initial thumbnail pixel sample
+has a separate corrected exact-pair pass after geometry settles. The original
+aggregate is still exit 1; a corrected 14-case rerun is active. The fresh
+packaged CLI schema consumer passed 397 successful responses against all
+142 advertised schemas. See [exact latest stage qualification](native-release-candidate-stage-proof.md).
+The latest 107-case registry runs separately with a dedicated development-fixture pair.
 Full current-registry, owner copy, physical and distribution gates remain;
 there is no release clearance.
 
