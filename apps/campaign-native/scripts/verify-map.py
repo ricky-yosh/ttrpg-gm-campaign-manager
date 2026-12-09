@@ -65,13 +65,24 @@ def capture(name, window, checkpoint, rect=None):
         tap(20.0,"map-commit")
         tap(23.0,"save-campaign")
         tap(28.0,"map-reveal-right")
-        tap(32.0,"save-campaign")
-        # This local mode transition only exposes the independent Presenter
-        # preview. The held player frame must not change until Resume.
-        tap(36.0,"shell-mode-presenter")
-        tap(39.0,"resume")
-        tap(43.0,"shell-mode-gm")
-        tap(46.0,"map-zoom-in")
+        if name == "final":
+            # A same-run tree checkpoint below observes the accepted fog
+            # response before the explicit Save. Keep the later Presenter
+            # controls after that Save so this final replay proves the exact
+            # mutation → acknowledgement → Save order under frame load.
+            tap(44.0,"save-campaign")
+            tap(49.0,"shell-mode-presenter")
+            tap(53.0,"resume")
+            tap(57.0,"shell-mode-gm")
+            tap(60.0,"map-zoom-in")
+        else:
+            tap(32.0,"save-campaign")
+            # This local mode transition only exposes the independent Presenter
+            # preview. The held player frame must not change until Resume.
+            tap(36.0,"shell-mode-presenter")
+            tap(39.0,"resume")
+            tap(43.0,"shell-mode-gm")
+            tap(46.0,"map-zoom-in")
     script=work / f"{name}.json"
     script.write_text(json.dumps(dict(events=events)))
     wire=out/f"{name}-wire.jsonl"
@@ -79,8 +90,11 @@ def capture(name, window, checkpoint, rect=None):
                      CAMPAIGN_REAL_HOST=host, CAMPAIGN_WORKER_TEST_MODE="pass-through",
                      CAMPAIGN_WORKER_TEST_LOG=str(wire))
     with (out/f"{name}.log").open("w") as log:
-        subprocess.run([binary,"--realtime","--window",window,"--scale","1","--fps","30","--script",str(script),"--at",str(checkpoint),
-                        "--snap",str(out/f"{name}.png"),"--tree",str(out/f"{name}.json")],env=environment,stdout=log,stderr=subprocess.STDOUT,check=True)
+        args=[binary,"--realtime","--window",window,"--scale","1","--fps","30","--script",str(script),"--at",str(checkpoint),
+              "--snap",str(out/f"{name}.png"),"--tree",str(out/f"{name}.json")]
+        if name == "final":
+            args.extend(["--tree-at","37.5,42.0,47.0,56.0,64.0"])
+        subprocess.run(args,env=environment,stdout=log,stderr=subprocess.STDOUT,check=True)
     tree=json.loads((out/f"{name}.json").read_text())
     trace=[json.loads(line) for line in wire.read_text().splitlines()]
     if rect is not None and checkpoint >= 37.5:
@@ -90,6 +104,13 @@ def capture(name, window, checkpoint, rect=None):
         sent=[row["method"] for row in trace if row["phase"]=="sent" and row["method"] in expected]
         acks=[row["method"] for row in trace if row["phase"]=="ack" and row["ok"] and row["method"] in expected]
         assert sent==acks==expected,(name,sent,acks)
+        if name == "final":
+            settled=json.loads((out/"final.0.json").read_text())
+            assert has(settled,"status","Fog changed in working map; save before publishing."),"fog acknowledgement must be rendered before the final Save"
+            assert has(settled,"dirty-indicator","UNSAVED CHANGES"),"fog edit must remain unsaved at the pre-save checkpoint"
+            saved=json.loads((out/"final.2.json").read_text())
+            assert has(saved,"status","Campaign saved."),"the fog Save must settle before Presenter navigation"
+            assert [row["method"] for row in trace if row["phase"]=="sent" and row["method"] in expected][-2:]==["map.fog.paint","campaign.save"]
         if checkpoint < 39:
             assert not any(row["method"]=="presentation.resume" for row in trace),(name,trace)
     return (package, ids, tree)
@@ -139,7 +160,7 @@ assert has(nxt[2],"presenter-status","Paused")
 assert has(nxt[2],"preview-mode","NEXT") and has(nxt[2],"gm-preview-marker-label-1","FOG_HIDDEN_CANARY")
 resumed=capture("resumed","player",41.5,rect)
 public_tree(resumed[2],False)
-final=capture("final","gm",48.0,rect)
+final=capture("final","gm",65.0,rect)
 _,tokens,workspace,presenter,live=readback(*final[:2])
 x,y=point(tokens,final[1]["left"])
 assert abs(x-.4)<.01 and abs(y-.5)<.01,(x,y)
