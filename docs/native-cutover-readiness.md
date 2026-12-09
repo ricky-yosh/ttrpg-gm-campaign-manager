@@ -56,7 +56,7 @@ The nine compatible focused optimized checks passed; an initially invoked
 development-only nested verifier was rejected (as intended) by the release
 binary and a separate actual X11 nested journey passed on that same stage.
 See the [latest optimized stage proof](native-latest-optimized-stage-proof.md).
-The separate frozen 103-case registry is complete: 89 initial passes and 14 failures. All thirteen initial non-fixture failures have separate corrected passing retests, and the workspace fixture passed originally. The lifecycle fixture failed the resumed public-description assertion; a separate corrected retest is running. See the [immutable aggregate and targeted dispositions](native-regression-dispositions.md#separately-frozen-4ae4bae-registry--completed-original-run-targeted-dispositions). This does not convert the frozen aggregate into a passing run.
+The separate frozen 103-case registry is complete: 89 initial passes and 14 failures. All thirteen initial non-fixture failures have separate corrected passing retests, and the workspace fixture passed originally. The lifecycle fixture failed its resumed public-description assertion initially, then passed a separate exact-pair full retest with the original assertions and a longer single-Resume observation window. See the [immutable aggregate and targeted dispositions](native-regression-dispositions.md#separately-frozen-4ae4bae-registry--completed-original-run-targeted-dispositions). This does not convert the frozen aggregate into a passing run.
 
 The newer clean optimized `01d8fb2` local stage passed all twelve focused
 qualification cases (aggregate exit 0), including actual recognized nested

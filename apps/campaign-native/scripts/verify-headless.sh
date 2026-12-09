@@ -12,8 +12,9 @@ work="$(mktemp -d "$out/synthetic-packages.XXXXXX")"
 unset CAMPAIGN_DEVELOPMENT_FIXTURE_PATH
 script="$work/select-edit-project.json"
 player_script="$work/select-edit-project-player.json"
+resumed_player_script="$work/select-edit-project-resumed-player.json"
 gm_size="1200x1800"
-python3 - "$app_dir/scripts/select-edit-project.json" "$script" "$player_script" <<'PY_SCALE'
+python3 - "$app_dir/scripts/select-edit-project.json" "$script" "$player_script" "$resumed_player_script" <<'PY_SCALE'
 import json,sys
 p=json.load(open(sys.argv[1]))
 for e in p["events"]:
@@ -24,6 +25,13 @@ json.dump(p,open(sys.argv[2],"w"))
 # viewport before replaying the same inputs in player-window captures.
 p["events"].insert(0,{"t":.1,"window":"gm","type":"resize","dh":1040,"dur":.2})
 json.dump(p,open(sys.argv[3],"w"))
+# The resumed-player capture has no subsequent close request. Its entire
+# prefix, including the single Resume, is identical; the GM lifecycle
+# captures still replay the original close and retained checkpoint.
+resume = [i for i,e in enumerate(p["events"]) if e.get("key")=="resume"]
+assert len(resume)==1 and p["events"][resume[0]+1].get("close_request") is True
+p["events"] = p["events"][:resume[0]+1]
+json.dump(p,open(sys.argv[4],"w"))
 PY_SCALE
 
 # Empty startup and a completely ordinary New / Save / Open user interaction.
@@ -118,6 +126,7 @@ capture() {
     args=(--size "$gm_size")
   else
     replay="$player_script"
+    if [[ "$name" == "resumed-player" ]]; then replay="$resumed_player_script"; fi
   fi
   CAMPAIGN_DEVELOPMENT_FIXTURE_PATH="$work/$name.campaign" \
     "$binary" --realtime --window "$window" "${args[@]}" --scale 1 --script "$replay" --at "$time" \
@@ -128,7 +137,9 @@ capture paused-gm gm 4.80
 capture paused-player player 4.80
 capture paused-live-gm gm 5.30
 capture discarded-gm gm 6.10
-capture resumed-player player 7.80
+# Resume is at 7.40 source seconds. Allow a longer settled observation
+# (3.74 scaled seconds) without sending another action.
+capture resumed-player player 9.10
 capture closed-gm gm 8.45
 capture closed-checkpoint gm 9.10
 capture reset-gm gm 9.85
