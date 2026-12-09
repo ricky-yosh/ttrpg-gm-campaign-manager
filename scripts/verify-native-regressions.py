@@ -93,7 +93,7 @@ CASES = {
     "deferred-gm-navigation": Case("verify-deferred-gm-navigation-x11.py", "system-python", timeout=900, group="shell"),
     "local-elapsed-edit": Case("verify-local-elapsed-edit-x11.py", "system-python", timeout=900, group="shell"),
     "capture-origin": Case("verify-quick-capture-origin.py"),
-    "session-places": Case("verify-session-places.py"),
+    "session-places": Case("verify-session-places-dynamic-x11.py", "system-python", exact_sibling=True, timeout=900),
     "session-navigation": Case("verify-session-navigation-x11.py", "system-python", timeout=900),
     "connected-sessions": Case("verify-connected-sessions-x11.py", "system-python", timeout=900),
     "item-connected-sessions": Case("verify-item-connected-sessions-x11.py", "system-python", timeout=900),
