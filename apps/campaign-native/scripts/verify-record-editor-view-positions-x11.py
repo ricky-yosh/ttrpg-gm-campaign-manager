@@ -487,9 +487,17 @@ def proof():
             # the private note leaf for real input, then exercise one genuine
             # dirty upward gesture with the same focused editable node.
             restore_before=len(actions())
-            pointer(1100,700);xdo("click","--repeat",2,"--delay",35,5)
-            edit_y,restore_points=settle_scroll(restore_before,reopened,0.,True)
+            pointer(1100,700);xdo("click","--repeat",1,"--delay",35,5)
+            edit_y,restore_points=settle_scroll(restore_before,reopened,0.,True,original_y)
             assert edit_y==original_y and edit_y>100
+            screenshot("edit-exact-restored-offset")
+            # The exact restored offset is now independently acknowledged.
+            # One separate physical notch exposes the note input in Edit mode,
+            # whose content has a taller scroll range than Read mode.
+            expose_before=len(actions())
+            pointer(1100,700);xdo("click","--repeat",1,"--delay",35,5)
+            input_y,expose_input_points=settle_scroll(
+                expose_before,reopened,edit_y,True,edit_y+240.)
             screenshot("visible-edit-note")
             field,pt=wait(lambda:visible_control(field_key,True))
             original=field["text"];field_ref=tuple(field["ref"])
@@ -506,7 +514,7 @@ def proof():
             wait(exact_first_input)
             assert 20 in keyed("shell-mode-gm")["states"]
             before_dirty=len(actions())
-            before_dirty_y=edit_y
+            before_dirty_y=input_y
             pointer(1100,700);xdo("click",4)
             xdo("type","_STILL_LOCAL")
             ny,dirty_points=settle_scroll(before_dirty,reopened,before_dirty_y,False)
@@ -537,7 +545,7 @@ def proof():
             pixel_diff=subprocess.run(["compare","-metric","AE",str(OUT/"held-before.png"),str(OUT/"held-after.png"),"null:"],capture_output=True,text=True)
             assert pixel_diff.returncode==0,pixel_diff.stderr
             click("stop");wait(lambda:wire_count("presentation.stop")==1 and not window("Player preview"))
-            (OUT/"measurements.json").write_text(json.dumps(dict(session=sy,thread=cy,npc=ny,npc_clean=original_y,edit_clean=before_dirty_y,reveal_scroll_points=reveal_points,restore_scroll_points=restore_points,dirty_scroll_points=dirty_points,dirty_draft_retained=True,session_tab=ST,thread_tab=CT,npc_tab=reopened,native_sha256=HASHES["native"],host_sha256=HASHES["host"]),indent=2))
+            (OUT/"measurements.json").write_text(json.dumps(dict(session=sy,thread=cy,npc=ny,npc_clean=original_y,edit_clean=edit_y,edit_interaction=input_y,reveal_scroll_points=reveal_points,restore_scroll_points=restore_points,expose_input_points=expose_input_points,dirty_scroll_points=dirty_points,dirty_draft_retained=True,session_tab=ST,thread_tab=CT,npc_tab=reopened,native_sha256=HASHES["native"],host_sha256=HASHES["host"]),indent=2))
         finally:
             for p in reversed(PROCESSES):
                 if p.poll() is None:p.terminate()
@@ -568,13 +576,14 @@ save_result=trace[save_index+1]["result"]
 assert save_result["state"]==rr[1]["state"] and save_result["campaignId"]==rr[1]["campaignId"]
 sent=[r for r in trace if r["phase"]=="sent"]
 actions=[r["params"]["action"] for r in sent if r["method"]=="workspace.apply"]
-reveal=m["reveal_scroll_points"];restore=m["restore_scroll_points"];points=m["dirty_scroll_points"]
-assert all(1<=len(p)<=8 for p in (reveal,restore,points))
-assert reveal[-1]==0 and restore[-1]==m["edit_clean"] and points[-1]==m["npc"]
+reveal=m["reveal_scroll_points"];restore=m["restore_scroll_points"];expose=m["expose_input_points"];points=m["dirty_scroll_points"]
+assert all(1<=len(p)<=8 for p in (reveal,restore,expose,points))
+assert reveal[-1]==0 and restore[-1]==m["edit_clean"] and expose[-1]==m["edit_interaction"] and points[-1]==m["npc"]
 assert all(b<a for a,b in zip([m["npc_clean"]]+reveal,reveal)),reveal
 assert all(b>a for a,b in zip([0.]+restore,restore)),restore
-assert all(b<a for a,b in zip([m["edit_clean"]]+points,points)),points
-extra=reveal+restore+points
+assert all(b>a for a,b in zip([m["edit_clean"]]+expose,expose)),expose
+assert all(b<a for a,b in zip([m["edit_interaction"]]+points,points)),points
+extra=reveal+restore+expose+points
 assert [action["kind"] for action in actions]==["setPosition","focus","setPosition","focus","setPosition","focus","navigate","navigate","navigate","navigate","close","reopen","split","move"]+["setPosition"]*len(extra)+["saveLayout"]
 assert [a["tabId"] for a in actions if a["kind"]=="setPosition"]==[NT,CT,ST]+[m["npc_tab"]]*len(extra)
 assert [a["position"]["scrollY"] for a in actions if a["kind"]=="setPosition"]==[m["npc_clean"],m["thread"],m["session"]]+extra
