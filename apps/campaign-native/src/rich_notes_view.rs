@@ -65,6 +65,7 @@ enum Event {
     KeepContinuous,
     DiscardContinuous,
     ContinuousMark(rune::Mark),
+    ContinuousBlockStyle(rune::Block),
     ApplyWidth,
     DiscardWidth,
     OpenCopy,
@@ -1700,6 +1701,17 @@ impl RichNotesEditor {
                     .toggle_mark(mark);
                 return Ok(());
             }
+            Event::ContinuousBlockStyle(block) => {
+                self.current_continuous()?;
+                return self
+                    .continuous_work
+                    .as_mut()
+                    .expect("checked work")
+                    .run
+                    .as_mut()
+                    .expect("checked run")
+                    .set_body_block(block);
+            }
             Event::DiscardDetached if self.continuous_work.is_some() => {
                 self.discard_detached();
                 return Ok(());
@@ -1954,6 +1966,7 @@ impl RichNotesEditor {
             | Event::KeepContinuous
             | Event::DiscardContinuous
             | Event::ContinuousMark(_)
+            | Event::ContinuousBlockStyle(_)
             | Event::ApplyWidth
             | Event::DiscardWidth
             | Event::OpenCopy
@@ -2264,7 +2277,7 @@ fn rich_notes_view_inner<S: 'static>(
     if editor.copy_scope.is_some() {
         body = body.child(renderer.button(
             "continuous-open",
-            "Continuous paragraph editor…",
+            "Continuous paragraph, quote or heading editor…",
             editor.image_work.is_none() && !editor.detached_dirty(),
             Event::OpenContinuous,
         ));
@@ -2580,7 +2593,7 @@ impl<S: 'static> Renderer<'_, S> {
             .gap(8.)
             .key(format!("{}-continuous-{}", self.prefix, work.nonce))
             .child(muted(
-                "Private continuous text · edit one canonical paragraph run or one H1/H2/H3 heading in a root or column block. Basic marks use native formatting, clipboard and local Undo/Redo. Other columns, images, mentions, opaque blocks and unsupported marks stay separate.",
+                "Private continuous text · edit one canonical paragraph/quote run or one H1/H2/H3 heading in a root or column block. Native selection, basic marks, clipboard and local Undo/Redo share this input. Paragraph and Quote styles work in body runs only; select a whole soft-break block to change its style. Partial rich paste merges into the retained boundary block style. Other columns, images, mentions, opaque blocks and unsupported marks stay separate.",
             ))
             .child(self.button(
                 "continuous-discard",
@@ -2618,7 +2631,7 @@ impl<S: 'static> Renderer<'_, S> {
         }
         let Some(run) = &work.run else {
             panel = panel.child(muted(
-                "Choose one canonical paragraph run or one H1/H2/H3 heading. Other content stays unchanged.",
+                "Choose one canonical paragraph/quote run or one H1/H2/H3 heading. Other content stays unchanged.",
             ));
             for choice in &work.choices {
                 panel = panel.child(self.button(
@@ -2676,6 +2689,9 @@ impl<S: 'static> Renderer<'_, S> {
         .key(format!("{}-continuous-input", self.prefix))
         .label(match run.kind.heading_level() {
             Some(level) => format!("Continuous private H{level} heading"),
+            None if run.kind == continuous::RunKind::MixedBody => {
+                "Continuous private note paragraphs and quotes".to_string()
+            }
             None => "Continuous private note paragraphs".to_string(),
         })
         .w_full()
@@ -2691,7 +2707,7 @@ impl<S: 'static> Renderer<'_, S> {
         .border(1., tint("#52686e"))
         .color(tint("#eee7da"))
         .max_len(continuous::MAX_RUN_BYTES)
-        .return_inserts_newline(run.kind == continuous::RunKind::Paragraph)
+        .return_inserts_newline(run.kind.heading_level().is_none())
         .on_edit(move |s: &mut S| {
             let allowed = admission(s);
             lens(s).continuous_input(nonce, allowed)
@@ -2706,20 +2722,37 @@ impl<S: 'static> Renderer<'_, S> {
         if run.kind.heading_level().is_some() {
             field = field.single_line();
         }
-        panel
+        panel = panel
             .child(muted(format!(
                 "Editing original {} · Keep only updates the owner draft, not the campaign or player output.",
                 run.label(),
             )))
             .child(first)
-            .child(second)
-            .child(field)
-            .child(self.button(
-                "continuous-keep",
-                "Keep rich edit in owner draft",
-                true,
-                Event::KeepContinuous,
-            ))
+            .child(second);
+        if run.kind.heading_level().is_none() {
+            panel = panel.child(
+                row()
+                    .gap(4.)
+                    .child(self.button(
+                        "continuous-paragraph",
+                        "Paragraph",
+                        true,
+                        Event::ContinuousBlockStyle(rune::Block::Paragraph),
+                    ))
+                    .child(self.button(
+                        "continuous-quote",
+                        "Quote",
+                        true,
+                        Event::ContinuousBlockStyle(rune::Block::Quote),
+                    )),
+            );
+        }
+        panel.child(field).child(self.button(
+            "continuous-keep",
+            "Keep rich edit in owner draft",
+            true,
+            Event::KeepContinuous,
+        ))
     }
     fn range_picker(&self, work: &RangeWork, side: RangeSide, current: bool) -> El {
         let (name, key, picker) = match side {
@@ -4277,6 +4310,223 @@ mod tests {
         assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &raw);
         click(&mut rt, "notes-structure-redo");
         assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &exact);
+    }
+
+    #[test]
+    fn actual_rune_continuous_mixed_body_cross_block_format_clipboard_ime_and_history() {
+        use rune::{Block, ClipboardContent, Key, KeyEvent, Mark, Mods};
+        let raw = json!([
+            {"type":"column_group","future":{"keep":true},"children":[
+                {"type":"column","width":"39%","children":[
+                    {"type":"p","children":[{"text":"PRIVATE body","bold":true}]},
+                    {"type":"blockquote","children":[{"text":"PRIVATE quote"}]},
+                    {"type":"h1","children":[{"text":"Untouched heading","bold":true}]},
+                    {"type":"blockquote","children":[{"text":"False mark barrier","italic":false}]},
+                    {"type":"futureWidget","children":[{"text":"Opaque"}],"metadata":{"keep":[1,null]}}
+                ]},
+                {"type":"column","width":"61%","extra":true,"children":[{"type":"p","children":[{"text":"Other column","underline":true}]}]}
+            ]},
+            {"type":"img","url":"assets/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.webp","caption":[{"text":"Private caption"}],"children":[{"text":""}]}
+        ]);
+        let mut editor = RichNotesEditor::new(RichNoteDocument::from_value(raw.clone()).unwrap());
+        let scope = copy_scope_for(&editor);
+        editor.bind_images(Some(scope.owner.clone()));
+        editor.bind_copy(Some(scope));
+        let mut rt = Runtime::new(Fixture { editor }, view, (1000., 1800.), Env::new(true, 1.));
+        let board = rune::clipboard::memory();
+        rt.use_clipboard(&board);
+        settle(&mut rt);
+        click(&mut rt, "notes-continuous-open");
+        assert!(
+            rt.find("notes-continuous-run-column-0-0-start-2-h1")
+                .is_some()
+        );
+        assert!(rt.find("notes-continuous-run-column-0-1-start-0").is_some());
+        assert!(
+            rt.find("notes-continuous-run-column-0-0-start-3-body")
+                .is_none()
+        );
+        click(&mut rt, "notes-continuous-run-column-0-0-start-0-body");
+        assert!(rt.find("notes-continuous-quote").is_some());
+        assert!(rt.find("notes-continuous-paragraph").is_some());
+        let focus = |rt: &mut Runtime<Fixture>| {
+            rt.update(|_, tx| tx.focus_when_shown("notes-continuous-input", true));
+            settle(rt);
+        };
+        let command = |rt: &mut Runtime<Fixture>, ch| {
+            rt.key(KeyEvent {
+                key: Key::Command(ch),
+                mods: Mods {
+                    cmd: true,
+                    ..Mods::default()
+                },
+            });
+            settle(rt);
+        };
+        let edit = |r: &Runtime<Fixture>| {
+            r.state
+                .editor
+                .continuous_work
+                .as_ref()
+                .unwrap()
+                .run
+                .as_ref()
+                .unwrap()
+                .edit
+                .clone()
+        };
+        focus(&mut rt);
+        command(&mut rt, 'a');
+        assert_eq!(edit(&rt).selected(), "PRIVATE body\nPRIVATE quote");
+        assert_eq!(edit(&rt).blocks(), &[Block::Paragraph, Block::Quote]);
+        command(&mut rt, 'i');
+        let marked = edit(&rt);
+        for (start, end) in [
+            (0, "PRIVATE body".len()),
+            ("PRIVATE body\n".len(), marked.text.len()),
+        ] {
+            assert!(
+                marked
+                    .marks()
+                    .iter()
+                    .any(|m| m.mark == Mark::Italic && m.start <= start && m.end >= end)
+            );
+        }
+        click(&mut rt, "notes-continuous-quote");
+        assert_eq!(edit(&rt).blocks(), &[Block::Quote, Block::Quote]);
+        assert_eq!(edit(&rt).marks(), marked.marks());
+        focus(&mut rt);
+        command(&mut rt, 'a');
+        click(&mut rt, "notes-continuous-paragraph");
+        assert_eq!(edit(&rt).blocks(), &[Block::Paragraph, Block::Paragraph]);
+        assert_eq!(edit(&rt).marks(), marked.marks());
+        focus(&mut rt);
+        command(&mut rt, 'z');
+        assert_eq!(edit(&rt).blocks(), &[Block::Quote, Block::Quote]);
+        command(&mut rt, 'z');
+        assert_eq!(edit(&rt).blocks(), &[Block::Paragraph, Block::Quote]);
+        command(&mut rt, 'a');
+        command(&mut rt, 'c');
+        let copied = board.content().unwrap();
+        assert_eq!(copied.text(), "PRIVATE body\nPRIVATE quote");
+        let html = copied.html().unwrap();
+        assert!(html.contains("<p") && html.contains("<blockquote"));
+        command(&mut rt, 'x');
+        assert!(edit(&rt).text.is_empty());
+        command(&mut rt, 'z');
+        assert_eq!(edit(&rt).blocks(), &[Block::Paragraph, Block::Quote]);
+        command(&mut rt, 'a');
+        rt.paste_content(
+            ClipboardContent::new("First\nSecond")
+                .with_html("<p><strong>First</strong></p><blockquote><em>Second</em></blockquote>"),
+        );
+        settle(&mut rt);
+        assert_eq!(edit(&rt).text, "First\nSecond");
+        assert_eq!(edit(&rt).blocks(), &[Block::Paragraph, Block::Quote]);
+        rt.ime(rune::Ime::Preedit("追加".into(), None, Vec::new()));
+        settle(&mut rt);
+        assert!(rt.state.editor.has_composition());
+        assert!(
+            rt.state
+                .editor
+                .preview_continuous_candidate(rt.state.editor.ui_guard())
+                .is_err()
+        );
+        rt.ime(rune::Ime::Commit("追加".into()));
+        settle(&mut rt);
+        assert_eq!(edit(&rt).text, "First\nSecond追加");
+        assert_eq!(edit(&rt).blocks(), &[Block::Paragraph, Block::Quote]);
+        rt.set_viewport((520., 1800.), 1.);
+        settle(&mut rt);
+        let active = rt.state.editor.continuous_work.as_ref().unwrap();
+        assert!(rt.state.editor.continuous_scope_current(active));
+        let edited_blocks = active.run.as_ref().unwrap().replacement().unwrap();
+        assert_eq!(
+            edited_blocks[0],
+            json!({"type":"p","children":[{"text":"First","bold":true}]})
+        );
+        assert_eq!(edited_blocks[1]["type"], "blockquote");
+        let quote_leaves = edited_blocks[1]["children"].as_array().unwrap();
+        assert_eq!(
+            quote_leaves
+                .iter()
+                .map(|leaf| leaf["text"].as_str().unwrap())
+                .collect::<String>(),
+            "Second追加"
+        );
+        assert!(quote_leaves.iter().any(|leaf| {
+            leaf["italic"] == true
+                && leaf["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("Second"))
+        }));
+        let mut expected = raw.clone();
+        expected[0]["children"][0]["children"][0] = edited_blocks[0].clone();
+        expected[0]["children"][0]["children"][1] = edited_blocks[1].clone();
+        assert_eq!(
+            rt.state
+                .editor
+                .preview_continuous_candidate(rt.state.editor.ui_guard())
+                .unwrap(),
+            expected
+        );
+        assert_eq!(rt.state.editor.document().as_value(), &raw);
+        click(&mut rt, "notes-continuous-keep");
+        assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &expected);
+        click(&mut rt, "notes-structure-undo");
+        assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &raw);
+        click(&mut rt, "notes-structure-redo");
+        assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &expected);
+    }
+
+    #[test]
+    fn continuous_mixed_body_stale_mount_cannot_keep_or_restyle() {
+        let raw = json!([
+            {"type":"p","children":[{"text":"One"}]},
+            {"type":"blockquote","children":[{"text":"Two"}]}
+        ]);
+        let mut editor = RichNotesEditor::new(RichNoteDocument::from_value(raw.clone()).unwrap());
+        let scope = copy_scope_for(&editor);
+        editor.bind_images(Some(scope.owner.clone()));
+        editor.bind_copy(Some(scope.clone()));
+        editor.apply_event(Event::OpenContinuous).unwrap();
+        let nonce = editor.continuous_work.as_ref().unwrap().nonce;
+        editor
+            .continuous_input(nonce, true)
+            .insert(" Private input");
+        let staged = editor
+            .continuous_work
+            .as_ref()
+            .unwrap()
+            .run
+            .as_ref()
+            .unwrap()
+            .edit
+            .clone();
+        editor.bind_copy(None);
+        editor.bind_copy(Some(scope));
+        assert!(
+            editor
+                .apply_event(Event::ContinuousBlockStyle(rune::Block::Quote))
+                .is_err()
+        );
+        assert!(editor.keep_continuous().is_err());
+        assert_eq!(
+            editor
+                .continuous_work
+                .as_ref()
+                .unwrap()
+                .run
+                .as_ref()
+                .unwrap()
+                .edit,
+            staged
+        );
+        editor.continuous_input(nonce, true).insert("LATE");
+        assert_eq!(editor.retained_detached().0, "LATE");
+        editor.discard_continuous();
+        editor.discard_detached();
+        assert_eq!(editor.candidate().unwrap().as_value(), &raw);
     }
 
     #[test]

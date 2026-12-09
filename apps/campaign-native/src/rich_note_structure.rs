@@ -670,6 +670,12 @@ pub(crate) fn canonical_paragraph_leaves(value: &Value) -> Option<&[Value]> {
     let leaves = exact_element(value, "p")?;
     leaves.iter().all(simple_leaf).then_some(leaves.as_slice())
 }
+/// Canonical direct text quote accepted by the bounded continuous body editor.
+/// Nested or metadata-bearing quote elements stay outside this projection.
+pub(crate) fn canonical_quote_leaves(value: &Value) -> Option<&[Value]> {
+    let leaves = exact_element(value, "blockquote")?;
+    leaves.iter().all(simple_leaf).then_some(leaves.as_slice())
+}
 /// Canonical heading block accepted by the bounded continuous heading editor.
 pub(crate) fn canonical_heading_leaves<'a>(value: &'a Value, heading: &str) -> Option<&'a [Value]> {
     if !matches!(heading, "h1" | "h2" | "h3") {
@@ -2081,9 +2087,9 @@ impl StructureHistory {
         self.apply_range_plan(document, plan)
     }
     /// Continuous native rich editing is a local replacement of exactly one
-    /// previously admitted canonical paragraph run or single H2 in a
-    /// recognized root or column block container. It never reconstructs sibling blocks or
-    /// parent metadata or weakens the exact raw + epoch checks.
+    /// previously admitted canonical paragraph/quote run or single H1–H3
+    /// in a recognized root or column block container. It never reconstructs
+    /// sibling blocks or parent metadata or weakens the exact raw + epoch checks.
     fn continuous_patch(
         &self,
         document: &RichNoteDocument,

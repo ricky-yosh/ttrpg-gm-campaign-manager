@@ -56,7 +56,7 @@ historical receipt detail and earlier references.
 | B6 | Story thread title/origin/status, public/private separation, rich notes, links and status-grouped directory. [Story threads](story-threads.md) | **Partial** — typed thread pages, private/public rules, origins and directory are verified in bounded flows; complete rich editing and integration coverage remain. [Records audit](audit-records.md) |
 | B7 | Game sessions: metadata, upcoming/previous, four note documents, ordered beats and status, stable references, quick capture, draft/cancel, persisted review history. [Sessions](sessions.md) | **Partial** — persistence, beats, references and exact private [accepted beat read detail](native-session-beat-read-proof.md) are verified in focused paths; complete specialized authoring and migration parity remain. [Records audit](audit-records.md) |
 | B8 | Explicit stable-ID/kind links, computed backlinks, graceful missing targets, rename resolution, archive/delete lifecycle. [Data model](data-model.md), [owner lifecycle decision](product-readiness/decisions.md#current-migration-decisions-and-open-owner-questions) | **Partial** — generic links, archive-first lifecycle, and private note mentions/backlinks have focused evidence; broad backlink browsing and cross-feature parity remain. [Records audit](audit-records.md) |
-| B9 | Rich notes preserve Plate document data (including images, columns, captions, unknown nodes); native editable equivalent, selection/clipboard/IME/undo, no lossy conversion. [Visual notes](data-model.md#visual-notes-and-document-format) | **Partial** — structural editing, clipboard fragments, range operations, [continuous canonical root paragraphs](native-continuous-rich-note-proof.md), [bounded nested column runs](native-continuous-column-notes-proof.md), [recognized nested column insertion](native-nested-column-insertion-proof.md), [explicit same-column range operations](native-note-column-range-proof.md), [one additional exact nested-column range level](native-note-nested-column-range-proof.md), [bounded single-H2 continuous editing](native-h2-continuous-proof.md), [bounded canonical H1/H3 and literal single-line clipboard guard](native-h1-h3-continuous-proof.md), and [exact image and column width controls](native-note-width-proof.md) have focused proof; cross-column selection, arbitrary nested block editing and broader IME/interoperability remain. [Records audit](audit-records.md), [UX/workspace audit](audit-ux-workspace.md) |
+| B9 | Rich notes preserve Plate document data (including images, columns, captions, unknown nodes); native editable equivalent, selection/clipboard/IME/undo, no lossy conversion. [Visual notes](data-model.md#visual-notes-and-document-format) | **Partial** — structural editing, clipboard fragments, range operations, [continuous canonical root paragraphs](native-continuous-rich-note-proof.md), [bounded nested column runs](native-continuous-column-notes-proof.md), [recognized nested column insertion](native-nested-column-insertion-proof.md), [explicit same-column range operations](native-note-column-range-proof.md), [one additional exact nested-column range level](native-note-nested-column-range-proof.md), [bounded single-H2 continuous editing](native-h2-continuous-proof.md), [bounded canonical H1/H3 and literal single-line clipboard guard](native-h1-h3-continuous-proof.md), [mixed canonical paragraphs and quotes](native-mixed-body-continuous-proof.md), and [exact image and column width controls](native-note-width-proof.md) have focused proof; cross-column selection, arbitrary nested block editing and broader IME/interoperability remain. [Records audit](audit-records.md), [UX/workspace audit](audit-ux-workspace.md) |
 | B10 | Image import and conversion: content sniffing, still PNG/JPEG/WebP, size/pixel/decoder limits, orientation and alpha, WebP reuse, no recompression on save, nonblocking prep, one accepted undoable edit. [Image import](image-import.md) | **Partial** — shared media preparation and bounded native jobs are verified; full artwork/note/beat integration and performance across all paths remain. [Records audit](audit-records.md) |
 
 ## Phase C — Maps, exploration and tactics
@@ -130,29 +130,28 @@ historical receipt detail and earlier references.
   policy and redistribution approval remain separate from feature tests and the
   Apache-2.0 application license. See [Linux distribution](linux-native-distribution.md)
   and [final candidate notice review](linux-final-candidate-notice-review.md).
-- **Latest parity-branch verification reported:** product commit `7387368`
-  passed 327 headless all-feature tests (70 CLI), 561 native all-feature tests
-  (two ignored opt-in tests), locked native build, and format/strict Clippy in
-  both workspaces. Latest actual focused milestones include
-  [nested same-column rich range](native-note-nested-column-range-proof.md),
-  [selected map Location preview and Back retention](native-map-selected-location-proof.md),
-  and [workspace heartbeat action guard](native-workspace-heartbeat-guard-proof.md).
-  Earlier focused passes include
-  [H1/H3 continuous notes](native-h1-h3-continuous-proof.md),
-  [Thread reminder recovery](native-thread-player-reminder-recovery-proof.md)
-  and [multi-point ruler](native-ruler-multipoint-proof.md).
-  The previous frozen [107-case aggregate](native-regression-dispositions.md#separately-frozen-fa861d5-latest-registry--completed-original-run-targeted-dispositions)
-  observed every case, with 101 original passes and six failures subsequently
-  corrected in separately verified targeted runs; it remains nonpassing.
-  The frozen 110-case run from `21b9b7f` remains in progress and is separately
-  recorded, including original failures. The current product registry now has
-  113 cases. The earlier clean optimized product `30a5f0f` passed its
-  [14 focused synthetic qualification cases](native-release-candidate-stage-proof.md#third-complete-focused-qualification-all-14-passed);
-  a new clean optimized stage from `7387368` is in progress. The separate
-  [large aggregate transport fix](native-large-aggregate-transport-proof.md)
-  verified opening, inspecting, saving and reading valid image-bearing
-  campaigns larger than the former 128 MiB response limit. None of these
-  checks establish all parity or release gates complete.
+- **Latest parity-branch verification reported:** the bounded
+  [mixed paragraph/quote continuous editor](native-mixed-body-continuous-proof.md)
+  passed 595 native all-feature tests (two intentional opt-in ignores), all
+  eight focused tests, locked default-off build, format and strict Clippy;
+  the headless workspace passed 327 all-feature tests (including 70 actual
+  public CLI journeys), format and strict Clippy. Its exact pinned synthetic
+  X11 pair passed the cross-block native clipboard/style/history, explicit
+  owner Apply/Save, complete raw and held Player journey. Prior scoped proofs
+  include [NPC private note leaf recovery](native-npc-note-leaf-recovery-proof.md),
+  [Thread private note leaf recovery](native-thread-note-leaf-recovery-proof.md),
+  [selected map marker metadata](native-selected-marker-preview-proof.md), and
+  [Linux directory accessibility correction](native-directory-a11y-diagnostic.md).
+  The current registry has 120 cases, not a whole-current pass. Earlier frozen
+  aggregates remain nonpassing (107 cases: 101 pass; 110 cases: 103 pass).
+  The latest completed clean optimized stage is older product
+  [7387368, 20 focused passes](native-7387368-optimized-stage-proof.md);
+  a clean stage for 81298de stopped at its disk reserve safeguard, and a
+  separate retry is underway. Its exact newer evidence and later mixed
+  editor have not yet completed release qualification. The [large aggregate
+  transport fix](native-large-aggregate-transport-proof.md) verifies valid
+  image-bearing campaigns beyond the former 128 MiB response limit. None
+  of these checks establishes all parity or release gates complete.
 
 Do not retire the reference app, alter original campaign data, or claim release
 readiness from a focused test or virtual display. Update the detailed domain

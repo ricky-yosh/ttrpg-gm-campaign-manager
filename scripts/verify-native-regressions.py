@@ -85,6 +85,7 @@ CASES = {
     "note-continuous-columns": Case("verify-note-continuous-x11.py", "system-python", args=("--columns",), exact_sibling=True),
     "note-h2-continuous": Case("verify-note-h2-x11.py", "system-python", timeout=900, exact_sibling=True),
     "note-h1-h3-continuous": Case("verify-note-h1-h3-x11.py", "system-python", timeout=900, exact_sibling=True),
+    "note-mixed-body-continuous": Case("verify-note-mixed-body-x11.py", "system-python", timeout=900, exact_sibling=True),
     "note-widths": Case("verify-note-widths-x11.py", "system-python", timeout=900, exact_sibling=True),
     "note-rich-cut": Case("verify-note-rich-cut-x11.py", "system-python", timeout=900),
     "note-rich-fragment": Case("verify-note-rich-fragment-x11.py", "system-python", timeout=900),
