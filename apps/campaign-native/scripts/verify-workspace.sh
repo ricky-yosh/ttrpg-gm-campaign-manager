@@ -18,7 +18,18 @@ from pathlib import Path
 src,dst=map(Path,sys.argv[1:])
 for name in ("workspace-journey.json","workspace-reorder.json"):
     data=json.loads((src/name).read_text())
-    for e in data["events"]:e["t"]=e["t"]*1.8+1.0
+    shift=0.0
+    first_layout_switch=True
+    for e in data["events"]:
+        e["t"]=e["t"]*1.8+1.0+shift
+        key=e.get("key")
+        if name=="workspace-journey.json" and key=="save-layout-as":
+            # Allow Save as to finish and checkpoint before its result is inspected.
+            shift+=3.0
+        elif name=="workspace-journey.json" and key=="layout-1" and first_layout_switch:
+            # Leave several frames for the pending-switch prompt before Cancel.
+            shift+=2.5
+            first_layout_switch=False
     (dst/name).write_text(json.dumps(data))
     if name=="workspace-journey.json":
         data["events"].insert(0,{"t":.1,"window":"gm","type":"resize","dh":1040,"dur":.2})
@@ -28,11 +39,16 @@ PY_SCALE
 capture() {
     local name="$1" window="$2" time="$3"
     time=$(python3 -c "print(float('$time')*1.8+1.0)")
-    local replay="$script" args=()
+    local replay="$script" args=() tree_args=()
     if [[ "$window" == gm ]]; then args=(--size 1200x1800); else replay="$player_script"; fi
+    if [[ "$name" == layout-confirmation ]]; then
+        # One replay records the named-layout state before switching and the
+        # pending confirmation after switching, before the scripted Cancel.
+        tree_args=(--tree-at "17.10,19.00")
+    fi
     CAMPAIGN_DEVELOPMENT_FIXTURE_PATH="$work/$name.campaign" \
         "$binary" --realtime --window "$window" "${args[@]}" --scale 1 --script "$replay" --at "$time" \
-        --snap "$out/$name.png" --tree "$out/$name.json"
+        --snap "$out/$name.png" --tree "$out/$name.json" "${tree_args[@]}"
 }
 capture horizontal gm 2.5
 capture back gm 3.0
@@ -40,10 +56,10 @@ capture forward gm 3.30
 capture draft-guard gm 4.35
 capture closed gm 5.20
 capture reopened-tab gm 5.55
-capture layout-confirmation gm 8.0
-capture final gm 9.75
-capture final-preview gm 10.40
-capture player player 9.75
+capture layout-confirmation gm 10.25
+capture final gm 12.70
+capture final-preview gm 13.50
+capture player player 12.70
 CAMPAIGN_DEVELOPMENT_FIXTURE_PATH="$work/reorder.campaign" \
     "$binary" --realtime --window gm --scale 1 --script "$reorder_script" --at 3.79 \
     --snap "$out/reorder.png" --tree "$out/reorder.json"
@@ -135,6 +151,16 @@ assert any(e.get("key")=="t-tab-4" for e in reopened["elements"])
 prompt,n=capture("layout-confirmation")
 assert "workspace-confirmation" in json.dumps(prompt)
 assert "Keep editing" in json.dumps(prompt)
+
+def checkpoint(name):
+    doc=json.loads((out/name).read_text())
+    return doc,names(doc["accessibility"])
+pre_switch,pre_names=checkpoint("layout-confirmation.0.json")
+assert pre_names.get("layout-9")=="Session Run",pre_names
+assert pre_names.get("layout-switcher-open","").startswith("Session Run"),pre_names
+pending,pending_names=checkpoint("layout-confirmation.1.json")
+assert "workspace-confirmation" in json.dumps(pending),pending_names
+assert pending_names.get("layout-pending-cancel")=="Keep editing",pending_names
 
 final,n=capture("final")
 assert n["selected-npc"]=="Mira of the Lantern",n
