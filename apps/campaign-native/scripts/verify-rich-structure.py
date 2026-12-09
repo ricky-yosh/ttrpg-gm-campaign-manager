@@ -127,6 +127,26 @@ def capture(name, owner, save=True):
         expected_npc["notes"][0]["children"][0]["bold"]=True
         expected_npc["notes"].insert(2,{"type":"h2","children":[{"text":"PRIVATE_NEW_HEADING"}]})
         end=t+12.4
+    elif owner=="nested":
+        prefix="session-whereLeftOff"
+        tap(t,"workspace-sessions")
+        tap(t+1,"directory-2-story-0")
+        tap(t+2,"session-edit")
+        tap(t+3,prefix+"-structure-toggle")
+        tap(t+4,prefix+"-select-block-0")
+        tap(t+5,prefix+"-insert-after-columns-0")
+        tap(t+6,prefix+"-select-block-1-c0-c0")
+        tap(t+7,prefix+"-insert-after-columns-1-c0-c0")
+        tap(t+8,prefix+"-structure-undo")
+        tap(t+9,prefix+"-structure-redo")
+        tap(t+10,prefix+"-leaf-1-c0-c1-c0-c0-c0")
+        type_at(t+10.3,"PRIVATE_NESTED_COLUMN")
+        expected_session["whereLeftOff"].insert(1,{"type":"column_group","children":[
+            {"type":"column","width":"50%","children":[*note(""),{"type":"column_group","children":[
+                {"type":"column","width":"50%","children":note("PRIVATE_NESTED_COLUMN")},
+                {"type":"column","width":"50%","children":note("")}]}]},
+            {"type":"column","width":"50%","children":note("")}]})
+        end=t+13
     elif owner=="session":
         prefix="session-whereLeftOff"
         tap(t,"workspace-sessions")
@@ -186,14 +206,20 @@ def capture(name, owner, save=True):
         assert actual==(npc,session,thread,None),actual
     else:
         assert actual==(expected_npc,expected_session,expected_thread,None),actual
+    owner_kind = "session" if owner == "nested" else owner
     for method in ["npc.update","session.update","thread.update"]:
-        assert sent(wire, method)==int(save and method==f"{owner}.update"),(method,wire)
+        assert sent(wire, method)==int(save and method==f"{owner_kind}.update"),(method,wire)
+    if owner == "nested":
+        exact = [(r["phase"], r["method"], r.get("ok")) for r in wire
+                 if r["method"] in {"session.update", "campaign.save"}]
+        assert exact == [("sent", "session.update", None), ("ack", "session.update", True),
+                         ("sent", "campaign.save", None), ("ack", "campaign.save", True)], exact
     assert not any(r["phase"]=="sent" and r["method"] in {"presentation.stage","presentation.play","presentation.layers.apply","presentation.tabs.apply"} for r in wire)
     return path,tree
 
 
 cases = [("npc-dirty", "npc", False), ("npc-saved", "npc", True),
-         ("session-saved", "session", True), ("thread-saved", "thread", True)]
+         ("nested-columns", "nested", True), ("session-saved", "session", True), ("thread-saved", "thread", True)]
 for name,owner,save in cases:
     if len(sys.argv)>2 and name != sys.argv[2]:
         continue

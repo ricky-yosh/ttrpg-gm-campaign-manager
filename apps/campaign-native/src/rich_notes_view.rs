@@ -3020,6 +3020,7 @@ impl<S: 'static> Renderer<'_, S> {
                     ("quote", NewBlock::Quote),
                     ("bullets", NewBlock::BulletedList),
                     ("numbered", NewBlock::NumberedList),
+                    ("columns", NewBlock::TwoColumns),
                 ],
                 structure::InsertKind::RootBlock => vec![
                     ("paragraph", NewBlock::Paragraph),

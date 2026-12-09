@@ -1634,8 +1634,16 @@ impl StructureHistory {
         let (parent, index) = split_node(&path)?;
         let patch = match action {
             Action::InsertBefore(block) | Action::InsertAfter(block) => {
-                if block == NewBlock::TwoColumns && !parent.is_empty() {
-                    return Err("Insert a new column group only at the root; existing column structure is preserved.".into());
+                if block == NewBlock::TwoColumns && container != Container::Blocks {
+                    return Err("Insert a new column group only beside a document or recognized column block.".into());
+                }
+                // A canonical group adds column, paragraph, and text-leaf
+                // path steps to its insertion path. Keep its editable leaves
+                // within the same path budget enforced by `indices`.
+                if block == NewBlock::TwoColumns && guard.path.steps.len() + 3 >= MAX_PATH_DEPTH {
+                    return Err(
+                        "This column depth leaves no room for editable nested column text.".into(),
+                    );
                 }
                 if (container == Container::ListItems) != (block == NewBlock::ListItem) {
                     return Err("Insert a list item only in a classic list; insert a block in a document or column.".into());
@@ -3322,10 +3330,72 @@ next"
         let info = h.selection_info(&doc, &nested).unwrap();
         assert_eq!(info.insertion, InsertKind::ColumnBlock);
         assert_eq!(info.removal, Removal::Unavailable);
+        let nested_group = h
+            .apply(&doc, &nested, Action::InsertAfter(NewBlock::TwoColumns))
+            .unwrap()
+            .document;
+        let mut expected_nested = doc.as_value().clone();
+        expected_nested[1]["children"][0]["children"]
+            .as_array_mut()
+            .unwrap()
+            .insert(
+                1,
+                json!({
+                    "type":"column_group","children":[
+                        {"type":"column","width":"50%","children":[p("")]},
+                        {"type":"column","width":"50%","children":[p("")]}
+                    ]
+                }),
+            );
+        assert_eq!(nested_group.as_value(), &expected_nested);
+        assert_eq!(
+            nested_group.as_value()[1]["children"][0]["children"][1],
+            json!({
+                "type":"column_group","children":[
+                    {"type":"column","width":"50%","children":[p("")]},
+                    {"type":"column","width":"50%","children":[p("")]}
+                ]
+            })
+        );
         assert!(
-            h.apply(&doc, &nested, Action::InsertAfter(NewBlock::TwoColumns))
+            !StructureHistory::selectable(&nested_group, &NotePath::root(1).child(0)),
+            "column membership is not a block sibling container"
+        );
+        assert!(h.guard(&nested_group, NotePath::root(1).child(0)).is_err());
+        let list_item = h.guard(&doc, NotePath::root(5).child(0)).unwrap();
+        assert!(
+            h.apply(&doc, &list_item, Action::InsertAfter(NewBlock::TwoColumns))
                 .is_err()
         );
+        assert!(
+            h.guard(&doc, NotePath::root(6).child(0)).is_err(),
+            "opaque container children are not an insertion route"
+        );
+        let inner = h
+            .guard(
+                &nested_group,
+                NotePath::root(1).child(0).child(1).child(0).child(0),
+            )
+            .unwrap();
+        let inner_changed = h
+            .apply(
+                &nested_group,
+                &inner,
+                Action::SetTextBlock(NewBlock::Heading(2)),
+            )
+            .unwrap()
+            .document;
+        assert_eq!(
+            inner_changed.as_value()[1]["children"][0]["children"][1]["children"][0]["children"][0],
+            json!({"type":"h2","children":[{"text":""}]})
+        );
+        assert_eq!(h.undo(&inner_changed).unwrap().document, nested_group);
+        assert_eq!(h.undo(&nested_group).unwrap().document, doc);
+        assert_eq!(h.redo(&doc).unwrap().document, nested_group);
+        assert_eq!(h.redo(&nested_group).unwrap().document, inner_changed);
+        assert_eq!(h.undo(&inner_changed).unwrap().document, nested_group);
+        assert_eq!(h.undo(&nested_group).unwrap().document, doc);
+        let nested = h.guard(&doc, NotePath::root(1).child(0).child(0)).unwrap();
         let changed = h
             .apply(&doc, &nested, Action::SetTextBlock(NewBlock::Heading(2)))
             .unwrap()
@@ -3341,6 +3411,31 @@ next"
         );
         let doc = h.undo(&changed).unwrap().document;
         assert_eq!(h.undo(&doc).unwrap().document, original);
+    }
+
+    #[test]
+    fn nested_column_insertion_respects_editable_path_budget() {
+        let mut nested = p("");
+        for _ in 0..31 {
+            nested = json!({"type":"column_group","children":[
+                {"type":"column","width":"50%","children":[nested]},
+                {"type":"column","width":"50%","children":[p("")]}
+            ]});
+        }
+        let document = document(json!([nested]));
+        let mut steps = Vec::new();
+        for _ in 0..31 {
+            steps.extend([PathStep::Child(0), PathStep::Child(0)]);
+        }
+        let path = NotePath { root: 0, steps };
+        let mut history = StructureHistory::default();
+        let guard = history.guard(&document, path).unwrap();
+        assert!(
+            history
+                .apply(&document, &guard, Action::InsertAfter(NewBlock::TwoColumns))
+                .is_err()
+        );
+        assert!(!history.can_undo());
     }
 
     #[test]
