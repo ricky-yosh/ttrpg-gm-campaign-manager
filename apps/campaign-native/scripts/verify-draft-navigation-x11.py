@@ -223,8 +223,28 @@ def main():
             wait(lambda:enabled("draft-nav-cancel"),"draft prompt")
             capture(gm_wid,"cancel-prompt")
             click("draft-nav-cancel")
-            wait(lambda:call(access,keyed("description-field"),TEXT,"GetText",GLib.Variant("(ii)",(0,-1)))[0]=="Synthetic discarded draft","exact retained draft")
-            click(second)
+            # The text is already present before Cancel, so observing it alone
+            # does not establish a completed transition out of the modal.
+            def after_cancel():
+                current=rows(True)
+                by_id={r["id"]:r for r in current if r["id"]}
+                draft=by_id.get("description-field",{})
+                source,target=by_id.get(first,{}),by_id.get(second,{})
+                cancel_gone=all(not k.startswith("draft-nav-") for k in by_id)
+                if not (cancel_gone and by_id.get("status",{}).get("name")=="Navigation canceled; working draft retained."
+                        and draft.get("text")=="Synthetic discarded draft" and 23 in source.get("states",[])
+                        and 23 not in target.get("states",[]) and ENABLED in target.get("states",[])):
+                    return None
+                ref=tuple(target["ref"])
+                actions=[call(access,ref,ACTION,"GetName",GLib.Variant("(i)",(i,)))[0]
+                         for i in range(props(access,ref,ACTION)["NActions"])]
+                if actions.count("click")!=1 or keyed(second)!=ref or ENABLED not in states(access,ref):
+                    return None
+                return ref,actions.index("click")
+            ref,index=wait(after_cancel,"completed Cancel, retained draft and exact second tab admission")
+            assert call(access,ref,ACTION,"DoAction",GLib.Variant("(i)",(index,)))[0],second
+            store("cancel-transition-admission",dict(source=first,target=second,ref=list(ref),actionIndex=index,
+                  status="Navigation canceled; working draft retained.",text="Synthetic discarded draft",singleDispatch=True))
             click("draft-nav-discard")
             wait(read_mode,"second read mode")
             click("npc-edit")
