@@ -7,12 +7,13 @@ if os.environ.get("CAMPAIGN_DIRECTORY_SCROLL_PROXY"):
         try:
             for line in sys.stdin:
                 req=json.loads(line)
-                log.write(json.dumps(dict(method=req["method"],phase="sent",params=req["params"]))+"\n")
+                log.write(json.dumps(dict(id=req["id"],method=req["method"],phase="sent",params=req["params"]))+"\n")
                 child.stdin.write(line);child.stdin.flush()
                 response=child.stdout.readline()
                 if not response:break
                 row=json.loads(response)
-                log.write(json.dumps(dict(method=req["method"],phase="ack",ok="result" in row,result=row.get("result")))+"\n")
+                if row.get("id") != req["id"]: raise AssertionError("host response id mismatch")
+                log.write(json.dumps(dict(id=row["id"],method=req["method"],phase="ack",ok="result" in row,result=row.get("result")))+"\n")
                 sys.stdout.write(response);sys.stdout.flush()
         finally:
             child.stdin.close()
@@ -238,24 +239,90 @@ def proof():
             xdo("windowactivate", "--sync", gm_wid)
 
             def registered():
-                # Ignore WM or other helper accessibles; inspect only the exact native process.
-                for ref in children(access, REGISTRY):
-                    pid = call(access, (DBUS_NAME, DBUS_PATH), DBUS_NAME, "GetConnectionUnixProcessID",
-                               GLib.Variant("(s)", (ref[0],)))[0]
-                    if pid == native.pid:
-                        return ref
-                return None
+                # Registry children may be retired while the native window
+                # remounts. Look up the current process-owned application;
+                # never select a same-named WM or helper application.
+                assert native.poll() is None,"exact native process exited"
+                matches=[]
+                for ref in children(access,REGISTRY):
+                    try:
+                        pid=call(access,(DBUS_NAME,DBUS_PATH),DBUS_NAME,"GetConnectionUnixProcessID",
+                                 GLib.Variant("(s)",(ref[0],)))[0]
+                    except GLib.Error:
+                        # No current bus owner for this registry child.
+                        continue
+                    if pid==native.pid:matches.append(ref)
+                assert len(matches)<=1,("ambiguous process-owned application",native.pid,matches)
+                return matches[0] if matches else None
 
-            app_ref = wait(registered)
-            gm_ref = wait(lambda: native_windows(access, app_ref).get("Campaign Manager"))
-            def light_rows():
-                found=[]
-                def descend(ref):
+            def current_gm_scope():
+                app=registered()
+                assert app is not None,("native application not currently registered",native.pid)
+                matches=[]
+                for ref in children(access,app):
                     props=properties(access,ref,A)
-                    found.append(dict(ref=ref,id=props.get("AccessibleId",""),name=props.get("Name","")))
-                    for child in children(access,ref):descend(child)
-                descend(gm_ref)
-                return found
+                    if props.get("Name")=="Campaign Manager":matches.append(ref)
+                assert len(matches)==1,("expected unique current native GM window",native.pid,app,matches)
+                gm=matches[0]
+                assert gm[0]==app[0],("GM window not under exact native application's bus owner",app,gm)
+                return app,gm
+
+            # Startup only waits for current registration/one exact window;
+            # all later tree reads independently resolve this scope anew.
+            wait(current_gm_scope)
+            def pane_viewport_key(key):
+                return key.startswith("pane-") and key.endswith("-viewport") and key[5:-9].isdigit()
+            def reserved_control(key):
+                return (key is not None and (key.startswith(("t-tab-","close-tab-","split-right-","move-tab-"))
+                    or key in {"workspace-back","workspace-forward","workspace-reopen","save-layout","layout-confirm-confirm","shell-mode-gm","shell-mode-presenter","stop"}))
+            class TreeObservationError(AssertionError):
+                def __init__(self,detail):
+                    super().__init__(json.dumps(detail,ensure_ascii=False))
+                    self.detail=detail
+            def light_rows(target_key=None):
+                def collect(prune_viewports=False):
+                    app,gm=current_gm_scope()
+                    found=[];seen=set();omitted=[]
+                    def descend(ref,ancestry):
+                        if ref in seen:raise AssertionError(("duplicate/cyclic current tree reference",ref,ancestry))
+                        seen.add(ref)
+                        key=""
+                        try:
+                            props=properties(access,ref,A)
+                            key=props.get("AccessibleId","")
+                            found.append(dict(ref=ref,id=key,name=props.get("Name","")))
+                            if prune_viewports and pane_viewport_key(key):
+                                omitted.append(key);return
+                            nested=children(access,ref)
+                        except GLib.Error as error:
+                            raise TreeObservationError(dict(error=repr(error),ref=ref,ancestorIds=ancestry,
+                                accessibleId=key,nativePid=native.pid,appRef=app,gmRef=gm)) from error
+                        for child in nested:descend(child,ancestry+[key])
+                    descend(gm,[])
+                    return found,app,gm,omitted
+                try:
+                    found,_,_,_=collect()
+                    return found
+                except TreeObservationError as error:
+                    # The normal proof traverses the complete current window.
+                    # If a directory's *content* exports a dangling child
+                    # after a scroll/mount, that unrelated subtree must not
+                    # prevent resolving an exact reserved workspace control.
+                    # Only after observing that precise keyed viewport failure
+                    # use a second fresh PID-bound tree, traversing all shell,
+                    # toolbar, pane strips and pane controls. No arbitrary
+                    # inaccessible node is silently ignored; controls are
+                    # siblings of these viewports in workspace_view.rs.
+                    ancestry=error.detail["ancestorIds"]+[error.detail["accessibleId"]]
+                    if not reserved_control(target_key) or not any(pane_viewport_key(key) for key in ancestry):
+                        raise
+                    found,app,gm,omitted=collect(prune_viewports=True)
+                    assert omitted,("scoped control tree did not locate actual keyed viewport",error.detail)
+                    with (OUT/"control-tree-scope-observations.jsonl").open("a") as log:
+                        log.write(json.dumps(dict(targetKey=target_key,fullTreeFailure=error.detail,
+                            scopedNativePid=native.pid,scopedAppRef=app,scopedGmRef=gm,omittedContentViewports=omitted,
+                            scopedControlTreeRows=len(found),scope="all current GM shell and workspace pane controls; no content viewport descendants"))+"\n")
+                    return found
             def rows():return wait(light_rows)
             def keyed(key):return wait(lambda:node(access,tuple(pick(rows(),key)["ref"])))
             def click(key):
@@ -280,22 +347,146 @@ def proof():
             def key_tab(tab): return f"t-tab-{tab}"
             def pointer(x,y):
                 xdo("mousemove","--window",gm_wid,x,y)
-            def physical(x,y):
-                pointer(x,y);xdo("click",1)
-            def wait_action(key,kind):
-                before=wire_count("workspace.apply")
-                for _ in range(3):
-                    physical(*key) if isinstance(key,tuple) else click(key)
-                    deadline=time.monotonic()+1.5
-                    while len(actions())==before and time.monotonic()<deadline:time.sleep(.05)
-                    if len(actions())>before:break
-                wait(lambda:wire_count("workspace.apply")==before+1)
-                assert actions()[-1]["kind"]==kind,(actions()[-1],kind)
+            def closed_wire():
+                trace=wire()
+                if not trace or len(trace)%2:return None
+                ids=set()
+                for sent,ack in zip(trace[::2],trace[1::2]):
+                    if (sent["phase"]!="sent" or ack["phase"]!="ack" or not ack.get("ok")
+                        or sent.get("id") is None or sent["id"]!=ack.get("id")
+                        or sent["method"]!=ack["method"] or sent["id"] in ids):return None
+                    ids.add(sent["id"])
+                return trace
+            def mouse_position():
+                values=dict(line.split("=",1) for line in xdo("getmouselocation","--shell").splitlines())
+                return int(values["X"]),int(values["Y"])
+            def admitted_click(key,point=None):
+                # Preserve one physical click for each original physical
+                # gesture. Resolve its target by current exact accessible ID,
+                # not the historic coordinate (which can land in a tab gap).
+                # Observations and pointer movement may repeat; clicks may not.
+                samples=[]
+                def reject(reason,**detail):
+                    samples.append(dict(reason=reason,monotonic=time.monotonic(),**detail))
+                    return None
+                def bounds_for(row):
+                    return tuple(call(access,tuple(row["ref"]),COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0])
+                def contains(bounds,xy):
+                    x,y=xy
+                    return bounds[2]>0 and bounds[3]>0 and bounds[0]<=x<bounds[0]+bounds[2] and bounds[1]<=y<bounds[1]+bounds[3]
+                def observe():
+                    try:
+                        trace=closed_wire()
+                        if trace is None:return reject("wire-not-closed")
+                        # Avoid nested wait inside an observation; keep exact
+                        # absent/ambiguous key or stale object evidence.
+                        matches=[row for row in light_rows(key) if row["id"]==key]
+                        if len(matches)!=1:return reject("key-not-unique",matches=matches,wireRows=len(trace))
+                        r=node(access,tuple(matches[0]["ref"]))
+                        # TabStrip's observed AT-SPI role is PAGE_TAB (37),
+                        # independently seen in the frozen visible-summary tree;
+                        # ordinary action controls retain original role set.
+                        roles=(37,) if key.startswith("t-tab-") else (BUTTON,37,62)
+                        if r["id"]!=key or not r["name"] or r["role"] not in roles:
+                            return reject("wrong-current-target",row=r,expectedRoles=roles)
+                        if ENABLED not in r["states"] or r.get("actions",[]).count("click")!=1:
+                            return reject("target-disabled-or-no-single-click",row=r)
+                        bounds=None
+                        cursor=None
+                        if point is not None:
+                            bounds=bounds_for(r)
+                            if bounds[2]<=0 or bounds[3]<=0:return reject("nonpositive-screen-bounds",row=r,bounds=bounds)
+                            center=(bounds[0]+bounds[2]//2,bounds[1]+bounds[3]//2)
+                            # Screen-space extents from this exact current object;
+                            # no window-relative coordinate assumption.
+                            cursor=mouse_position()
+                            if cursor!=center:
+                                xdo("mousemove","--sync",*center)
+                                return reject("moved-pointer-to-current-center",row=r,bounds=bounds,previousCursor=cursor,targetCenter=center)
+                            if not contains(bounds,cursor):return reject("cursor-outside-current-target",row=r,bounds=bounds,cursor=cursor)
+                        current=node(access,tuple(r["ref"]))
+                        if (current["id"]!=key or current["name"]!=r["name"] or current["role"]!=r["role"]
+                            or ENABLED not in current["states"] or current.get("actions")!=r["actions"]):
+                            return reject("target-remounted-or-changed",before=r,current=current)
+                        if point is not None:
+                            new_bounds=bounds_for(current);new_cursor=mouse_position()
+                            if new_bounds!=bounds or new_cursor!=cursor or not contains(new_bounds,new_cursor):
+                                return reject("target-bounds-or-cursor-changed",row=current,beforeBounds=bounds,currentBounds=new_bounds,beforeCursor=cursor,currentCursor=new_cursor)
+                        if trace!=closed_wire():return reject("wire-changed-during-admission",row=current,wireRows=len(trace))
+                        return trace,current,bounds,cursor
+                    except (GLib.Error,AssertionError,KeyError,IndexError,json.JSONDecodeError,ValueError,subprocess.SubprocessError) as error:
+                        return reject("observation-error",error=repr(error))
+                try:
+                    trace,current,bounds,cursor=wait(observe,seconds=30)
+                except AssertionError:
+                    # Retain all pre-dispatch rejections and the current UI/tree;
+                    # there has been no click if admission fails.
+                    (OUT/"action-admission-failed.json").write_text(json.dumps(dict(key=key,legacyPoint=point,samples=samples,dispatched=False),indent=2))
+                    try:
+                        (OUT/"action-admission-failed-tree.json").write_text(json.dumps(light_rows(key),indent=2))
+                    except (GLib.Error,AssertionError,subprocess.SubprocessError) as error:
+                        (OUT/"action-admission-failed-tree-error.txt").write_text(repr(error))
+                    try:
+                        capture(gm_wid,"action-admission-failed")
+                    except (AssertionError,subprocess.SubprocessError) as error:
+                        (OUT/"action-admission-failed-screenshot-error.txt").write_text(repr(error))
+                    raise
+                # No further observation or navigation action before dispatch.
+                if point is not None:xdo("click",1)
+                else:do_click(access,current)
+                admission={"key":key,"name":current["name"],"role":current["role"],"ref":current["ref"],"actions":current["actions"],
+                           "legacyPoint":point,"screenCursor":cursor,"screenBounds":bounds,"wireRows":len(trace),"lastAckId":trace[-1]["id"],
+                           "rejections":samples,"singleDispatch":True}
+                with (OUT/"action-admissions.jsonl").open("a") as f:f.write(json.dumps(admission)+"\n")
+                return trace
+            def wait_action(key,kind,point=None,expected=None):
+                trace=admitted_click(key,point)
+                before=sum(r["phase"]=="sent" and r["method"]=="workspace.apply" for r in trace)
+                def acknowledged_once():
+                    current=closed_wire()
+                    if current is None:return None
+                    current_actions=[row["params"]["action"] for row in current if row["phase"]=="sent" and row["method"]=="workspace.apply"]
+                    if len(current_actions)>before+1:raise RuntimeError("Unexpected multiple workspace mutations after one input")
+                    return (current,current_actions[-1]) if len(current_actions)==before+1 else None
+                current,action=wait(acknowledged_once,seconds=20)
+                assert current[:len(trace)]==trace
+                assert action["kind"]==kind,(action,kind)
+                if expected is not None:assert action==expected,(action,expected)
                 time.sleep(.4)
+            def rgb(name,region):
+                return subprocess.check_output(["convert",str(OUT/(name+".png")),"-crop",region,"+repage","-depth","8","RGB:-"])
             def screenshot(name):
+                if name not in ("sessions-scrolled","characters-scrolled"):
+                    pointer(500,168);time.sleep(.3);capture(gm_wid,name);return
+                # Leave the wheel target explicitly, then return to a neutral
+                # toolbar point. Require two actual identical no-hover content
+                # frames, with both margins of the prior wheel row equal to
+                # the surrounding pane background, before saving the baseline.
+                # Never mask pixels from the later exact comparison.
+                xdo("mousemove","--sync",1620,1550)
                 pointer(500,168)
-                time.sleep(.3)
-                capture(gm_wid,name)
+                previous=None
+                for attempt in range(12):
+                    time.sleep(.35)
+                    candidate=name+f"-baseline-attempt-{attempt}"
+                    capture(gm_wid,candidate)
+                    left=rgb(candidate,"1x60+300+689")
+                    right=rgb(candidate,"1x60+1400+689")
+                    neutral=rgb(candidate,"1x1+300+689")
+                    assert len(neutral)==3
+                    no_hover=(left==neutral*60 and right==neutral*60)
+                    current=rgb(candidate,"1120x600+290+480")
+                    if no_hover and current==previous:
+                        (OUT/(name+".png")).write_bytes((OUT/(candidate+".png")).read_bytes())
+                        (OUT/(name+"-baseline-admission.json")).write_text(json.dumps({"attempt":attempt,
+                            "neutralRgb":list(neutral),"bothMarginsUniform":True,"contentSha256":hashlib.sha256(current).hexdigest(),
+                            "consecutiveExactContent":True},indent=2))
+                        return
+                    previous=current if no_hover else None
+                    # Additional neutral mouse movement only, never wheel or
+                    # click replay. Preserve every sampled screenshot.
+                    pointer(480,154);pointer(500,168)
+                raise AssertionError("Could not observe a stable neutral baseline: "+name)
             def same_content(first,second):
                 # Actual rendered pixels, not a host-only scroll metadata assertion.
                 def crop(name):
@@ -323,10 +514,10 @@ def proof():
             player_wid=wait(lambda:window("Player preview"))
             xdo("windowmove",player_wid,1720,30)
             xdo("windowactivate","--sync",gm_wid)
-            return_gm_after_play(access,gm_ref)
+            return_gm_after_play(access,wait(current_gm_scope)[1])
             click("pause");wait(lambda:wire_count("presentation.pause")==1)
             capture(player_wid,"held-before")
-            wait_action(key_tab(ST),"focus")
+            wait_action(key_tab(ST),"focus",expected={"kind":"focus","tabId":ST})
             prior=last_ws()
             scroll(ST,1);sy=offset(ST);assert sy>100
             after=last_ws()
@@ -338,44 +529,44 @@ def proof():
             expected["scrollY"]=sy
             assert position(ST)==expected
             screenshot("sessions-scrolled")
-            wait_action((539,404),"focus")
+            wait_action(key_tab(CT),"focus",(539,404),{"kind":"focus","tabId":CT})
             scroll(CT,2);cy=offset(CT);assert cy>sy+100,(sy,cy)
             screenshot("characters-scrolled")
-            wait_action((664,404),"focus")
+            wait_action(key_tab(ST),"focus",(664,404),{"kind":"focus","tabId":ST})
             assert offset(ST)==sy
             screenshot("sessions-restored");same_content("sessions-scrolled","sessions-restored")
-            wait_action((140,224),"navigate")
+            wait_action("workspace-back","navigate",(140,224),{"kind":"navigate","direction":"back","disposition":None})
             assert offset(CT)==cy
             screenshot("characters-back");same_content("characters-scrolled","characters-back")
-            wait_action((205,224),"navigate")
+            wait_action("workspace-forward","navigate",(205,224),{"kind":"navigate","direction":"forward","disposition":None})
             assert offset(ST)==sy
             screenshot("sessions-forward");same_content("sessions-scrolled","sessions-forward")
             mode_before=len(actions())
-            physical(1000,211);time.sleep(.7);screenshot("presenter-mode")
-            physical(861,211);time.sleep(.7);screenshot("after-mode-switch")
+            admitted_click("shell-mode-presenter",(1000,211));time.sleep(.7);screenshot("presenter-mode")
+            admitted_click("shell-mode-gm",(861,211));time.sleep(.7);screenshot("after-mode-switch")
             assert len(actions())==mode_before
             assert offset(ST)==sy
             same_content("sessions-scrolled","after-mode-switch")
-            wait_action((445,458),"close")
-            wait_action((76,278),"reopen")
+            wait_action(f"close-tab-{ST}","close",(445,458),{"kind":"close","tabId":ST})
+            wait_action("workspace-reopen","reopen",(76,278),{"kind":"reopen","disposition":None})
             reopened=last_ws()["state"]["working"]["tree"]["activeTab"]
             assert offset(reopened)==sy
             screenshot("sessions-reopened");same_content("sessions-scrolled","sessions-reopened")
-            wait_action((310,458),"split")
+            wait_action(f"split-right-{PANE}","split",(310,458),{"kind":"split","tabId":reopened,"targetPaneId":PANE,"axis":"horizontal","side":"after"})
             assert offset(reopened)==sy
             screenshot("sessions-split")
-            # Physical control coordinates are from the fixed 1450×1150
-            # split screenshot; avoid unstable AT-SPI offscreen tree reads.
-            wait_action((970,458),"move")
+            # Physical click resolves the exact move control in current screen
+            # space. The historic coordinate remains only diagnostic metadata.
+            wait_action(f"move-tab-{reopened}-to-{PANE}","move",(970,458),{"kind":"move","tabId":reopened,"paneId":PANE,"index":0})
             assert offset(reopened)==sy
             screenshot("sessions-moved");same_content("sessions-scrolled","sessions-moved")
-            physical(1116,312);time.sleep(.45)
+            admitted_click("save-layout",(1116,312));time.sleep(.45)
             screenshot("save-confirmation")
-            wait_action((1300,350),"saveLayout")
+            wait_action("layout-confirm-confirm","saveLayout",(1300,350),{"kind":"saveLayout"})
             capture(player_wid,"held-after")
             pixel_diff=subprocess.run(["compare","-metric","AE",str(OUT/"held-before.png"),str(OUT/"held-after.png"),"null:"],capture_output=True,text=True)
             assert pixel_diff.returncode==0,pixel_diff.stderr
-            physical(1306,210);wait(lambda:wire_count("presentation.stop")==1 and not window("Player preview"))
+            admitted_click("stop",(1306,210));wait(lambda:wire_count("presentation.stop")==1 and not window("Player preview"))
             (OUT/"measurements.json").write_text(json.dumps(dict(session=sy,characters=cy,session_tab=reopened,character_tab=CT,native_sha256=HASHES["native"],host_sha256=HASHES["host"]),indent=2))
         finally:
             for p in reversed(PROCESSES):
