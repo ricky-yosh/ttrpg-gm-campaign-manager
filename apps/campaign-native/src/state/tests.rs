@@ -6095,6 +6095,10 @@ fn npc_page_read_default_explicit_edit_cancel_and_pane_measurement() {
     settle_inventory(&mut rt);
     assert!(rt.find("npc-stacked-dossier").is_some());
     assert!(rt.find("description-read").is_some());
+    assert!(rt.find("npc-page-actions").is_some());
+    assert!(rt.find("npc-name-edit-hint").is_none());
+    assert!(rt.find("npc-edit").is_some());
+    assert!(rt.find("apply").is_none());
     assert!(rt.find("description-field").is_none());
     assert!(rt.find("npc-reference-gm-background").is_none());
     assert!(rt.find("npc-notes-structure-toggle").is_none());
@@ -6105,27 +6109,36 @@ fn npc_page_read_default_explicit_edit_cancel_and_pane_measurement() {
     assert!(rt.find("npc-narrative-column").is_some());
     assert!(rt.find("npc-links-column").is_some());
     let scope = rt.state.npc_reference_scope().unwrap();
-    rt.state.begin_npc_edit(&scope);
-    rt.invalidate();
+    assert!(rt.accessibility_action("npc-edit", rune::accesskit::Action::Click, None));
     settle_inventory(&mut rt);
     assert!(rt.state.npc_editing());
     assert!(rt.find("description-field").is_some());
+    assert!(rt.find("npc-page-actions").is_some());
+    assert!(rt.find("npc-name-edit-hint").is_some());
+    assert!(rt.find("npc-edit").is_none());
+    assert!(rt.find("apply").is_some());
     assert!(rt.find("npc-reference-gm-background").is_some());
     assert!(rt.find("npc-reference-stat-languages").is_some());
     rt.state
         .npc_description_scoped_lens(&scope)
         .replace_text("Local edit");
     assert!(rt.state.draft_dirty());
-    rt.state.cancel_npc_edit(&scope);
-    rt.invalidate();
+    assert!(rt.accessibility_action("discard", rune::accesskit::Action::Click, None));
     settle_inventory(&mut rt);
     assert!(!rt.state.npc_editing());
     assert!(!rt.state.draft_dirty());
+    assert!(rt.find("npc-page-actions").is_some());
+    assert!(rt.find("npc-name-edit-hint").is_none());
+    assert!(rt.find("npc-edit").is_some());
+    assert!(rt.find("apply").is_none());
     assert_eq!(rt.state.description.text, "Public");
     // Old callback cannot target the newly opened exact owner either.
     let next = rt.state.npc_reference_scope().unwrap();
     assert_ne!(scope, next);
-    rt.state.begin_npc_edit(&next);
+    assert!(rt.accessibility_action("npc-edit", rune::accesskit::Action::Click, None));
+    settle_inventory(&mut rt);
+    assert!(rt.state.npc_editing());
+    assert!(rt.find("apply").is_some());
     rt.state
         .npc_description_scoped_lens(&scope)
         .replace_text("Retained stale");

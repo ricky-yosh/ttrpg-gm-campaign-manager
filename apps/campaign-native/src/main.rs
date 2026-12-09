@@ -1030,7 +1030,9 @@ fn editor(state: &State, kit: &Kit, pane_id: workspace::Id, controls: El) -> El 
     if editing {
         let name_scope = scope.clone();
         let (mode, mount_epoch) = state.npc_page_epochs(&scope);
-        body = body.child(muted("NPC name · used in the saved player-facing card"));
+        body = body.child(
+            muted("NPC name · used in the saved player-facing card").key("npc-name-edit-hint"),
+        );
         if let Some(name) = state.npc_name_input() {
             body = body.child(
                 text_input(name, type_::BODY)
@@ -1046,9 +1048,10 @@ fn editor(state: &State, kit: &Kit, pane_id: workspace::Id, controls: El) -> El 
                     .on_edit(move |s: &mut State| s.npc_name_lens(&name_scope, mode, mount_epoch)),
             );
         } else {
-            body = body.child(muted(
-                "Accepted name is retained read-only (editing limit).",
-            ));
+            body = body.child(
+                muted("Accepted name is retained read-only (editing limit).")
+                    .key("npc-name-retained-readonly"),
+            );
         }
     }
     let action_scope = scope.clone();
@@ -1069,7 +1072,8 @@ fn editor(state: &State, kit: &Kit, pane_id: workspace::Id, controls: El) -> El 
                         s.cancel_npc_edit(&cancel_scope)
                     })
                     .disabled(!state.npc_cancel_allowed()),
-                ),
+                )
+                .key("npc-page-actions"),
         );
     } else {
         body = body.child(
@@ -1095,7 +1099,8 @@ fn editor(state: &State, kit: &Kit, pane_id: workspace::Id, controls: El) -> El 
                         s.step_map_history(true)
                     })
                     .disabled(state.blocked() || state.draft_dirty()),
-                ),
+                )
+                .key("npc-page-actions"),
         );
     }
     body = body.child(
