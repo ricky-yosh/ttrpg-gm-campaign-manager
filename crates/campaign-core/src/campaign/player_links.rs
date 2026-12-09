@@ -9,7 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-const MAX_LINKS: usize = 128;
+pub(super) const MAX_LINKS: usize = 128;
 const MAX_ID_BYTES: usize = 1024;
 const MAX_NAME_BYTES: usize = 512;
 const MAX_SUMMARIES: usize = 64;

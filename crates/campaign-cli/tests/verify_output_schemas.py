@@ -401,7 +401,7 @@ def main():
             malformed = copy.deepcopy(members)
             del malformed["members"][0]["role"]
             c.reject("faction.members", malformed)
-            related = c.call("faction.create", name="Private hierarchy", expectedRevision=rev)
+            related = c.call("faction.create", name="Public Parent", expectedRevision=rev)
             structure = c.call("faction.structure.set", factionId=faction_id,
                                structure={"parentId": related["faction"]["id"], "allies": [], "rivals": []},
                                expectedRevision=related["revision"])
@@ -1163,6 +1163,25 @@ def main():
             assert c.call("presentation.live")==shown
             assert "links" not in action("presentation.discard")["next"]
             assert "links" not in action("presentation.resume")["live"]
+            action("presentation.stop")
+            rev = c.call("knowledge.set", target={"kind":"faction","id":related["faction"]["id"]},
+                         state="known", expectedRevision=rev)["revision"]
+            parent_link = {"kind":"factionParent","childId":faction_id,"parentId":related["faction"]["id"]}
+            rev = c.call("playerLink.set", link=parent_link, revealed=True, expectedRevision=rev)["revision"]
+            rev = c.call("campaign.save", expectedRevision=rev)["revision"]
+            action("presentation.play")
+            faction_directory = stage({"kind":"directory","directoryKind":"factions"})
+            assert faction_directory["entries"][0]["links"] == [{"kind":"parent","name":"Public Parent"}]
+            assert faction_directory["entries"][1]["links"] == [{"kind":"child","name":"Wardens"}]
+            assert faction_id not in json.dumps(faction_directory)
+            assert related["faction"]["id"] not in json.dumps(faction_directory)
+            malformed = copy.deepcopy(faction_directory)
+            malformed["directoryKind"] = "characters"
+            c.reject("presentation.live", malformed)
+            for field in ("id", "role", "label"):
+                malformed = copy.deepcopy(faction_directory)
+                malformed["entries"][0]["links"][0][field] = "private"
+                c.reject("presentation.live", malformed)
             action("presentation.stop")
             rev = c.call("npc.update", npcId=npc, name="Guide changed", expectedRevision=rev)["revision"]
             saved_draft = c.call("recovery.checkpoint", path=saved_draft_path, expectedRevision=rev)

@@ -345,10 +345,10 @@ impl PartyKnowledge {
     /// the resulting verified frame; this method does not choose the snapshot
     /// or publish. Known IDs in the result remain internal to the checkpoint.
     ///
-    /// Directories currently include all explicitly authored public card
-    /// fields for known records. Knowing both endpoints is not sufficient to
-    /// reveal their relationship: links and labels require a future explicit
-    /// public-edge policy and are never returned here.
+    /// Returns only public card metadata for known records. This membership
+    /// helper never supplies relationships; the presenter may separately add
+    /// summaries backed by exact saved per-edge authorization. Knowing both
+    /// endpoints alone never reveals their relationship.
     pub(super) fn known_entries<'campaign>(
         &self,
         campaign: &'campaign Campaign,

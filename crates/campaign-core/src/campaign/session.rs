@@ -805,6 +805,57 @@ fn output_schema<T: Serialize + JsonSchema>() -> schemars::Schema {
         .into_root_schema_for::<T>()
 }
 
+/// Directory entry links are faction-only. The summary itself has a strict
+/// faction relation allowlist; this cross-field guard keeps the advertised
+/// output schema from accepting links on character/location directories.
+fn restrict_nonfaction_directory_links(schema: &mut schemars::Schema) {
+    fn visit(node: &mut Value) {
+        if let Some(properties) = node.get("properties").and_then(Value::as_object) {
+            let directory_tag = properties.get("kind").and_then(|kind| {
+                kind.get("const").and_then(Value::as_str).or_else(|| {
+                    kind.get("enum")
+                        .and_then(Value::as_array)
+                        .filter(|values| values.len() == 1)
+                        .and_then(|values| values[0].as_str())
+                })
+            }) == Some("directory");
+            if directory_tag
+                && properties.contains_key("directoryKind")
+                && properties.contains_key("entries")
+            {
+                let condition = serde_json::json!({
+                    "if": {
+                        "properties": {"directoryKind": {"const": "factions"}},
+                        "required": ["directoryKind"]
+                    },
+                    "else": {
+                        "properties": {
+                            "entries": {"items": {"not": {"required": ["links"]}}}
+                        }
+                    }
+                });
+                let all_of = node
+                    .as_object_mut()
+                    .expect("schema node with properties is an object")
+                    .entry("allOf")
+                    .or_insert_with(|| Value::Array(Vec::new()));
+                if let Value::Array(all_of) = all_of {
+                    all_of.push(condition);
+                }
+            }
+        }
+        match node {
+            Value::Array(values) => values.iter_mut().for_each(visit),
+            Value::Object(values) => values.values_mut().for_each(visit),
+            _ => {}
+        }
+    }
+
+    let mut value = serde_json::to_value(&*schema).expect("schema serializes to JSON");
+    visit(&mut value);
+    *schema = serde_json::from_value(value).expect("constrained schema remains valid");
+}
+
 fn encode_output<T: Serialize + JsonSchema>(result: T) -> Result<Value, CoreError> {
     serde_json::to_value(result).map_err(json_error)
 }
@@ -1706,7 +1757,24 @@ impl Session {
             };
             ($name:literal => $input:ty, $output:ty) => {
                 method!($name => $input);
-                output_schemas.insert($name.into(), output_schema::<$output>());
+                let mut schema = output_schema::<$output>();
+                if matches!(
+                    $name,
+                    "presentation.status"
+                        | "presentation.live"
+                        | "presentation.stage"
+                        | "presentation.layers.apply"
+                        | "presentation.tabs.apply"
+                        | "presentation.play"
+                        | "presentation.pause"
+                        | "presentation.resume"
+                        | "presentation.discard"
+                        | "presentation.stop"
+                        | "presentation.new"
+                ) {
+                    restrict_nonfaction_directory_links(&mut schema);
+                }
+                output_schemas.insert($name.into(), schema);
             };
         }
         method!("system.describe" => Empty, DiscoveryResult);
