@@ -63,26 +63,32 @@ def capture(name, window, checkpoint, rect=None):
         events.append(dict(t=17.5,type="drag",x=start[0],y=start[1],
                            dx=end[0]-start[0],dy=end[1]-start[1],dur=.4,window="gm"))
         tap(20.0,"map-commit")
-        tap(23.0,"save-campaign")
-        tap(28.0,"map-reveal-right")
+        tap(30.0,"save-campaign")
+        tap(42.0,"map-reveal-right")
         if name == "final":
             # A same-run tree checkpoint below observes the accepted fog
             # response before the explicit Save. Keep the later Presenter
             # controls after that Save so this final replay proves the exact
             # mutation → acknowledgement → Save order under frame load.
-            tap(44.0,"save-campaign")
-            tap(49.0,"shell-mode-presenter")
-            tap(53.0,"resume")
-            tap(57.0,"shell-mode-gm")
-            tap(60.0,"map-zoom-in")
+            tap(58.0,"save-campaign")
+            tap(64.0,"shell-mode-presenter")
+            tap(69.0,"resume")
+            tap(75.0,"shell-mode-gm")
+            tap(79.0,"map-zoom-in")
         else:
-            tap(32.0,"save-campaign")
+            tap(58.0,"save-campaign")
             # This local mode transition only exposes the independent Presenter
             # preview. The held player frame must not change until Resume.
-            tap(36.0,"shell-mode-presenter")
-            tap(39.0,"resume")
-            tap(43.0,"shell-mode-gm")
-            tap(46.0,"map-zoom-in")
+            tap(64.0,"shell-mode-presenter")
+            tap(69.0,"resume")
+            tap(75.0,"shell-mode-gm")
+            tap(79.0,"map-zoom-in")
+    # Fail closed: no action beyond this capture horizon can be dispatched.
+    horizon=float(checkpoint)
+    events=[event for event in events if float(event.get("t",0)) <= horizon]
+    assert all(float(event.get("t",0)) <= horizon for event in events),(name,horizon,events)
+    if name in ("held", "next"):
+        assert not any(event.get("key")=="resume" for event in events),(name,events)
     script=work / f"{name}.json"
     script.write_text(json.dumps(dict(events=events)))
     wire=out/f"{name}-wire.jsonl"
@@ -92,8 +98,11 @@ def capture(name, window, checkpoint, rect=None):
     with (out/f"{name}.log").open("w") as log:
         args=[binary,"--realtime","--window",window,"--scale","1","--fps","30","--script",str(script),"--at",str(checkpoint),
               "--snap",str(out/f"{name}.png"),"--tree",str(out/f"{name}.json")]
-        if name == "final":
-            args.extend(["--tree-at","37.5,42.0,47.0,56.0,64.0"])
+        if name == "next":
+            # All checkpoints stay at or before the paused Next capture.
+            args.extend(["--tree-at","27.5,32.5,52.0,60.0"])
+        elif name == "final":
+            args.extend(["--tree-at","27.5,32.5,52.0,60.0,66.0,72.0,77.0,83.0"])
         subprocess.run(args,env=environment,stdout=log,stderr=subprocess.STDOUT,check=True)
     tree=json.loads((out/f"{name}.json").read_text())
     trace=[json.loads(line) for line in wire.read_text().splitlines()]
@@ -104,14 +113,21 @@ def capture(name, window, checkpoint, rect=None):
         sent=[row["method"] for row in trace if row["phase"]=="sent" and row["method"] in expected]
         acks=[row["method"] for row in trace if row["phase"]=="ack" and row["ok"] and row["method"] in expected]
         assert sent==acks==expected,(name,sent,acks)
-        if name == "final":
-            settled=json.loads((out/"final.0.json").read_text())
-            assert has(settled,"status","Fog changed in working map; save before publishing."),"fog acknowledgement must be rendered before the final Save"
-            assert has(settled,"dirty-indicator","UNSAVED CHANGES"),"fog edit must remain unsaved at the pre-save checkpoint"
-            saved=json.loads((out/"final.2.json").read_text())
-            assert has(saved,"status","Campaign saved."),"the fog Save must settle before Presenter navigation"
+        if name in ("next", "final"):
+            first_pre=json.loads((out/f"{name}.0.json").read_text())
+            first_post=json.loads((out/f"{name}.1.json").read_text())
+            assert has(first_pre,"status","Token move committed; save to refresh player output."),"token move acknowledgement must render before first Save"
+            assert has(first_pre,"dirty-indicator","UNSAVED CHANGES"),"token move must be dirty before first Save"
+            assert has(first_post,"status","Campaign saved."),"first Save acknowledgement must render"
+            assert not has(first_post,"dirty-indicator","UNSAVED CHANGES"),"first Save must clear dirty state"
+            fog_pre=json.loads((out/f"{name}.2.json").read_text())
+            fog_post=json.loads((out/f"{name}.3.json").read_text())
+            assert has(fog_pre,"status","Fog changed in working map; save before publishing."),"fog acknowledgement must render before second Save"
+            assert has(fog_pre,"dirty-indicator","UNSAVED CHANGES"),"fog edit must remain unsaved before second Save"
+            assert has(fog_post,"status","Campaign saved."),"second Save must settle"
+            assert not has(fog_post,"dirty-indicator","UNSAVED CHANGES"),"second Save must clear dirty state"
             assert [row["method"] for row in trace if row["phase"]=="sent" and row["method"] in expected][-2:]==["map.fog.paint","campaign.save"]
-        if checkpoint < 39:
+        if checkpoint < 69:
             assert not any(row["method"]=="presentation.resume" for row in trace),(name,trace)
     return (package, ids, tree)
 
@@ -153,14 +169,14 @@ assert has(preview[2],"gm-map-canvas-preview-label","Verified preview")
 assert has(preview[2],"status","no token moved yet")
 _,tokens,_,_,_=readback(*preview[:2])
 assert point(tokens,preview[1]["left"])==(.25,.35)
-held=capture("held","player",37.5,rect)
+held=capture("held","player",66.5,rect)
 public_tree(held[2],True)
-nxt=capture("next","gm",37.5,rect)
+nxt=capture("next","gm",66.5,rect)
 assert has(nxt[2],"presenter-status","Paused")
 assert has(nxt[2],"preview-mode","NEXT") and has(nxt[2],"gm-preview-marker-label-1","FOG_HIDDEN_CANARY")
-resumed=capture("resumed","player",41.5,rect)
+resumed=capture("resumed","player",72.5,rect)
 public_tree(resumed[2],False)
-final=capture("final","gm",65.0,rect)
+final=capture("final","gm",84.0,rect)
 _,tokens,workspace,presenter,live=readback(*final[:2])
 x,y=point(tokens,final[1]["left"])
 assert abs(x-.4)<.01 and abs(y-.5)<.01,(x,y)
@@ -213,4 +229,4 @@ assert rgb(checkpoint["next"])[0]>150 and rgb(checkpoint["next"])[2]>100
 for name,shown in [("held",False),("resumed",True)]:
     pixel=Image.open(out/f"{name}.png").convert("RGB").getpixel((520,350))
     assert (pixel[0]>150 and pixel[2]>100) == shown,(name,pixel)
-print(f"Map UI, frozen public raster, marker privacy, movement and camera readback passed: {out}")
+print(f"Map UI, timed Save admissions, frozen public raster, marker privacy, movement and camera readback passed: {out}")
