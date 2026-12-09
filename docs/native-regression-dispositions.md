@@ -243,3 +243,17 @@ The current parity branch will run the expanded suite separately.
   Measurements SHA-256 `08eacc155dad9b98304310c8379a4827f2439d9ff90fd51d350b9035079f99e1`;
   wire SHA-256 `49baa0fd90acb403ab4d373ffe883b31fc089e7802561c02093929aba7d560aa`.
   The original frozen failure remains recorded.
+
+- Expanded frozen run `private-mentions`: the original failed before
+  accepting the staged local mention, with the visible editor still in its
+  dirty local state and no backend rejection shown. The corrected no-proxy
+  verifier waits for the exact synthetic automatic snapshot (same accepted
+  owner, unchanged accepted note, exact whole local note with the selected
+  mention), hashes and preserves the same parsed bytes, then observes and
+  dispatches one exact stable enabled Apply action. The same pinned pair
+  passed exact saved document, inline navigation, private backlink, zero
+  namesake backlink, privacy and fresh reopen. Final report SHA-256
+  `739eebdb00db9968ff761d165a988535f9c3e0cc54ed62555a2e5f63f71a000c`;
+  exact synthetic snapshot artifact SHA-256
+  `0ff5226b2886816c15715c9110e50378f600f4a843b0344df751ef0e7e546ec3`.
+  Original failure is retained; no mutation was retried.

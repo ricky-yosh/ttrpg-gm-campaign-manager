@@ -10,7 +10,7 @@ spec = spec_from_file_location("sibling_proof", Path(__file__).with_name("verify
 common = module_from_spec(spec)
 spec.loader.exec_module(common)
 from gi.repository import Gio, GLib
-import argparse, json, os, select, subprocess, tempfile, time
+import argparse, hashlib, json, os, select, subprocess, tempfile, time
 
 A, ACTION, COMPONENT, TEXT = common.A, common.ACTION, common.COMPONENT, common.TEXT
 PROPERTIES, DBUS, REGISTRY = common.PROPERTIES, common.DBUS, common.REGISTRY
@@ -142,6 +142,17 @@ def main():
                 matches = [r for r in rows() if r["id"]==key]
                 assert len(matches)<=1,(key,matches)
                 return tuple(matches[0]["ref"]) if matches else None
+            def current_action(key, expected_name=None):
+                ref=keyed(key)
+                if not ref:return None
+                name=props(access,ref).get("Name","")
+                if expected_name is not None and name!=expected_name:return None
+                if ENABLED not in states(access,ref):return None
+                if ACTION not in call(access,ref,A,"GetInterfaces")[0]:return None
+                actions=[call(access,ref,ACTION,"GetName",GLib.Variant("(i)",(i,)))[0]
+                         for i in range(props(access,ref,ACTION)["NActions"])]
+                if "click" not in actions:return None
+                return ref,name,actions
             def enabled(key):
                 return (ref:=keyed(key)) and ENABLED in states(access,ref)
             def value(key):
@@ -150,14 +161,15 @@ def main():
             def text_present(text):
                 return any(r["name"]==text for r in rows())
             def click(key):
-                # Two enabled observations, then exactly one action. Never retry the action.
-                ref = wait(lambda:keyed(key) if enabled(key) else None,key+" enabled")
+                # Two observations of the same live Action, then an immediate
+                # exact enabled/name/click recheck before one dispatch.
+                first = wait(lambda:current_action(key),key+" enabled Action/click")
                 time.sleep(.18)
-                ref = wait(lambda:keyed(key) if enabled(key) else None,key+" admitted")
-                actions = [call(access,ref,ACTION,"GetName",GLib.Variant("(i)",(i,)))[0]
-                           for i in range(props(access,ref,ACTION)["NActions"])]
-                assert "click" in actions,(key,actions)
-                assert call(access,ref,ACTION,"DoAction",GLib.Variant("(i)",(actions.index("click"),)))[0],key
+                second = wait(lambda:current_action(key),key+" admitted Action/click")
+                assert first[0]==second[0] and first[1:]==second[1:],(key,first,second)
+                current=current_action(key,second[1])
+                assert current is not None and current==second,(key,second,current)
+                assert call(access,current[0],ACTION,"DoAction",GLib.Variant("(i)",(current[2].index("click"),)))[0],key
             def replace(key,text):
                 ref = wait(lambda:keyed(key) if enabled(key) else None,key)
                 assert EDITABLE in states(access,ref)
@@ -192,7 +204,7 @@ def main():
                     ws=call_host("workspace.status",{})
                     ws=call_host("workspace.apply",dict(campaignId=c["id"],expectedWorkspaceRevision=ws["workspaceRevision"],action=dict(kind="open",destination=dict(kind="record",recordKind="npc",recordId=npc["id"]))))
                     proc.stdin.close();assert proc.wait(timeout=8)==0
-                    return npc,faction,other
+                    return npc,faction,other,c["id"]
             def close(p,wid):
                 xdo("windowactivate","--sync",wid)
                 xdo("key","alt+F4")
@@ -204,7 +216,7 @@ def main():
                     except FileNotFoundError:return True
                 wait(child_gone,"sibling host exited")
 
-            npc,faction,other=seed()
+            npc,faction,other,c_id=seed()
             p,gm_wid,gm,native_ref=start("open",True)
             click("open-campaign")
             wait(read_mode,"NPC read-only dossier")
@@ -217,7 +229,48 @@ def main():
             click("mention-add-0")
             wait(lambda:value("dirty-indicator")=="UNSAVED CHANGES","local mention draft")
             capture(gm_wid,"local-private-mention")
-            click("apply")
+            state_dir=private/"state"/"ttrpg-gm-campaign-manager-recovery-v1"
+            expected_document=[*npc["notes"],{"type":"p","children":[{
+                "type":"campaign-record-mention-v1","target":{"kind":"faction","id":faction["id"]},
+                "children":[{"text":faction["name"]}]}]}]
+            expected_label=f'Npc {{ id: "{npc["id"]}" }}: NPC private note (local document JSON)'
+            def exact_local_mention_snapshot():
+                for candidate in state_dir.glob("auto-*.campaign-recovery.json"):
+                    try:
+                        raw=candidate.read_bytes()
+                        data=json.loads(raw.decode("utf-8"))
+                    except (OSError,ValueError):continue
+                    body=data.get("data",{})
+                    if body.get("campaign",{}).get("id")!=c_id:continue
+                    accepted=next((n for n in body["campaign"].get("npcs",[]) if n.get("id")==npc["id"]),None)
+                    if accepted is None or accepted.get("notes")!=npc["notes"]:continue
+                    fields=body.get("draftFields",[])
+                    local=[value for label,value in fields if label==expected_label]
+                    if len(local)!=1:continue
+                    try:document=json.loads(local[0])
+                    except (TypeError,ValueError):continue
+                    if document!=expected_document:continue
+                    return dict(path=str(candidate),sha256=hashlib.sha256(raw).hexdigest(),ownerId=npc["id"],
+                                noteLabel=expected_label,raw=raw)
+                return None
+            snapshot=wait(exact_local_mention_snapshot,"exact private automatic snapshot")
+            # Preserve the exact parsed bytes of this disposable synthetic
+            # snapshot so its evidence digest cannot refer to a newer file.
+            artifact=out/"automatic-draft-snapshot.json"
+            artifact.write_bytes(snapshot["raw"])
+            assert digest(artifact)==snapshot["sha256"]
+            report["automaticDraftSnapshot"]={k:v for k,v in snapshot.items() if k!="raw"}
+            report["automaticDraftSnapshot"]["artifact"]=artifact.name
+            first=wait(lambda:current_action("apply","Apply to campaign"),"Apply enabled after snapshot")
+            time.sleep(.18)
+            second=wait(lambda:current_action("apply","Apply to campaign"),"Apply stable after snapshot")
+            assert first==second,(first,second)
+            current=current_action("apply","Apply to campaign")
+            assert current==second,(second,current)
+            assert digest(Path(snapshot["path"]))==snapshot["sha256"]
+            assert call(access,current[0],ACTION,"DoAction",GLib.Variant("(i)",(current[2].index("click"),)))[0],"apply"
+            report["applyDispatch"]={"ref":list(current[0]),"name":current[1],"action":"click",
+                                     "snapshotSha256":snapshot["sha256"],"dispatchedOnce":True}
             wait(read_mode,"accepted note")
             click("save-campaign")
             wait(lambda:value("dirty-indicator")=="NATIVE RUNE","owner Save")
@@ -239,8 +292,7 @@ def main():
                 ("record.backlinks",dict(kind="faction",targetId=faction["id"],noteMentionsOnly=True)),
                 ("record.backlinks",dict(kind="faction",targetId=other["id"],noteMentionsOnly=True))])
             saved=opened["campaign"]["npcs"][0]["notes"]
-            assert saved[:2]==npc["notes"]
-            assert saved[2]=={"type":"p","children":[{"type":"campaign-record-mention-v1","target":{"kind":"faction","id":faction["id"]},"children":[{"text":faction["name"]}]}]}
+            assert saved==expected_document
             assert backlinks["total"]==1 and backlinks["edges"][0]["source"]["id"]==npc["id"]
             assert none["total"]==0 and "PRIVATE" not in json.dumps(public) and faction["id"] not in json.dumps(public)
             store("fresh-readback",dict(campaign=opened,public=public,backlinks=backlinks,namesake=none))
