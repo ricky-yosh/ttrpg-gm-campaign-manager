@@ -9,6 +9,7 @@ import argparse
 import copy
 from datetime import datetime
 import json
+import hashlib
 import os
 from pathlib import Path
 from importlib.util import spec_from_file_location, module_from_spec
@@ -17,6 +18,37 @@ import subprocess
 import tempfile
 import sys
 import time
+
+# Diagnostic pass-through host proxy. The verifier process is also invoked as
+# CAMPAIGN_HOST by the native app; the seed step still uses the real host.
+if os.environ.get("CAMPAIGN_NOTE_PROXY"):
+    real_host = os.environ["CAMPAIGN_NOTE_REAL_HOST"]
+    child = subprocess.Popen([real_host, "serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    wire_file = Path(os.environ["CAMPAIGN_NOTE_WIRE"])
+    (wire_file.parent/"proxy-child.json").write_text(json.dumps({
+        "pid":child.pid,"argv":[real_host,"serve"],"realHost":str(Path(real_host).resolve()),
+        "realHostSha256":hashlib.sha256(Path(real_host).read_bytes()).hexdigest()
+    },indent=2)+"\n")
+    try:
+        with open(os.environ["CAMPAIGN_NOTE_WIRE"], "w", buffering=1) as wire:
+            for line in sys.stdin:
+                request = json.loads(line)
+                wire.write(json.dumps({"phase":"sent", "request":request}, ensure_ascii=False)+"\n")
+                child.stdin.write(line); child.stdin.flush()
+                response = child.stdout.readline()
+                if not response:
+                    break
+                envelope = json.loads(response)
+                assert envelope.get("id")==request.get("id"),(request,envelope)
+                wire.write(json.dumps({"phase":"ack", "id":envelope.get("id"),
+                                      "method":request.get("method"),
+                                      "ok":"result" in envelope,
+                                      "response":envelope}, ensure_ascii=False)+"\n")
+                sys.stdout.write(response); sys.stdout.flush()
+    finally:
+        child.stdin.close()
+        child.wait(timeout=10)
+    sys.exit(0)
 
 from gi.repository import Gio, GLib
 from presenter_mode_proof import return_gm_after_play
@@ -124,10 +156,12 @@ def main():
     hashes = {str(p):digest(p) for p in (native,host)}
     package = out/"synthetic.campaign"
     processes, logs = [], []
+    wire_path = out/"wire.jsonl"
     report = dict(candidate=hashes, script=digest(Path(__file__)), helper=digest(Path(common.__file__)),
                   modeHelper=digest(Path(__file__).with_name("presenter_mode_proof.py")),
                   variant="columns" if args.columns else "root", launches=[],
-                  scope="private X11, no host proxy; not physical display certification")
+                  hostProxy=dict(path=str(Path(__file__).resolve()), realHost=str(host), wire=str(wire_path)),
+                  scope="private X11 with pass-through synthetic host wire capture; not physical display certification")
     # Tool paths belong to verifier only; no inherited app debug or workload flags.
     env = {k:v for k,v in os.environ.items() if not k.startswith("CAMPAIGN_")}
     for key in ("DISPLAY","WAYLAND_DISPLAY","WAYLAND_SOCKET","XAUTHORITY","AT_SPI_BUS_ADDRESS",
@@ -174,6 +208,8 @@ def main():
                    XDG_CONFIG_HOME=str(private/"config"), XDG_DATA_HOME=str(private/"data"),
                    XDG_STATE_HOME=str(private/"state"), HOME=str(private/"home"),
                    GSETTINGS_BACKEND="memory", NO_AT_BRIDGE="0")
+        env.update(CAMPAIGN_HOST=str(Path(__file__).resolve()), CAMPAIGN_NOTE_PROXY="1",
+                   CAMPAIGN_NOTE_REAL_HOST=str(host), CAMPAIGN_NOTE_WIRE=str(wire_path))
         try:
             baseline, npc, untouched, layout = seed(host,env,package,note)
             store("baseline",baseline)
@@ -236,21 +272,35 @@ def main():
                     return matches[0] if matches else None
                 gm = wait(lambda:native_ref("Campaign Manager"),"GM accessibility tree")
                 def sibling():
-                    # The worker thread creates the child, and procfs task
-                    # children is optional in Linux kernels. Query direct
-                    # children by parent PID, then verify procfs identity.
                     child_pids = run("ps","-o","pid=","--ppid",p.pid,required=False).split()
+                    proxy = Path(__file__).resolve()
                     for pid in child_pids:
                         try:
-                            if os.path.samefile(f"/proc/{pid}/exe",host):
-                                argv = Path(f"/proc/{pid}/cmdline").read_bytes().rstrip(b"\0").split(b"\0")
-                                assert argv == [os.fsencode(host),b"serve"],argv
-                                status = Path(f"/proc/{pid}/status").read_text().splitlines()
+                            argv = Path(f"/proc/{pid}/cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+                            status = Path(f"/proc/{pid}/status").read_text().splitlines()
+                            if label == "initial":
+                                if len(argv)<3 or argv[-2:] != [os.fsencode(proxy),b"serve"]:
+                                    continue
                                 assert f"PPid:\t{p.pid}" in status,status
-                                return dict(pid=int(pid),argv=[os.fsdecode(x) for x in argv])
+                                meta=json.loads((out/"proxy-child.json").read_text())
+                                host_pid=int(meta["pid"])
+                                host_argv=Path(f"/proc/{host_pid}/cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+                                host_status=Path(f"/proc/{host_pid}/status").read_text().splitlines()
+                                assert os.path.samefile(f"/proc/{host_pid}/exe",host),(host_pid,host_argv)
+                                assert host_argv==[os.fsencode(host),b"serve"],host_argv
+                                assert f"PPid:\t{int(pid)}" in host_status,host_status
+                                return dict(pid=int(pid),argv=[os.fsdecode(x) for x in argv],
+                                            role="diagnostic pass-through proxy",
+                                            realHostChild=dict(pid=host_pid,argv=[os.fsdecode(x) for x in host_argv],
+                                                               executable=str(host),sha256=meta["realHostSha256"]))
+                            if os.path.samefile(f"/proc/{pid}/exe",host):
+                                assert argv==[os.fsencode(host),b"serve"],argv
+                                assert f"PPid:\t{p.pid}" in status,status
+                                return dict(pid=int(pid),argv=[os.fsdecode(x) for x in argv],
+                                            role="exact real sibling host")
                         except FileNotFoundError:pass
                     return None
-                report["launches"][-1]["sibling"] = wait(sibling,"actual sibling host child")
+                report["launches"][-1]["sibling"] = wait(sibling,"exact expected host child")
                 return p,wid,gm,native_ref
 
             def rows(full=False):
@@ -285,6 +335,28 @@ def main():
                     return (ref,actions.index("click")) if "click" in actions else None
                 ref,index = wait(admitted,key+" enabled click interface")
                 assert call(access,ref,ACTION,"DoAction",GLib.Variant("(i)",(index,)))[0],key
+            def wire_rows():
+                return [json.loads(line) for line in wire_path.read_text().splitlines() if line]
+            def sent(method):
+                return [row["request"] for row in wire_rows() if row["phase"]=="sent" and row["request"].get("method")==method]
+            def acknowledgements(method):
+                return [row for row in wire_rows() if row["phase"]=="ack" and row.get("method")==method]
+            def acked(method):
+                return [row for row in acknowledgements(method) if row.get("ok")]
+            def current_heartbeat_settled():
+                rows=wire_rows()
+                heartbeat_sent=[r for r in rows if r["phase"]=="sent" and r["request"].get("method")=="presentation.heartbeat"]
+                heartbeat_acks=[r for r in rows if r["phase"]=="ack" and r.get("method")=="presentation.heartbeat" and r.get("ok")]
+                all_sent=[r for r in rows if r["phase"]=="sent"]
+                all_acks=[r for r in rows if r["phase"]=="ack"]
+                return (len(heartbeat_sent)>0 and len(heartbeat_sent)==len(heartbeat_acks)
+                        and len(all_sent)==len(all_acks))
+            def assert_wire_pairs():
+                rows=wire_rows()
+                request_ids=[r["request"].get("id") for r in rows if r["phase"]=="sent"]
+                ack_ids=[r.get("id") for r in rows if r["phase"]=="ack"]
+                assert None not in request_ids and len(set(request_ids))==len(request_ids),request_ids
+                assert len(set(ack_ids))==len(ack_ids) and request_ids==ack_ids,(request_ids,ack_ids)
             def field_text(key):
                 ref = keyed(key)
                 if not ref:return None
@@ -450,17 +522,37 @@ print(json.dumps({'text':board.wait_for_text(),'html':bytes(html.get_data()).dec
             wait(lambda:enabled("npc-notes-structure-redo"),"exact owner-local Undo")
             click("npc-notes-structure-redo")
             wait(lambda:enabled("npc-notes-structure-undo"),"exact owner-local Redo")
-            click("apply")
+            assert not sent("npc.update"), sent("npc.update")
+            apply_hb_before=len(sent("presentation.heartbeat"))
+            click("apply", ready=lambda:len(sent("presentation.heartbeat"))>apply_hb_before
+                  and current_heartbeat_settled())
+            wait(lambda:len(sent("npc.update"))==1 and len(acknowledgements("npc.update"))==1,
+                 "one exact owner update response")
+            assert len(sent("npc.update"))==1 and len(acknowledgements("npc.update"))==1,wire_rows()
+            updates=sent("npc.update")
+            assert updates[0]["params"].get("npcId")==npc["id"],updates[0]
+            assert updates[0]["params"].get("notes")==expected_note,updates[0]
+            owner_ack=acknowledgements("npc.update")[0]
+            assert owner_ack["ok"],owner_ack
+            accepted=owner_ack["response"].get("result",{}).get("npc")
+            assert accepted and accepted.get("id")==npc["id"] and accepted.get("notes")==expected_note,owner_ack
+            store("owner-update-wire",dict(request=updates[0],ack=owner_ack))
             wait(lambda:read_mode() and value("dirty-indicator")=="UNSAVED CHANGES","applied owner edit")
             assert same_pixels(held,player_shot("held-after-apply"))
             click("save-campaign")
             wait(lambda:value("dirty-indicator")=="NATIVE RUNE","explicit save clean")
             assert PUBLIC in public_content()
             assert same_pixels(held,player_shot("held-after-save"))
+            assert len(sent("npc.update"))==1 and len(acknowledgements("npc.update"))==1
+            assert_wire_pairs()
             click("stop")
             wait(lambda:not window("Player preview") and enabled("play"),"stopped player")
+            assert_wire_pairs()
             close(p,gm_wid)
             first = readback("readback-after-stop")
+            env["CAMPAIGN_HOST"]=str(host)
+            for key in ("CAMPAIGN_NOTE_PROXY","CAMPAIGN_NOTE_REAL_HOST","CAMPAIGN_NOTE_WIRE"):
+                env.pop(key,None)
             p,gm_wid,gm,native_ref = start("reopen")
             open_campaign()
             wait(lambda:text_present(first_text) and text_present(second_text) and text_present("PRIVATE explicit false mark"),"fresh saved exact note")
