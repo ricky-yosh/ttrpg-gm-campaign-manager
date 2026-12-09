@@ -236,14 +236,73 @@ def main():
             def exact_input(key, text):
                 ref = keyed(key)
                 return ref and EDITABLE in states(access,ref) and call(access,ref,TEXT,"GetText",GLib.Variant("(ii)",(0,-1)))[0]==text
-            def replace(key,text):
-                ref = wait(lambda:keyed(key) if enabled(key) else None,key)
+            def replace(key,text,expected_empty_accessible_name=None):
+                def editable_component_ref():
+                    candidate = keyed(key)
+                    if (not candidate or ENABLED not in states(access,candidate)
+                            or EDITABLE not in states(access,candidate)):
+                        return None
+                    if (expected_empty_accessible_name is not None
+                            and props(access,candidate).get("Name") != expected_empty_accessible_name):
+                        return None
+                    return candidate
+                ref = wait(editable_component_ref,key+" enabled editable component")
                 assert EDITABLE in states(access,ref)
                 assert call(access,ref,COMPONENT,"GrabFocus")[0]
                 wait(lambda:FOCUSED in states(access,keyed(key)),key+" focused")
+                def editable_text_ref():
+                    focused_ref = keyed(key)
+                    if (not focused_ref or FOCUSED not in states(access,focused_ref)
+                            or EDITABLE not in states(access,focused_ref)):
+                        return None
+                    if TEXT not in call(access,focused_ref,A,"GetInterfaces")[0]:
+                        return None
+                    return focused_ref
+                interfaces = call(access,keyed(key),A,"GetInterfaces")[0]
+                if expected_empty_accessible_name is not None:
+                    if TEXT in interfaces:
+                        assert call(
+                            access,keyed(key),TEXT,"GetText",GLib.Variant("(ii)",(0,-1))
+                        )[0] == "", key+" expected empty before input"
+                    # These synthetic setup steps prove an initially empty field.
+                    # Some Rune fields expose Text before input; others publish it
+                    # only after typing. In both cases require exact full text
+                    # before the caller can dispatch the next action.
+                    xdo("type","--clearmodifiers","--delay","50",text)
+                    def exact_materialized_input():
+                        current = keyed(key)
+                        if (not current or FOCUSED not in states(access,current)
+                                or TEXT not in call(access,current,A,"GetInterfaces")[0]):
+                            return False
+                        return call(
+                            access,current,TEXT,"GetText",GLib.Variant("(ii)",(0,-1))
+                        )[0] == text
+                    wait(exact_materialized_input,key+" exact input after empty-field entry")
+                    return
+                wait(editable_text_ref,key+" focused editable text interface")
+                previous = call(access,keyed(key),TEXT,"GetText",GLib.Variant("(ii)",(0,-1)))[0]
                 xdo("key","ctrl+a")
-                time.sleep(.15)
-                xdo("type","--clearmodifiers",text)
+                def selected_previous():
+                    focused_ref = keyed(key)
+                    if not focused_ref or FOCUSED not in states(access,focused_ref):
+                        return False
+                    if TEXT not in call(access,focused_ref,A,"GetInterfaces")[0]:
+                        return False
+                    value = call(access,focused_ref,TEXT,"GetText",GLib.Variant("(ii)",(0,-1)))[0]
+                    count = call(access,focused_ref,TEXT,"GetNSelections")[0]
+                    if previous == "":
+                        return value == previous and count == 0
+                    if count != 1:
+                        return False
+                    start, end = call(
+                        access,focused_ref,TEXT,"GetSelection",GLib.Variant("(i)",(0,))
+                    )
+                    selected = call(
+                        access,focused_ref,TEXT,"GetText",GLib.Variant("(ii)",(start,end))
+                    )[0]
+                    return selected == previous and start == 0 and end == len(previous)
+                wait(selected_previous,key+" exact prior-text selection")
+                xdo("type","--clearmodifiers","--delay","50",text)
                 wait(lambda:call(access,keyed(key),TEXT,"GetText",GLib.Variant("(ii)",(0,-1)))[0]==text,key+" exact input")
             def read_mode():
                 return enabled("npc-edit") and not keyed("description-field")
@@ -570,13 +629,13 @@ def main():
             replace("campaign-name",FIRST_CAMPAIGN)
             click("new-campaign")
             wait(lambda:value("campaign-title")==FIRST_CAMPAIGN and enabled("create-npc"),"new pathless campaign")
-            replace("npc-name",FIRST_NPC)
+            replace("npc-name",FIRST_NPC,"New NPC name")
             click("create-npc")
             wait(read_mode,"new NPC read")
             click("npc-edit")
-            replace("description-field",FIRST_PUBLIC)
-            replace("npc-notes-leaf-0-c0",FIRST_NOTE)
-            replace("save-path",str(package))
+            replace("description-field",FIRST_PUBLIC,"Description for Players")
+            replace("npc-notes-leaf-0-c0",FIRST_NOTE,"Note text leaf")
+            replace("save-path",str(package),"New package folder path")
             assert not package.exists()
             assert value("dirty-indicator")=="UNSAVED CHANGES"
             store("before-first-save-tree",rows(True))
@@ -595,7 +654,7 @@ def main():
             wait(lambda:clean_read(FIRST_PUBLIC,FIRST_NOTE),"first package fresh exact owner")
 
             # A second record is accepted by the host, but never explicitly saved.
-            replace("npc-name","Synthetic unsaved recovery NPC")
+            replace("npc-name","Synthetic unsaved recovery NPC","New NPC name")
             click("create-npc")
             wait(lambda:value("dirty-indicator")=="UNSAVED CHANGES" and read_mode(),"accepted dirty authoring")
             click("npc-edit")
@@ -606,7 +665,7 @@ def main():
                 replace("npc-identity-name",local_name)
                 replace("description-field",local_note)
             else:
-                replace("npc-notes-leaf-0-c0",local_note)
+                replace("npc-notes-leaf-0-c0",local_note,"Note text leaf")
             state_dir = private/"state"/"ttrpg-gm-campaign-manager-recovery-v1"
             def candidates():
                 return list(state_dir.glob("auto-*.campaign-recovery.json"))
@@ -703,7 +762,7 @@ def main():
                 assert not keyed("restore-npc-text-draft"),"mixed/private-note C is not qualified for text-only rehydration"
                 click("discard-retired-host-text")
                 wait(lambda:not keyed("retired-host-texts"),"explicit discard of C review")
-            replace("save-path",str(detached))
+            replace("save-path",str(detached),"New package folder path")
             click("save-campaign")
             wait(lambda:detached.is_dir() and value("dirty-indicator")=="NATIVE RUNE","explicit detached save")
             capture(gm_wid,"restored")
