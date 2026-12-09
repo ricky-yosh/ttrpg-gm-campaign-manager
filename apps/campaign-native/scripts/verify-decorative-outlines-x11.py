@@ -208,6 +208,88 @@ class Desktop:
             wait(lambda:len(ack(rows(self.wire),method))>before or any(x["phase"]=="dropped"and x["method"]==method for x in rows(self.wire)),20)
             assert len(sent(rows(self.wire),method))==before+1
         time.sleep(.45)
+    def preview_once(self,map_id,revision,shape,origin,*,new_point=False):
+        # Artwork points remain independently accepted actual physical
+        # gestures. A moving raster button can misroute a physical Preview
+        # click after layout changes; use its exact current Action once.
+        key,label,method="artwork-outline-preview","Preview decorative outline","template.preview"
+        self.xdo("windowactivate","--sync",self.gm)
+        trace=rows(self.wire)
+        before=len(sent(trace,method))
+        active=len(ack(trace,"presentation.play"))>len(ack(trace,"presentation.stop"))
+        heartbeat_before=len(ack(trace,"presentation.heartbeat"))
+        previous=None
+        def read_field(key):
+            field=node(self.c,self.gm_ref,key)
+            if not field:return None
+            return call(self.c,field["ref"],"org.a11y.atspi.Text","GetText",GLib.Variant("(ii)",(0,-1)))[0]
+        def admitted():
+            nonlocal previous
+            last=previous
+            previous=None
+            trace=rows(self.wire)
+            if len(trace)%2 or any(a["phase"]!="sent" or b["phase"]!="ack"
+                    or a["method"]!=b["method"] or not b["ok"]
+                    for a,b in zip(trace[::2],trace[1::2],strict=True)):
+                return None
+            if len(sent(trace,method))!=before:
+                return None
+            if active:
+                heartbeat=ack(trace,"presentation.heartbeat")
+                if len(heartbeat)<=heartbeat_before:return None
+                label_=node(self.c,self.gm_ref,"presenter-elapsed")
+                if not label_ or label_["name"]!=f"Checkpoint elapsed: {heartbeat[-1]['result']['elapsedMs']//1000} s":
+                    return None
+            if new_point and not named_once(self,"Point selected on artwork."):
+                return None
+            size=shape.get("radius",shape.get("range"))
+            if read_field("artwork-outline-size")!=str(int(size)):
+                return None
+            if shape["kind"]=="cone" and (read_field("artwork-outline-rotation")!=str(int(shape["directionDegrees"]))
+                    or read_field("artwork-outline-opening")!=str(int(shape["apertureDegrees"]))):
+                return None
+            current=node(self.c,self.gm_ref,key)
+            if not current or current["name"]!=label or 8 not in state(self.c,current["ref"]):
+                return None
+            ref=current["ref"]
+            if ACTION not in call(self.c,ref,A,"GetInterfaces")[0]:
+                return None
+            actions=[call(self.c,ref,ACTION,"GetName",GLib.Variant("(i)",(i,)))[0]
+                     for i in range(props(self.c,ref,ACTION)["NActions"])]
+            if actions.count("click")!=1:
+                return None
+            bounds=tuple(call(self.c,ref,COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0])
+            x,y,w,h=bounds
+            if w<=0 or h<=0 or not (0<=x+w/2<1800 and 0<=y+h/2<1840):
+                return None
+            late=node(self.c,self.gm_ref,key)
+            if (not late or late["ref"]!=ref or late["name"]!=label or 8 not in state(self.c,ref)
+                    or tuple(call(self.c,ref,COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0])!=bounds
+                    or rows(self.wire)!=trace):
+                return None
+            previous=(ref,actions.index("click"),bounds,len(trace))
+            return previous if previous==last else None
+        ref,index,bounds,wire_rows=wait(admitted,30)
+        assert call(self.c,ref,ACTION,"DoAction",GLib.Variant("(i)",(index,)))[0]
+        (out/f"{self.wire.stem}-preview-{before+1}-admission.json").write_text(json.dumps(dict(
+            key=key,ref=list(ref),actionIndex=index,bounds=bounds,wireRows=wire_rows,
+            shape=shape,newPoint=new_point,singleDispatch=True),indent=2)+"\n")
+        wait(lambda:len(ack(rows(self.wire),method))==before+1,20)
+        requests=sent(rows(self.wire),method); replies=ack(rows(self.wire),method)
+        assert len(requests)==before+1 and replies[-1]["ok"]
+        request=requests[-1]["params"]; result=replies[-1]["result"]
+        point=request["origin"]["point"]
+        assert request==dict(mapId=map_id,origin=dict(kind="point",point=point,snap=False),shape=shape)
+        if new_point:
+            assert abs(point["x"]-origin["x"])<.01 and abs(point["y"]-origin["y"])<.01
+        else:
+            assert point==origin
+        assert result["mapId"]==map_id and result["revision"]==revision
+        assert result["origin"]==dict(requested=point,effective=point,snapped=False)
+        assert result["geometry"]["originNormalized"]==point and result["geometry"]["outline"]["kind"]==shape["kind"]
+        assert result["geometry"]["radialImagePixels"]==shape.get("radius",shape.get("range"))
+        time.sleep(.45)
+        return point
     def disabled(self,key,label):
         r=wait(lambda:node(self.c,self.gm_ref,key))
         assert r["name"]==label and 8 not in state(self.c,r["ref"]) and ACTION not in call(self.c,r["ref"],A,"GetInterfaces")[0],r
@@ -349,13 +431,13 @@ with tempfile.TemporaryDirectory(prefix="campaign-outlines-x11-") as private:
         desk.action("artwork-outlines-add","Add decorative annotation")
         input_(desk,"artwork-outline-size","32")
         place(desk)
-        desk.action("artwork-outline-preview","Preview decorative outline","template.preview")
+        desk.preview_once(mid,1,dict(kind="circle",radius=32.,units="imagePixels"),dict(x=.5,y=.5),new_point=True)
         photo(desk,"Campaign Manager","gm-preview",lambda t:text_has(t,"Verified outline on artwork"))
         desk.action("artwork-outline-cancel","Cancel draft")
         desk.action("artwork-outlines-add","Add decorative annotation")
         input_(desk,"artwork-outline-size","40")
         place(desk,.42,.55)
-        desk.action("artwork-outline-preview","Preview decorative outline","template.preview")
+        selected_origin=desk.preview_once(mid,1,dict(kind="circle",radius=40.,units="imagePixels"),dict(x=.42,y=.55),new_point=True)
         desk.action("artwork-outline-confirm","Confirm retained outline","template.create")
         wait(lambda:has(desk,"artwork-outlines-edit-1"))
         photo(desk,"Campaign Manager","gm-retained")
@@ -366,14 +448,15 @@ with tempfile.TemporaryDirectory(prefix="campaign-outlines-x11-") as private:
         input_(desk,"artwork-outline-size","35")
         input_(desk,"artwork-outline-rotation","40")
         input_(desk,"artwork-outline-opening","110")
-        desk.action("artwork-outline-preview","Preview decorative outline","template.preview")
+        sector_shape=dict(kind="cone",range=35.,units="imagePixels",directionDegrees=40.,apertureDegrees=110.)
+        desk.preview_once(mid,2,sector_shape,selected_origin)
         desk.action("artwork-outline-ochre","Ochre")
         photo(desk,"Campaign Manager","gm-sector-preview",lambda t:text_has(t,"Verified outline on artwork"))
         desk.action("artwork-outline-confirm","Confirm retained outline","template.update")
         wait(lambda:has(desk,"artwork-outlines-edit-1"))
         # An unchanged exact edit is a no-op; no extra authored revision.
         desk.action("artwork-outlines-edit-1","Edit outline")
-        desk.action("artwork-outline-preview","Preview decorative outline","template.preview")
+        desk.preview_once(mid,3,sector_shape,selected_origin)
         desk.action("artwork-outline-confirm","Confirm retained outline","template.update")
         wait(lambda:has(desk,"artwork-outlines-remove-1"))
         desk.action("artwork-outlines-remove-1","Review remove…")
@@ -430,7 +513,7 @@ with tempfile.TemporaryDirectory(prefix="campaign-outlines-x11-") as private:
         desk.action("artwork-outlines-add","Add decorative annotation")
         input_(desk,"artwork-outline-size","29")
         place(desk)
-        desk.action("artwork-outline-preview","Preview decorative outline","template.preview")
+        desk.preview_once(mid,1,dict(kind="circle",radius=29.,units="imagePixels"),dict(x=.5,y=.5),new_point=True)
         desk.action("artwork-outline-confirm","Confirm retained outline","template.create")
         photo(desk,"Campaign Manager","gm-recovery",lambda t:text_has(t,"Retained private atlas input") and text_has(t,"Artwork pixel size: 29"))
         desk.action("refresh-host",None,"campaign.inspect")
