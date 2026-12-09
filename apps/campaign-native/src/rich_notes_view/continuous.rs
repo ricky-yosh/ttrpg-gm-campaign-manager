@@ -38,7 +38,7 @@ pub(crate) struct Choice {
 impl Choice {
     pub(crate) fn label(&self) -> String {
         let mut label = String::new();
-        for pair in self.parent.chunks_exact(2) {
+        for pair in self.parent.as_chunks::<2>().0 {
             use std::fmt::Write;
             write!(label, "Block {} / Column {} / ", pair[0] + 1, pair[1] + 1)
                 .expect("String writes cannot fail");
