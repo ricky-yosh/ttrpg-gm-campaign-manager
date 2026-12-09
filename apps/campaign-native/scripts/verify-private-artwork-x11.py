@@ -151,15 +151,44 @@ def main():
                 return props(access,ref).get("Name") if ref else None
             def text_present(text):
                 return any(r["name"]==text for r in rows())
+            def wait_focal_y(percent, description):
+                expected=(f"GM-only crop • 50% horizontal, {percent}% vertical · "
+                          "Apply page to preview; does not affect players.")
+                wait(lambda:expected if any(r["name"]==expected for r in rows()) else None,
+                     description)
             def click(key):
-                # Two enabled observations, then exactly one action. Never retry the action.
+                # Two enabled observations, then exactly one action. A Rune
+                # remount can invalidate an AT-SPI ref between the final
+                # Enabled read and Action introspection. Retry only those
+                # read-only admissions; never retry DoAction.
                 ref = wait(lambda:keyed(key) if enabled(key) else None,key+" enabled")
                 time.sleep(.18)
-                ref = wait(lambda:keyed(key) if enabled(key) else None,key+" admitted")
-                actions = [call(access,ref,ACTION,"GetName",GLib.Variant("(i)",(i,)))[0]
-                           for i in range(props(access,ref,ACTION)["NActions"])]
-                assert "click" in actions,(key,actions)
-                assert call(access,ref,ACTION,"DoAction",GLib.Variant("(i)",(actions.index("click"),)))[0],key
+                deadline = time.monotonic()+5
+                while time.monotonic()<deadline:
+                    try:
+                        ref = keyed(key)
+                        if not ref or ENABLED not in states(access,ref):
+                            time.sleep(.06); continue
+                        interfaces = call(access,ref,A,"GetInterfaces")[0]
+                        if ACTION not in interfaces:
+                            time.sleep(.06); continue
+                        count = props(access,ref,ACTION)["NActions"]
+                        actions = [call(access,ref,ACTION,"GetName",GLib.Variant("(i)",(i,)))[0]
+                                   for i in range(count)]
+                    except GLib.Error as error:
+                        # The stale ref is a pre-dispatch observation failure.
+                        # Reacquire on the next iteration; propagate unrelated
+                        # AT-SPI errors without any action dispatch.
+                        if "UnknownInterface" not in str(error) and "UnknownObject" not in str(error):
+                            raise
+                        time.sleep(.06); continue
+                    if actions.count("click") != 1:
+                        raise AssertionError((key,actions))
+                    # This is the only mutating call in the loop; any error
+                    # propagates and can never cause an automatic replay.
+                    assert call(access,ref,ACTION,"DoAction",GLib.Variant("(i)",(actions.index("click"),)))[0],key
+                    return
+                raise AssertionError(key+" did not retain an enabled Action interface before one dispatch")
             def replace(key,text):
                 ref = wait(lambda:keyed(key) if enabled(key) else None,key)
                 assert EDITABLE in states(access,ref)
@@ -242,12 +271,14 @@ def main():
             measure(gm_wid,"npc-center-default",["center","portrait"],["edge","private","guild"])
             click("npc-edit")
             click("npc-focal-NpcBanner-up")
+            wait_focal_y(40,"one explicit focal-up step before discard")
             click("discard")
             wait(read_mode,"cancel crop draft")
             measure(gm_wid,"npc-cancel",["center","portrait"],["edge","private","guild"])
             click("npc-edit")
-            for _ in range(5):
+            for expected_y in (40,30,20,10,0):
                 click("npc-focal-NpcBanner-up")
+                wait_focal_y(expected_y,f"single focal-up receipt at {expected_y}%")
             capture(gm_wid,"npc-local-crop-draft")
             click("apply")
             wait(read_mode,"accepted crop")
