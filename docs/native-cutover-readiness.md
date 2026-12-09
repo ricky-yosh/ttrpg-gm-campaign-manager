@@ -1,6 +1,6 @@
 # Native Rust migration — cutover readiness
 
-**Cutover remains gated: do not retire the legacy app or treat the native candidate as a qualified public release.** PR #1 contains the Rust native migration and large aggregate transport correction; the separate `rust/native-consolidation` branch improves architecture, documentation and verification without merging. The local `rust/native-parity` follow-up extends parity and performance; it is not merged or released. Original campaigns and the React/Tauri behavioral reference are preserved. Current focused optimized qualification is recorded in the [consolidation audit](native-consolidation-audit.md); earlier optimized evidence belongs to its own historical pair.
+**Cutover remains gated: do not retire the legacy app or treat the native candidate as a qualified public release.** PR #1 contains the Rust native migration and large aggregate transport correction; the separate `rust/native-consolidation` branch improves architecture, documentation and verification without merging. The local `rust/native-parity` follow-up extends parity and performance; it is not merged or released. Original campaigns and the React/Tauri behavioral reference are preserved. The latest clean optimized product stage and its twelve focused passing cases are recorded in the [01d8fb2 stage proof](native-focus-optimized-stage-proof.md); earlier optimized evidence belongs to its own historical pair.
 
 ## What is verified now
 
@@ -8,7 +8,7 @@ The [independent requirements audit](native-requirements-audit.md) traces approv
 
 The native replacement has a standalone Rust/Turso core, portable `.campaign` package, typed JSON-RPC and general CLI, default-off development diagnostics, shared bounded image preparation, and pinned Rune GUI. Archive-first record lifecycle preserves historical identities; permanent deletion is explicit and confirmed. Native dossiers and linked records, sessions/notes/visits, exact Location and atlas preparation/navigation, party inventory and typed Item fields, private/public separation, private rich-note preservation and bounded editor operations, named GM layouts/tabs/docking/history/position persistence, and independent Presenter/player Live/Next/Pause/Resume/Stop/checkpoint behavior have extensive exact synthetic CLI and actual private Linux X11 evidence. The detailed [requirements-to-tests checklist](rust-migration-checklist.md) is the source of truth for scope, not this summary.
 
-- Current consolidation verification: root **269 default / 311 all-feature** tests (69 public CLI journeys), formatting and strict Clippy in both configurations; native **455** tests in each configuration (two opt-in ignored), formatting, strict Clippy in both configurations and locked build. The large aggregate transport correction separately passed actual real-host and X11 Open/Apply/Save, and the current focused no-proxy sibling GUI journey passed held pixels, saved-only Next, Resume and exact fresh readback. The earlier 449-test/310-root snapshot belongs to the historical audit baseline. This is historical consolidation evidence. Current parity-branch focused verification is 280 default / 322 all-feature root tests (70 CLI journeys), 502 native tests in both configurations (two ignored), strict Clippy both and 375 successful results against 142 schemas. The later frozen 95a53b9 run and optimized stage are recorded below; current-branch full acceptance and latest optimized qualification remain separate gates.
+- Current consolidation verification: root **269 default / 311 all-feature** tests (69 public CLI journeys), formatting and strict Clippy in both configurations; native **455** tests in each configuration (two opt-in ignored), formatting, strict Clippy in both configurations and locked build. The large aggregate transport correction separately passed actual real-host and X11 Open/Apply/Save, and the current focused no-proxy sibling GUI journey passed held pixels, saved-only Next, Resume and exact fresh readback. The earlier 449-test/310-root snapshot belongs to the historical audit baseline. This is historical consolidation evidence. The current committed product `01d8fb2` has 285 default / 327 all-feature root tests (70 CLI journeys), 523 native tests in both configurations (two ignored), strict Clippy both and a fresh 397 successful results against all 142 schemas. The later frozen 95a53b9 run and optimized stage are recorded below; current-branch full acceptance and latest optimized qualification remain separate gates.
 - Historical broad debug snapshot after first-Save correction: **53/63 PASS, 10 FAIL** (all preserved), [report and diagnosis](native-broad-debug-regression-689dc52.md). Later exact source and verifier follow-ups are additive evidence, not a rewritten broad result.
 - Historical pre-owner-decision targeted debug snapshot: **23/25 PASS**, including all nine new registered workflow cases and full corrected note-image and Location preparation runs; two strict scroll workflow failures retained. Their final narrower same-state/physical Edit follow-up was **0/2**, leaving the historical scroll/remount/UI admission gates unresolved. The current v30 nonfocused-directory strict rerun now passes (see [proof](native-nonfocused-directory-positions-proof.md)); the focused-record strict rerun also passes (see [proof](native-record-editor-view-positions-proof.md)). The historical Faction verifier conversion failed before mutation at an unavailable empty-field accessibility Text interface. The v30 follow-up resolved that observation and a false aggregate-generation status warning ([proof](native-faction-current-v30-proof.md)); the complete current Faction normal/fresh-player/adverse verifier now passes. Prior passing actual membership and scroll workflows remain separately documented. Do not claim the entire native regression suite passes.
 - Historical optimized Linux local candidate (general host plus native GUI, featureless locked/offline x86_64): both checksum manifests, packaged CLI, real sibling startup with development fixture ignored, no-proxy normal actual GUI persistence, player held/Next/Resume/Stop and **combined first Save** all passed under private virtual X11. See [historical optimized proof](native-current-optimized-linux-candidate-proof.md). Local candidate directory: `/tmp/final-linux-candidate-43cf2fc/manager` (not a redistribution artifact).
@@ -48,7 +48,7 @@ for exact evidence and timing scope. This artifact predates the latest parity
 changes. No distribution, physical hardware, owner-package, or current-HEAD
 release acceptance is asserted.
 
-The latest clean optimized product stage is now built from `5a7f37e` (the
+A prior clean optimized product stage was built from `5a7f37e` (the
 subsequent `4ae4bae` commit changes only verifiers and documentation). Its
 packaged CLI synthetic Save/Close/reopen passed. Current exact stage/build
 and inventory hashes are in the [latest local notice review](linux-parity-candidate-notice-review.md).
@@ -56,8 +56,15 @@ The nine compatible focused optimized checks passed; an initially invoked
 development-only nested verifier was rejected (as intended) by the release
 binary and a separate actual X11 nested journey passed on that same stage.
 See the [latest optimized stage proof](native-latest-optimized-stage-proof.md).
-The complete current 103-case GUI registry is running separately; there is no
-current release clearance.
+The separate frozen 103-case registry is still running; its original outcomes must remain unchanged.
+
+The newer clean optimized `01d8fb2` local stage passed all twelve focused
+qualification cases (aggregate exit 0), including actual recognized nested
+columns, same-column private range operations, and keyboard split focus
+retention. [Exact stage proof and benchmark](native-focus-optimized-stage-proof.md).
+A fresh full 105-case registry for that product is queued separately.
+Full current-registry, owner copy, physical and distribution gates remain;
+there is no release clearance.
 
 ## Owner decisions and implementation gates
 
