@@ -136,8 +136,8 @@ historical receipt detail and earlier references.
   large-host journey verified the [large aggregate transport fix](native-large-aggregate-transport-proof.md),
   opening, inspecting, saving and reading valid image-bearing campaigns larger
   than the former 128 MiB response limit. The expanded current full GUI suite
-  (99 non-fixture plus two development fixture cases) is a separate gate from
-  the focused parity passes. These checks do not prove all parity rows or release
+  (99 non-fixture plus two development fixture cases) has not yet completed;
+  its result is a separate gate from the focused parity passes. These checks do not prove all parity rows or release
   gates complete. The [consolidation audit](native-consolidation-audit.md)
   records exact clean optimized artifact hashes and focused synthetic results.
 
