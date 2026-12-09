@@ -130,21 +130,25 @@ historical receipt detail and earlier references.
   policy and redistribution approval remain separate from feature tests and the
   Apache-2.0 application license. See [Linux distribution](linux-native-distribution.md)
   and [final candidate notice review](linux-final-candidate-notice-review.md).
-- **Latest parity-branch verification reported:** product commit `21b9b7f`
-  passed 327 headless all-feature tests (70 CLI), 548 native all-feature tests
+- **Latest parity-branch verification reported:** product commit `7387368`
+  passed 327 headless all-feature tests (70 CLI), 561 native all-feature tests
   (two ignored opt-in tests), locked native build, and format/strict Clippy in
-  both workspaces. The [multi-point ruler](native-ruler-multipoint-proof.md)
-  and original generic display-tool journeys passed against the exact same
-  pinned native/host pair. Recent focused passes also cover
-  [H1/H3 continuous notes](native-h1-h3-continuous-proof.md) and
-  [Thread reminder recovery](native-thread-player-reminder-recovery-proof.md).
+  both workspaces. Latest actual focused milestones include
+  [nested same-column rich range](native-note-nested-column-range-proof.md),
+  [selected map Location preview and Back retention](native-map-selected-location-proof.md),
+  and [workspace heartbeat action guard](native-workspace-heartbeat-guard-proof.md).
+  Earlier focused passes include
+  [H1/H3 continuous notes](native-h1-h3-continuous-proof.md),
+  [Thread reminder recovery](native-thread-player-reminder-recovery-proof.md)
+  and [multi-point ruler](native-ruler-multipoint-proof.md).
   The previous frozen [107-case aggregate](native-regression-dispositions.md#separately-frozen-fa861d5-latest-registry--completed-original-run-targeted-dispositions)
   observed every case, with 101 original passes and six failures subsequently
-  corrected in separately verified targeted runs; it remains a nonpassing
-  aggregate. A new frozen 110-case run began from `21b9b7f` and has not
-  completed. The earlier clean optimized product `30a5f0f` passed its
+  corrected in separately verified targeted runs; it remains nonpassing.
+  The frozen 110-case run from `21b9b7f` remains in progress and is separately
+  recorded, including original failures. The current product registry now has
+  113 cases. The earlier clean optimized product `30a5f0f` passed its
   [14 focused synthetic qualification cases](native-release-candidate-stage-proof.md#third-complete-focused-qualification-all-14-passed);
-  it is not the current product. The separate
+  a new clean optimized stage from `7387368` is in progress. The separate
   [large aggregate transport fix](native-large-aggregate-transport-proof.md)
   verified opening, inspecting, saving and reading valid image-bearing
   campaigns larger than the former 128 MiB response limit. None of these
