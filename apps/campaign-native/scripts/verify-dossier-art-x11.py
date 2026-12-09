@@ -12,7 +12,10 @@ if os.environ.get("CAMPAIGN_DOSSIER_ART_PROXY"):
                 response=child.stdout.readline()
                 if not response:break
                 row=json.loads(response)
-                log.write(json.dumps(dict(method=req["method"],phase="ack",ok="result" in row,result=row.get("result")))+"\n")
+                evidence=dict(method=req["method"],phase="ack",ok="result" in row,result=row.get("result"))
+                if "error" in row:
+                    evidence["error"]=row["error"]
+                log.write(json.dumps(evidence)+"\n")
                 sys.stdout.write(response);sys.stdout.flush()
         finally:
             child.stdin.close()
@@ -239,11 +242,12 @@ def proof():
     # Private temporary XDG dirs and bus; no global accessibility setting or user profile changes.
     with tempfile.TemporaryDirectory(prefix="campaign-a11y-",ignore_cleanup_errors=True) as private:
         runtime = Path(private)
-        for name in ("runtime", "cache", "config", "data"):
+        for name in ("runtime", "cache", "config", "data", "state", "home"):
             (runtime / name).mkdir(mode=0o700)
         env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime / "runtime"),
                    XDG_CACHE_HOME=str(runtime / "cache"), XDG_CONFIG_HOME=str(runtime / "config"),
-                   XDG_DATA_HOME=str(runtime / "data"), GSETTINGS_BACKEND="memory", NO_AT_BRIDGE="0")
+                   XDG_DATA_HOME=str(runtime / "data"), XDG_STATE_HOME=str(runtime / "state"),
+                   HOME=str(runtime / "home"), GSETTINGS_BACKEND="memory", NO_AT_BRIDGE="0")
         for name in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XAUTHORITY",
                      "AT_SPI_BUS_ADDRESS", "DBUS_SESSION_BUS_ADDRESS", "DBUS_STARTER_ADDRESS",
                      "DBUS_STARTER_BUS_TYPE", "CAMPAIGN_DEVELOPMENT_FIXTURE_PATH"):
@@ -534,11 +538,61 @@ def proof():
                     measure(gm_wid,name,[color],set(DECODED)-{color})
                     click("shell-mode-gm")
                     wait(lambda:enabled("npc-edit"))
+                def art_page_save_once(before):
+                    # Actual Save after accepted owner work (not the
+                    # deliberately blocked Save while local artwork is staged).
+                    # Observe exact settled heartbeat, current GM/read scope,
+                    # dirty state and one stable enabled Action before dispatch.
+                    heartbeat_before=wire_count("presentation.heartbeat")
+                    previous=None
+                    def admitted():
+                        nonlocal previous
+                        last=previous
+                        previous=None
+                        rows_wire=[json.loads(x) for x in WIRE.read_text().splitlines() if x.endswith("}")]
+                        if len(rows_wire)%2 or any(a["phase"]!="sent" or b["phase"]!="ack"
+                                or a["method"]!=b["method"] or not b["ok"]
+                                for a,b in zip(rows_wire[::2],rows_wire[1::2],strict=True)):
+                            return None
+                        if wire_count("presentation.heartbeat")<=heartbeat_before:
+                            return None
+                        if wire_count("campaign.save",sent=True)!=before or wire_count("campaign.save")!=before:
+                            return None
+                        heartbeat=next(r for r in reversed(rows_wire) if r["phase"]=="ack" and r["method"]=="presentation.heartbeat")
+                        elapsed=heartbeat["result"]["elapsedMs"]
+                        label=f"Checkpoint elapsed: {elapsed//1000} s"
+                        if (keyed("presenter-elapsed")["name"]!=label
+                                or keyed("presenter-status")["name"]!="Paused • Live held"
+                                or 20 not in keyed("shell-mode-gm")["states"]
+                                or keyed("dirty-indicator")["name"]!="UNSAVED CHANGES"
+                                or not enabled("npc-edit") or exists("description-field")):
+                            return None
+                        save=keyed("save-campaign")
+                        ref=tuple(save["ref"])
+                        current=node(access,ref)
+                        if (current["id"]!="save-campaign" or current["ref"]!=save["ref"]
+                                or ENABLED not in current["states"] or current.get("actions",[]).count("click")!=1
+                                or keyed("save-campaign")["ref"]!=save["ref"]
+                                or [json.loads(x) for x in WIRE.read_text().splitlines() if x.endswith("}")]!=rows_wire):
+                            return None
+                        previous=(ref,label,elapsed,len(rows_wire))
+                        if previous!=last:
+                            return None
+                        return current,dict(beforeSave=before,heartbeatBefore=heartbeat_before,
+                            heartbeatAfter=wire_count("presentation.heartbeat"),elapsedMs=elapsed,elapsedLabel=label,
+                            ref=list(ref),wireRows=len(rows_wire),singleDispatch=True)
+                    save,admission=wait(admitted,seconds=30)
+                    do_click(access,save)
+                    (OUT/f"art-page-save-{before+1}-admission.json").write_text(json.dumps(admission,indent=2)+"\n")
+                    wait(lambda:wire_count("campaign.save",sent=True)==before+1 and wire_count("campaign.save")==before+1)
                 if ART_PAGE:
                     owner("npc-page-working-art",["NpcBanner","NpcPortrait"])
                     assert wire_count("campaign.save",sent=True)==0
                     next_view("next-before-save","portrait","An ordinary guide.")
-                click("save-campaign");wait(lambda:wire_count("campaign.save")==1)
+                if ART_PAGE:
+                    art_page_save_once(0)
+                else:
+                    click("save-campaign");wait(lambda:wire_count("campaign.save")==1)
                 if ART_PAGE:
                     next_view("next-after-save","NpcPortrait","An updated public guide.")
                 measure(player_wid,"held-after-save",["portrait"],set(DECODED)-{"portrait"})
@@ -548,11 +602,14 @@ def proof():
                     owner("npc-page-undo-art",["banner","portrait","token"])
                     page_button("npc-history-redo");wait(lambda:wire_count("history.redo")==1 and enabled("npc-edit"))
                     owner("npc-page-redo-art",["NpcBanner","NpcPortrait"])
-                    click("save-campaign");wait(lambda:wire_count("campaign.save")==2)
+                    art_page_save_once(1)
                     measure(player_wid,"held-after-redo-save",["portrait"],set(DECODED)-{"portrait"})
                     shutil.copytree(PACKAGE, PACKAGE.parent/"saved-edited-copy.campaign")
                     page_button("npc-history-undo");wait(lambda:wire_count("history.undo")==2 and enabled("npc-edit"))
-                click("save-campaign");wait(lambda:wire_count("campaign.save")==3 if ART_PAGE else wire_count("campaign.save")==2)
+                if ART_PAGE:
+                    art_page_save_once(2)
+                else:
+                    click("save-campaign");wait(lambda:wire_count("campaign.save")==2)
                 wait(lambda:enabled("npc-edit"))
                 assert not exists("description-field")
                 # Actual native window resize and reflow; use pane width, not whole window.
