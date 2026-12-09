@@ -69,7 +69,10 @@ enum Event {
     DiscardWidth,
     OpenCopy,
     CloseCopy,
-    BeginRange(usize),
+    BeginRange {
+        parent: Vec<usize>,
+        start: usize,
+    },
     RangeParagraph {
         side: RangeSide,
         index: usize,
@@ -194,7 +197,8 @@ impl RangePicker {
             );
         }
         self.chosen = Some(RangeEndpoint {
-            root: run.start + self.index,
+            parent: run.parent.clone(),
+            index: run.start + self.index,
             byte,
         });
         Ok(())
@@ -238,8 +242,12 @@ impl RangeWork {
         Ok((
             self.start
                 .chosen
+                .clone()
                 .ok_or("Set the exact start caret first.")?,
-            self.end.chosen.ok_or("Set the exact end caret first.")?,
+            self.end
+                .chosen
+                .clone()
+                .ok_or("Set the exact end caret first.")?,
         ))
     }
     fn invalidate(&mut self) {
@@ -973,7 +981,7 @@ impl RichNotesEditor {
         self.install(change);
         Ok(())
     }
-    fn begin_range(&mut self, start: usize) -> Result<(), String> {
+    fn begin_range(&mut self, parent: Vec<usize>, start: usize) -> Result<(), String> {
         let scope = self
             .copy_scope
             .clone()
@@ -989,7 +997,9 @@ impl RichNotesEditor {
             .sections
             .iter()
             .find_map(|section| match section {
-                plain::Section::Run(run) if run.start == start && !run.paragraphs.is_empty() => {
+                plain::Section::Run(run)
+                    if run.parent == parent && run.start == start && !run.paragraphs.is_empty() =>
+                {
                     Some(run.clone())
                 }
                 _ => None,
@@ -1599,7 +1609,7 @@ impl RichNotesEditor {
             _ if self.continuous_work.is_some() => {
                 return Err("Keep or discard the continuous note edit first.".into());
             }
-            Event::BeginRange(start) => return self.begin_range(start),
+            Event::BeginRange { parent, start } => return self.begin_range(parent, start),
             Event::RangeParagraph { side, index } => return self.range_paragraph(side, index),
             Event::SetRangeCaret(side) => return self.range_choose(side),
             Event::ReviewRange(kind) => return self.review_range(kind),
@@ -1850,7 +1860,7 @@ impl RichNotesEditor {
             | Event::DiscardWidth
             | Event::OpenCopy
             | Event::CloseCopy
-            | Event::BeginRange(_)
+            | Event::BeginRange { .. }
             | Event::RangeParagraph { .. }
             | Event::SetRangeCaret(_)
             | Event::ReviewRange(_)
@@ -1961,6 +1971,28 @@ pub(crate) fn rich_notes_view_guarded_image<S: 'static>(
         Some(Rc::new(image_preflight)),
     )
 }
+fn copy_parent_label(parent: &[usize]) -> String {
+    parent
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| format!("Block {} / Column {}", pair[0] + 1, pair[1] + 1))
+        .collect::<Vec<_>>()
+        .join(" / ")
+}
+
+fn copy_parent_key(parent: &[usize]) -> String {
+    if parent.is_empty() {
+        "root".into()
+    } else {
+        parent
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join("-")
+    }
+}
+
 fn rich_notes_view_inner<S: 'static>(
     editor: &RichNotesEditor,
     prefix: &str,
@@ -1996,20 +2028,59 @@ fn rich_notes_view_inner<S: 'static>(
         }
         for section in &mode.projection.sections {
             match section {
-                plain::Section::Barrier { start, count } => {
+                plain::Section::Barrier {
+                    parent,
+                    start,
+                    count,
+                } => {
+                    let context = copy_parent_label(parent);
                     body = body.child(
                         placeholder(format!(
-                            "Blocks {}–{} unavailable in copy view · retained unchanged",
-                            start + 1,
-                            start + count
+                            "{}{}{} unavailable in copy view · retained unchanged",
+                            if context.is_empty() {
+                                String::new()
+                            } else {
+                                format!("{context} · ")
+                            },
+                            if *count == 1 {
+                                "Block ".to_string()
+                            } else {
+                                "Blocks ".to_string()
+                            },
+                            if *count == 1 {
+                                format!("{}", start + 1)
+                            } else {
+                                format!("{}–{}", start + 1, start + count)
+                            }
                         ))
-                        .key(format!("{prefix}-copy-barrier-{start}-{}", mode.nonce)),
+                        .key(if parent.is_empty() {
+                            format!("{prefix}-copy-barrier-{start}-{}", mode.nonce)
+                        } else {
+                            format!(
+                                "{prefix}-copy-barrier-{}-{start}-{}",
+                                copy_parent_key(parent),
+                                mode.nonce
+                            )
+                        }),
                     );
                 }
                 plain::Section::Run(run) => {
                     let keys: Vec<_> = (0..run.paragraphs.len())
-                        .map(|i| format!("{prefix}-copy-para-{}-{}", run.start + i, mode.nonce))
+                        .map(|i| {
+                            if run.parent.is_empty() {
+                                format!("{prefix}-copy-para-{}-{}", run.start + i, mode.nonce)
+                            } else {
+                                format!(
+                                    "{prefix}-copy-para-{}-{}-{}",
+                                    copy_parent_key(&run.parent),
+                                    run.start + i,
+                                    mode.nonce
+                                )
+                            }
+                        })
                         .collect();
+                    let parent_label = copy_parent_label(&run.parent);
+                    let parent_key = copy_parent_key(&run.parent);
                     let mut group = col()
                         .w_full()
                         .min_w(0.)
@@ -2017,9 +2088,21 @@ fn rich_notes_view_inner<S: 'static>(
                         .padding(8.)
                         .fill(tint("#27343b"))
                         .radius(4.)
-                        .key(format!("{prefix}-copy-run-{}-{}", run.start, mode.nonce))
+                        .key(if run.parent.is_empty() {
+                            format!("{prefix}-copy-run-{}-{}", run.start, mode.nonce)
+                        } else {
+                            format!(
+                                "{prefix}-copy-run-{}-{}-{}",
+                                parent_key, run.start, mode.nonce
+                            )
+                        })
                         .label(format!(
-                            "Private copy range, paragraphs {} to {}",
+                            "Private copy range, {}paragraphs {} to {}",
+                            if parent_label.is_empty() {
+                                String::new()
+                            } else {
+                                format!("{parent_label} / ")
+                            },
                             run.start + 1,
                             run.start + run.paragraphs.len()
                         ))
@@ -2038,6 +2121,7 @@ fn rich_notes_view_inner<S: 'static>(
                         );
                     }
                     let run_start = run.start;
+                    let run_parent = run.parent.clone();
                     let paragraph_count = run.paragraphs.len();
                     let run = run.clone();
                     let live = mode.projection.lease();
@@ -2056,10 +2140,17 @@ fn rich_notes_view_inner<S: 'static>(
                     body = body.child(group);
                     if paragraph_count >= 1 {
                         body = body.child(renderer.button(
-                            &format!("range-open-{run_start}"),
+                            &if run_parent.is_empty() {
+                                format!("range-open-{run_start}")
+                            } else {
+                                format!("range-open-{}-{run_start}", parent_key)
+                            },
                             "Edit or copy exact rich text range…",
                             true,
-                            Event::BeginRange(run_start),
+                            Event::BeginRange {
+                                parent: run_parent,
+                                start: run_start,
+                            },
                         ));
                     }
                 }
@@ -2583,12 +2674,17 @@ impl<S: 'static> Renderer<'_, S> {
             allowed,
             Event::SetRangeCaret(side),
         ));
-        let label = picker.chosen.map_or_else(
+        let label = picker.chosen.clone().map_or_else(
             || format!("{name} not set"),
             |p| {
                 format!(
-                    "{name} set: paragraph {} · UTF-8 byte {}",
-                    p.root + 1,
+                    "{name} set: {}paragraph {} · UTF-8 byte {}",
+                    if p.parent.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{} / ", copy_parent_label(&p.parent))
+                    },
+                    p.index + 1,
                     p.byte
                 )
             },
@@ -4283,7 +4379,8 @@ mod tests {
         assert_eq!(
             rt.state.editor.range_work.as_ref().unwrap().start.chosen,
             Some(RangeEndpoint {
-                root: 0,
+                parent: vec![],
+                index: 0,
                 byte: "left α".len()
             })
         );
@@ -4300,7 +4397,8 @@ mod tests {
         assert_eq!(
             rt.state.editor.range_work.as_ref().unwrap().end.chosen,
             Some(RangeEndpoint {
-                root: 1,
+                parent: vec![],
+                index: 1,
                 byte: "END β".len()
             })
         );
@@ -4397,7 +4495,7 @@ mod tests {
         editor.bind_images(Some(scope.owner.clone()));
         editor.bind_copy(Some(scope.clone()));
         editor.apply_event(Event::OpenCopy).unwrap();
-        editor.begin_range(0).unwrap();
+        editor.begin_range(vec![], 0).unwrap();
         let work = editor.range_work.as_mut().unwrap();
         work.start.edit.set_caret("left α".len());
         work.end.edit.set_caret("END β".len());
@@ -4472,7 +4570,7 @@ mod tests {
         editor.bind_images(Some(scope.owner.clone()));
         editor.bind_copy(Some(scope));
         editor.apply_event(Event::OpenCopy).unwrap();
-        editor.begin_range(0).unwrap();
+        editor.begin_range(vec![], 0).unwrap();
         let work = editor.range_work.as_mut().unwrap();
         work.start.edit.set_caret("left α".len());
         work.end.edit.set_caret("END β".len());
@@ -4609,7 +4707,7 @@ mod tests {
         editor.bind_images(Some(scope.owner.clone()));
         editor.bind_copy(Some(scope.clone()));
         editor.apply_event(Event::OpenCopy).unwrap();
-        editor.begin_range(0).unwrap();
+        editor.begin_range(vec![], 0).unwrap();
         // Explicit default zero caret endpoints are valid choices.
         editor.range_choose(RangeSide::Start).unwrap();
         editor.range_work.as_mut().unwrap().end.edit.set_caret(3);

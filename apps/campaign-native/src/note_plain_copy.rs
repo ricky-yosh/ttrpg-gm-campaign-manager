@@ -1,12 +1,13 @@
-//! Bounded, read-only canonical root paragraph copy projection. Raw Plate JSON
+//! Bounded, read-only canonical root/recognized-column paragraph projection. Raw Plate JSON
 //! remains authoritative. A barrier is never flattened through or skipped
 //! inside a selectable run.
 
 use crate::rich_note_structure::canonical_paragraph_leaves;
 use crate::rich_notes::RichNoteDocument;
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, collections::BTreeSet, rc::Rc};
 
 const MAX_ROOTS: usize = 4096;
+const MAX_COPY_NODES: usize = 8192;
 const MAX_PARAGRAPH_BYTES: usize = 16 * 1024;
 const MAX_RUN_BYTES: usize = 64 * 1024;
 const MAX_RUN_PARAGRAPHS: usize = 128;
@@ -16,13 +17,18 @@ const MAX_SECTIONS: usize = 512;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Run {
+    pub parent: Vec<usize>,
     pub start: usize,
     pub paragraphs: Vec<String>,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Section {
     Run(Rc<Run>),
-    Barrier { start: usize, count: usize },
+    Barrier {
+        parent: Vec<usize>,
+        start: usize,
+        count: usize,
+    },
 }
 
 fn paragraph(value: &serde_json::Value) -> Option<String> {
@@ -43,17 +49,97 @@ fn paragraph(value: &serde_json::Value) -> Option<String> {
     (!result.trim().is_empty()).then_some(result)
 }
 
-fn barrier(sections: &mut Vec<Section>, start: usize, count: usize) {
+fn barrier(sections: &mut Vec<Section>, parent: &[usize], start: usize, count: usize) {
     if let Some(Section::Barrier {
+        parent: previous_parent,
         start: previous,
         count: previous_count,
     }) = sections.last_mut()
+        && previous_parent.as_slice() == parent
         && *previous + *previous_count == start
     {
         *previous_count += count;
     } else {
-        sections.push(Section::Barrier { start, count });
+        sections.push(Section::Barrier {
+            parent: parent.to_vec(),
+            start,
+            count,
+        });
     }
+}
+
+fn project_siblings(
+    roots: &[serde_json::Value],
+    parent: &[usize],
+    sections: &mut Vec<Section>,
+    totals: &mut (usize, usize),
+) -> Result<(), String> {
+    let mut run = Vec::new();
+    let mut run_start = 0;
+    let mut run_count = 0;
+    let mut run_bytes = 0usize;
+    let mut oversized = false;
+    let finish = |sections: &mut Vec<Section>,
+                  run: &mut Vec<String>,
+                  start: usize,
+                  count: usize,
+                  bytes: usize,
+                  oversized: bool,
+                  totals: &mut (usize, usize),
+                  parent: &[usize]| {
+        if count == 0 {
+            return;
+        }
+        if oversized {
+            barrier(sections, parent, start, count);
+            run.clear();
+        } else {
+            totals.0 += bytes;
+            totals.1 += count;
+            sections.push(Section::Run(Rc::new(Run {
+                parent: parent.to_vec(),
+                start,
+                paragraphs: std::mem::take(run),
+            })));
+        }
+    };
+    for (index, raw) in roots.iter().enumerate() {
+        if let Some(value) = paragraph(raw) {
+            if run_count == 0 {
+                run_start = index;
+            }
+            run_count += 1;
+            run_bytes = run_bytes.saturating_add(value.len()).saturating_add(1);
+            oversized |= run_count > MAX_RUN_PARAGRAPHS || run_bytes > MAX_RUN_BYTES;
+            if oversized {
+                run.clear();
+            } else {
+                run.push(value);
+            }
+        } else {
+            finish(
+                sections, &mut run, run_start, run_count, run_bytes, oversized, totals, parent,
+            );
+            run_count = 0;
+            run_bytes = 0;
+            oversized = false;
+            barrier(sections, parent, index, 1);
+        }
+        if sections.len() > MAX_SECTIONS
+            || totals.0 > MAX_COPY_BYTES
+            || totals.1 > MAX_COPY_PARAGRAPHS
+        {
+            return Err("Note exceeds the bounded copy view. Use individual text fields.".into());
+        }
+    }
+    finish(
+        sections, &mut run, run_start, run_count, run_bytes, oversized, totals, parent,
+    );
+    if sections.len() > MAX_SECTIONS || totals.0 > MAX_COPY_BYTES || totals.1 > MAX_COPY_PARAGRAPHS
+    {
+        return Err("Note exceeds the bounded copy view. Use individual text fields.".into());
+    }
+    Ok(())
 }
 
 pub(crate) fn project(doc: &RichNoteDocument) -> Result<Vec<Section>, String> {
@@ -65,87 +151,118 @@ pub(crate) fn project(doc: &RichNoteDocument) -> Result<Vec<Section>, String> {
         return Err("Note exceeds the bounded copy view. Use individual text fields.".into());
     }
     let mut sections = Vec::new();
-    let mut run = Vec::new();
-    let mut run_start = 0;
-    let mut run_count = 0;
-    let mut run_bytes = 0usize;
-    let mut oversized = false;
-    let (mut total_bytes, mut total_paragraphs) = (0usize, 0usize);
-    let finish = |sections: &mut Vec<Section>,
-                  run: &mut Vec<String>,
-                  start: usize,
-                  count: usize,
-                  bytes: usize,
-                  oversized: bool,
-                  total_bytes: &mut usize,
-                  total_paragraphs: &mut usize| {
-        if count == 0 {
-            return;
-        }
-        if oversized {
-            barrier(sections, start, count);
-            run.clear();
-        } else {
-            *total_bytes += bytes;
-            *total_paragraphs += count;
-            sections.push(Section::Run(Rc::new(Run {
-                start,
-                paragraphs: std::mem::take(run),
-            })));
-        }
-    };
-    for (index, raw) in roots.iter().enumerate() {
-        if let Some(paragraph) = paragraph(raw) {
-            if run_count == 0 {
-                run_start = index;
-            }
-            run_count += 1;
-            run_bytes = run_bytes.saturating_add(paragraph.len()).saturating_add(1);
-            oversized |= run_count > MAX_RUN_PARAGRAPHS || run_bytes > MAX_RUN_BYTES;
-            if oversized {
-                run.clear();
-            } else {
-                run.push(paragraph);
-            }
-        } else {
-            finish(
-                &mut sections,
-                &mut run,
-                run_start,
-                run_count,
-                run_bytes,
-                oversized,
-                &mut total_bytes,
-                &mut total_paragraphs,
-            );
-            run_count = 0;
-            run_bytes = 0;
-            oversized = false;
-            barrier(&mut sections, index, 1);
-        }
-        if sections.len() > MAX_SECTIONS
-            || total_bytes > MAX_COPY_BYTES
-            || total_paragraphs > MAX_COPY_PARAGRAPHS
+    let mut totals = (0usize, 0usize);
+    project_siblings(roots, &[], &mut sections, &mut totals)?;
+    // Only the first recognized column level is admitted by this range view.
+    // A selected run always belongs to one exact sibling container.
+    let mut visited = roots.len();
+    for (group_index, group) in roots.iter().enumerate() {
+        if group.get("text").is_some()
+            || !matches!(
+                group.get("type").and_then(serde_json::Value::as_str),
+                Some("column_group" | "columnGroup")
+            )
         {
+            continue;
+        }
+        let Some(columns) = group.get("children").and_then(serde_json::Value::as_array) else {
+            continue;
+        };
+        visited = visited
+            .checked_add(columns.len())
+            .ok_or("Note exceeds the bounded copy view.")?;
+        if visited > MAX_COPY_NODES {
             return Err("Note exceeds the bounded copy view. Use individual text fields.".into());
         }
+        for (column_index, column) in columns.iter().enumerate() {
+            if column.get("type").and_then(serde_json::Value::as_str) != Some("column")
+                || column.get("text").is_some()
+                || column
+                    .get("children")
+                    .and_then(serde_json::Value::as_array)
+                    .is_none_or(Vec::is_empty)
+            {
+                continue;
+            }
+            let parent = [group_index, column_index];
+            let siblings = crate::rich_note_structure::continuous_block_siblings(doc, &parent)?;
+            visited = visited
+                .checked_add(siblings.len())
+                .ok_or("Note exceeds the bounded copy view.")?;
+            if visited > MAX_COPY_NODES {
+                return Err(
+                    "Note exceeds the bounded copy view. Use individual text fields.".into(),
+                );
+            }
+            project_siblings(siblings, &parent, &mut sections, &mut totals)?;
+        }
     }
-    finish(
-        &mut sections,
-        &mut run,
-        run_start,
-        run_count,
-        run_bytes,
-        oversized,
-        &mut total_bytes,
-        &mut total_paragraphs,
-    );
-    if sections.len() > MAX_SECTIONS
-        || total_bytes > MAX_COPY_BYTES
-        || total_paragraphs > MAX_COPY_PARAGRAPHS
-    {
+    // Split root barriers around groups with projected child columns. A
+    // merged root barrier must not describe later opaque blocks before the
+    // group's own column runs. Other root barriers remain unchanged.
+    let groups: BTreeSet<_> = sections
+        .iter()
+        .filter_map(|section| {
+            let parent = match section {
+                Section::Run(run) => &run.parent,
+                Section::Barrier { parent, .. } => parent,
+            };
+            (parent.len() == 2).then(|| parent[0])
+        })
+        .collect();
+    let mut ordered = Vec::with_capacity(sections.len());
+    for section in sections {
+        match section {
+            Section::Barrier {
+                parent,
+                start,
+                count,
+            } if parent.is_empty() => {
+                let end = start + count;
+                let mut cursor = start;
+                for &group in groups.range(start..end) {
+                    if cursor < group {
+                        ordered.push(Section::Barrier {
+                            parent: vec![],
+                            start: cursor,
+                            count: group - cursor,
+                        });
+                    }
+                    ordered.push(Section::Barrier {
+                        parent: vec![],
+                        start: group,
+                        count: 1,
+                    });
+                    cursor = group + 1;
+                }
+                if cursor < end {
+                    ordered.push(Section::Barrier {
+                        parent: vec![],
+                        start: cursor,
+                        count: end - cursor,
+                    });
+                }
+            }
+            other => ordered.push(other),
+        }
+    }
+    let mut sections = ordered;
+    if sections.len() > MAX_SECTIONS {
         return Err("Note exceeds the bounded copy view. Use individual text fields.".into());
     }
+    // The root shell occupies the group's actual document position. Place its
+    // independent child-column runs immediately after that barrier and before
+    // later root blocks; never flatten or reorder runs across containers.
+    sections.sort_by_key(|section| match section {
+        Section::Run(run) if run.parent.len() == 2 => {
+            (run.parent[0], 1usize, run.parent[1], run.start)
+        }
+        Section::Barrier { parent, start, .. } if parent.len() == 2 => {
+            (parent[0], 1usize, parent[1], *start)
+        }
+        Section::Run(run) => (run.start, 0usize, 0usize, 0usize),
+        Section::Barrier { start, .. } => (*start, 0usize, 0usize, 0usize),
+    });
     if !sections.iter().any(|s| matches!(s, Section::Run(_))) {
         return Err(
             "No bounded canonical paragraphs available for copy. Original note retained.".into(),
@@ -290,16 +407,27 @@ mod tests {
             project(&document).unwrap(),
             vec![
                 Section::Run(Rc::new(Run {
+                    parent: vec![],
                     start: 0,
                     paragraphs: vec!["α beta".into(), "line\ninside\ttext".into()]
                 })),
-                Section::Barrier { start: 2, count: 1 },
+                Section::Barrier {
+                    parent: vec![],
+                    start: 2,
+                    count: 1
+                },
                 Section::Run(Rc::new(Run {
+                    parent: vec![],
                     start: 3,
                     paragraphs: vec!["second run".into()]
                 })),
-                Section::Barrier { start: 4, count: 4 },
+                Section::Barrier {
+                    parent: vec![],
+                    start: 4,
+                    count: 4
+                },
                 Section::Run(Rc::new(Run {
+                    parent: vec![],
                     start: 8,
                     paragraphs: vec!["final paragraph".into()]
                 }))
@@ -319,10 +447,12 @@ mod tests {
             project(&document).unwrap(),
             vec![
                 Section::Barrier {
+                    parent: vec![],
                     start: 0,
                     count: MAX_RUN_PARAGRAPHS + 2
                 },
                 Section::Run(Rc::new(Run {
+                    parent: vec![],
                     start: MAX_RUN_PARAGRAPHS + 2,
                     paragraphs: vec!["safe".into()]
                 }))
@@ -333,5 +463,82 @@ mod tests {
         assert!(project(&oversized).is_err());
         let only_controls = doc(json!([{"type":"p","children":[{"text":"alpha\u{0}beta"}]}]));
         assert!(project(&only_controls).is_err());
+    }
+
+    #[test]
+    fn recognized_columns_project_independent_runs_and_leave_unknown_nodes_as_barriers() {
+        let raw = json!([
+            {"type":"p","children":[{"text":"root"}]},
+            {"type":"column_group","future":{"keep":true},"children":[
+                {"type":"column","width":"40%","children":[
+                    {"type":"p","children":[{"text":"left α"}]},
+                    {"type":"p","children":[{"text":"left β"}]},
+                    {"type":"futureBlock","children":[{"text":"opaque"}]},
+                    {"type":"p","children":[{"text":"left after"}]}
+                ]},
+                {"type":"column","width":"60%","children":[
+                    {"type":"p","children":[{"text":"right sentinel"}]}
+                ]}
+            ]},
+            {"type":"futureGroup","children":[{"type":"column_group","children":[
+                {"type":"column","children":[{"type":"p","children":[{"text":"never expose"}]}]}
+            ]}]},
+            {"type":"ul","children":[{"type":"li","children":[{"type":"lic","children":[{"text":"never expose list"}]}]}]},
+            {"type":"p","children":[{"text":"root after columns"}]}
+        ]);
+        let document = doc(raw.clone());
+        assert_eq!(
+            project(&document).unwrap(),
+            vec![
+                Section::Run(Rc::new(Run {
+                    parent: vec![],
+                    start: 0,
+                    paragraphs: vec!["root".into()]
+                })),
+                Section::Barrier {
+                    parent: vec![],
+                    start: 1,
+                    count: 1
+                },
+                Section::Run(Rc::new(Run {
+                    parent: vec![1, 0],
+                    start: 0,
+                    paragraphs: vec!["left α".into(), "left β".into()]
+                })),
+                Section::Barrier {
+                    parent: vec![1, 0],
+                    start: 2,
+                    count: 1
+                },
+                Section::Run(Rc::new(Run {
+                    parent: vec![1, 0],
+                    start: 3,
+                    paragraphs: vec!["left after".into()]
+                })),
+                Section::Run(Rc::new(Run {
+                    parent: vec![1, 1],
+                    start: 0,
+                    paragraphs: vec!["right sentinel".into()]
+                })),
+                Section::Barrier {
+                    parent: vec![],
+                    start: 2,
+                    count: 2
+                },
+                Section::Run(Rc::new(Run {
+                    parent: vec![],
+                    start: 4,
+                    paragraphs: vec!["root after columns".into()]
+                })),
+            ]
+        );
+        assert!(document.as_value() == &raw);
+        assert!(
+            !project(&document)
+                .unwrap()
+                .iter()
+                .any(|section| matches!(section,
+            Section::Run(run) if run.paragraphs.iter().any(|p| p.contains("never expose"))))
+        );
     }
 }

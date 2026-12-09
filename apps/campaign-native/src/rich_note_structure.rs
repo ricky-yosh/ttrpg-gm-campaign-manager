@@ -242,11 +242,13 @@ impl Guard {
     }
 }
 
-/// Explicit collapsed caret in one root paragraph's concatenated literal
-/// leaves. Never derived from a flattened multi-node selection.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Explicit collapsed caret in one canonical paragraph's concatenated literal
+/// leaves. `parent` is an exact recognized block container; ranges never cross
+/// sibling containers or infer endpoints from flattened multi-node selection.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RangeEndpoint {
-    pub root: usize,
+    pub parent: Vec<usize>,
+    pub index: usize,
     pub byte: usize,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1864,25 +1866,32 @@ impl StructureHistory {
         start: RangeEndpoint,
         end: RangeEndpoint,
     ) -> Result<RangeGuard, String> {
-        if start.root > end.root
-            || (start.root == end.root && start.byte >= end.byte)
-            || end.root - start.root >= MAX_RANGE_PARAGRAPHS
+        if start.parent != end.parent
+            || !(start.parent.is_empty() || start.parent.len() == 2)
+            || start.index > end.index
+            || (start.index == end.index && start.byte >= end.byte)
+            || end.index - start.index >= MAX_RANGE_PARAGRAPHS
         {
             return Err(
-                "Choose two ordered, distinct caret endpoints in the same or adjacent canonical paragraphs.".into(),
+                "Choose ordered caret endpoints in one recognized column or root run.".into(),
             );
         }
         let document_hash = fingerprint(document.as_value())?.0;
-        let roots = document
+        let root_count = document
             .as_value()
             .as_array()
-            .ok_or("Private note unavailable.")?;
-        if roots.len() > MAX_RANGE_ROOTS {
+            .ok_or("Private note unavailable.")?
+            .len();
+        if root_count > MAX_RANGE_ROOTS {
             return Err("Note exceeds replacement root bounds.".into());
         }
+        let roots = continuous_block_siblings(document, &start.parent)?;
+        if roots.len() > MAX_RANGE_ROOTS {
+            return Err("Sibling container exceeds replacement bounds.".into());
+        }
         let raw = roots
-            .get(start.root..=end.root)
-            .ok_or("Selected root paragraphs unavailable.")?;
+            .get(start.index..=end.index)
+            .ok_or("Selected canonical paragraphs unavailable.")?;
         let mut bytes = 0usize;
         let mut leaf_count = 0usize;
         let mut removed = String::new();
@@ -1920,8 +1929,8 @@ impl StructureHistory {
         Ok(RangeGuard {
             epoch: self.epoch,
             document: document_hash,
-            start,
-            end,
+            start: start.clone(),
+            end: end.clone(),
             before: Arc::new(raw.to_vec()),
             removed,
         })
@@ -1933,10 +1942,9 @@ impl StructureHistory {
     ) -> Result<(), String> {
         if guard.epoch != self.epoch
             || fingerprint(document.as_value())?.0 != guard.document
-            || document
-                .as_value()
-                .as_array()
-                .and_then(|r| r.get(guard.start.root..=guard.end.root))
+            || continuous_block_siblings(document, &guard.start.parent)
+                .ok()
+                .and_then(|r| r.get(guard.start.index..=guard.end.index))
                 != Some(guard.before.as_slice())
         {
             return Err("Private range changed; choose exact endpoints again.".into());
@@ -2027,8 +2035,8 @@ impl StructureHistory {
     }
     fn range_patch(plan: &RangePlan) -> Patch {
         Patch::ReplaceBlockRange {
-            parent: vec![],
-            index: plan.guard.start.root,
+            parent: plan.guard.start.parent.clone(),
+            index: plan.guard.start.index,
             before: plan.guard.before.clone(),
             after: plan.after.clone(),
         }
@@ -2151,7 +2159,7 @@ impl StructureHistory {
         self.commit_patch(
             document,
             plan.guard.document,
-            NotePath::root(plan.guard.start.root),
+            Patch::node_path(&plan.guard.start.parent, plan.guard.start.index),
             Self::range_patch(plan),
         )
     }
@@ -2312,11 +2320,13 @@ mod tests {
         let original = RichNoteDocument::from_value(raw.clone()).unwrap();
         let mut history = StructureHistory::default();
         let start = RangeEndpoint {
-            root: 1,
+            parent: vec![],
+            index: 1,
             byte: "left α".len(),
         };
         let end = RangeEndpoint {
-            root: 3,
+            parent: vec![],
+            index: 3,
             byte: "END β".len(),
         };
         let guard = history.range_guard(&original, start, end).unwrap();
@@ -2377,11 +2387,13 @@ line tail kept"
         let doc = RichNoteDocument::from_value(raw.clone()).unwrap();
         let mut h = StructureHistory::default();
         let start = RangeEndpoint {
-            root: 1,
+            parent: vec![],
+            index: 1,
             byte: "left α".len(),
         };
         let end = RangeEndpoint {
-            root: 3,
+            parent: vec![],
+            index: 3,
             byte: "END β".len(),
         };
         let guard = h.range_guard(&doc, start, end).unwrap();
@@ -2407,9 +2419,14 @@ line tail kept"
         let full = h
             .range_guard(
                 &undone.document,
-                RangeEndpoint { root: 1, byte: 0 },
                 RangeEndpoint {
-                    root: 3,
+                    parent: vec![],
+                    index: 1,
+                    byte: 0,
+                },
+                RangeEndpoint {
+                    parent: vec![],
+                    index: 3,
                     byte: "END β tail kept".len(),
                 },
             )
@@ -2426,10 +2443,15 @@ line tail kept"
             .range_guard(
                 &undone.document,
                 RangeEndpoint {
-                    root: 1,
+                    parent: vec![],
+                    index: 1,
                     byte: "left αXSTART".len(),
                 },
-                RangeEndpoint { root: 2, byte: 0 },
+                RangeEndpoint {
+                    parent: vec![],
+                    index: 2,
+                    byte: 0,
+                },
             )
             .unwrap();
         assert_eq!(join.removed(), "\n");
@@ -2439,6 +2461,95 @@ line tail kept"
             json!({
                 "type":"p","children":[{"text":"left αX","bold":true},{"text":"START","italic":false},{"text":"MIDDLE","code":true}]
             })
+        );
+    }
+
+    #[test]
+    fn exact_same_column_range_preserves_group_metadata_and_rejects_other_columns() {
+        let raw = json!([
+            {"type":"p","children":[{"text":"outside"}]},
+            {"type":"column_group","metadata":{"keep":[null,7]},"gap":13,"children":[
+                {"type":"column","width":"41%","extra":{"left":true},"children":[
+                    {"type":"p","children":[{"text":"left αX","bold":true},{"text":"CUT","italic":false}]},
+                    {"type":"p","children":[{"text":"END β tail","underline":true},{"text":" kept","code":false}]},
+                    {"type":"futureBlock","children":[{"text":"opaque barrier"}],"future":{"stay":true}},
+                    {"type":"p","children":[{"text":"after barrier"}]}
+                ]},
+                {"type":"column","width":"59%","extra":{"right":[null,"retain"]},"children":[
+                    {"type":"p","children":[{"text":"right private sentinel"}]}
+                ]}
+            ]}
+        ]);
+        let document = RichNoteDocument::from_value(raw.clone()).unwrap();
+        let mut history = StructureHistory::default();
+        let parent = vec![1, 0];
+        let start = RangeEndpoint {
+            parent: parent.clone(),
+            index: 0,
+            byte: "left α".len(),
+        };
+        let end = RangeEndpoint {
+            parent: parent.clone(),
+            index: 1,
+            byte: "END β".len(),
+        };
+        let guard = history
+            .range_guard(&document, start.clone(), end.clone())
+            .unwrap();
+        assert_eq!(guard.removed(), "XCUT\nEND β");
+        let plan = history.review_range_deletion(&document, guard).unwrap();
+        let expected = json!([
+            raw[0],
+            {"type":"column_group","metadata":{"keep":[null,7]},"gap":13,"children":[
+                {"type":"column","width":"41%","extra":{"left":true},"children":[
+                    {"type":"p","children":[{"text":"left α","bold":true},{"text":" tail","underline":true},{"text":" kept","code":false}]},
+                    raw[1]["children"][0]["children"][2],
+                    raw[1]["children"][0]["children"][3]
+                ]},
+                raw[1]["children"][1]
+            ]}
+        ]);
+        assert_eq!(history.preview_range(&document, &plan).unwrap(), expected);
+        let changed = history.apply_range(&document, &plan).unwrap();
+        assert_eq!(changed.document.as_value(), &expected);
+        let undone = history.undo(&changed.document).unwrap();
+        assert_eq!(undone.document.as_value(), &raw);
+        let redone = history.redo(&undone.document).unwrap();
+        assert_eq!(redone.document.as_value(), &expected);
+
+        let right = RangeEndpoint {
+            parent: vec![1, 1],
+            index: 0,
+            byte: 1,
+        };
+        assert!(
+            history
+                .range_guard(&document, start.clone(), right)
+                .is_err()
+        );
+        let through_barrier = RangeEndpoint {
+            parent,
+            index: 2,
+            byte: 1,
+        };
+        assert!(
+            history
+                .range_guard(&document, end, through_barrier)
+                .is_err()
+        );
+        let unsupported_container = RangeEndpoint {
+            parent: vec![1, 0, 2, 0],
+            index: 0,
+            byte: 1,
+        };
+        assert!(
+            history
+                .range_guard(
+                    &document,
+                    unsupported_container.clone(),
+                    unsupported_container
+                )
+                .is_err()
         );
     }
 
@@ -2455,11 +2566,13 @@ line tail kept"
             .range_guard(
                 &doc,
                 RangeEndpoint {
-                    root: 0,
+                    parent: vec![],
+                    index: 0,
                     byte: "α".len(),
                 },
                 RangeEndpoint {
-                    root: 0,
+                    parent: vec![],
+                    index: 0,
                     byte: "αLEFTRIGHT".len(),
                 },
             )
@@ -2475,8 +2588,16 @@ line tail kept"
         let target = h
             .range_guard(
                 &doc,
-                RangeEndpoint { root: 2, byte: 1 },
-                RangeEndpoint { root: 2, byte: 7 },
+                RangeEndpoint {
+                    parent: vec![],
+                    index: 2,
+                    byte: 1,
+                },
+                RangeEndpoint {
+                    parent: vec![],
+                    index: 2,
+                    byte: 7,
+                },
             )
             .unwrap();
         let plan = h.review_rich_range(&doc, target, &fragment).unwrap();
@@ -2524,11 +2645,16 @@ line tail kept"
         let doc = RichNoteDocument::from_value(raw.clone()).unwrap();
         let mut h = StructureHistory::default();
         let start = RangeEndpoint {
-            root: 0,
+            parent: vec![],
+            index: 0,
             byte: "α".len(),
         };
-        let end = RangeEndpoint { root: 1, byte: 0 };
-        let g = h.range_guard(&doc, start, end).unwrap();
+        let end = RangeEndpoint {
+            parent: vec![],
+            index: 1,
+            byte: 0,
+        };
+        let g = h.range_guard(&doc, start.clone(), end.clone()).unwrap();
         assert_eq!(g.removed(), "\n");
         let plan = h.review_range(&doc, g, " + ").unwrap();
         let changed = h.apply_range(&doc, &plan).unwrap();
@@ -2542,11 +2668,46 @@ line tail kept"
         let original = h.undo(&changed.document).unwrap();
         assert_eq!(original.document.as_value(), &raw);
         for (a, b) in [
-            (RangeEndpoint { root: 0, byte: 1 }, end),
-            (start, RangeEndpoint { root: 1, byte: 1 }),
-            (start, RangeEndpoint { root: 2, byte: 2 }),
-            (start, RangeEndpoint { root: 4, byte: 2 }),
-            (start, RangeEndpoint { root: 0, byte: 0 }),
+            (
+                RangeEndpoint {
+                    parent: vec![],
+                    index: 0,
+                    byte: 1,
+                },
+                end.clone(),
+            ),
+            (
+                start.clone(),
+                RangeEndpoint {
+                    parent: vec![],
+                    index: 1,
+                    byte: 1,
+                },
+            ),
+            (
+                start.clone(),
+                RangeEndpoint {
+                    parent: vec![],
+                    index: 2,
+                    byte: 2,
+                },
+            ),
+            (
+                start.clone(),
+                RangeEndpoint {
+                    parent: vec![],
+                    index: 4,
+                    byte: 2,
+                },
+            ),
+            (
+                start.clone(),
+                RangeEndpoint {
+                    parent: vec![],
+                    index: 0,
+                    byte: 0,
+                },
+            ),
         ] {
             assert!(h.range_guard(&original.document, a, b).is_err());
         }

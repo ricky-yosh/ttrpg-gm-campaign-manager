@@ -117,6 +117,7 @@ CASES = {
     "note-plain-copy": Case("verify-note-plain-copy-x11.py", "system-python", timeout=900),
     "note-range-replace": Case("verify-note-range-replace-x11.py", "system-python", timeout=900),
     "note-range-delete": Case("verify-note-range-delete-x11.py", "system-python", timeout=900),
+    "note-column-range": Case("verify-note-column-range-x11.py", "system-python", timeout=900),
     "creature-markers": Case("verify-creature-markers.py", group="atlas"),
     "creature-recovery": Case("verify-creature-recovery.py", group="atlas"),
     "compound-pin": Case("verify-compound-pin.py", group="atlas"),
