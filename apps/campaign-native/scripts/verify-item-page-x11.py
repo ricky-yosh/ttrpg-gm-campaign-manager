@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 """Actual item dossier read/edit, compound receipt, separate projection and Undo; private synthetic X11 only."""
-import hashlib, json, os, select, subprocess, sys, tempfile, time
+import hashlib, json, os, re, select, subprocess, sys, tempfile, time
 from pathlib import Path
 from compact_evidence import capture_full_readback, exact_result
 if os.environ.get("CAMPAIGN_ITEM_PAGE_PROXY"):
@@ -8,12 +8,12 @@ if os.environ.get("CAMPAIGN_ITEM_PAGE_PROXY"):
         try:
             for line in sys.stdin:
                 req=json.loads(line)
-                log.write(json.dumps(dict(method=req["method"],phase="sent",params=req["params"]))+"\n")
+                log.write(json.dumps(dict(id=req.get("id"),method=req["method"],phase="sent",params=req["params"]))+"\n")
                 child.stdin.write(line);child.stdin.flush()
                 response=child.stdout.readline()
                 if not response:break
                 row=json.loads(response)
-                log.write(json.dumps(dict(method=req["method"],phase="ack",ok="result" in row,result=row.get("result"),
+                log.write(json.dumps(dict(id=row.get("id"),method=req["method"],phase="ack",ok="result" in row,result=row.get("result"),error=row.get("error"),
                     **capture_full_readback(child, req, row, ('campaign.save',))))+"\n")
                 sys.stdout.write(response);sys.stdout.flush()
         finally:
@@ -153,6 +153,27 @@ def wait(fn, seconds=15):
         except (GLib.Error, AssertionError, KeyError, IndexError, json.JSONDecodeError): pass
         time.sleep(.1)
     raise AssertionError("Timed out waiting for native accessibility/UI transition")
+
+
+def wire_rows_closed_successfully():
+    if not WIRE.exists():
+        return None
+    content=WIRE.read_text()
+    if not content.endswith("\n"):
+        return None
+    try:
+        rows=[json.loads(line) for line in content.splitlines()]
+    except json.JSONDecodeError:
+        return None
+    if len(rows)%2:
+        return None
+    for sent,ack in zip(rows[::2],rows[1::2]):
+        if (sent.get("phase")!="sent" or ack.get("phase")!="ack"
+                or sent.get("id") is None or ack.get("id")!=sent.get("id")
+                or sent.get("method")!=ack.get("method") or ack.get("ok") is not True
+                or ack.get("error") is not None):
+            return None
+    return rows
 
 
 def wire_count(method, *, sent=False):
@@ -406,7 +427,98 @@ def proof():
             capture(player_wid,"resumed");compare("held-before","resumed")
             owner_button("item-undo");wait(lambda:wire_count("history.undo")==1 and read_default())
             assert_original_read()
-            click("save-campaign");wait(lambda:wire_count("campaign.save")==2)
+            # The prior Save restored the edited dossier; this Save persists the
+            # exact Undo. Require a fresh host heartbeat plus stable, exact UI
+            # admission before one physical click. Never retry this write.
+            heartbeat_before=wire_count("presentation.heartbeat")
+            def fresh_heartbeat_matches_label():
+                trace=wire_rows_closed_successfully()
+                if trace is None:
+                    return None
+                heartbeats=[r for r in trace[1::2] if r["method"]=="presentation.heartbeat"]
+                if len(heartbeats)<=heartbeat_before:
+                    return None
+                ack=heartbeats[-1]
+                result=ack.get("result")
+                if (not isinstance(result,dict) or result.get("campaignId")!=CID
+                        or result.get("checkpointed") is not True
+                        or not isinstance(result.get("elapsedMs"),int)):
+                    return None
+                label=keyed("presenter-elapsed")["name"]
+                match=re.fullmatch(r"(?:Live )?Checkpoint elapsed: ([0-9]+) s",label)
+                if not match or int(match.group(1))!=result["elapsedMs"]//1000:
+                    return None
+                return dict(id=ack["id"],elapsedMs=result["elapsedMs"],renderedLabel=label)
+            wait(fresh_heartbeat_matches_label,15)
+            wait(lambda:wire_rows_closed_successfully() is not None
+                 and wire_count("recovery.autoCheckpoint",sent=True)==wire_count("recovery.autoCheckpoint"),10)
+            def undo_save_admission():
+                if wire_rows_closed_successfully() is None:
+                    return None
+                heartbeat=fresh_heartbeat_matches_label()
+                if heartbeat is None:
+                    return None
+                row=keyed("save-campaign")
+                if (row["name"]!="Save" or row["role"] not in (BUTTON,37,62)
+                        or ENABLED not in row["states"] or ACTION not in row["interfaces"]
+                        or row.get("actions",[]).count("click")!=1
+                        or wire_count("campaign.save",sent=True)!=1 or wire_count("campaign.save")!=1
+                        or not read_default()):
+                    return None
+                if (keyed("dirty-indicator")["name"]!="UNSAVED CHANGES"
+                        or keyed("status")["name"]!="Undid: Rename item. Save to persist; Presenter unchanged."
+                        or keyed("presenter-status")["name"]!="Live"
+                        or keyed(f"t-tab-{TAB}")["name"]!="PRIVATE relic"
+                        or keyed("item-read-description")["name"]!="Private original description"
+                        or keyed("item-read-gm-notes")["name"]!="PRIVATE ORIGINAL"):
+                    return None
+                assert_original_read()
+                first_ref=tuple(row["ref"])
+                first_actions=list(row["actions"])
+                time.sleep(.2)
+                current=keyed("save-campaign")
+                if (tuple(current["ref"])!=first_ref or current["name"]!="Save"
+                        or current["role"] not in (BUTTON,37,62) or ENABLED not in current["states"]
+                        or ACTION not in current["interfaces"] or current.get("actions",[])!=first_actions
+                        or current["actions"].count("click")!=1
+                        or keyed("dirty-indicator")["name"]!="UNSAVED CHANGES"
+                        or keyed("status")["name"]!="Undid: Rename item. Save to persist; Presenter unchanged."
+                        or keyed("presenter-status")["name"]!="Live"
+                        or keyed(f"t-tab-{TAB}")["name"]!="PRIVATE relic"
+                        or keyed("item-read-description")["name"]!="Private original description"
+                        or keyed("item-read-gm-notes")["name"]!="PRIVATE ORIGINAL"
+                        or not read_default()):
+                    return None
+                assert_original_read()
+                x,y,w,h=call(access,tuple(current["ref"]),COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0]
+                assert w>0 and h>0,(x,y,w,h)
+                return dict(ref=list(first_ref),name=current["name"],actions=first_actions,
+                            screenExtents=[x,y,w,h],heartbeatBefore=heartbeat_before,
+                            heartbeatAfter=wire_count("presentation.heartbeat"),heartbeat=heartbeat,
+                            singleDispatch=True)
+            admitted=wait(undo_save_admission,15)
+            x,y,w,h=admitted["screenExtents"]
+            xdo("mousemove",int(x+w/2),int(y+h/2));time.sleep(.1)
+            def final_undo_save_admission():
+                if wire_rows_closed_successfully() is None:
+                    return None
+                current=keyed("save-campaign")
+                if (tuple(current["ref"])!=tuple(admitted["ref"]) or current["name"]!="Save"
+                        or ENABLED not in current["states"] or current.get("actions",[]).count("click")!=1
+                        or keyed("dirty-indicator")["name"]!="UNSAVED CHANGES"
+                        or keyed("status")["name"]!="Undid: Rename item. Save to persist; Presenter unchanged."
+                        or not read_default()):
+                    return None
+                assert_original_read()
+                x2,y2,w2,h2=call(access,tuple(current["ref"]),COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0]
+                if [x2,y2,w2,h2]!=admitted["screenExtents"]:
+                    return None
+                return fresh_heartbeat_matches_label()
+            heartbeat=wait(final_undo_save_admission,15)
+            admitted["heartbeat"]=heartbeat
+            (OUT/"undo-save-admission.json").write_text(json.dumps(admitted,indent=2))
+            xdo("click",1)
+            wait(lambda:wire_count("campaign.save")==2)
             capture(player_wid,"live-restored");compare("held-before","live-restored")
             click("stop");wait(lambda:wire_count("presentation.stop")==1 and not window("Player preview"))
             capture(gm_wid,"item-restored")
@@ -435,7 +547,9 @@ if NEW_ONLY:
     opened,whole=rpc(("campaign.open",dict(path=str(PACKAGE),expectedRevision=0)),("campaign.inspect",{}))
     wire=[json.loads(x) for x in WIRE.read_text().splitlines()]
     assert len(wire)%2==0
-    assert all(a["phase"]=="sent" and b["phase"]=="ack" and b["ok"] and a["method"]==b["method"] for a,b in zip(wire[::2],wire[1::2]))
+    assert all(a["phase"]=="sent" and b["phase"]=="ack" and b["ok"] and b.get("error") is None
+               and a["id"] is not None and a["id"]==b["id"] and a["method"]==b["method"]
+               for a,b in zip(wire[::2],wire[1::2]))
     created=next(r["result"]["item"] for r in wire if r["phase"]=="ack" and r["method"]=="item.create")
     assert created["name"]=="New name only" and not created["description"] and not created["gmNotes"] and created["values"]=={} and created["image"] is None
     assert whole["campaign"]==dict(BASELINE,items=BASELINE["items"]+[created],updatedAt=whole["campaign"]["updatedAt"])
@@ -451,7 +565,9 @@ assert item["item"]==ORIGINAL and listing["itemFields"]==FIELDS and inventory["i
 assert presenter["status"]=="stopped" and live is None
 wire=[json.loads(x) for x in WIRE.read_text().splitlines()]
 assert len(wire)%2==0
-assert all(a["phase"]=="sent" and b["phase"]=="ack" and b["ok"] and a["method"]==b["method"] for a,b in zip(wire[::2],wire[1::2]))
+assert all(a["phase"]=="sent" and b["phase"]=="ack" and b["ok"] and b.get("error") is None
+           and a["id"] is not None and a["id"]==b["id"] and a["method"]==b["method"]
+           for a,b in zip(wire[::2],wire[1::2]))
 sent=wire[::2]
 calls=[r["method"] for r in sent]
 desc,=rpc(("system.describe",{}))
