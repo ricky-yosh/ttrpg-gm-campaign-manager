@@ -269,6 +269,47 @@ def proof():
             def click(key):
                 r=wait(lambda:r if (r:=keyed(key)) and ENABLED in r["states"] else None)
                 do_click(access,r)
+            def final_save_once():
+                # Do not let an earlier enabled observation race a heartbeat or
+                # automatic recovery checkpoint. No click is retried.
+                heartbeat_before=wire_count("presentation.heartbeat")
+                wait(lambda:wire_count("presentation.heartbeat")>heartbeat_before
+                     and wire_count("presentation.heartbeat",sent=True)==wire_count("presentation.heartbeat"),12)
+                def latest_elapsed_ack():
+                    acks=[json.loads(line) for line in WIRE.read_text().splitlines() if line]
+                    acks=[row for row in acks if row.get("method")=="presentation.heartbeat"
+                          and row.get("phase")=="ack" and row.get("ok")]
+                    if not acks:return None
+                    elapsed=acks[-1].get("result",{}).get("elapsedMs")
+                    if type(elapsed) is not int:return None
+                    expected=f"Checkpoint elapsed: {elapsed//1000} s"
+                    current=keyed("presenter-elapsed")
+                    if current["name"]==expected:return (elapsed,expected)
+                    return None
+                elapsed,expected_label=wait(latest_elapsed_ack,12)
+                def settled_methods():
+                    counts={method:(wire_count(method,sent=True),wire_count(method)) for method in (
+                        "presentation.heartbeat","recovery.autoCheckpoint","campaign.save")}
+                    if any(sent!=ack for sent,ack in counts.values()):return None
+                    if counts["campaign.save"]!=(1,1):return None
+                    return counts
+                stable=wait(settled_methods,12)
+                time.sleep(.2)
+                assert settled_methods()==stable,(stable,settled_methods())
+                # Re-read the same exact Action ref immediately before the one
+                # dispatch, after heartbeat/checkpoint traffic has settled.
+                save=keyed("save-campaign")
+                ref=save["ref"]
+                current=node(access,tuple(ref))
+                assert current["id"]=="save-campaign" and current["ref"]==ref,(current,ref)
+                assert ENABLED in current["states"] and current["actions"].count("click")==1,current
+                before=wire_count("campaign.save",sent=True)
+                assert before==1,(before,wire_count("campaign.save"))
+                assert settled_methods()==stable,(stable,settled_methods())
+                do_click(access,current)
+                wait(lambda:wire_count("campaign.save",sent=True)==before+1
+                     and wire_count("campaign.save")==before+1,20)
+                return dict(elapsedMs=elapsed,elapsedLabel=expected_label,quiescent=stable)
             def exists(key): return any(r["id"]==key for r in rows())
             def enabled(key): return exists(key) and ENABLED in keyed(key)["states"]
             def replace(key,value):
@@ -400,7 +441,8 @@ def proof():
             capture(player_wid,"resumed");compare("held-before","resumed")
             owner_button("story-history-undo");wait(lambda:wire_count("history.undo")==1 and read_default())
             assert_original_read()
-            click("save-campaign");wait(lambda:wire_count("campaign.save")==2)
+            save_admission=final_save_once();wait(lambda:wire_count("campaign.save")==2)
+            (OUT/"final-save-admission.json").write_text(json.dumps(save_admission,indent=2)+"\n")
             capture(player_wid,"live-restored");compare("held-before","live-restored")
             click("stop");wait(lambda:wire_count("presentation.stop")==1 and not window("Player preview"))
             capture(gm_wid,"thread-restored")
