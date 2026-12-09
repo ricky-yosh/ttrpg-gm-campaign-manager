@@ -1875,13 +1875,14 @@ impl StructureHistory {
         end: RangeEndpoint,
     ) -> Result<RangeGuard, String> {
         if start.parent != end.parent
-            || !(start.parent.is_empty() || start.parent.len() == 2)
+            || !(start.parent.is_empty() || start.parent.len() == 2 || start.parent.len() == 4)
             || start.index > end.index
             || (start.index == end.index && start.byte >= end.byte)
             || end.index - start.index >= MAX_RANGE_PARAGRAPHS
         {
             return Err(
-                "Choose ordered caret endpoints in one recognized column or root run.".into(),
+                "Choose ordered endpoints in one root, direct-column, or one-level nested-column run."
+                    .into(),
             );
         }
         let document_hash = fingerprint(document.as_value())?.0;
@@ -2558,6 +2559,139 @@ line tail kept"
                     unsupported_container.clone(),
                     unsupported_container
                 )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn exact_nested_column_range_preserves_both_group_metadata_and_rejects_barriers() {
+        let raw = json!([
+            {"type":"p","children":[{"text":"root sentinel"}]},
+            {"type":"column_group","outerMeta":{"keep":[true,null]},"children":[
+                {"type":"column","width":"42%","outerColumn":{"keep":1},"children":[
+                    {"type":"p","children":[{"text":"before nested"}]},
+                    {"type":"columnGroup","innerMeta":{"retain":"yes"},"gap":17,"children":[
+                        {"type":"column","width":"35%","innerColumn":"left","children":[
+                            {"type":"p","children":[{"text":"left αX","bold":true},{"text":"CUT","italic":false}]},
+                            {"type":"p","children":[{"text":"END β tail","underline":true},{"text":" kept","code":false}]},
+                            {"type":"futureBlock","children":[{"text":"opaque barrier"}],"future":{"keep":true}},
+                            {"type":"p","children":[{"text":"after barrier"}]}
+                        ]},
+                        {"type":"column","width":"65%","innerColumn":"right","children":[
+                            {"type":"p","children":[{"text":"right nested sentinel"}]}
+                        ]}
+                    ]},
+                    {"type":"p","children":[{"text":"after nested group"}]}
+                ]},
+                {"type":"column","width":"58%","children":[
+                    {"type":"p","children":[{"text":"outer right sentinel"}]}
+                ]}
+            ]},
+            {"type":"p","children":[{"text":"root after"}]}
+        ]);
+        let document = RichNoteDocument::from_value(raw.clone()).unwrap();
+        let mut history = StructureHistory::default();
+        let parent = vec![1, 0, 1, 0];
+        let start = RangeEndpoint {
+            parent: parent.clone(),
+            index: 0,
+            byte: "left α".len(),
+        };
+        let end = RangeEndpoint {
+            parent: parent.clone(),
+            index: 1,
+            byte: "END β".len(),
+        };
+        let guard = history
+            .range_guard(&document, start.clone(), end.clone())
+            .unwrap();
+        assert_eq!(guard.removed(), "XCUT\nEND β");
+        let plan = history.review_range_deletion(&document, guard).unwrap();
+        let expected = json!([
+            raw[0],
+            {"type":"column_group","outerMeta":{"keep":[true,null]},"children":[
+                {"type":"column","width":"42%","outerColumn":{"keep":1},"children":[
+                    raw[1]["children"][0]["children"][0],
+                    {"type":"columnGroup","innerMeta":{"retain":"yes"},"gap":17,"children":[
+                        {"type":"column","width":"35%","innerColumn":"left","children":[
+                            {"type":"p","children":[{"text":"left α","bold":true},{"text":" tail","underline":true},{"text":" kept","code":false}]},
+                            raw[1]["children"][0]["children"][1]["children"][0]["children"][2],
+                            raw[1]["children"][0]["children"][1]["children"][0]["children"][3]
+                        ]},
+                        raw[1]["children"][0]["children"][1]["children"][1]
+                    ]},
+                    raw[1]["children"][0]["children"][2]
+                ]},
+                raw[1]["children"][1]
+            ]},
+            raw[2]
+        ]);
+        assert_eq!(history.preview_range(&document, &plan).unwrap(), expected);
+        let changed = history.apply_range(&document, &plan).unwrap();
+        assert_eq!(changed.document.as_value(), &expected);
+        let undone = history.undo(&changed.document).unwrap();
+        assert_eq!(undone.document.as_value(), &raw);
+        let redone = history.redo(&undone.document).unwrap();
+        assert_eq!(redone.document.as_value(), &expected);
+
+        let other_inner = RangeEndpoint {
+            parent: vec![1, 0, 1, 1],
+            index: 0,
+            byte: 1,
+        };
+        assert!(
+            history
+                .range_guard(&document, start.clone(), other_inner)
+                .is_err()
+        );
+        let outer_sibling = RangeEndpoint {
+            parent: vec![1, 1],
+            index: 0,
+            byte: 1,
+        };
+        assert!(
+            history
+                .range_guard(&document, start.clone(), outer_sibling)
+                .is_err()
+        );
+        let barrier = RangeEndpoint {
+            parent: parent.clone(),
+            index: 2,
+            byte: 1,
+        };
+        assert!(
+            history
+                .range_guard(&document, end.clone(), barrier)
+                .is_err()
+        );
+        let unsupported = RangeEndpoint {
+            parent: vec![1, 0, 1, 0, 2, 0],
+            index: 0,
+            byte: 1,
+        };
+        assert!(
+            history
+                .range_guard(&document, unsupported.clone(), unsupported)
+                .is_err()
+        );
+        let cross_group = RangeEndpoint {
+            parent: vec![1, 0, 2, 0],
+            index: 0,
+            byte: 1,
+        };
+        assert!(
+            history
+                .range_guard(&document, start.clone(), cross_group)
+                .is_err()
+        );
+        let malformed_depth = RangeEndpoint {
+            parent: vec![1, 0, 1],
+            index: 0,
+            byte: 1,
+        };
+        assert!(
+            history
+                .range_guard(&document, malformed_depth.clone(), malformed_depth)
                 .is_err()
         );
     }

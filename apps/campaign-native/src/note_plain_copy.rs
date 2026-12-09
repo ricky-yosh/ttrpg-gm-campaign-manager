@@ -4,7 +4,11 @@
 
 use crate::rich_note_structure::canonical_paragraph_leaves;
 use crate::rich_notes::RichNoteDocument;
-use std::{cell::Cell, collections::BTreeSet, rc::Rc};
+use std::{
+    cell::Cell,
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 const MAX_ROOTS: usize = 4096;
 const MAX_COPY_NODES: usize = 8192;
@@ -153,8 +157,8 @@ pub(crate) fn project(doc: &RichNoteDocument) -> Result<Vec<Section>, String> {
     let mut sections = Vec::new();
     let mut totals = (0usize, 0usize);
     project_siblings(roots, &[], &mut sections, &mut totals)?;
-    // Only the first recognized column level is admitted by this range view.
-    // A selected run always belongs to one exact sibling container.
+    // One direct and one nested recognized column level are admitted. A
+    // selected run always belongs to one exact sibling container.
     let mut visited = roots.len();
     for (group_index, group) in roots.iter().enumerate() {
         if group.get("text").is_some()
@@ -195,11 +199,66 @@ pub(crate) fn project(doc: &RichNoteDocument) -> Result<Vec<Section>, String> {
                 );
             }
             project_siblings(siblings, &parent, &mut sections, &mut totals)?;
+
+            // Admit exactly one additional recognized column group inside a
+            // direct column. Deeper groups remain opaque barriers in this
+            // view; every run retains its full path and independent boundary.
+            for (nested_index, nested_group) in siblings.iter().enumerate() {
+                if nested_group.get("text").is_some()
+                    || !matches!(
+                        nested_group.get("type").and_then(serde_json::Value::as_str),
+                        Some("column_group" | "columnGroup")
+                    )
+                {
+                    continue;
+                }
+                let Some(nested_columns) = nested_group
+                    .get("children")
+                    .and_then(serde_json::Value::as_array)
+                else {
+                    continue;
+                };
+                visited = visited
+                    .checked_add(nested_columns.len())
+                    .ok_or("Note exceeds the bounded copy view.")?;
+                if visited > MAX_COPY_NODES {
+                    return Err(
+                        "Note exceeds the bounded copy view. Use individual text fields.".into(),
+                    );
+                }
+                for (inner_column_index, inner_column) in nested_columns.iter().enumerate() {
+                    if inner_column.get("type").and_then(serde_json::Value::as_str)
+                        != Some("column")
+                        || inner_column.get("text").is_some()
+                        || inner_column
+                            .get("children")
+                            .and_then(serde_json::Value::as_array)
+                            .is_none_or(Vec::is_empty)
+                    {
+                        continue;
+                    }
+                    let nested_parent =
+                        [group_index, column_index, nested_index, inner_column_index];
+                    let nested_siblings =
+                        crate::rich_note_structure::continuous_block_siblings(doc, &nested_parent)?;
+                    visited = visited
+                        .checked_add(nested_siblings.len())
+                        .ok_or("Note exceeds the bounded copy view.")?;
+                    if visited > MAX_COPY_NODES {
+                        return Err(
+                            "Note exceeds the bounded copy view. Use individual text fields."
+                                .into(),
+                        );
+                    }
+                    project_siblings(nested_siblings, &nested_parent, &mut sections, &mut totals)?;
+                }
+            }
         }
     }
-    // Split root barriers around groups with projected child columns. A
-    // merged root barrier must not describe later opaque blocks before the
-    // group's own column runs. Other root barriers remain unchanged.
+    // Split root barriers around groups with projected descendants, including
+    // groups whose only projected content is one nested level down. Split
+    // direct-column barriers around nested groups for the same reason: merged
+    // opaque intervals must retain their exact position around nested runs.
     let groups: BTreeSet<_> = sections
         .iter()
         .filter_map(|section| {
@@ -207,9 +266,22 @@ pub(crate) fn project(doc: &RichNoteDocument) -> Result<Vec<Section>, String> {
                 Section::Run(run) => &run.parent,
                 Section::Barrier { parent, .. } => parent,
             };
-            (parent.len() == 2).then(|| parent[0])
+            matches!(parent.len(), 2 | 4).then(|| parent[0])
         })
         .collect();
+    let nested_groups: BTreeMap<_, BTreeSet<_>> = sections
+        .iter()
+        .filter_map(|section| {
+            let parent = match section {
+                Section::Run(run) => &run.parent,
+                Section::Barrier { parent, .. } => parent,
+            };
+            (parent.len() == 4).then(|| ((parent[0], parent[1]), parent[2]))
+        })
+        .fold(BTreeMap::new(), |mut map, (container, group)| {
+            map.entry(container).or_default().insert(group);
+            map
+        });
     let mut ordered = Vec::with_capacity(sections.len());
     for section in sections {
         match section {
@@ -243,6 +315,38 @@ pub(crate) fn project(doc: &RichNoteDocument) -> Result<Vec<Section>, String> {
                     });
                 }
             }
+            Section::Barrier {
+                parent,
+                start,
+                count,
+            } if parent.len() == 2 => {
+                let end = start + count;
+                let mut cursor = start;
+                if let Some(groups) = nested_groups.get(&(parent[0], parent[1])) {
+                    for &group in groups.range(start..end) {
+                        if cursor < group {
+                            ordered.push(Section::Barrier {
+                                parent: parent.clone(),
+                                start: cursor,
+                                count: group - cursor,
+                            });
+                        }
+                        ordered.push(Section::Barrier {
+                            parent: parent.clone(),
+                            start: group,
+                            count: 1,
+                        });
+                        cursor = group + 1;
+                    }
+                }
+                if cursor < end {
+                    ordered.push(Section::Barrier {
+                        parent,
+                        start: cursor,
+                        count: end - cursor,
+                    });
+                }
+            }
             other => ordered.push(other),
         }
     }
@@ -254,14 +358,32 @@ pub(crate) fn project(doc: &RichNoteDocument) -> Result<Vec<Section>, String> {
     // independent child-column runs immediately after that barrier and before
     // later root blocks; never flatten or reorder runs across containers.
     sections.sort_by_key(|section| match section {
-        Section::Run(run) if run.parent.len() == 2 => {
-            (run.parent[0], 1usize, run.parent[1], run.start)
-        }
+        Section::Run(run) if run.parent.len() == 4 => (
+            run.parent[0],
+            1usize,
+            run.parent[1],
+            run.parent[2],
+            1usize,
+            run.parent[3],
+            run.start,
+        ),
+        Section::Barrier { parent, start, .. } if parent.len() == 4 => (
+            parent[0], 1usize, parent[1], parent[2], 1usize, parent[3], *start,
+        ),
+        Section::Run(run) if run.parent.len() == 2 => (
+            run.parent[0],
+            1usize,
+            run.parent[1],
+            run.start,
+            0usize,
+            0usize,
+            0usize,
+        ),
         Section::Barrier { parent, start, .. } if parent.len() == 2 => {
-            (parent[0], 1usize, parent[1], *start)
+            (parent[0], 1usize, parent[1], *start, 0usize, 0usize, 0usize)
         }
-        Section::Run(run) => (run.start, 0usize, 0usize, 0usize),
-        Section::Barrier { start, .. } => (*start, 0usize, 0usize, 0usize),
+        Section::Run(run) => (run.start, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize),
+        Section::Barrier { start, .. } => (*start, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize),
     });
     if !sections.iter().any(|s| matches!(s, Section::Run(_))) {
         return Err(
@@ -434,6 +556,157 @@ mod tests {
             ]
         );
         assert_eq!(document.as_value(), &original);
+    }
+
+    #[test]
+    fn one_nested_column_level_projects_exact_runs_and_preserves_barriers() {
+        let raw = json!([
+            {"type":"p","children":[{"text":"root before"}]},
+            {"type":"column_group","outer":{"retain":true},"children":[
+                {"type":"column","width":"42%","outerColumn":"left","children":[
+                    {"type":"p","children":[{"text":"outer left before"}]},
+                    {"type":"columnGroup","inner":{"retain":[null,1]},"children":[
+                        {"type":"column","width":"35%","innerColumn":"left","children":[
+                            {"type":"p","children":[{"text":"nested left one"}]},
+                            {"type":"p","children":[{"text":"nested left two"}]},
+                            {"type":"futureBlock","children":[{"text":"never expose barrier"}],"future":true},
+                            {"type":"p","children":[{"text":"nested after barrier"}]},
+                            {"type":"column_group","children":[{"type":"column","children":[{"type":"p","children":[{"text":"too deep"}]}]}]}
+                        ]},
+                        {"type":"column","width":"65%","innerColumn":"right","children":[
+                            {"type":"p","children":[{"text":"nested right sentinel"}]}
+                        ]}
+                    ]},
+                    {"type":"p","children":[{"text":"outer left after"}]}
+                ]},
+                {"type":"column","width":"58%","children":[
+                    {"type":"p","children":[{"text":"outer right sentinel"}]}
+                ]}
+            ]},
+            {"type":"p","children":[{"text":"root after"}]}
+        ]);
+        let document = doc(raw.clone());
+        assert_eq!(
+            project(&document).unwrap(),
+            vec![
+                Section::Run(Rc::new(Run {
+                    parent: vec![],
+                    start: 0,
+                    paragraphs: vec!["root before".into()]
+                })),
+                Section::Barrier {
+                    parent: vec![],
+                    start: 1,
+                    count: 1
+                },
+                Section::Run(Rc::new(Run {
+                    parent: vec![1, 0],
+                    start: 0,
+                    paragraphs: vec!["outer left before".into()]
+                })),
+                Section::Barrier {
+                    parent: vec![1, 0],
+                    start: 1,
+                    count: 1
+                },
+                Section::Run(Rc::new(Run {
+                    parent: vec![1, 0, 1, 0],
+                    start: 0,
+                    paragraphs: vec!["nested left one".into(), "nested left two".into()]
+                })),
+                Section::Barrier {
+                    parent: vec![1, 0, 1, 0],
+                    start: 2,
+                    count: 1
+                },
+                Section::Run(Rc::new(Run {
+                    parent: vec![1, 0, 1, 0],
+                    start: 3,
+                    paragraphs: vec!["nested after barrier".into()]
+                })),
+                Section::Barrier {
+                    parent: vec![1, 0, 1, 0],
+                    start: 4,
+                    count: 1
+                },
+                Section::Run(Rc::new(Run {
+                    parent: vec![1, 0, 1, 1],
+                    start: 0,
+                    paragraphs: vec!["nested right sentinel".into()]
+                })),
+                Section::Run(Rc::new(Run {
+                    parent: vec![1, 0],
+                    start: 2,
+                    paragraphs: vec!["outer left after".into()]
+                })),
+                Section::Run(Rc::new(Run {
+                    parent: vec![1, 1],
+                    start: 0,
+                    paragraphs: vec!["outer right sentinel".into()]
+                })),
+                Section::Run(Rc::new(Run {
+                    parent: vec![],
+                    start: 2,
+                    paragraphs: vec!["root after".into()]
+                })),
+            ]
+        );
+        assert_eq!(document.as_value(), &raw);
+    }
+
+    #[test]
+    fn nested_only_descendants_split_adjacent_opaque_intervals_in_order() {
+        let raw = json!([
+            {"type":"column_group","children":[
+                {"type":"column","children":[
+                    {"type":"opaqueBefore","secret":"keep-before"},
+                    {"type":"column_group","meta":{"keep":true},"children":[
+                        {"type":"column","children":[
+                            {"type":"p","children":[{"text":"nested only"}]}
+                        ]}
+                    ]},
+                    {"type":"opaqueAfter","secret":"keep-after"}
+                ]},
+                {"type":"column","children":[{"type":"p","children":[{"text":"other column"}]}]}
+            ]}
+        ]);
+        let document = doc(raw.clone());
+        assert_eq!(
+            project(&document).unwrap(),
+            vec![
+                Section::Barrier {
+                    parent: vec![],
+                    start: 0,
+                    count: 1
+                },
+                Section::Barrier {
+                    parent: vec![0, 0],
+                    start: 0,
+                    count: 1
+                },
+                Section::Barrier {
+                    parent: vec![0, 0],
+                    start: 1,
+                    count: 1
+                },
+                Section::Run(Rc::new(Run {
+                    parent: vec![0, 0, 1, 0],
+                    start: 0,
+                    paragraphs: vec!["nested only".into()],
+                })),
+                Section::Barrier {
+                    parent: vec![0, 0],
+                    start: 2,
+                    count: 1
+                },
+                Section::Run(Rc::new(Run {
+                    parent: vec![0, 1],
+                    start: 0,
+                    paragraphs: vec!["other column".into()],
+                })),
+            ]
+        );
+        assert_eq!(document.as_value(), &raw);
     }
 
     #[test]
