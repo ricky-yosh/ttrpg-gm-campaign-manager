@@ -78,8 +78,11 @@ The separately frozen 110-case `21b9b7f` original registry is complete:
 [immutable aggregate and dispositions](native-regression-dispositions.md#separately-frozen-21b9b7f-110-case-registry--targeted-dispositions)
 distinguish independently passing exact-pair retests, the less strict
 visible-dossier retest, and unresolved fixture/artwork verification. A
-newer exact `7387368` optimized stage has built; its focused qualification
-and a separately frozen 113-case registry are not yet complete.
+newer exact `7387368` optimized stage has built and passed all 20 focused
+cases ([exact stage proof](native-7387368-optimized-stage-proof.md)). Its
+separately frozen 113-case registry is not yet complete. The later private
+[Session note leaf recovery](native-session-note-leaf-recovery-proof.md) has
+its own exact proof; it is not included in that stage.
 Full current-registry, owner copy, physical and distribution gates remain;
 there is no release clearance.
 
