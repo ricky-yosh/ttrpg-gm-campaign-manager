@@ -230,3 +230,16 @@ The current parity branch will run the expanded suite separately.
   first/retained Save, independent fresh CLI and GUI journey passed. Report
   SHA-256 `48957eac753655ea0637ddb7242329a4cec97e08ffd54c01f7256009e3027e7a`.
   The original frozen-suite failure remains in its report.
+
+- Expanded frozen run `nonfocused-directory-positions`: the original case
+  missed the local Save Layout confirmation while the serial heartbeat worker
+  had not adopted its proxied acknowledgement. The corrected verifier pairs
+  exact heartbeat campaign/revision receipts, requires the native elapsed
+  label to reflect the acknowledged checkpoint and stable paired counts,
+  then dispatches the exact current enabled Save Layout action once. The
+  same pinned pair passed the complete independent scroll, retained focused
+  draft, exact Save Layout and fresh reopen journey; 10/10 heartbeat pairs,
+  all held/translated/unaffected/mode/reopened raster differences zero.
+  Measurements SHA-256 `08eacc155dad9b98304310c8379a4827f2439d9ff90fd51d350b9035079f99e1`;
+  wire SHA-256 `49baa0fd90acb403ab4d373ffe883b31fc089e7802561c02093929aba7d560aa`.
+  The original frozen failure remains recorded.
