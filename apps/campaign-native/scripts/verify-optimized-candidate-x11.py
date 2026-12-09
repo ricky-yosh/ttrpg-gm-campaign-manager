@@ -404,30 +404,82 @@ def main():
             prior_elapsed=value("presenter-elapsed")
             prior_seconds=elapsed_seconds(prior_elapsed)
             assert prior_seconds is not None,prior_elapsed
-            previous_save=None
+            def observe_save_ui():
+                # One accessibility tree walk per observation; resolve all
+                # keys and exact names from that single consistent snapshot.
+                snapshot=rows()
+                keyed_rows={}
+                for row in snapshot:
+                    if row["id"]:
+                        keyed_rows.setdefault(row["id"],[]).append(row)
+                names={row["name"] for row in snapshot}
+                def one(key):
+                    matches=keyed_rows.get(key,[])
+                    assert len(matches)<=1,(key,matches)
+                    return tuple(matches[0]["ref"]) if matches else None
+                def name(key):
+                    ref=one(key)
+                    return props(access,ref).get("Name") if ref else None
+                npc=one("npc-edit")
+                save=one("save-campaign")
+                elapsed=name("presenter-elapsed")
+                seconds=elapsed_seconds(elapsed)
+                if (seconds is None or seconds<=prior_seconds or NEW_PUBLIC not in names
+                        or NEW_NOTE not in names or name("dirty-indicator")!="UNSAVED CHANGES"
+                        or name("status")!="GM workspace mode changed locally; Presenter output unchanged."
+                        or name("presenter-status")!="Paused • Live held"
+                        or not npc or ENABLED not in states(access,npc)
+                        or any(row["id"]=="description-field" for row in snapshot) or not save
+                        or name("save-campaign")!="Save"
+                        or ENABLED not in states(access,save)
+                        or ACTION not in call(access,save,A,"GetInterfaces")[0]):
+                    return None
+                actions=[call(access,save,ACTION,"GetName",GLib.Variant("(i)",(i,)))[0]
+                         for i in range(props(access,save,ACTION)["NActions"])]
+                if actions.count("click")!=1:
+                    return None
+                index=actions.index("click")
+
+                # Re-observe once immediately before dispatch. The elapsed
+                # label may advance, but it must remain a fresh, nondecreasing
+                # exact observed value. The Save object and action identity,
+                # enabled state, and semantic edit state must remain current.
+                latest_snapshot=rows()
+                latest_keyed={}
+                for row in latest_snapshot:
+                    if row["id"]:
+                        latest_keyed.setdefault(row["id"],[]).append(row)
+                latest_names={row["name"] for row in latest_snapshot}
+                def latest_one(key):
+                    matches=latest_keyed.get(key,[])
+                    assert len(matches)<=1,(key,matches)
+                    return tuple(matches[0]["ref"]) if matches else None
+                latest_label=props(access,latest_one("presenter-elapsed")).get("Name") if latest_one("presenter-elapsed") else None
+                latest_seconds=elapsed_seconds(latest_label)
+                current_save=latest_one("save-campaign")
+                current_npc=latest_one("npc-edit")
+                dirty_ref=latest_one("dirty-indicator")
+                status_ref=latest_one("status")
+                presenter_status_ref=latest_one("presenter-status")
+                if (latest_seconds is None or latest_seconds<=prior_seconds or latest_seconds<seconds
+                        or NEW_PUBLIC not in latest_names or NEW_NOTE not in latest_names
+                        or current_save!=save or ENABLED not in states(access,current_save)
+                        or not current_npc or ENABLED not in states(access,current_npc)
+                        or any(row["id"]=="description-field" for row in latest_snapshot)
+                        or not dirty_ref or not status_ref or not presenter_status_ref
+                        or props(access,current_save).get("Name")!="Save"
+                        or props(access,dirty_ref).get("Name")!="UNSAVED CHANGES"
+                        or props(access,status_ref).get("Name")!="GM workspace mode changed locally; Presenter output unchanged."
+                        or props(access,presenter_status_ref).get("Name")!="Paused • Live held"
+                        or ACTION not in call(access,current_save,A,"GetInterfaces")[0]):
+                    return None
+                final_actions=[call(access,current_save,ACTION,"GetName",GLib.Variant("(i)",(i,)))[0]
+                               for i in range(props(access,current_save,ACTION)["NActions"])]
+                if final_actions.count("click")!=1 or final_actions.index("click")!=index:
+                    return None
+                return current_save,index,latest_label
             def admitted_save():
-                nonlocal previous_save
-                last=previous_save
-                previous_save=None
-                label=value("presenter-elapsed")
-                seconds=elapsed_seconds(label)
-                if seconds is None or seconds<=prior_seconds:
-                    return None
-                if not (read_mode() and text_present(NEW_PUBLIC) and text_present(NEW_NOTE)
-                        and value("dirty-indicator")=="UNSAVED CHANGES"
-                        and value("status")=="GM workspace mode changed locally; Presenter output unchanged."
-                        and value("presenter-status")=="Paused • Live held"):
-                    return None
-                ref=keyed("save-campaign")
-                if not ref or ENABLED not in states(access,ref):
-                    return None
-                actions=[call(access,ref,ACTION,"GetName",GLib.Variant("(i)",(i,)))[0]
-                         for i in range(props(access,ref,ACTION)["NActions"])]
-                if (actions.count("click")!=1 or keyed("save-campaign")!=ref
-                        or ENABLED not in states(access,ref) or value("presenter-elapsed")!=label):
-                    return None
-                previous_save=(ref,actions.index("click"),label)
-                return previous_save if previous_save==last else None
+                return observe_save_ui()
             save_ref,save_index,admitted_elapsed=wait(admitted_save,"fresh elapsed and exact current Save admission")
             assert call(access,save_ref,ACTION,"DoAction",GLib.Variant("(i)",(save_index,)))[0],"save-campaign"
             store("save-admission",dict(priorElapsed=prior_elapsed,admittedElapsed=admitted_elapsed,
