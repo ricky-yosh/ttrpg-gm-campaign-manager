@@ -195,6 +195,64 @@ def wait(fn, seconds=15):
     raise AssertionError("Timed out waiting for native accessibility/UI transition")
 
 
+def proc_identity(pid):
+    proc=Path(f"/proc/{pid}")
+    try:
+        status=(proc/"status").read_text().splitlines()
+        ppid=int(next(row.split()[1] for row in status if row.startswith("PPid:")))
+        fields=(proc/"stat").read_text().rpartition(")")[2].split()
+        argv=[part for part in (proc/"cmdline").read_bytes().split(b"\0") if part]
+        exe=proc/"exe"
+        return ppid,fields[0],fields[19],argv,exe
+    except (FileNotFoundError,StopIteration,IndexError):
+        return None
+
+
+def exact_child(parent_pid, executable, argv, *, same_argv0=False):
+    result=subprocess.run(["ps","-o","pid=","--ppid",str(parent_pid)],text=True,
+                          stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=True,timeout=5)
+    matches=[]
+    for line in result.stdout.splitlines():
+        pid=int(line.strip());identity=proc_identity(pid)
+        if not identity:continue
+        ppid,state,start_time,actual_argv,exe=identity
+        if same_argv0:
+            argv_matches=(len(actual_argv)==len(argv) and actual_argv[1:]==argv[1:]
+                          and os.path.samefile(os.fsdecode(actual_argv[0]),os.fsdecode(argv[0])))
+        else:
+            argv_matches=actual_argv==argv
+        try:exe_matches=os.path.samefile(exe,executable)
+        except FileNotFoundError:continue
+        if ppid==parent_pid and state!="Z" and argv_matches and exe_matches:
+            # Retain the real argv (including the shebang interpreter alias)
+            # so later liveness checks compare this exact process identity.
+            matches.append((pid,start_time,executable,actual_argv))
+    assert len(matches)<=1,(parent_pid,executable,argv,matches)
+    return matches[0] if matches else None
+
+
+def native_host_chain(native_pid):
+    # Native launches this exact Python verifier as CAMPAIGN_HOST; that relay
+    # launches the real sibling HOST. Record both links while both are live.
+    proxy_argv=[os.fsencode(sys.executable),os.fsencode(Path(__file__).resolve()),b"serve"]
+    proxy=exact_child(native_pid,sys.executable,proxy_argv,same_argv0=True)
+    if not proxy:return None
+    host_argv=[os.fsencode(HOST),b"serve"]
+    host=exact_child(proxy[0],HOST,host_argv)
+    if not host:return None
+    return (proxy,host)
+
+
+def identity_running(identity):
+    pid,start_time,executable,argv=identity
+    current=proc_identity(pid)
+    if not current:return False
+    _,state,observed_start,observed_argv,exe=current
+    if observed_start!=start_time or state=="Z":return False
+    try:return observed_argv==argv and os.path.samefile(exe,executable)
+    except FileNotFoundError:return False
+
+
 def wire_count(method, *, sent=False):
     if not WIRE.exists():
         return 0
@@ -258,6 +316,7 @@ def proof():
         def capture(wid, name):
             run(env, "import", "-window", wid, str(OUT / (name + ".png")))
 
+        owned_host_chain=[]
         try:
             x = launch(env, [xvfb, "-displayfd", "1", "-screen", "0", "2500x1640x24", "-nolisten", "tcp", "-ac"],
                        stdout=subprocess.PIPE, stderr=open_log("xvfb.log"), text=True)
@@ -402,12 +461,20 @@ def proof():
             public=snapshot(access,player_ref,"held-player-tree");assert all(c not in json.dumps(public) for c in PRIVATE+[CID,ITEM["id"],OTHER["id"],ACTIVE["id"],ARCHIVED["id"],UNRELATED["id"],str(PACKAGE)])
             click("stop");wait(lambda:wire_count("presentation.stop")==1 and not window("Player preview"));wait(lambda:enabled("open-campaign"))
             assert all(r["ok"] for r in wire() if r["phase"]=="ack"),wire()
+            # Both proxy and real host must be the exact owned descendants
+            # before teardown; otherwise fail while the native window is
+            # still available for diagnostics.
+            owned_host_chain=wait(lambda:native_host_chain(native.pid))
         finally:
             for p in reversed(PROCESSES):
                 if p.poll() is None:p.terminate()
             for p in reversed(PROCESSES):
                 try:p.wait(timeout=8)
                 except subprocess.TimeoutExpired:p.kill();p.wait()
+            # Wait for the exact proxy and real-host process identities only;
+            # never signal a PID, and never retry any UI action.
+            for identity in owned_host_chain:
+                wait(lambda identity=identity:not identity_running(identity))
             for f in LOGS:f.close()
 
 
