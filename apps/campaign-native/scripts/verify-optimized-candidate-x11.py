@@ -391,7 +391,47 @@ def main():
             assert OLD_PUBLIC in public_content() and NEW_PUBLIC not in public_content()
             assert same_pixels(held,player_shot("held-after-apply"))
             next_view(OLD_PUBLIC,"next-before-save")
-            click("save-campaign")
+            # Observe a fresh elapsed checkpoint after returning to GM
+            # read mode. The exact enabled Save Action may remount while a
+            # passive heartbeat/recovery operation completes. Never retry
+            # a dispatched Save.
+            def elapsed_seconds(label):
+                prefix,suffix="Checkpoint elapsed: "," s"
+                if not isinstance(label,str) or not label.startswith(prefix) or not label.endswith(suffix):
+                    return None
+                raw=label[len(prefix):-len(suffix)]
+                return int(raw) if raw.isdigit() else None
+            prior_elapsed=value("presenter-elapsed")
+            prior_seconds=elapsed_seconds(prior_elapsed)
+            assert prior_seconds is not None,prior_elapsed
+            previous_save=None
+            def admitted_save():
+                nonlocal previous_save
+                last=previous_save
+                previous_save=None
+                label=value("presenter-elapsed")
+                seconds=elapsed_seconds(label)
+                if seconds is None or seconds<=prior_seconds:
+                    return None
+                if not (read_mode() and text_present(NEW_PUBLIC) and text_present(NEW_NOTE)
+                        and value("dirty-indicator")=="UNSAVED CHANGES"
+                        and value("status")=="GM workspace mode changed locally; Presenter output unchanged."
+                        and value("presenter-status")=="Paused • Live held"):
+                    return None
+                ref=keyed("save-campaign")
+                if not ref or ENABLED not in states(access,ref):
+                    return None
+                actions=[call(access,ref,ACTION,"GetName",GLib.Variant("(i)",(i,)))[0]
+                         for i in range(props(access,ref,ACTION)["NActions"])]
+                if (actions.count("click")!=1 or keyed("save-campaign")!=ref
+                        or ENABLED not in states(access,ref) or value("presenter-elapsed")!=label):
+                    return None
+                previous_save=(ref,actions.index("click"),label)
+                return previous_save if previous_save==last else None
+            save_ref,save_index,admitted_elapsed=wait(admitted_save,"fresh elapsed and exact current Save admission")
+            assert call(access,save_ref,ACTION,"DoAction",GLib.Variant("(i)",(save_index,)))[0],"save-campaign"
+            store("save-admission",dict(priorElapsed=prior_elapsed,admittedElapsed=admitted_elapsed,
+                                        ref=list(save_ref),actionIndex=save_index,singleDispatch=True))
             wait(lambda:value("dirty-indicator")=="NATIVE RUNE","explicit save clean")
             next_view(NEW_PUBLIC,"next-after-save")
             assert OLD_PUBLIC in public_content() and NEW_PUBLIC not in public_content()
