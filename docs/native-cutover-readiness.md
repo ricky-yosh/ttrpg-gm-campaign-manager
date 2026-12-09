@@ -111,6 +111,10 @@ runtime selection or arbitrary plugin execution.
 
 Other remaining bounded parity limitations include complete direct continuous/nested rich editing, integrated cut and HTML/RTF clipboard interoperation, complete set of literal fictional stat fields, specialized workspace/camera/catalog coordination, full per-pane editing, and additional directory/card/window fidelity. Proposed crafting, external bestiary/providers/import, inventory automation, additional rules/fields, and companion/network features are not silently promoted into requirements. Consult checklist rows for exact implemented, partial, proposed and deferred status.
 
+## Confirmed current accessibility defect
+
+The [Linux directory AT-SPI diagnostic](native-directory-a11y-diagnostic.md) reproduced settled dangling newly visible child references; this remains open independently of the passing directory scroll-position and structural workspace journey.
+
 ## External qualification remaining
 
 1. **Representative Linux physical hardware:** real independent player output on actual second monitor/projector, fullscreen/monitor targeting, mixed DPI, unplug/reconnect/placement loss, representative Wayland and supported desktop, keyboard/IME and dialogs. Virtual X11 software Vulkan is evidence, not physical hardware acceptance. Linux first; Windows/macOS later.
