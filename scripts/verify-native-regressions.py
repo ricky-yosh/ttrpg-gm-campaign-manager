@@ -152,6 +152,7 @@ CASES = {
     "session-beat-title-recovery": Case("verify-session-beat-title-recovery-x11.py", "system-python", timeout=900, group="recovery", exact_sibling=True),
     "session-note-leaf-recovery": Case("verify-session-note-leaf-recovery-x11.py", "system-python", timeout=900, group="recovery", exact_sibling=True),
     "thread-player-reminder-recovery": Case("verify-thread-player-reminder-recovery-x11.py", "system-python", timeout=900, group="recovery", exact_sibling=True),
+    "npc-note-leaf-recovery": Case("verify-npc-note-leaf-recovery-x11.py", "system-python", timeout=900, group="recovery", exact_sibling=True),
     "npc-text-recovery": Case("verify-local-draft-recovery-x11.py", "system-python", args=("--npc-text-rehydrate",), timeout=900, group="recovery", exact_sibling=True),
     "location-dossier-recovery": Case("verify-local-draft-recovery-x11.py", "system-python", args=("--dossier-rehydrate","location"), timeout=900, group="recovery", exact_sibling=True),
     "faction-dossier-recovery": Case("verify-local-draft-recovery-x11.py", "system-python", args=("--dossier-rehydrate","faction"), timeout=900, group="recovery", exact_sibling=True),

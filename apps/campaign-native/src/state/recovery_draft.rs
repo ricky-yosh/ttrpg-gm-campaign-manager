@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 const LABEL: &str = "Native NPC text draft recovery v1";
+const NPC_NOTE_LABEL: &str = "Native NPC private note leaf draft recovery v1";
 const DOSSIER_LABEL: &str = "Native dossier text draft recovery v1";
 const ITEM_LABEL: &str = "Native item typed draft recovery v1";
 const SESSION_CAPTURE_LABEL: &str = "Native session Quick Capture draft recovery v1";
@@ -26,6 +27,7 @@ const MAX_CAPTURE_BYTES: usize = 64 * 1024;
 const MAX_SESSION_BEAT_TITLE_CHARS: usize = 16 * 1024;
 const MAX_SESSION_NOTE_CHARS: usize = 16 * 1024;
 const MAX_THREAD_REMINDER_CHARS: usize = 16 * 1024;
+const MAX_NPC_NOTE_CHARS: usize = 16 * 1024;
 
 fn bounded_private_fields(fields: Vec<(String, String)>) -> Option<Vec<(String, String)>> {
     let encoded = serde_json::to_vec(&fields).ok()?;
@@ -372,10 +374,75 @@ impl NpcTextDraft {
     }
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct NpcNoteLeafDraft {
+    version: u8,
+    npc_id: String,
+    captured_revision: u64,
+    baseline_record_sha256: String,
+    root: usize,
+    children: Vec<usize>,
+    baseline: String,
+    text: String,
+}
+
+impl NpcNoteLeafDraft {
+    fn valid(&self) -> bool {
+        !self.npc_id.is_empty()
+            && self.npc_id.len() <= 128
+            && !self.npc_id.chars().any(char::is_control)
+            && self.version == 1
+            && self.captured_revision > 0
+            && self.baseline_record_sha256.len() == 64
+            && self
+                .baseline_record_sha256
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit())
+            && self.root < 4096
+            && !self.children.is_empty()
+            && self.children.len() <= 64
+            && self.children.iter().all(|index| *index < 4096)
+            && self.baseline.chars().count() <= MAX_NPC_NOTE_CHARS
+            && self.text.chars().count() <= MAX_NPC_NOTE_CHARS
+            && self.baseline != self.text
+            && !self.baseline.chars().any(char::is_control)
+            && !self.text.chars().any(char::is_control)
+    }
+    fn complete_fields(&self) -> Option<Vec<(String, String)>> {
+        if !self.valid() {
+            return None;
+        }
+        let owner = format!("Npc {{ id: {:?} }}", self.npc_id);
+        bounded_private_fields(vec![
+            (format!("{owner}: NPC private note leaf"), self.text.clone()),
+            (NPC_NOTE_LABEL.into(), serde_json::to_string(self).ok()?),
+        ])
+    }
+    fn parse_complete(fields: &[(String, String)]) -> Option<Self> {
+        if fields.len() != 2 {
+            return None;
+        }
+        let (label, envelope) = fields.last()?;
+        if label != NPC_NOTE_LABEL || envelope.len() > MAX_PRIVATE_BYTES {
+            return None;
+        }
+        let parsed: Self = serde_json::from_str(envelope).ok()?;
+        (parsed.complete_fields()?.as_slice() == fields).then_some(parsed)
+    }
+}
+
 /// Scoped to the exact recovered fork, record, workspace mount and retained
 /// bytes. A stale callback cannot consume replacement review data.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NpcTextRecoveryOffer {
+    scope: ReferenceScope,
+    generation: u64,
+    fields_digest: [u8; 32],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct NpcNoteLeafRecoveryOffer {
     scope: ReferenceScope,
     generation: u64,
     fields_digest: [u8; 32],
@@ -686,6 +753,66 @@ impl State {
         envelope.complete_fields()
     }
 
+    /// The NPC's Plate notes are private GM material. Recover only one
+    /// exact, unmarked literal leaf from the existing page-wide owner draft.
+    pub(super) fn capture_npc_note_leaf_recovery(&self) -> Option<Vec<(String, String)>> {
+        if !self.npc_editing()
+            || self.record_editor_dirty_excluding(Some(RecoveryEditorExclusion::NpcNoteLeaf))
+            || self.model.npc_draft_dirty()
+            || !self.retired_host_texts.is_empty()
+            || self.recovery_draft.is_some()
+            || self.editor_conflict.is_some()
+            || self.recovered_review_campaign.is_some()
+            || self.artwork_editor.guard().is_some()
+            || self.model.active()
+            || self.busy()
+            || self.stop_requested
+        {
+            return None;
+        }
+        let (path, baseline, text) = self.npc_notes.single_dirty_literal_leaf()?;
+        let scope = self.npc_reference_scope()?;
+        let selected = self.model.selected.as_ref()?;
+        let campaign = self.campaign.as_ref()?;
+        let accepted = self.loaded_editor.as_ref()?;
+        if selected.id != scope.npc_id
+            || !self.selected_npc_matches_accepted(selected)
+            || self.npc_notes.document().as_value() != &selected.notes
+            || campaign.id != scope.campaign_id
+            || campaign.id != accepted.campaign_id
+            || accepted.target
+                != (EditorTarget::Npc {
+                    id: selected.id.clone(),
+                })
+            || accepted.revision != self.revision
+            || self.model.focused_editor_target().as_ref() != Some(&accepted.target)
+            || campaign.is_archived("npc", &selected.id)
+        {
+            return None;
+        }
+        NpcNoteLeafDraft {
+            version: 1,
+            npc_id: selected.id.clone(),
+            captured_revision: self.revision,
+            baseline_record_sha256: format!(
+                "{:x}",
+                Sha256::digest(serde_json::to_vec(&accepted.record).ok()?)
+            ),
+            root: path.root,
+            children: path
+                .steps
+                .into_iter()
+                .map(|step| match step {
+                    crate::rich_notes::PathStep::Child(index) => Some(index),
+                    crate::rich_notes::PathStep::Caption(_) => None,
+                })
+                .collect::<Option<Vec<_>>>()?,
+            baseline,
+            text,
+        }
+        .complete_fields()
+    }
+
     // Build only the hierarchy portion of the index; do not clone unrelated
     // NPC media or other owner-private records during a recovery poll.
     fn dossier_recovery_index(&self, recovery: &DossierRecovery) -> Option<DossierIndex> {
@@ -856,6 +983,119 @@ impl State {
             },
             envelope,
         ))
+    }
+
+    fn eligible_npc_note_leaf_recovery(
+        &self,
+    ) -> Option<(NpcNoteLeafRecoveryOffer, NpcNoteLeafDraft)> {
+        if !self.recovered_text_context_eligible() || self.artwork_editor.guard().is_some() {
+            return None;
+        }
+        let recovery = NpcNoteLeafDraft::parse_complete(&self.retired_host_texts)?;
+        let scope = self.npc_reference_scope()?;
+        let selected = self.selected.as_ref()?;
+        let campaign = self.campaign.as_ref()?;
+        let accepted = self.loaded_editor.as_ref()?;
+        let mut typed = crate::rich_notes::NotePath::root(recovery.root);
+        for child in &recovery.children {
+            typed = typed.child(*child);
+        }
+        let document =
+            crate::rich_notes::RichNoteDocument::from_value(accepted.record["notes"].clone())
+                .ok()?;
+        let mut leaves = document
+            .text_leaves()
+            .into_iter()
+            .filter(|leaf| leaf.path == typed);
+        if leaves.next().is_none_or(|leaf| {
+            leaf.text != recovery.baseline || leaf.caption || leaf.marks != Default::default()
+        }) || leaves.next().is_some()
+        {
+            return None;
+        }
+        let name = self.npc_name_draft.as_ref()?;
+        if recovery.npc_id != scope.npc_id
+            || self.recovered_review_revision != Some(recovery.captured_revision)
+            || scope.revision != self.revision
+            || accepted.campaign_id != campaign.id
+            || accepted.revision != self.revision
+            || accepted.target
+                != (EditorTarget::Npc {
+                    id: recovery.npc_id.clone(),
+                })
+            || recovery.baseline_record_sha256
+                != format!(
+                    "{:x}",
+                    Sha256::digest(serde_json::to_vec(&accepted.record).ok()?)
+                )
+            || selected.id != recovery.npc_id
+            || !self.selected_npc_matches_accepted(selected)
+            || accepted.record["notes"] != selected.notes
+            || self.npc_notes.document().as_value() != &accepted.record["notes"]
+            || name.scope != scope
+            || name.edit()?.text != selected.name
+            || self.model.focused_editor_target().as_ref() != Some(&accepted.target)
+            || campaign.is_archived("npc", &recovery.npc_id)
+            || self.record_editor_dirty_excluding(Some(RecoveryEditorExclusion::NpcNoteLeaf))
+        {
+            return None;
+        }
+        let fields_digest =
+            Sha256::digest(serde_json::to_vec(&self.retired_host_texts).ok()?).into();
+        Some((
+            NpcNoteLeafRecoveryOffer {
+                scope,
+                generation: self.editor_generation,
+                fields_digest,
+            },
+            recovery,
+        ))
+    }
+
+    pub(crate) fn npc_note_leaf_recovery_offer(&self) -> Option<NpcNoteLeafRecoveryOffer> {
+        self.eligible_npc_note_leaf_recovery()
+            .map(|(offer, _)| offer)
+    }
+    pub(crate) fn is_npc_note_leaf_recovery_metadata(label: &str) -> bool {
+        label == NPC_NOTE_LABEL
+    }
+    #[cfg(test)]
+    pub(crate) fn stale_npc_note_leaf_offer_for_test(&self) -> Option<NpcNoteLeafRecoveryOffer> {
+        self.npc_note_leaf_recovery_offer()
+            .map(|offer| NpcNoteLeafRecoveryOffer {
+                generation: offer.generation.wrapping_add(1),
+                ..offer
+            })
+    }
+    pub(crate) fn restore_npc_note_leaf_draft(&mut self, expected: &NpcNoteLeafRecoveryOffer) {
+        let Some((offer, recovery)) = self.eligible_npc_note_leaf_recovery() else {
+            return;
+        };
+        if &offer != expected {
+            return;
+        }
+        let mut path = crate::rich_notes::NotePath::root(recovery.root);
+        for child in &recovery.children {
+            path = path.child(*child);
+        }
+        let retained = std::mem::take(&mut self.retired_host_texts);
+        let campaign = self.recovered_review_campaign.take();
+        let captured_revision = self.recovered_review_revision.take();
+        self.begin_npc_edit(&offer.scope);
+        if !self.npc_editing()
+            || !self
+                .npc_notes
+                .restore_literal_leaf(&path, &recovery.baseline, &recovery.text)
+        {
+            self.npc_edit_scope = None;
+            self.retired_host_texts = retained;
+            self.recovered_review_campaign = campaign;
+            self.recovered_review_revision = captured_revision;
+            return;
+        }
+        self.model.external_draft_dirty = self.external_dirty();
+        self.model.status =
+            "NPC private note leaf restored locally. Review or Cancel; nothing submitted.".into();
     }
 
     pub(crate) fn npc_text_recovery_offer(&self) -> Option<NpcTextRecoveryOffer> {
@@ -1731,6 +1971,59 @@ mod tests {
             ..recovery
         };
         assert!(changed_baseline.complete_fields().is_none());
+    }
+
+    #[test]
+    fn npc_note_leaf_recovery_is_exact_private_literal_and_rejects_mixed_or_unknown_fields() {
+        let recovery = NpcNoteLeafDraft {
+            version: 1,
+            npc_id: "npc-1".into(),
+            captured_revision: 7,
+            baseline_record_sha256: "ab".repeat(32),
+            root: 0,
+            children: vec![0],
+            baseline: "Accepted private note".into(),
+            text: "Recovered GM clue 🐉".into(),
+        };
+        let fields = recovery.complete_fields().unwrap();
+        assert_eq!(
+            NpcNoteLeafDraft::parse_complete(&fields),
+            Some(recovery.clone())
+        );
+        assert_eq!(fields[0].0, "Npc { id: \"npc-1\" }: NPC private note leaf");
+        let mut mixed = fields.clone();
+        mixed.insert(
+            0,
+            (
+                "Npc { id: \"npc-1\" }: NPC name".into(),
+                "Other input".into(),
+            ),
+        );
+        assert!(NpcNoteLeafDraft::parse_complete(&mixed).is_none());
+        let mut changed = fields.clone();
+        changed[0].1.push('!');
+        assert!(NpcNoteLeafDraft::parse_complete(&changed).is_none());
+        let mut unknown = fields.clone();
+        let mut envelope: serde_json::Value = serde_json::from_str(&unknown[1].1).unwrap();
+        envelope["privateDocument"] = serde_json::json!([{"type":"img"}]);
+        unknown[1].1 = envelope.to_string();
+        assert!(NpcNoteLeafDraft::parse_complete(&unknown).is_none());
+        assert!(
+            NpcNoteLeafDraft {
+                text: "two\nlines".into(),
+                ..recovery.clone()
+            }
+            .complete_fields()
+            .is_none()
+        );
+        assert!(
+            NpcNoteLeafDraft {
+                baseline: recovery.text.clone(),
+                ..recovery
+            }
+            .complete_fields()
+            .is_none()
+        );
     }
 
     #[test]

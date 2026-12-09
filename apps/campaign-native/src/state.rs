@@ -440,6 +440,7 @@ enum EditorTarget {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RecoveryEditorExclusion {
     NpcName,
+    NpcNoteLeaf,
     Dossier,
     Item,
     SessionBeatTitle,
@@ -12643,7 +12644,7 @@ impl State {
             || self.stale_dossier.is_dirty()
             || self.inventory_editor.is_dirty()
             || self.stale_inventory.is_dirty()
-            || self.npc_notes.is_dirty()
+            || (excluded != Some(RecoveryEditorExclusion::NpcNoteLeaf) && self.npc_notes.is_dirty())
             || !self.npc_artwork_slots.is_empty()
             || self.npc_reference_dirty_except_name()
             || (excluded != Some(RecoveryEditorExclusion::NpcName) && self.npc_name_dirty())
@@ -25300,6 +25301,9 @@ impl State {
             return fields;
         }
         if let Some(fields) = self.capture_npc_text_recovery() {
+            return fields;
+        }
+        if let Some(fields) = self.capture_npc_note_leaf_recovery() {
             return fields;
         }
         if let Some(fields) = self.capture_dossier_recovery() {

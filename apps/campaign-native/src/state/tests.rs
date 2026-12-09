@@ -5016,6 +5016,133 @@ fn captured_npc_name_fields(raw_name: &str) -> Vec<(String, String)> {
     original.recovery_buffer_fields()
 }
 
+fn npc_note_leaf_state(notes: serde_json::Value) -> State {
+    let mut ui = npc_reference_fixture();
+    let notes: Vec<serde_json::Value> = serde_json::from_value(notes).unwrap();
+    ui.model.selected.as_mut().unwrap().notes = serde_json::Value::Array(notes.clone());
+    ui.model.editor_record.as_mut().unwrap().record["notes"] = serde_json::json!(notes);
+    ui.loaded_editor.as_mut().unwrap().record["notes"] = serde_json::json!(notes);
+    ui.npc_notes.replace_document(
+        crate::rich_notes::RichNoteDocument::from_value(serde_json::json!(notes)).unwrap(),
+    );
+    ui
+}
+
+fn npc_note_leaf_recovery_fields(text: &str) -> Vec<(String, String)> {
+    let mut ui = npc_note_leaf_state(serde_json::json!([
+        {"type":"p","children":[{"text":"Accepted private note"}]}
+    ]));
+    let scope = ui.npc_reference_scope().unwrap();
+    ui.begin_npc_edit(&scope);
+    ui.npc_notes.test_set_first_leaf_text(text);
+    ui.capture_npc_note_leaf_recovery()
+        .expect("sole exact private note leaf")
+}
+
+fn recovered_npc_note_leaf_fixture(fields: Vec<(String, String)>) -> State {
+    let mut ui = npc_note_leaf_state(serde_json::json!([
+        {"type":"p","children":[{"text":"Accepted private note"}]}
+    ]));
+    mark_recovered_text_review(&mut ui, fields);
+    ui
+}
+
+#[test]
+fn npc_private_note_leaf_recovery_captures_only_the_exact_single_leaf() {
+    let mut ui = npc_note_leaf_state(serde_json::json!([
+        {"type":"p","children":[{"text":"Accepted private note"}]}
+    ]));
+    let scope = ui.npc_reference_scope().unwrap();
+    ui.begin_npc_edit(&scope);
+    ui.npc_notes
+        .test_set_first_leaf_text("Recovered GM clue 🐉");
+    let fields = ui
+        .capture_npc_note_leaf_recovery()
+        .expect("sole exact note input");
+    assert_eq!(fields.len(), 2);
+    assert_eq!(fields[0].0, "Npc { id: \"npc-1\" }: NPC private note leaf");
+    assert_eq!(fields[0].1, "Recovered GM clue 🐉");
+    ui.npc_name_draft
+        .as_mut()
+        .unwrap()
+        .edit_mut()
+        .unwrap()
+        .replace_text("Mixed NPC name");
+    assert!(ui.capture_npc_note_leaf_recovery().is_none());
+}
+
+#[test]
+fn npc_private_note_leaf_recovery_restores_only_local_input_and_retains_stale_review() {
+    let fields = npc_note_leaf_recovery_fields("Recovered GM clue 🐉");
+    let mut ui = recovered_npc_note_leaf_fixture(fields.clone());
+    let stale = ui
+        .stale_npc_note_leaf_offer_for_test()
+        .expect("stale generation");
+    ui.restore_npc_note_leaf_draft(&stale);
+    assert_eq!(ui.retired_host_texts, fields);
+    assert!(!ui.npc_editing());
+    let offer = ui
+        .npc_note_leaf_recovery_offer()
+        .expect("current exact offer");
+    let accepted_notes = ui.loaded_editor.as_ref().unwrap().record["notes"].clone();
+    ui.restore_npc_note_leaf_draft(&offer);
+    assert!(ui.npc_editing());
+    assert!(ui.retired_host_texts.is_empty());
+    assert_eq!(
+        ui.npc_notes.candidate().unwrap().as_value()[0]["children"][0]["text"],
+        "Recovered GM clue 🐉"
+    );
+    assert_eq!(
+        ui.loaded_editor.as_ref().unwrap().record["notes"],
+        accepted_notes
+    );
+    assert!(ui.worker.is_none());
+    assert!(ui.player_window.is_none());
+    assert_eq!(
+        ui.presenter.as_ref().unwrap().live,
+        PublicFrame::Base(crate::client::PublicBaseFrame::Blank {})
+    );
+}
+
+#[test]
+fn npc_private_note_leaf_recovery_rejects_wrong_path_and_retains_review() {
+    let fields = npc_note_leaf_recovery_fields("Recovered GM clue");
+    let mut ui = recovered_npc_note_leaf_fixture(fields);
+    ui.retired_host_texts[1].1 = ui.retired_host_texts[1]
+        .1
+        .replace("\"root\":0", "\"root\":1");
+    let retained = ui.retired_host_texts.clone();
+    assert!(ui.npc_note_leaf_recovery_offer().is_none());
+    assert_eq!(ui.retired_host_texts, retained);
+}
+
+#[test]
+fn npc_private_note_leaf_recovery_rejects_stale_hash_revision_and_changed_review() {
+    let fields = npc_note_leaf_recovery_fields("Recovered GM clue");
+    let mut ui = recovered_npc_note_leaf_fixture(fields.clone());
+    ui.retired_host_texts[1].1 = ui.retired_host_texts[1]
+        .1
+        .replace("\"capturedRevision\":7", "\"capturedRevision\":6");
+    assert!(ui.npc_note_leaf_recovery_offer().is_none());
+    ui.retired_host_texts = fields.clone();
+    let envelope: serde_json::Value = serde_json::from_str(&ui.retired_host_texts[1].1).unwrap();
+    let digest = envelope["baselineRecordSha256"].as_str().unwrap();
+    ui.retired_host_texts[1].1 = fields[1].1.replace(digest, &"cd".repeat(32));
+    assert!(ui.npc_note_leaf_recovery_offer().is_none());
+    ui.retired_host_texts = fields.clone();
+    let stale_offer = ui.npc_note_leaf_recovery_offer().unwrap();
+    let mut replacement = fields.clone();
+    replacement[0].1 = "Replacement private clue".into();
+    replacement[1].1 = replacement[1]
+        .1
+        .replace("Recovered GM clue", "Replacement private clue");
+    ui.retired_host_texts = replacement.clone();
+    assert!(ui.npc_note_leaf_recovery_offer().is_some());
+    ui.restore_npc_note_leaf_draft(&stale_offer);
+    assert_eq!(ui.retired_host_texts, replacement);
+    assert!(!ui.npc_editing());
+}
+
 #[test]
 fn npc_text_recovery_rejects_stale_generation_and_preserves_empty_input() {
     // Empty intermediate name is a real local draft, even though ordinary
