@@ -69,7 +69,7 @@ actual proofs ([beat title](native-session-beat-title-recovery-proof.md),
 [H2](native-h2-continuous-proof.md)). A clean optimized stage for that exact newer source has now built and passed
 13 of 14 focused checks initially; the failed initial thumbnail pixel sample
 has a separate corrected exact-pair pass after geometry settles. The original
-aggregate is still exit 1; a corrected 14-case rerun is active. The fresh
+aggregate is still exit 1. A second 14-case run made the corrected thumbnail pass but had a separate lifecycle timing failure which now also passes its exact-pair retest; the second aggregate remains exit 1. The fresh
 packaged CLI schema consumer passed 397 successful responses against all
 142 advertised schemas. See [exact latest stage qualification](native-release-candidate-stage-proof.md).
 The latest 107-case registry runs separately with a dedicated development-fixture pair.
