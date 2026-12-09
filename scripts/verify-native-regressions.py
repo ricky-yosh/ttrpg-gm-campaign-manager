@@ -112,6 +112,7 @@ CASES = {
     "location-child-create": Case("verify-location-child-create-x11.py", "system-python", timeout=900, exact_sibling=True),
     "location-thumbnails": Case("verify-location-thumbnails-x11.py", "system-python", timeout=900),
     "location-atlas-navigation": Case("verify-location-atlas-navigation-x11.py", "system-python", timeout=900),
+    "map-selected-location-preview": Case("verify-selected-map-location-checkpoint-x11.py", "system-python", timeout=900, group="atlas"),
     "location-atlas-preparation": Case("verify-location-atlas-preparation-x11.py", "system-python", timeout=900),
     "location-faction-dossier-page": Case("verify-location-faction-page-x11.py", "system-python", timeout=900),
     "npc-dossier-art-page": Case("verify-dossier-art-x11.py", "system-python", args=("--npc-art-page",), timeout=900),

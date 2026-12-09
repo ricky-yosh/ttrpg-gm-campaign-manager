@@ -7540,8 +7540,121 @@ impl Model {
         Ok(())
     }
 
+    fn checkpoint_selected_pin_for_open(&mut self, action: &WorkspaceAction) -> Result<(), String> {
+        let WorkspaceAction::Open {
+            destination:
+                Destination::Record {
+                    record_kind,
+                    record_id,
+                },
+            ..
+        } = action
+        else {
+            return Ok(());
+        };
+        if !matches!(record_kind, RecordKind::Location | RecordKind::Map) {
+            return Ok(());
+        }
+        let Some(workspace) = self.workspace.clone() else {
+            return Ok(());
+        };
+        let Some(tab) = workspace.focused_tab().cloned() else {
+            return Ok(());
+        };
+        let Some(active) = self.active_map.as_ref() else {
+            return Ok(());
+        };
+        let Some(selected) = active
+            .canvas
+            .selected()
+            .filter(|key| key.kind == crate::map_canvas::AnchorKind::Pin)
+        else {
+            return Ok(());
+        };
+        let Some(campaign) = self.campaign.as_ref() else {
+            return Ok(());
+        };
+        let exact_mount = workspace.campaign_id == campaign.id
+            && workspace.state.active_layout == active.layout_id
+            && tab.id == active.tab_id
+            && tab.destination.map_id() == Some(active.record.id.as_str())
+            && active.canvas.scene().revision() == self.revision
+            && campaign
+                .maps
+                .iter()
+                .filter(|map| map.id == active.record.id)
+                .count()
+                == 1
+            && !campaign.is_archived("map", &active.record.id);
+        if !exact_mount {
+            return Ok(());
+        }
+        let Some(pins) = active
+            .raw_record
+            .get("pins")
+            .and_then(serde_json::Value::as_array)
+        else {
+            return Ok(());
+        };
+        let mut matching_pins = pins
+            .iter()
+            .filter(|pin| pin["id"].as_str() == Some(selected.id.as_str()));
+        let Some(pin) = matching_pins.next() else {
+            return Ok(());
+        };
+        if matching_pins.next().is_some() {
+            return Ok(());
+        }
+        let linked = match record_kind {
+            RecordKind::Location => {
+                pin["locationId"].as_str() == Some(record_id.as_str())
+                    && campaign
+                        .locations
+                        .iter()
+                        .filter(|location| location.id.as_str() == record_id.as_str())
+                        .count()
+                        == 1
+                    && !campaign.is_archived("location", record_id)
+            }
+            RecordKind::Map => {
+                pin["destinationMapId"].as_str() == Some(record_id.as_str())
+                    && campaign
+                        .maps
+                        .iter()
+                        .filter(|map| map.id.as_str() == record_id.as_str())
+                        .count()
+                        == 1
+                    && !campaign.is_archived("map", record_id)
+            }
+            _ => false,
+        };
+        if !linked {
+            return Ok(());
+        }
+        let mut position = tab.position.clone();
+        position.selected_pin_id = Some(selected.id.clone());
+        if position == tab.position {
+            return Ok(());
+        }
+        let pane_id = workspace.state.working.focused_pane;
+        let path = self.active_path.clone();
+        self.workspace = Some(exact_position_checkpoint(
+            &workspace,
+            self.host()?,
+            path.as_deref(),
+            pane_id,
+            &tab,
+            position,
+        )?);
+        Ok(())
+    }
+
     fn execute_workspace_action(&mut self, action: WorkspaceAction) -> Result<(), String> {
         self.check_workspace_draft(&action)?;
+        // Persist only an exact accepted pin that is the source of this Open.
+        // This runs after any draft decision and before focus changes, so the
+        // host's normal history entry captures the selected map position.
+        self.checkpoint_selected_pin_for_open(&action)?;
         // The core decides whether a navigation/reopen crosses a dirty named
         // layout, including skipping unavailable destinations. Ask for an
         // explicit disposition only if the authoritative action requires it.
@@ -16781,6 +16894,36 @@ impl State {
             placements,
         )
     }
+
+    /// Resolve a bounded private map-pane preview for the exact selected
+    /// active Location pin. Stale/dirty map scopes and archived links fail closed.
+    pub(crate) fn selected_location_pin_preview(
+        &self,
+    ) -> Result<crate::map_location_preview::Preview, String> {
+        if self.map_editor.is_dirty() || self.draft_dirty() {
+            return Err("Selected location preview is unavailable while a draft is open.".into());
+        }
+        let identity = self
+            .map_editor
+            .identity()
+            .filter(|identity| {
+                self.active_map
+                    .as_ref()
+                    .is_some_and(|active| active.record.id == identity.map_id)
+            })
+            .ok_or("Selected location preview is unavailable.")?;
+        let pin = self
+            .map_editor
+            .selected_pin()
+            .ok_or("Selected location preview is unavailable.")?;
+        let campaign = self
+            .model
+            .campaign
+            .as_ref()
+            .ok_or("Selected location preview is unavailable.")?;
+        crate::map_location_preview::resolve(campaign, self.model.revision, identity, pin)
+    }
+
     fn location_map_current(&self, request: &hierarchy::OpenMapLink) -> bool {
         !self.draft_dirty()
             && !self.model.map_label_dirty()

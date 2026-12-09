@@ -426,6 +426,43 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
         && let Some(identity) = state.map_editor.identity().cloned()
         && state.direct_record_navigation_allowed()
     {
+        let mut preview = col()
+            .key("map-selected-location-preview")
+            .w_full()
+            .min_w(0.)
+            .gap(3.)
+            .child(heading("Selected location"));
+        let target_preview = state.selected_location_pin_preview();
+        match target_preview {
+            Ok(target) => {
+                preview = preview.child(muted(target.location_name));
+                preview = preview.child(muted(format!(
+                    "Parent: {}",
+                    target.parent_name.as_deref().unwrap_or("Top-level place")
+                )));
+                if target.child_names.is_empty() {
+                    preview = preview.child(muted("Places within: None"));
+                } else {
+                    preview = preview.child(muted(format!(
+                        "Places within: {}{}",
+                        target.child_names.join(", "),
+                        if target.more_children == 0 {
+                            String::new()
+                        } else {
+                            format!(" · and {} more", target.more_children)
+                        }
+                    )));
+                }
+            }
+            Err(_) if state.draft_dirty() => {
+                preview = preview.child(muted(
+                    "Selected location preview is unavailable while a draft is open.",
+                ));
+            }
+            Err(_) => preview = preview.child(muted("Linked location is unavailable or archived.")),
+        }
+        details = details.child(preview);
+
         let location = pin.location_id.clone();
         let pin_id = pin.id.clone();
         let location_scope = identity.clone();

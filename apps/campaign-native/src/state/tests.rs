@@ -1,6 +1,144 @@
 use super::*;
 
 #[test]
+fn exact_map_pin_selection_checkpoint_survives_open_back_and_preserves_position() {
+    use crate::workspace::{Action, Direction};
+    let mut model = Model::connect();
+    model.campaign_name = TextEdit::new("Synthetic map selection checkpoint");
+    model.request_new().unwrap();
+    model
+        .create_dossier(DossierKind::Location, "Harbor".into())
+        .unwrap();
+    let location_id = model.campaign.as_ref().unwrap().locations[0].id.clone();
+    let image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAFklEQVR4nGOQS9nyH4T/MzCAMQPpAgBxxCGZy1uojAAAAABJRU5ErkJggg==";
+    let prepared: serde_json::Value = model
+        .host()
+        .unwrap()
+        .call(
+            "asset.prepareImage",
+            serde_json::json!({"base64":image.split_once(',').unwrap().1}),
+        )
+        .unwrap();
+    let revision = model.revision;
+    let created: serde_json::Value = model.host().unwrap().call(
+        "map.create",
+        serde_json::json!({
+            "expectedRevision":revision,"name":"Harbor map","kind":"City",
+            "image":{"type":"img","url":prepared["dataUrl"]},"width":4,"height":4,
+            "locationIds":[location_id.clone()],"pins":[{"id":"harbor-pin","locationId":location_id.clone(),"x":0.4,"y":0.6,"label":"Harbor","destinationMapId":null}],"party":null
+        }),
+    ).unwrap();
+    let map_id = created["map"]["id"].as_str().unwrap().to_owned();
+    let snapshot = model.host().unwrap().inspect().unwrap();
+    model.accept_snapshot(snapshot, false);
+    model.refresh_maps().unwrap();
+    model
+        .workspace_action(Action::Open {
+            destination: Destination::Record {
+                record_kind: RecordKind::Map,
+                record_id: map_id.clone(),
+            },
+            pane_id: None,
+        })
+        .unwrap();
+    let tab = model
+        .workspace
+        .as_ref()
+        .unwrap()
+        .focused_tab()
+        .unwrap()
+        .clone();
+    let layout_id = model.workspace.as_ref().unwrap().state.active_layout;
+    model.sync_map_focus(Some(&tab), layout_id).unwrap();
+    let mut selected_position = tab.position.clone();
+    selected_position.scroll_x = 12.0;
+    selected_position.scroll_y = 34.0;
+    selected_position.camera = Some(crate::map_canvas::Camera {
+        x: 0.2,
+        y: 0.7,
+        zoom: 1.5,
+    });
+    selected_position.filter = "keep this map position".into();
+    model
+        .workspace_action(Action::SetPosition {
+            tab_id: tab.id,
+            position: selected_position.clone(),
+        })
+        .unwrap();
+    model
+        .active_map
+        .as_mut()
+        .unwrap()
+        .canvas
+        .select_accepted_pin(crate::map_canvas::AnchorKey {
+            kind: crate::map_canvas::AnchorKind::Pin,
+            id: "harbor-pin".into(),
+        })
+        .unwrap();
+    model
+        .workspace_action(Action::Open {
+            destination: Destination::Record {
+                record_kind: RecordKind::Location,
+                record_id: location_id.clone(),
+            },
+            pane_id: None,
+        })
+        .unwrap();
+    assert!(matches!(
+        &model.workspace.as_ref().unwrap().focused_tab().unwrap().destination,
+        Destination::Record { record_kind: RecordKind::Location, record_id } if record_id == &location_id
+    ));
+    model
+        .workspace_action(Action::Navigate {
+            direction: Direction::Back,
+            disposition: None,
+        })
+        .unwrap();
+    let reopened = model.workspace.as_ref().unwrap().focused_tab().unwrap();
+    assert_eq!(reopened.destination.map_id(), Some(map_id.as_str()));
+    let mut expected = selected_position;
+    expected.selected_pin_id = Some("harbor-pin".into());
+    assert_eq!(reopened.position, expected);
+    assert_eq!(
+        model
+            .active_map
+            .as_ref()
+            .unwrap()
+            .canvas
+            .selected()
+            .unwrap()
+            .id,
+        "harbor-pin"
+    );
+    let exact: serde_json::Value = model
+        .host()
+        .unwrap()
+        .call("workspace.status", serde_json::json!({}))
+        .unwrap();
+    fn exact_map_tab<'a>(
+        tree: &'a serde_json::Value,
+        map_id: &str,
+    ) -> Option<&'a serde_json::Value> {
+        if tree["kind"] == "pane" {
+            return tree["tabs"].as_array()?.iter().find(|tab| {
+                tab["destination"]["kind"] == "record"
+                    && tab["destination"]["recordKind"] == "map"
+                    && tab["destination"]["recordId"] == map_id
+            });
+        }
+        exact_map_tab(&tree["first"], map_id).or_else(|| exact_map_tab(&tree["second"], map_id))
+    }
+    let raw_tab = exact_map_tab(&exact["state"]["working"]["tree"], &map_id).unwrap();
+    assert_eq!(raw_tab["position"]["selectedPinId"], "harbor-pin");
+    assert_eq!(raw_tab["position"]["filter"], "keep this map position");
+    assert_eq!(raw_tab["position"]["scrollX"], 12.0);
+    assert_eq!(raw_tab["position"]["scrollY"], 34.0);
+    assert_eq!(raw_tab["position"]["camera"]["x"], 0.2);
+    assert_eq!(raw_tab["position"]["camera"]["y"], 0.7);
+    assert_eq!(raw_tab["position"]["camera"]["zoom"], 1.5);
+}
+
+#[test]
 fn actual_rune_player_hint_draws_only_public_subtree_and_holds_last_pixels() {
     let frame: PublicFrame = serde_json::from_value(serde_json::json!({
         "kind":"composition","base":{"kind":"blank"},

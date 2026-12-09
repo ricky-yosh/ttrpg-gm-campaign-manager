@@ -23,6 +23,7 @@ use crate::{session_editor::SessionSubmission, thread_editor::ThreadSubmission};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -331,6 +332,21 @@ impl CampaignOverview {
             .archived
             .iter()
             .any(|record| record.kind == kind && record.id == id)
+    }
+
+    /// Collect one bounded lifecycle slice for read-only registry projections.
+    /// Returning `None` keeps callers from repeatedly scanning a large archive list.
+    pub(crate) fn archived_ids(&self, limit: usize) -> Option<HashSet<(&str, &str)>> {
+        if self.record_lifecycle.archived.len() > limit {
+            return None;
+        }
+        Some(
+            self.record_lifecycle
+                .archived
+                .iter()
+                .map(|record| (record.kind.as_str(), record.id.as_str()))
+                .collect(),
+        )
     }
 }
 
