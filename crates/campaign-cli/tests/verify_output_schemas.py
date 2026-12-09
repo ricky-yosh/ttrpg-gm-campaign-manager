@@ -1183,6 +1183,40 @@ def main():
                 malformed["entries"][0]["links"][0][field] = "private"
                 c.reject("presentation.live", malformed)
             action("presentation.stop")
+
+            # Location directory link summaries use the same exact saved
+            # per-edge authorization while carrying only public map titles.
+            location_id = location["location"]["id"]
+            rev = c.call("knowledge.set", target={"kind":"location","id":location_id},
+                         state="known", expectedRevision=rev)["revision"]
+            map_record = c.call("map.get", mapId=map_id)
+            map_edit = copy.deepcopy(map_record["map"])
+            map_edit["locationIds"] = [location_id]
+            map_record = c.call("map.update", map=map_edit, expectedRevision=rev)
+            rev = map_record["revision"]
+            rev = c.call("map.visibility.setTitle", mapId=map_id, publicTitle="Public Atlas",
+                         expectedRevision=rev)["revision"]
+            map_link = {"kind":"mapOf","locationId":location_id,"mapId":map_id}
+            pin_link = {"kind":"appearsOn","locationId":location_id,"mapId":map_id,"pinId":"PRIVATE_PIN"}
+            rev = c.call("playerLink.set", link=map_link, revealed=True, expectedRevision=rev)["revision"]
+            rev = c.call("playerLink.set", link=pin_link, revealed=True, expectedRevision=rev)["revision"]
+            rev = c.call("campaign.save", expectedRevision=rev)["revision"]
+            action("presentation.play")
+            location_directory = stage({"kind":"directory","directoryKind":"locations"})
+            location_entry = next(row for row in location_directory["entries"] if row["name"] == "Harbor")
+            assert location_entry["links"] == [
+                {"kind":"mapOf","name":"Public Atlas"},
+                {"kind":"appearsOn","name":"Public Atlas"},
+            ]
+            for private in (location_id, map_id, "PRIVATE_PIN", "PRIVATE_PIN_LABEL", "Private location note"):
+                assert private not in json.dumps(location_directory)
+            malformed = copy.deepcopy(location_directory)
+            malformed["directoryKind"] = "factions"
+            c.reject("presentation.live", malformed)
+            malformed = copy.deepcopy(location_directory)
+            malformed["entries"][0]["links"][0]["kind"] = "parent"
+            c.reject("presentation.live", malformed)
+            action("presentation.stop")
             rev = c.call("npc.update", npcId=npc, name="Guide changed", expectedRevision=rev)["revision"]
             saved_draft = c.call("recovery.checkpoint", path=saved_draft_path, expectedRevision=rev)
             assert saved_draft["source"]["packagePath"] == str(Path(source).resolve())

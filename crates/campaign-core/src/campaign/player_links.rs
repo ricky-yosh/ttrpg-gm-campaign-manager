@@ -589,6 +589,25 @@ pub(super) fn faction_summary_schema(
     )
 }
 
+pub(super) fn directory_summary_schema(
+    generator: &mut schemars::SchemaGenerator,
+) -> schemars::Schema {
+    summary_schema(
+        generator,
+        &[
+            Relation::Parent,
+            Relation::Child,
+            Relation::Ally,
+            Relation::AlliedFrom,
+            Relation::Rival,
+            Relation::RivaledFrom,
+            Relation::Member,
+            Relation::MapOf,
+            Relation::AppearsOn,
+        ],
+    )
+}
+
 pub(super) fn location_summary_schema(
     generator: &mut schemars::SchemaGenerator,
 ) -> schemars::Schema {

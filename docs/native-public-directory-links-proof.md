@@ -30,3 +30,28 @@ rejection of wrong-directory kind/private extra fields. Pinned host SHA-256:
 Native display and actual player held/resume/reopen acceptance are separate
 from this headless slice; no physical output or owner-package qualification
 is asserted here.
+
+## Location directory headless extension
+
+Location directory entries now accept only `mapOf` and `appearsOn` summaries
+under the same saved explicit per-link reveal policy as selected Location
+cards. The location must remain known or visited and active; the map must be
+active with an explicit public title. `appearsOn` additionally requires the
+exact associated pin to be visible on revealed terrain and its destination,
+if any, not archived. Names come from the public title, never private map or
+pin identifiers, coordinates, labels, or access to GM navigation. Characters
+remain link-free. The existing 64-per-entry, 256-total and escaped JSON limits
+still apply; the advertised schema constrains allowed relations by the actual
+directory kind. Old frames without links remain readable and are reprojected
+from saved authorization at new exposure.
+
+Focused directory tests passed 10/10 (including old checkpoint, exact public
+summary and hidden pin/revocation); the full headless workspace passed 285
+(default) and 327 (all features) tests, and strict Clippy passed both. The
+consumer validated 398 actual successful CLI replies across all 142 advertised
+schemas, including new Location directory exposure and wrong-kind rejection.
+Pinned host SHA-256:
+`977b478bf384890e525e85e6e6b988d14294c3346a9e6c54c95180d33e876edf`.
+Native decoding/rendering and actual held/revoke/reopen proof use a separate
+integration slice; no physical monitor or owner campaign qualification is
+claimed by the headless results.

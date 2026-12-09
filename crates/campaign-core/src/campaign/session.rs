@@ -805,10 +805,10 @@ fn output_schema<T: Serialize + JsonSchema>() -> schemars::Schema {
         .into_root_schema_for::<T>()
 }
 
-/// Directory entry links are faction-only. The summary itself has a strict
-/// faction relation allowlist; this cross-field guard keeps the advertised
-/// output schema from accepting links on character/location directories.
-fn restrict_nonfaction_directory_links(schema: &mut schemars::Schema) {
+/// Directory links are scoped by kind: faction relations, or location map
+/// references. This cross-field guard prevents a generic entry schema from
+/// accepting the wrong relation kind for its directory.
+fn constrain_directory_link_scope(schema: &mut schemars::Schema) {
     fn visit(node: &mut Value) {
         if let Some(properties) = node.get("properties").and_then(Value::as_object) {
             let directory_tag = properties.get("kind").and_then(|kind| {
@@ -823,15 +823,30 @@ fn restrict_nonfaction_directory_links(schema: &mut schemars::Schema) {
                 && properties.contains_key("directoryKind")
                 && properties.contains_key("entries")
             {
+                let faction_kinds = [
+                    "parent",
+                    "child",
+                    "ally",
+                    "alliedFrom",
+                    "rival",
+                    "rivaledFrom",
+                    "member",
+                ];
+                let location_kinds = ["mapOf", "appearsOn"];
+                let allowed = |kinds: &[&str]| {
+                    serde_json::json!({
+                        "properties": {"entries": {"items": {"properties": {
+                            "links": {"items": {"properties": {"kind": {"enum": kinds}}}}
+                        }}}}
+                    })
+                };
                 let condition = serde_json::json!({
-                    "if": {
-                        "properties": {"directoryKind": {"const": "factions"}},
-                        "required": ["directoryKind"]
-                    },
+                    "if": {"properties": {"directoryKind": {"const": "factions"}}, "required": ["directoryKind"]},
+                    "then": allowed(&faction_kinds),
                     "else": {
-                        "properties": {
-                            "entries": {"items": {"not": {"required": ["links"]}}}
-                        }
+                        "if": {"properties": {"directoryKind": {"const": "locations"}}, "required": ["directoryKind"]},
+                        "then": allowed(&location_kinds),
+                        "else": {"properties": {"entries": {"items": {"not": {"required": ["links"]}}}}}
                     }
                 });
                 let all_of = node
@@ -1772,7 +1787,7 @@ impl Session {
                         | "presentation.stop"
                         | "presentation.new"
                 ) {
-                    restrict_nonfaction_directory_links(&mut schema);
+                    constrain_directory_link_scope(&mut schema);
                 }
                 output_schemas.insert($name.into(), schema);
             };

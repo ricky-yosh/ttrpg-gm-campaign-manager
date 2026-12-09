@@ -151,8 +151,9 @@ pub(super) enum DirectoryKind {
 /// Internal allowlisted input to a player frame projection. This is NOT a
 /// renderer payload: record_id is for GM/checkpoint membership validation, and
 /// image URLs must be resolved by the presenter's verified raster pipeline
-/// before publication. Do not serialize a raw campaign record or add private
-/// relationship labels, map references, parents, banners, notes or statblocks.
+/// before publication. The presenter may add separately authorized safe link
+/// summaries; never serialize raw campaign edges, labels, IDs, or private
+/// relationship, map, banner, note or statblock fields.
 #[derive(Debug, Clone)]
 pub(super) struct DirectorySource<'campaign> {
     pub record_id: &'campaign str,
