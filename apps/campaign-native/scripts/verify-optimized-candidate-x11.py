@@ -381,11 +381,82 @@ def main():
             click("discard")
             wait(lambda:read_mode() and text_present(OLD_NOTE) and text_present(OLD_PUBLIC),"discard restored record")
             assert value("dirty-indicator")=="NATIVE RUNE"
+            def elapsed_seconds(label):
+                prefix,suffix="Checkpoint elapsed: "," s"
+                if not isinstance(label,str) or not label.startswith(prefix) or not label.endswith(suffix):
+                    return None
+                raw=label[len(prefix):-len(suffix)]
+                return int(raw) if raw.isdigit() else None
+            prior_elapsed=value("presenter-elapsed")
+            prior_seconds=elapsed_seconds(prior_elapsed)
+            assert prior_seconds is not None,prior_elapsed
             click("npc-edit")
             replace("description-field",NEW_PUBLIC)
             replace("npc-notes-leaf-0-c0",NEW_NOTE)
             capture(gm_wid,"edited-draft")
-            click("apply")
+            def apply_admission():
+                def exact_text(row):
+                    return call(access,tuple(row["ref"]),TEXT,"GetText",GLib.Variant("(ii)",(0,-1)))[0]
+                # Require the exact current draft values and a newer paused
+                # checkpoint before resolving the unique enabled Apply action.
+                snapshot=rows()
+                by_id={}
+                for row in snapshot:
+                    if row["id"]:by_id.setdefault(row["id"],[]).append(row)
+                def one(key):
+                    matches=by_id.get(key,[])
+                    assert len(matches)<=1,(key,matches)
+                    return matches[0] if matches else None
+                note=one("npc-notes-leaf-0-c0");description=one("description-field")
+                button=one("apply");elapsed=one("presenter-elapsed");status=one("presenter-status")
+                dirty=one("dirty-indicator");draft=one("draft-status")
+                if (not note or exact_text(note)!=NEW_NOTE or not description
+                        or exact_text(description)!=NEW_PUBLIC or not button or not elapsed or not status
+                        or not dirty or not draft):
+                    return None
+                seconds=elapsed_seconds(elapsed["name"])
+                if (seconds is None or seconds<=prior_seconds or status["name"]!="Paused • Live held"
+                        or dirty["name"]!="UNSAVED CHANGES"
+                        or draft["name"]!="Uncommitted draft — does not change the player window"):
+                    return None
+                ref=tuple(button["ref"])
+                if ENABLED not in states(access,ref) or ACTION not in call(access,ref,A,"GetInterfaces")[0]:
+                    return None
+                actions=[call(access,ref,ACTION,"GetName",GLib.Variant("(i)",(i,)))[0]
+                         for i in range(props(access,ref,ACTION)["NActions"])]
+                if actions.count("click")!=1:return None
+                # Second exact snapshot immediately before dispatch: same unique
+                # action object, exact text, fresh stable paused state, same action.
+                time.sleep(.15)
+                latest=rows();latest_by_id={}
+                for row in latest:
+                    if row["id"]:latest_by_id.setdefault(row["id"],[]).append(row)
+                def latest_one(key):
+                    matches=latest_by_id.get(key,[])
+                    assert len(matches)<=1,(key,matches)
+                    return matches[0] if matches else None
+                current_button=latest_one("apply");current_note=latest_one("npc-notes-leaf-0-c0")
+                current_description=latest_one("description-field");current_elapsed=latest_one("presenter-elapsed")
+                current_status=latest_one("presenter-status");current_dirty=latest_one("dirty-indicator")
+                current_draft=latest_one("draft-status")
+                current_seconds=elapsed_seconds(current_elapsed["name"]) if current_elapsed else None
+                if (not current_button or tuple(current_button["ref"])!=ref or ENABLED not in states(access,ref)
+                        or not current_note or exact_text(current_note)!=NEW_NOTE
+                        or not current_description or exact_text(current_description)!=NEW_PUBLIC
+                        or current_seconds is None or current_seconds<=prior_seconds or current_seconds<seconds
+                        or not current_status or current_status["name"]!="Paused • Live held"
+                        or not current_dirty or current_dirty["name"]!="UNSAVED CHANGES"
+                        or not current_draft or current_draft["name"]!="Uncommitted draft — does not change the player window"):
+                    return None
+                current_actions=[call(access,ref,ACTION,"GetName",GLib.Variant("(i)",(i,)))[0]
+                                 for i in range(props(access,ref,ACTION)["NActions"])]
+                if current_actions!=actions or current_actions.count("click")!=1:return None
+                return ref,current_actions.index("click"),elapsed["name"],current_elapsed["name"],latest
+            apply_ref,apply_index,apply_prior_elapsed,apply_admitted_elapsed,apply_snapshot=wait(
+                apply_admission,"fresh paused elapsed and exact current Apply admission")
+            assert call(access,apply_ref,ACTION,"DoAction",GLib.Variant("(i)",(apply_index,)))[0],"apply"
+            store("apply-admission",dict(priorElapsed=apply_prior_elapsed,admittedElapsed=apply_admitted_elapsed,
+                 ref=list(apply_ref),actionIndex=apply_index,singleDispatch=True,tree=apply_snapshot))
             wait(lambda:read_mode() and text_present(NEW_NOTE) and text_present(NEW_PUBLIC),"applied owner edit")
             assert value("dirty-indicator")=="UNSAVED CHANGES"
             assert OLD_PUBLIC in public_content() and NEW_PUBLIC not in public_content()
@@ -395,12 +466,6 @@ def main():
             # read mode. The exact enabled Save Action may remount while a
             # passive heartbeat/recovery operation completes. Never retry
             # a dispatched Save.
-            def elapsed_seconds(label):
-                prefix,suffix="Checkpoint elapsed: "," s"
-                if not isinstance(label,str) or not label.startswith(prefix) or not label.endswith(suffix):
-                    return None
-                raw=label[len(prefix):-len(suffix)]
-                return int(raw) if raw.isdigit() else None
             prior_elapsed=value("presenter-elapsed")
             prior_seconds=elapsed_seconds(prior_elapsed)
             assert prior_seconds is not None,prior_elapsed
