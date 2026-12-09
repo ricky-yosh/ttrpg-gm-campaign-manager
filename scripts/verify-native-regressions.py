@@ -130,6 +130,7 @@ CASES = {
     "pin-session-history": Case("verify-pin-session-history-x11.py", "system-python", timeout=900, group="atlas"),
     "image-jobs": Case("verify-image-jobs.py", "system-python", timeout=900, group="atlas"),
     "map-display": Case("verify-map-display-tools.py", group="atlas"),
+    "map-ruler-multipoint": Case("verify-ruler-multipoint-x11.py", "system-python", timeout=900, group="atlas", exact_sibling=True),
     "map-fog": Case("verify-map.py", timeout=900, group="atlas"),
     # The parent launches an AT-SPI helper that imports Gio/GLib (`gi`).
     "public-cards": Case("verify-public-cards.py", "system-python", timeout=900, group="presenter"),

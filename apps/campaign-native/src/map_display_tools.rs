@@ -19,6 +19,8 @@ const MASK_SIDE: usize = 256;
 const MASK_BYTES: usize = MASK_SIDE * MASK_SIDE / 8;
 const MAX_STROKE: usize = 128;
 const MAX_GRID_LINES: usize = 2048;
+// Keep the view-side limit aligned with campaign-core's bounded map.measure.
+const MAX_RULER_POINTS: usize = 256;
 static EPOCH: AtomicU64 = AtomicU64::new(1);
 fn epoch() -> u64 {
     EPOCH.fetch_add(1, Ordering::Relaxed)
@@ -355,16 +357,53 @@ impl Submission {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum RulerMetric {
+    #[default]
     Straight,
+    SquareEqualDiagonals,
+    SquareAlternatingDiagonals,
+    HexSteps,
+}
+impl RulerMetric {
+    const ALL: [Self; 4] = [
+        Self::Straight,
+        Self::SquareEqualDiagonals,
+        Self::SquareAlternatingDiagonals,
+        Self::HexSteps,
+    ];
+    fn wire(self) -> &'static str {
+        match self {
+            Self::Straight => "straight",
+            Self::SquareEqualDiagonals => "square-equal-diagonals",
+            Self::SquareAlternatingDiagonals => "square-alternating-diagonals",
+            Self::HexSteps => "hex-steps",
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::Straight => "Straight",
+            Self::SquareEqualDiagonals => "Square · equal diagonals",
+            Self::SquareAlternatingDiagonals => "Square · alternating diagonals",
+            Self::HexSteps => "Hex steps",
+        }
+    }
+    fn available(self, mode: GridMode) -> bool {
+        match self {
+            Self::Straight => true,
+            Self::SquareEqualDiagonals | Self::SquareAlternatingDiagonals => {
+                mode == GridMode::Square
+            }
+            Self::HexSteps => mode == GridMode::Hex,
+        }
+    }
 }
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MeasureParams {
     pub map_id: String,
-    pub points: [Point; 2],
+    pub points: Vec<Point>,
     pub metric: RulerMetric,
     pub snap: bool,
 }
@@ -418,56 +457,93 @@ pub struct MeasureRequest {
 }
 impl MeasureRequest {
     pub const METHOD: &'static str = "map.measure";
+    /// Validate ownership, request echo, structure and straight visual scalars.
+    /// Core owns square/hex snapping and distance calculations; this adapter
+    /// must not create a second geometry implementation.
     pub fn matches(&self, campaign_id: &str, result: &MeasureResult) -> bool {
-        let units = self
-            .calibration
-            .as_ref()
-            .map_or("imagePixels", |cal| cal.units.label());
-        let [w, h] = self.identity.dimensions;
-        let [a, b] = self.params.points;
-        let image = (b.x * f64::from(w) - a.x * f64::from(w))
-            .hypot(b.y * f64::from(h) - a.y * f64::from(h));
-        let total = self
-            .calibration
-            .as_ref()
-            .map_or(image, |cal| image / cal.pixels_per_unit);
-        // Check only the generic straight visual ruler's scalar result.
-        // No snapping/route/cell policies are calculated here.
-        let equal_scalar = |expected: f64, observed: f64| {
-            expected.is_finite()
-                && observed.is_finite()
-                && expected >= 0.
-                && observed >= 0.
-                && (expected == observed
-                    || (expected > 0.
-                        && observed > 0.
-                        && (expected - observed).abs()
-                            <= f64::EPSILON * 8. * expected.max(observed)))
+        let units = if self.params.metric == RulerMetric::Straight {
+            self.calibration
+                .as_ref()
+                .map_or("imagePixels", |cal| cal.units.label())
+        } else {
+            "cells"
         };
-        campaign_id == self.identity.campaign_id
+        let expected_snapped = self.params.snap && self.grid.mode != GridMode::None;
+        let finite_nonnegative = |value: f64| value.is_finite() && value >= 0.;
+        let close = |a: f64, b: f64| {
+            finite_nonnegative(a)
+                && finite_nonnegative(b)
+                && (a == b || (a - b).abs() <= f64::EPSILON * 8. * a.max(b))
+        };
+        let points_valid = result.points.len() == self.params.points.len()
+            && result.points.iter().all(|p| {
+                p.x.is_finite()
+                    && p.y.is_finite()
+                    && (0. ..=1.).contains(&p.x)
+                    && (0. ..=1.).contains(&p.y)
+            })
+            && (expected_snapped || result.points == self.params.points);
+        let segments_valid = result.segments.len() + 1 == result.points.len()
+            && result.segments.iter().enumerate().all(|(index, segment)| {
+                let cell_metric = self.params.metric != RulerMetric::Straight;
+                let from = result.points[index];
+                let to = result.points[index + 1];
+                let metric_metadata_valid = match self.params.metric {
+                    RulerMetric::Straight
+                    | RulerMetric::SquareEqualDiagonals
+                    | RulerMetric::HexSteps => {
+                        segment.diagonal_steps.is_none() && segment.next_diagonal_cost.is_none()
+                    }
+                    RulerMetric::SquareAlternatingDiagonals => {
+                        segment.diagonal_steps.is_some()
+                            && matches!(segment.next_diagonal_cost, Some(1 | 2))
+                    }
+                };
+                // Preserve the existing straight ruler's scalar receipt guard.
+                // The host remains authoritative for snapped points and cell metrics.
+                let straight_scalar_valid = if self.params.metric == RulerMetric::Straight {
+                    let [w, h] = self.identity.dimensions;
+                    let image = (to.x * f64::from(w) - from.x * f64::from(w))
+                        .hypot(to.y * f64::from(h) - from.y * f64::from(h));
+                    let distance = self
+                        .calibration
+                        .as_ref()
+                        .map_or(image, |cal| image / cal.pixels_per_unit);
+                    close(image, segment.image_distance) && close(distance, segment.distance)
+                } else {
+                    true
+                };
+                straight_scalar_valid
+                    && segment.from == from
+                    && segment.to == to
+                    && segment.units == units
+                    && finite_nonnegative(segment.image_distance)
+                    && finite_nonnegative(segment.distance)
+                    && (segment.from_cell.is_some() == cell_metric)
+                    && (segment.to_cell.is_some() == cell_metric)
+                    && metric_metadata_valid
+            });
+        let image_sum: f64 = result
+            .segments
+            .iter()
+            .map(|segment| segment.image_distance)
+            .sum();
+        let total_sum: f64 = result.segments.iter().map(|segment| segment.distance).sum();
+        (2..=MAX_RULER_POINTS).contains(&self.params.points.len())
+            && self.params.metric.available(self.grid.mode)
+            && campaign_id == self.identity.campaign_id
             && result.revision == self.identity.revision
             && result.map_id == self.identity.map_id
-            && result.metric == "straight"
+            && result.metric == self.params.metric.wire()
             && result.units == units
-            && !result.snap_requested
-            && !result.snapped
+            && result.snap_requested == self.params.snap
+            && result.snapped == expected_snapped
             && result.calibration == self.calibration
             && result.grid == self.grid.query_json()
-            && result.points.as_slice() == self.params.points
-            && result.segments.len() == 1
-            && equal_scalar(image, result.image_total)
-            && equal_scalar(total, result.total)
-            && result.segments.first().is_some_and(|s| {
-                s.from == self.params.points[0]
-                    && s.to == self.params.points[1]
-                    && s.image_distance == result.image_total
-                    && s.distance == result.total
-                    && s.units == units
-                    && s.from_cell.is_none()
-                    && s.to_cell.is_none()
-                    && s.diagonal_steps.is_none()
-                    && s.next_diagonal_cost.is_none()
-            })
+            && points_valid
+            && segments_valid
+            && close(image_sum, result.image_total)
+            && close(total_sum, result.total)
     }
 }
 
@@ -588,6 +664,8 @@ pub struct MapDisplayTools {
     tool: Tool,
     settings: Option<SettingsDraft>,
     points: Vec<Point>,
+    ruler_metric: RulerMetric,
+    ruler_snap: bool,
     distance: TextEdit,
     units: Option<Units>,
     stroke: Vec<FogRect>,
@@ -603,6 +681,30 @@ impl MapDisplayTools {
     }
     pub fn tool(&self) -> Tool {
         self.tool
+    }
+    pub fn ruler_metric(&self) -> RulerMetric {
+        self.ruler_metric
+    }
+    pub fn ruler_snap(&self) -> bool {
+        self.ruler_snap
+    }
+    pub fn set_ruler_metric(&mut self, metric: RulerMetric) -> Result<(), String> {
+        let mode = self.accepted.as_ref().ok_or("No accepted map.")?.grid.mode;
+        if self.tool != Tool::Ruler || !metric.available(mode) {
+            return Err("Ruler metric is unavailable for the accepted grid.".into());
+        }
+        self.ruler_metric = metric;
+        self.measure = None;
+        Ok(())
+    }
+    pub fn set_ruler_snap(&mut self, snap: bool) -> Result<(), String> {
+        let mode = self.accepted.as_ref().ok_or("No accepted map.")?.grid.mode;
+        if self.tool != Tool::Ruler || (snap && mode == GridMode::None) {
+            return Err("Ruler snapping is available only in read-only ruler mode.".into());
+        }
+        self.ruler_snap = snap;
+        self.measure = None;
+        Ok(())
     }
     pub fn is_dirty(&self) -> bool {
         matches!(
@@ -646,6 +748,8 @@ impl MapDisplayTools {
         self.tool = Tool::Idle;
         self.settings = None;
         self.points.clear();
+        self.ruler_metric = RulerMetric::Straight;
+        self.ruler_snap = false;
         self.distance = TextEdit::new("").with_input_budget(InputBudget::chars(64));
         self.units = None;
         self.stroke.clear();
@@ -694,10 +798,15 @@ impl MapDisplayTools {
     pub fn click(&mut self, scope: &GestureScope, screen: Point) -> Result<(), String> {
         if !self.current_scope(scope)
             || !matches!(self.tool, Tool::Calibrate | Tool::Ruler)
-            || self.points.len() >= 2
+            || self.points.len()
+                >= if self.tool == Tool::Ruler {
+                    MAX_RULER_POINTS
+                } else {
+                    2
+                }
         {
             return Err(
-                "Stale tool or complete point selection; clear before selecting again.".into(),
+                "Stale tool or bounded point path is full; cancel before selecting again.".into(),
             );
         }
         self.points.push(scope.point(screen)?);
@@ -815,6 +924,12 @@ impl MapDisplayTools {
     pub fn points(&self) -> &[Point] {
         &self.points
     }
+    fn ruler_display_points(&self) -> &[Point] {
+        self.measure
+            .as_ref()
+            .filter(|_| self.tool == Tool::Ruler)
+            .map_or(self.points.as_slice(), |result| result.points.as_slice())
+    }
     pub fn stroke_preview(&self) -> &[FogRect] {
         &self.stroke
     }
@@ -833,16 +948,21 @@ impl MapDisplayTools {
     }
     pub fn measure_request(&self) -> Result<MeasureRequest, String> {
         let a = self.accepted.as_ref().ok_or("No accepted map.")?;
-        if self.tool != Tool::Ruler || self.points.len() != 2 {
-            return Err("Choose two artwork points for the read-only ruler.".into());
+        if self.tool != Tool::Ruler || !(2..=MAX_RULER_POINTS).contains(&self.points.len()) {
+            return Err(
+                "Choose two or more bounded artwork points for the read-only ruler.".into(),
+            );
+        }
+        if !self.ruler_metric.available(a.grid.mode) {
+            return Err("Ruler metric is unavailable for the accepted grid.".into());
         }
         Ok(MeasureRequest {
             identity: a.identity.clone(),
             params: MeasureParams {
                 map_id: a.identity.map_id.clone(),
-                points: [self.points[0], self.points[1]],
-                metric: RulerMetric::Straight,
-                snap: false,
+                points: self.points.clone(),
+                metric: self.ruler_metric,
+                snap: self.ruler_snap,
             },
             grid: a.grid.clone(),
             calibration: a.calibration.clone(),
@@ -875,6 +995,7 @@ impl MapDisplayTools {
                         .parse::<f64>()
                         .is_ok_and(|v| v.is_finite() && v > 0.)
             }
+            Tool::Ruler => (2..=MAX_RULER_POINTS).contains(&self.points.len()),
             Tool::FogReveal | Tool::FogConceal => {
                 self.stroke_finished
                     && !self.stroke_invalid
@@ -1237,6 +1358,13 @@ impl MapDisplayTools {
                 Err(error) => Some(error),
             };
         let ghost = hex("#f5df96").expect("static color");
+        let measured_route = self.measure.as_ref().filter(|_| self.tool == Tool::Ruler);
+        let route_points = self.ruler_display_points();
+        let route_color = if measured_route.is_some_and(|r| r.snapped) {
+            hex("#85e0bd").expect("static color")
+        } else {
+            ghost
+        };
         for p in &self.points {
             let [x, y] = draw(*p);
             shape = shape.stroke([[x - 5., y], [x + 5., y]], 2., ghost).stroke(
@@ -1245,8 +1373,18 @@ impl MapDisplayTools {
                 ghost,
             );
         }
-        if self.points.len() == 2 {
-            shape = shape.stroke([draw(self.points[0]), draw(self.points[1])], 2., ghost);
+        if route_points.len() >= 2 {
+            for pair in route_points.windows(2) {
+                shape = shape.stroke([draw(pair[0]), draw(pair[1])], 2., route_color);
+            }
+        }
+        if measured_route.is_some_and(|r| r.snapped) {
+            for p in route_points {
+                let [x, y] = draw(*p);
+                shape = shape
+                    .stroke([[x - 3., y], [x + 3., y]], 1.5, route_color)
+                    .stroke([[x, y - 3.], [x, y + 3.]], 1.5, route_color);
+            }
         }
         for r in &self.stroke {
             let corners = [
@@ -1489,17 +1627,70 @@ pub fn display_tools_view<S: 'static>(
         }
         Tool::Ruler => {
             pane = pane.child(label(format!(
-                "Choose two artwork points: {} / 2. Read-only straight ruler.",
-                tools.points.len()
+                "Choose ordered artwork points: {} / {}. Read-only path ruler.",
+                tools.points.len(),
+                MAX_RULER_POINTS
             )));
+            if let Some(grid) = tools.accepted_grid() {
+                let mut metrics = row().gap(4.).scroll_x();
+                for metric in RulerMetric::ALL {
+                    let enabled = metric.available(grid.mode);
+                    metrics = metrics.child(button(
+                        kit,
+                        format!("{prefix}-metric-{}", metric.wire()),
+                        metric.label(),
+                        tools.ruler_metric() == metric,
+                        enabled,
+                        move |s| {
+                            if current(s) {
+                                let _ = lens(s).set_ruler_metric(metric);
+                            }
+                        },
+                    ));
+                }
+                pane = pane
+                    .child(label("Measurement metric (from accepted grid)"))
+                    .child(metrics);
+            }
+            pane = pane.child(button(
+                kit,
+                format!("{prefix}-snap-measurement"),
+                if tools
+                    .accepted_grid()
+                    .is_some_and(|grid| grid.mode != GridMode::None)
+                {
+                    "Snap ruler points to accepted grid"
+                } else {
+                    "Grid snapping unavailable (no accepted grid)"
+                },
+                tools.ruler_snap(),
+                tools
+                    .accepted_grid()
+                    .is_some_and(|grid| grid.mode != GridMode::None),
+                move |s| {
+                    if current(s) {
+                        let tools = lens(s);
+                        let snap = !tools.ruler_snap();
+                        let _ = tools.set_ruler_snap(snap);
+                    }
+                },
+            ));
             if let Some(result) = tools.measure_result() {
                 pane = pane.child(
                     label(format!(
-                        "Ruler result: {:.3} {}",
-                        result.total, result.units
+                        "Ruler result: {} · {:.3} {} · snapped: {}",
+                        result.metric, result.total, result.units, result.snapped
                     ))
                     .key(format!("{prefix}-ruler-result")),
                 );
+                for (index, segment) in result.segments.iter().enumerate() {
+                    pane = pane.child(label(format!(
+                        "Segment {}: {:.3} {}",
+                        index + 1,
+                        segment.distance,
+                        segment.units
+                    )));
+                }
             }
         }
         Tool::Idle => {}
@@ -1517,7 +1708,7 @@ pub fn display_tools_view<S: 'static>(
                         format!("{prefix}-measure"),
                         "Read ruler",
                         true,
-                        tools.points.len() == 2,
+                        (2..=MAX_RULER_POINTS).contains(&tools.points.len()),
                         move |s| {
                             if current(s) {
                                 measure(s);
@@ -1596,6 +1787,176 @@ mod tests {
     fn view_scope(t: &MapDisplayTools) -> GestureScope {
         t.scope(Viewport::new(400., 300.), Camera::default())
             .unwrap()
+    }
+    fn query_host_ruler<F>(
+        tools: &mut MapDisplayTools,
+        campaign_id: &str,
+        screen_points: &[Point],
+        metric: RulerMetric,
+        snap: bool,
+        call: &mut F,
+    ) -> MeasureResult
+    where
+        F: FnMut(&str, Value) -> Value,
+    {
+        tools.begin(Tool::Ruler).unwrap();
+        let scope = view_scope(tools);
+        for point in screen_points {
+            tools.click(&scope, *point).unwrap();
+        }
+        tools.set_ruler_metric(metric).unwrap();
+        tools.set_ruler_snap(snap).unwrap();
+        let request = tools.measure_request().unwrap();
+        let response = call(
+            MeasureRequest::METHOD,
+            serde_json::to_value(&request.params).unwrap(),
+        );
+        let result: MeasureResult = serde_json::from_value(response).unwrap();
+        tools
+            .accept_measure(&request, campaign_id, result.clone())
+            .unwrap();
+        result
+    }
+    fn square_ruler_tools() -> MapDisplayTools {
+        let mut raw = wire();
+        raw["grid"]["mode"] = json!("square");
+        raw["grid"]["size"] = json!(50.0);
+        raw["calibration"] = json!({"units":"feet","pixelsPerUnit":10.0});
+        let mut tools = MapDisplayTools::default();
+        tools.open("synthetic", 7, raw).unwrap();
+        tools
+    }
+    fn alternating_result(request: &MeasureRequest) -> MeasureResult {
+        // Shape-only test fixture: this is intentionally not a locally
+        // calculated snapped point. The real-host test below covers geometry.
+        let points = if request.params.snap {
+            vec![
+                Point::new(0.31, 0.34),
+                Point::new(0.44, 0.34),
+                Point::new(0.44, 0.48),
+            ]
+        } else {
+            request.params.points.clone()
+        };
+        let segments = points
+            .windows(2)
+            .enumerate()
+            .map(|(index, pair)| MeasureSegment {
+                from: pair[0],
+                to: pair[1],
+                image_distance: 50.,
+                distance: 1.,
+                units: "cells".into(),
+                from_cell: Some(json!({"col":index,"row":0})),
+                to_cell: Some(json!({"col":index + 1,"row":0})),
+                diagonal_steps: Some(0),
+                next_diagonal_cost: Some(1),
+            })
+            .collect();
+        MeasureResult {
+            revision: request.identity.revision,
+            map_id: request.identity.map_id.clone(),
+            metric: request.params.metric.wire().into(),
+            units: "cells".into(),
+            snap_requested: request.params.snap,
+            snapped: request.params.snap && request.grid.mode != GridMode::None,
+            calibration: request.calibration.clone(),
+            grid: request.grid.query_json(),
+            points,
+            segments,
+            image_total: 100.,
+            total: 2.,
+        }
+    }
+    #[test]
+    fn ruler_path_binds_points_metric_snap_and_exact_host_segments() {
+        let mut tools = square_ruler_tools();
+        tools.begin(Tool::Ruler).unwrap();
+        let scope = view_scope(&tools);
+        for point in [
+            Point::new(100., 100.),
+            Point::new(150., 100.),
+            Point::new(150., 150.),
+        ] {
+            tools.click(&scope, point).unwrap();
+        }
+        assert_eq!(tools.ruler_display_points(), tools.points());
+        tools
+            .set_ruler_metric(RulerMetric::SquareAlternatingDiagonals)
+            .unwrap();
+        tools.set_ruler_snap(true).unwrap();
+        let request = tools.measure_request().unwrap();
+        assert_eq!(request.params.points.len(), 3);
+        assert_eq!(
+            serde_json::to_value(&request.params).unwrap()["metric"],
+            "square-alternating-diagonals"
+        );
+        assert_eq!(serde_json::to_value(&request.params).unwrap()["snap"], true);
+        let result = alternating_result(&request);
+        assert_ne!(result.points, request.params.points);
+        assert!(request.matches("synthetic", &result));
+        tools
+            .accept_measure(&request, "synthetic", result.clone())
+            .unwrap();
+        assert_eq!(tools.measure_result().unwrap().segments.len(), 2);
+        assert_eq!(tools.ruler_display_points(), result.points.as_slice());
+
+        let mut wrong = result.clone();
+        wrong.metric = "straight".into();
+        assert!(!request.matches("synthetic", &wrong));
+        let mut wrong = result.clone();
+        wrong.snap_requested = false;
+        assert!(!request.matches("synthetic", &wrong));
+        let mut wrong = result.clone();
+        wrong.snapped = false;
+        assert!(!request.matches("synthetic", &wrong));
+        let mut wrong = result.clone();
+        wrong.segments.pop();
+        assert!(!request.matches("synthetic", &wrong));
+        let mut wrong = result.clone();
+        wrong.segments[1].from = Point::new(0.9, 0.9);
+        assert!(!request.matches("synthetic", &wrong));
+        let mut wrong = result.clone();
+        wrong.total = 9.;
+        assert!(!request.matches("synthetic", &wrong));
+        let mut wrong = result.clone();
+        wrong.revision += 1;
+        assert!(!request.matches("synthetic", &wrong));
+        let mut wrong = result.clone();
+        wrong.grid["mode"] = json!("hex");
+        assert!(!request.matches("synthetic", &wrong));
+        let mut wrong = result.clone();
+        wrong.points[0].x = 2.;
+        assert!(!request.matches("synthetic", &wrong));
+
+        assert!(tools.set_ruler_metric(RulerMetric::HexSteps).is_err());
+        tools.set_ruler_snap(false).unwrap();
+        assert!(tools.measure_result().is_none());
+        assert!(tools.accept_measure(&request, "synthetic", result).is_err());
+        assert!(!tools.is_dirty());
+        assert!(tools.candidate("synthetic", 7).is_err());
+    }
+    #[test]
+    fn ruler_path_is_bounded_and_grid_metric_options_are_scoped() {
+        let mut tools = tools();
+        tools.begin(Tool::Ruler).unwrap();
+        assert!(tools.set_ruler_metric(RulerMetric::HexSteps).is_err());
+        let scope = view_scope(&tools);
+        for _ in 0..MAX_RULER_POINTS {
+            tools.click(&scope, Point::new(100., 100.)).unwrap();
+        }
+        assert_eq!(
+            tools.measure_request().unwrap().params.points.len(),
+            MAX_RULER_POINTS
+        );
+        assert!(tools.click(&scope, Point::new(100., 100.)).is_err());
+        tools.discard();
+
+        let mut tools = square_ruler_tools();
+        tools.begin(Tool::Ruler).unwrap();
+        assert!(tools.set_ruler_metric(RulerMetric::HexSteps).is_err());
+        assert!(tools.set_ruler_snap(true).is_ok());
+        assert!(!tools.is_dirty());
     }
     #[test]
     fn calibration_configuration_exact_ack_preserves_every_other_raw_field() {
@@ -1736,6 +2097,9 @@ mod tests {
         wrong_distance.segments[0].distance = 0.;
         wrong_distance.segments[0].image_distance = 0.;
         assert!(!r.matches("synthetic", &wrong_distance));
+        let mut wrong_snap = result.clone();
+        wrong_snap.snapped = true;
+        assert!(!r.matches("synthetic", &wrong_snap));
         let mut invalid = result.clone();
         invalid.points.reverse();
         assert!(!r.matches("synthetic", &invalid));
@@ -1744,6 +2108,88 @@ mod tests {
         t.open("another", 7, wire()).unwrap();
         assert!(t.accept_measure(&r, "another", result).is_err());
         assert!(t.click(&scope, Point::new(100., 100.)).is_err());
+    }
+    #[test]
+    fn stale_ruler_receipts_are_rejected_after_point_grid_or_revision_changes() {
+        let make = || {
+            let mut tools = square_ruler_tools();
+            tools.begin(Tool::Ruler).unwrap();
+            let scope = view_scope(&tools);
+            for point in [
+                Point::new(100., 100.),
+                Point::new(150., 100.),
+                Point::new(150., 150.),
+            ] {
+                tools.click(&scope, point).unwrap();
+            }
+            tools
+                .set_ruler_metric(RulerMetric::SquareAlternatingDiagonals)
+                .unwrap();
+            tools.set_ruler_snap(true).unwrap();
+            let request = tools.measure_request().unwrap();
+            let result = alternating_result(&request);
+            (tools, request, result)
+        };
+
+        let (mut point_changed, request, result) = make();
+        let scope = view_scope(&point_changed);
+        point_changed.click(&scope, Point::new(200., 200.)).unwrap();
+        assert!(
+            point_changed
+                .accept_measure(&request, "synthetic", result.clone())
+                .is_err()
+        );
+        assert!(point_changed.measure_result().is_none());
+
+        let (mut grid_changed, request, result) = make();
+        let mut changed_raw = wire();
+        changed_raw["grid"]["mode"] = json!("square");
+        changed_raw["grid"]["size"] = json!(51.);
+        grid_changed.open("synthetic", 7, changed_raw).unwrap();
+        grid_changed.begin(Tool::Ruler).unwrap();
+        let scope = view_scope(&grid_changed);
+        for point in [
+            Point::new(100., 100.),
+            Point::new(150., 100.),
+            Point::new(150., 150.),
+        ] {
+            grid_changed.click(&scope, point).unwrap();
+        }
+        grid_changed
+            .set_ruler_metric(RulerMetric::SquareAlternatingDiagonals)
+            .unwrap();
+        grid_changed.set_ruler_snap(true).unwrap();
+        assert!(
+            grid_changed
+                .accept_measure(&request, "synthetic", result.clone())
+                .is_err()
+        );
+        assert!(grid_changed.measure_result().is_none());
+
+        let (mut revision_changed, request, result) = make();
+        let mut revision_raw = wire();
+        revision_raw["grid"]["mode"] = json!("square");
+        revision_raw["grid"]["size"] = json!(50.);
+        revision_changed.open("synthetic", 8, revision_raw).unwrap();
+        revision_changed.begin(Tool::Ruler).unwrap();
+        let scope = view_scope(&revision_changed);
+        for point in [
+            Point::new(100., 100.),
+            Point::new(150., 100.),
+            Point::new(150., 150.),
+        ] {
+            revision_changed.click(&scope, point).unwrap();
+        }
+        revision_changed
+            .set_ruler_metric(RulerMetric::SquareAlternatingDiagonals)
+            .unwrap();
+        revision_changed.set_ruler_snap(true).unwrap();
+        assert!(
+            revision_changed
+                .accept_measure(&request, "synthetic", result)
+                .is_err()
+        );
+        assert!(revision_changed.measure_result().is_none());
     }
     #[test]
     fn grid_overlay_is_visual_bounded_and_handles_square_and_hex() {
@@ -1862,7 +2308,9 @@ mod tests {
         d.mode = GridMode::Hex;
         d.orientation = HexOrientation::Flat;
         d.visible = true;
-        d.size.text = "48".into();
+        d.size.text = "50".into();
+        d.offset_x.text = "150".into();
+        d.offset_y.text = "100".into();
         d.snap = true;
         d.units = Some(Units::Feet);
         let request = t.candidate(&cid, t.identity().unwrap().revision).unwrap();
@@ -1890,19 +2338,138 @@ mod tests {
         )
         .unwrap();
         assert!(t.accepted_fog().unwrap().is_revealed(64, 64));
-        t.begin(Tool::Ruler).unwrap();
-        let scope = view_scope(&t);
-        t.click(&scope, Point::new(100., 100.)).unwrap();
-        t.click(&scope, Point::new(200., 100.)).unwrap();
-        let query = t.measure_request().unwrap();
-        let before_revision = t.identity().unwrap().revision;
-        let result: MeasureResult =
-            serde_json::from_value(call(MeasureRequest::METHOD, json!(query.params))).unwrap();
-        t.accept_measure(&query, &cid, result).unwrap();
-        assert_eq!(t.measure_result().unwrap().revision, before_revision);
-        let history = call("history.status", json!({}));
-        assert_eq!(history["revision"], before_revision);
-        assert_eq!(history["history"]["undoLabel"], "Reveal map fog");
+        let close = |actual: f64, expected: f64| {
+            assert!((actual - expected).abs() < 1e-10, "{actual} != {expected}");
+        };
+        let assert_points = |actual: &[Point], expected: &[Point]| {
+            assert_eq!(actual.len(), expected.len());
+            for (actual, expected) in actual.iter().zip(expected) {
+                close(actual.x, expected.x);
+                close(actual.y, expected.y);
+            }
+        };
+        let screen_point = |tools: &MapDisplayTools, x: f64, y: f64| {
+            view_scope(tools)
+                .geometry
+                .map_to_screen(Point::new(x / 400., y / 300.))
+        };
+        let hex_centers = [
+            screen_point(&t, 150., 100.),
+            screen_point(&t, 225., 100. + 50. * 3f64.sqrt() / 2.),
+            screen_point(&t, 150., 100. + 50. * 3f64.sqrt()),
+        ];
+        let hex_off_center = [
+            screen_point(&t, 152., 102.),
+            screen_point(&t, 227., 102. + 50. * 3f64.sqrt() / 2.),
+            screen_point(&t, 152., 102. + 50. * 3f64.sqrt()),
+        ];
+        let hex_expected = [
+            Point::new(150. / 400., 100. / 300.),
+            Point::new(225. / 400., (100. + 50. * 3f64.sqrt() / 2.) / 300.),
+            Point::new(150. / 400., (100. + 50. * 3f64.sqrt()) / 300.),
+        ];
+        let hex_history = call("history.status", json!({}));
+        for snap in [false, true] {
+            let points = if snap { &hex_off_center } else { &hex_centers };
+            let result =
+                query_host_ruler(&mut t, &cid, points, RulerMetric::HexSteps, snap, &mut call);
+            assert_eq!(result.metric, "hex-steps");
+            assert_eq!(result.snap_requested, snap);
+            assert_eq!(result.snapped, snap);
+            assert_points(&result.points, &hex_expected);
+            assert_eq!(result.segments.len(), 2);
+            assert_eq!(result.segments[0].from_cell, Some(json!({"q":0,"r":0})));
+            assert_eq!(result.segments[0].to_cell, Some(json!({"q":1,"r":0})));
+            assert_eq!(result.segments[1].from_cell, Some(json!({"q":1,"r":0})));
+            assert_eq!(result.segments[1].to_cell, Some(json!({"q":0,"r":1})));
+            close(result.segments[0].distance, 1.);
+            close(result.segments[1].distance, 1.);
+            close(result.total, 2.);
+            close(result.segments[0].image_distance, 50. * 3f64.sqrt());
+            close(result.segments[1].image_distance, 50. * 3f64.sqrt());
+            close(result.image_total, 100. * 3f64.sqrt());
+            assert_eq!(call("history.status", json!({})), hex_history);
+            t.discard();
+        }
+
+        // Exercise the same real core endpoint with both square policies.
+        // Core contract fixture: at the selected square centres, the
+        // two diagonal transitions carry alternating costs 1 then 2.
+        t.begin(Tool::Configure).unwrap();
+        let settings = t.settings.as_mut().unwrap();
+        settings.mode = GridMode::Square;
+        settings.size.text = "50".into();
+        settings.offset_x.text = "50".into();
+        settings.offset_y.text = "50".into();
+        let configure = t.candidate(&cid, t.identity().unwrap().revision).unwrap();
+        let response = call(configure.command.method(), configure.command.params());
+        t.accept(
+            &configure,
+            &cid,
+            response["revision"].as_u64().unwrap(),
+            response["map"].clone(),
+        )
+        .unwrap();
+        let square_centers = [
+            screen_point(&t, 50., 50.),
+            screen_point(&t, 100., 100.),
+            screen_point(&t, 150., 150.),
+        ];
+        let square_off_center = [
+            screen_point(&t, 54., 54.),
+            screen_point(&t, 104., 104.),
+            screen_point(&t, 154., 154.),
+        ];
+        let square_expected = [
+            Point::new(50. / 400., 50. / 300.),
+            Point::new(100. / 400., 100. / 300.),
+            Point::new(150. / 400., 150. / 300.),
+        ];
+        let square_history = call("history.status", json!({}));
+        for metric in [
+            RulerMetric::SquareEqualDiagonals,
+            RulerMetric::SquareAlternatingDiagonals,
+        ] {
+            for snap in [false, true] {
+                let points = if snap {
+                    &square_off_center
+                } else {
+                    &square_centers
+                };
+                let result = query_host_ruler(&mut t, &cid, points, metric, snap, &mut call);
+                assert_eq!(result.metric, metric.wire());
+                assert_eq!(result.snap_requested, snap);
+                assert_eq!(result.snapped, snap);
+                assert_points(&result.points, &square_expected);
+                assert_eq!(result.segments.len(), 2);
+                assert_eq!(result.segments[0].from_cell, Some(json!({"col":0,"row":0})));
+                assert_eq!(result.segments[0].to_cell, Some(json!({"col":1,"row":1})));
+                assert_eq!(result.segments[1].from_cell, Some(json!({"col":1,"row":1})));
+                assert_eq!(result.segments[1].to_cell, Some(json!({"col":2,"row":2})));
+                close(result.segments[0].image_distance, 50. * 2f64.sqrt());
+                close(result.segments[1].image_distance, 50. * 2f64.sqrt());
+                close(result.image_total, 100. * 2f64.sqrt());
+                if metric == RulerMetric::SquareEqualDiagonals {
+                    close(result.segments[0].distance, 1.);
+                    close(result.segments[1].distance, 1.);
+                    close(result.total, 2.);
+                    assert_eq!(result.segments[0].diagonal_steps, None);
+                    assert_eq!(result.segments[0].next_diagonal_cost, None);
+                } else {
+                    close(result.segments[0].distance, 1.);
+                    close(result.segments[1].distance, 2.);
+                    close(result.total, 3.);
+                    assert_eq!(result.segments[0].diagonal_steps, Some(1));
+                    assert_eq!(result.segments[0].next_diagonal_cost, Some(2));
+                    assert_eq!(result.segments[1].diagonal_steps, Some(1));
+                    assert_eq!(result.segments[1].next_diagonal_cost, Some(1));
+                }
+                assert_eq!(call("history.status", json!({})), square_history);
+                t.discard();
+            }
+        }
+        let final_revision = t.identity().unwrap().revision;
+        assert_eq!(square_history["revision"], final_revision);
         // No Save/publication/import requested; EOF discards this synthetic campaign.
         drop(input);
         assert!(child.wait().unwrap().success());
