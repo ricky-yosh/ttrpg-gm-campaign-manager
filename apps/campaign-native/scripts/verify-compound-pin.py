@@ -77,22 +77,22 @@ def tap(t,key):events.append(dict(t=t,type="tap",key=key,hold=.04,window="gm"))
 def typ(t,text):events.append(dict(t=t,type="type",text=text,every=0,window="gm"))
 tap(.4,"browse-open");events.append(dict(t=.85,type="file-dialog",path=str(package),window="gm"));tap(1.4,"open-campaign")
 tap(3.,"map-compound");tap(4.5,"compound-pin-name");typ(4.7,"CANCELED_CANARY")
-tap(5.5,"compound-pin-arm");tap(6.3,"gm-map-canvas");tap(7.2,"compound-pin-cancel")
-tap(8.,"map-compound");tap(9.5,"compound-pin-name");typ(9.7,"PRIVATE_NEW_GARDEN")
-tap(10.5,"compound-pin-label");typ(10.7,"PRIVATE_PIN_LABEL")
-tap(11.5,"compound-pin-parent-0");tap(12.3,"compound-pin-destination-0")
-tap(13.2,"compound-pin-arm");tap(14.,"gm-map-canvas");tap(14.8,"save-campaign");tap(15.8,"compound-pin-confirm")
+tap(5.5,"compound-pin-arm");tap(7.1,"gm-map-canvas");tap(8.5,"compound-pin-cancel")
+tap(9.5,"map-compound");tap(11.,"compound-pin-name");typ(11.2,"PRIVATE_NEW_GARDEN")
+tap(12.,"compound-pin-label");typ(12.2,"PRIVATE_PIN_LABEL")
+tap(13.,"compound-pin-parent-0");tap(13.8,"compound-pin-destination-0")
+tap(14.7,"compound-pin-arm");tap(15.5,"gm-map-canvas");tap(16.3,"save-campaign");tap(17.3,"compound-pin-confirm")
 if recovery:
-    tap(18.,"refresh-host");tap(21.2,"discard-retained-atlas")
+    tap(19.5,"refresh-host");tap(22.7,"discard-retained-atlas")
 else:
-    tap(18.,"toggle-map-authoring");tap(19.,"map-undo");tap(21.2,"map-redo")
-tap(23.6,"save-campaign")
+    tap(19.5,"toggle-map-authoring");tap(20.5,"map-undo");tap(22.7,"map-redo")
+tap(25.1,"save-campaign")
 script=work/"events.json";script.write_text(json.dumps(dict(events=events)))
 wire=out/"wire.jsonl"
 env=dict(os.environ,CAMPAIGN_HOST=str(app/"scripts/worker-host-proxy.py"),CAMPAIGN_REAL_HOST=host,CAMPAIGN_WORKER_TEST_MODE="pass-through",CAMPAIGN_WORKER_TEST_LOG=str(wire))
 if recovery:
     env.update(CAMPAIGN_HOST=str(Path(__file__).resolve()),CAMPAIGN_COMPOUND_BAD_ACK="1",CAMPAIGN_COMPOUND_WIRE=str(wire))
-args=[binary,"--realtime","--window","gm","--size","1600x1500","--fps","30","--scale","1","--script",str(script),"--at","26","--snap",str(out/"atlas.png"),"--tree",str(out/"atlas.json"),"--tree-at","4.2,6.8,7.8,13,14.6,15.4,17.7,20.8,23.2"]
+args=[binary,"--realtime","--window","gm","--size","1600x1500","--fps","30","--scale","1","--script",str(script),"--at","27.5","--snap",str(out/"atlas.png"),"--tree",str(out/"atlas.json"),"--tree-at","4.2,7.8,9,14.5,16.1,16.9,18.8,22.3,24.7"]
 with (out/"gui.log").open("w")as log:subprocess.run(args,env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
 rows=[json.loads(l)for l in wire.read_text().splitlines()]
 def count(m):return sum(r["phase"]=="sent"and r["method"]==m for r in rows)
@@ -104,7 +104,11 @@ def has(t,key):return any(e.get("key")==key and not e.get("exiting") for e in t[
 def contains(t,str_):return any(str_ in str(e.get("text")or"") for e in t["elements"])
 assert has(frame(0),"compound-pin-parent-0") and not has(frame(0),"compound-pin-parent-1")
 assert has(frame(0),"compound-pin-destination-0") and not has(frame(0),"compound-pin-destination-1")
-assert has(frame(1),"compound-pin-point") and not has(frame(2),"compound-pin-point")
+# Scripted clicks cannot gate the next event on a tree. Frame 1 is the
+# same-run pre-cancel checkpoint at 7.8s, after the single artwork click at
+# 7.1s and before Cancel at 8.5s; fail closed unless the exact point mounted.
+assert has(frame(1),"compound-pin-point"),"artwork point was not observed before Cancel"
+assert not has(frame(2),"compound-pin-point"),"Cancel did not clear the provisional point"
 assert contains(frame(5),"Confirm or discard the compound new location and pin")
 if recovery:
     assert contains(frame(6),"Retained private atlas input") and contains(frame(6),"PRIVATE_NEW_GARDEN")
