@@ -95,7 +95,7 @@ CASES = {
     "session-beats-recovery": Case("verify-session-beats.py", args=("--recovery",), timeout=900),
     "beat-images": Case("verify-beat-images.py", timeout=900),
     "beat-images-recovery": Case("verify-beat-images.py", args=("--recovery",), timeout=900),
-    "relationships": Case("verify-relationships.py"),
+    "relationships": Case("verify-relationships.py", "system-python", timeout=1200),
     "faction-membership": Case("verify-faction-membership.py", "system-python"),
     "artwork-knowledge": Case("verify-artwork-knowledge.py", "system-python", timeout=900),
     "dossier-art": Case("verify-dossier-art-x11.py", "system-python", timeout=900),

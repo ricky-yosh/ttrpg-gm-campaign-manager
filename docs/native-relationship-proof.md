@@ -53,3 +53,15 @@ Screenshots (Linux, actual Rune render, synthetic records):
 - [GM session links: archived, unavailable, and exact distinct item IDs](../apps/campaign-native/evidence/native-relationship-session.png)
 - [Independent reopened player renderer](../apps/campaign-native/evidence/native-relationship-player.png)
 - [Private draft retained after an unsupported acknowledgement](../apps/campaign-native/evidence/native-relationship-uncertain.png)
+
+The parity branch replaces the normal journey's fixed-time authoring with
+observed enabled X11 actions, exact field focus/readback, one sent mutation
+and its matching acknowledgement before each next action. The independent
+fresh player and original uncertain-acknowledgement journeys remain intact.
+The integrated synthetic candidate passed all four owner mutations, exact
+persisted directed relationships, held public output and adverse receipts
+in 264.32 seconds. Evidence SHA-256s: normal RPC ledger
+`882cf2d148c5c4f2be1e16170ac87e32462a615065b20383600fb884c1f784f3`,
+final GM tree `616cf3c08c7636aee6227d493254cbdbbc155a10aa85a1aacbcc95e6690ef16b`,
+independent player ledger
+`0e673b3137f1cf2ba36a68d6fcda5ce61de7e2ee6340320d18f95d48b5addaca`.
