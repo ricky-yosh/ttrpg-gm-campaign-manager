@@ -57,6 +57,7 @@ CASES = {
     "visible-records": Case("verify-visible-records-x11.py", "system-python", timeout=900, group="shell"),
     "visible-dossiers": Case("verify-visible-dossiers-x11.py", "system-python", timeout=900, group="shell"),
     "visible-summary-kinds": Case("verify-visible-summary-kinds-x11.py", "system-python", timeout=900, group="shell"),
+    "directory-tree-health": Case("verify-directory-tree-health-x11.py", "system-python", timeout=900, group="shell"),
     "tab-view-positions": Case("verify-tab-view-positions-x11.py", "system-python", timeout=900, group="shell"),
     "nonfocused-directory-positions": Case("verify-nonfocused-directory-positions-x11.py", "system-python", timeout=900, group="shell"),
     "comparison-record-positions": Case("verify-comparison-record-positions-x11.py", "system-python", timeout=900, group="shell"),

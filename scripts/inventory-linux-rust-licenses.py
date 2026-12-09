@@ -22,6 +22,12 @@ MAX_NOTICE_FILE = 4 * 1024 * 1024
 MAX_NESTED_ENTRIES = 10_000
 MAX_NESTED_DEPTH = 5
 MAX_NESTED_CANDIDATES = 100
+VENDOR_ROOT = Path("apps/campaign-native/vendor")
+# Explicitly reviewed local third-party packages, not first-party workspace
+# crates. New vendored paths require their own provenance/notice review.
+VENDORED_MODIFIED = {
+    VENDOR_ROOT / "accesskit_atspi_common": "accesskit_atspi_common",
+}
 
 
 def metadata(manifest: Path, target: str) -> dict:
@@ -52,6 +58,29 @@ def reachable(data: dict, binary_package: str) -> list[dict]:
     return [packages[pid] for pid in visited]
 
 
+def local_source(package: dict) -> str:
+    directory = Path(package["manifest_path"]).parent.resolve()
+    if not directory.is_relative_to(ROOT):
+        raise ValueError(f"unexpected local dependency {package['name']}")
+    relative = directory.relative_to(ROOT)
+    if relative.is_relative_to(VENDOR_ROOT) or package["name"] in VENDORED_MODIFIED.values():
+        if VENDORED_MODIFIED.get(relative) != package["name"]:
+            raise ValueError(f"unreviewed local vendored dependency {package['name']}")
+        return "vendored-modified:" + str(relative)
+    return "workspace:" + str(relative)
+
+
+def is_vendored_modified(package: dict) -> bool:
+    if package.get("source") is not None:
+        return False
+    directory = Path(package["manifest_path"]).parent.resolve()
+    if package["name"] in VENDORED_MODIFIED.values():
+        return local_source(package).startswith("vendored-modified:")
+    if not directory.is_relative_to(ROOT) or not directory.relative_to(ROOT).is_relative_to(VENDOR_ROOT):
+        return False
+    return local_source(package).startswith("vendored-modified:")
+
+
 def notice_candidates(package: dict) -> list[tuple[str, str]]:
     directory = Path(package["manifest_path"]).parent.resolve()
     upstream = directory
@@ -59,7 +88,8 @@ def notice_candidates(package: dict) -> list[tuple[str, str]]:
         # Cargo git checkout may hold shared notices at its repository root.
         upstream = next((p for p in (directory, *directory.parents)
                          if (p / ".git").exists()), directory)
-    elif package["source"] is None and directory.is_relative_to(ROOT):
+    elif (package["source"] is None and directory.is_relative_to(ROOT)
+          and not is_vendored_modified(package)):
         upstream = ROOT
     candidates = set()
     for base in (directory, upstream):
@@ -85,7 +115,7 @@ def notice_candidates(package: dict) -> list[tuple[str, str]]:
 
 
 def source_provenance(package: dict) -> dict:
-    """Local publisher metadata, not independently authenticated upstream source."""
+    """Original packaged publisher metadata, not authentication of local modifications."""
     repository = package.get("repository")
     if repository is not None and (not isinstance(repository, str) or len(repository) > 4096
                                    or any(ord(ch) < 32 or ord(ch) == 127 for ch in repository)):
@@ -101,7 +131,7 @@ def source_provenance(package: dict) -> dict:
     directory = Path(package["manifest_path"]).parent.resolve()
     vcs = directory / ".cargo_vcs_info.json"
     commit = vcs_path = dirty = None
-    if package.get("source", "") and package["source"].startswith("registry+"):
+    if (package.get("source") or "").startswith("registry+") or is_vendored_modified(package):
         if (not vcs.is_symlink() and vcs.is_file() and vcs.stat().st_size <= 64 * 1024):
             try:
                 with vcs.open("rb") as file:
@@ -129,8 +159,8 @@ def source_provenance(package: dict) -> dict:
 
 def nested_notice_candidates(package: dict) -> tuple[list[dict], bool]:
     """Bounded local scan of crate package subdirectories; no symlink traversal."""
-    if package.get("source") is None:
-        return [], False  # Workspaces contain build outputs and the first-party license.
+    if package.get("source") is None and not is_vendored_modified(package):
+        return [], False  # First-party workspaces contain outputs and the app license.
     root = Path(package["manifest_path"]).parent.resolve()
     stack = [root]
     entries = 0
@@ -182,10 +212,7 @@ def inventory(target: str) -> dict:
             # Package IDs for local sources contain absolute cache/workspace paths.
             source = package["source"]
             if source is None:
-                directory = Path(package["manifest_path"]).parent.resolve()
-                if not directory.is_relative_to(ROOT):
-                    raise ValueError(f"unexpected local dependency {package['name']}")
-                source = "workspace:" + str(directory.relative_to(ROOT))
+                source = local_source(package)
             key = (package["name"], package["version"], source)
             declared_file = package["license_file"]
             if declared_file and Path(declared_file).is_absolute():
@@ -206,6 +233,7 @@ def inventory(target: str) -> dict:
             "limitations": ["License metadata and candidate hashes are not legal clearance or a notice bundle.",
                             "Cargo resolution may overinclude dependencies; build inputs need not ship in binaries.",
                             "Nested notice scan is bounded and non-exhaustive; packaged VCS metadata is publisher-supplied, not independently authenticated.",
+                            "Vendored-modified sources retain original packaged VCS metadata; the local source classification and local NOTICE identify the modification, not the upstream metadata.",
                             "Embedded assets, system libraries and source/redistribution obligations require separate review."],
             "packages": [rows[key] for key in sorted(rows)]}
 

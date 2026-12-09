@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SPEC = importlib.util.spec_from_file_location(
     "inventory", Path(__file__).with_name("inventory-linux-rust-licenses.py"))
@@ -118,6 +119,93 @@ class InventoryTests(unittest.TestCase):
                 self.assertEqual(MODULE.nested_notice_candidates(pkg), ([], True))
             finally:
                 MODULE.MAX_NESTED_ENTRIES = old
+
+    def test_vendored_modified_package_own_notices_nested_and_packaged_provenance(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(MODULE, "ROOT", Path(temp)):
+            root = Path(temp)
+            vendor_relative = Path("apps/campaign-native/vendor/accesskit_atspi_common")
+            vendor = root / vendor_relative
+            nested = vendor / "upstream" / "embedded"
+            nested.mkdir(parents=True)
+            (root / "LICENSE").write_bytes(b"first-party application license")
+            (root / "NOTICE").write_bytes(b"first-party notice")
+            (vendor / "LICENSE-APACHE").write_bytes(b"upstream license")
+            (vendor / "LICENSE.chromium").write_bytes(b"upstream derived license")
+            (vendor / "NOTICE").write_bytes(b"local modification provenance")
+            (vendor / "COPYING-ESCAPE").symlink_to(root / "LICENSE")
+            (nested / "COPYING").write_bytes(b"nested upstream notice")
+            (nested / "NOTICE").symlink_to(root / "NOTICE")
+            (vendor / "target").mkdir()
+            (vendor / "target" / "NOTICE").write_bytes(b"generated, not a candidate")
+            (vendor / "escape").symlink_to(root, target_is_directory=True)
+            commit = "ab" * 20
+            (vendor / ".cargo_vcs_info.json").write_text(json.dumps({
+                "git": {"sha1": commit, "dirty": False}, "path_in_vcs": "adapters/atspi-common"}))
+            package = {"name": "accesskit_atspi_common", "source": None,
+                       "manifest_path": str(vendor / "Cargo.toml"), "license_file": None,
+                       "repository": "https://github.com/AccessKit/accesskit"}
+            self.assertEqual(MODULE.local_source(package), "vendored-modified:" + str(vendor_relative))
+            self.assertEqual(dict(MODULE.notice_candidates(package)), {
+                "LICENSE-APACHE": MODULE.hashlib.sha256(b"upstream license").hexdigest(),
+                "LICENSE.chromium": MODULE.hashlib.sha256(b"upstream derived license").hexdigest(),
+                "NOTICE": MODULE.hashlib.sha256(b"local modification provenance").hexdigest(),
+            })
+            self.assertEqual(MODULE.nested_notice_candidates(package), ([{
+                "path": "upstream/embedded/COPYING",
+                "sha256": MODULE.hashlib.sha256(b"nested upstream notice").hexdigest(),
+            }], False))
+            with patch.object(MODULE, "MAX_NESTED_ENTRIES", 1):
+                self.assertEqual(MODULE.nested_notice_candidates(package), ([], True))
+            self.assertEqual(MODULE.source_provenance(package), {
+                "repository": package["repository"], "packagedVcsCommit": commit,
+                "packagedVcsPath": "adapters/atspi-common", "packagedVcsDirty": False})
+            # A pristine publisher marker is deliberately preserved; it does
+            # not remove the explicit locally modified source classification.
+            self.assertTrue(MODULE.local_source(package).startswith("vendored-modified:"))
+            with self.assertRaises(ValueError):
+                MODULE.local_source(dict(package, name="different-package"))
+            with self.assertRaises(ValueError):
+                MODULE.local_source(dict(package, manifest_path=str(vendor.parent / "unknown" / "Cargo.toml")))
+            alias = root / "crates" / "accesskit_atspi_common"
+            alias.mkdir(parents=True)
+            for check in (MODULE.local_source, MODULE.is_vendored_modified, MODULE.notice_candidates):
+                with self.assertRaises(ValueError):
+                    check(dict(package, manifest_path=str(alias / "Cargo.toml")))
+
+    def test_inventory_distinguishes_first_party_and_vendored_modified_sources(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(MODULE, "ROOT", Path(temp)):
+            root = Path(temp)
+            (root / "LICENSE").write_bytes(b"application license")
+            relative_vendor = Path("apps/campaign-native/vendor/accesskit_atspi_common")
+            vendor = root / relative_vendor
+            vendor.mkdir(parents=True)
+            (vendor / "LICENSE").write_bytes(b"vendored license")
+            (vendor / "NOTICE").write_bytes(b"local modification")
+            def package(pid, name, directory):
+                directory.mkdir(parents=True, exist_ok=True)
+                return {"id": pid, "name": name, "version": "1.0.0", "source": None,
+                        "manifest_path": str(directory / "Cargo.toml"), "license": "Apache-2.0",
+                        "license_file": None, "repository": None}
+            cli = package("cli", "campaign-cli", root / "crates/campaign-cli")
+            native = package("native", "campaign-native", root / "apps/campaign-native")
+            local_vendor = package("vendor", "accesskit_atspi_common", vendor)
+            def metadata(packages, workspace, nodes):
+                return {"packages": packages, "workspace_members": [workspace], "resolve": {"nodes": nodes}}
+            first = metadata([cli], "cli", [{"id": "cli", "deps": []}])
+            second = metadata([native, local_vendor], "native", [
+                {"id": "native", "deps": [dep("vendor", None)]}, {"id": "vendor", "deps": []}])
+            with patch.object(MODULE, "metadata", side_effect=[first, second]):
+                rows = {row["name"]: row for row in MODULE.inventory("x86_64-unknown-linux-gnu")["packages"]}
+            for name, directory in (("campaign-cli", "crates/campaign-cli"), ("campaign-native", "apps/campaign-native")):
+                self.assertEqual(rows[name]["source"], "workspace:" + directory)
+                self.assertEqual(rows[name]["noticeCandidates"], [{
+                    "path": "LICENSE", "sha256": MODULE.hashlib.sha256(b"application license").hexdigest()}])
+                self.assertEqual(rows[name]["nestedNoticeCandidates"], [])
+            row = rows["accesskit_atspi_common"]
+            self.assertEqual(row["source"], "vendored-modified:" + str(relative_vendor))
+            self.assertEqual(row["reachableFrom"], ["campaign-native"])
+            self.assertEqual({notice["path"] for notice in row["noticeCandidates"]}, {"LICENSE", "NOTICE"})
+            self.assertEqual(row["noticeCandidates"][0]["sha256"], MODULE.hashlib.sha256(b"vendored license").hexdigest())
 
 
 if __name__ == "__main__":
