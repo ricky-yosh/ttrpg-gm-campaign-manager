@@ -599,6 +599,80 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                     ),
             );
     }
+    if map
+        .selected_key()
+        .is_some_and(|key| key.kind == crate::map_canvas::AnchorKind::Token)
+    {
+        let mut inspection = col()
+            .key("map-selected-marker-preview")
+            .w_full()
+            .min_w(0.)
+            .gap(3.)
+            .child(heading("Selected private marker"));
+        match state.selected_marker_preview() {
+            Ok(value) => {
+                inspection = inspection
+                    .child(
+                        muted(format!("Placement: {}", value.placement_id))
+                            .key("marker-preview-placement"),
+                    )
+                    .child(
+                        muted(format!(
+                            "Source: {} · {}",
+                            value.source_kind, value.source_id
+                        ))
+                        .key("marker-preview-source"),
+                    )
+                    .child(
+                        muted(
+                            value
+                                .source_name
+                                .unwrap_or_else(|| "Unavailable source".into()),
+                        )
+                        .key("marker-preview-name"),
+                    )
+                    .child(muted(value.source_status.label()).key("marker-preview-status"));
+                if let Some(artwork) = value.has_artwork {
+                    inspection = inspection.child(
+                        muted(if artwork {
+                            "Token artwork on source record"
+                        } else {
+                            "No token artwork on source record"
+                        })
+                        .key("marker-preview-artwork-status"),
+                    );
+                }
+                if let Some(definition) = value.definition {
+                    inspection = inspection
+                        .child(
+                            muted(format!(
+                                "Definition: {} · {}",
+                                definition.id,
+                                definition
+                                    .name
+                                    .unwrap_or_else(|| "Unavailable definition".into())
+                            ))
+                            .key("marker-preview-definition"),
+                        )
+                        .child(
+                            muted(definition.status.label())
+                                .key("marker-preview-definition-status"),
+                        )
+                        .child(
+                            muted(format!("Source version: {}", definition.source_version))
+                                .key("marker-preview-version"),
+                        );
+                }
+            }
+            Err(_) => {
+                inspection = inspection.child(
+                    muted("Selected marker inspection is unavailable.")
+                        .key("marker-preview-unavailable"),
+                )
+            }
+        }
+        details = details.child(inspection);
+    }
     // Append private browsing after existing map controls so selecting a pin
     // does not move legacy reveal and marker controls below a history panel.
     if let Some(panel) = crate::workspace_view::pin_history_panel(state, kit) {

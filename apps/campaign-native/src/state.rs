@@ -16929,6 +16929,37 @@ impl State {
         crate::map_location_preview::resolve(campaign, self.model.revision, identity, pin)
     }
 
+    /// Private inspection reads accepted map/token metadata, without a host
+    /// request, draft, navigation action or Presenter projection.
+    pub(crate) fn selected_marker_preview(
+        &self,
+    ) -> Result<crate::map_marker_preview::Preview, String> {
+        if self.shell_mode != shell::Mode::Gm
+            || self.starting
+            || self.workspace_input_blocked()
+            || self.map_editor.is_dirty()
+            || self.draft_dirty()
+            || self.camera_scope().is_none()
+        {
+            return Err("Selected marker inspection is unavailable.".into());
+        }
+        let identity = self
+            .map_editor
+            .identity()
+            .ok_or("Selected marker inspection is unavailable.")?;
+        let campaign = self
+            .model
+            .campaign
+            .as_ref()
+            .ok_or("Selected marker inspection is unavailable.")?;
+        let map = self
+            .model
+            .active_map
+            .as_ref()
+            .ok_or("Selected marker inspection is unavailable.")?;
+        crate::map_marker_preview::resolve(campaign, self.model.revision, identity, map)
+    }
+
     fn location_map_current(&self, request: &hierarchy::OpenMapLink) -> bool {
         !self.draft_dirty()
             && !self.model.map_label_dirty()
