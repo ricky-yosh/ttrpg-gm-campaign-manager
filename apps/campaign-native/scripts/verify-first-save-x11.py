@@ -156,10 +156,20 @@ def main():
             def text_present(text):
                 return any(r["name"]==text for r in rows())
             def click(key):
-                # Two enabled observations, then exactly one action. Never retry the action.
-                ref = wait(lambda:keyed(key) if enabled(key) else None,key+" enabled")
+                # Admit the exact current accessible only after its Action
+                # interface is present and it remains enabled. Rune can expose
+                # the control before AT-SPI publishes Action; querying Action
+                # properties in that interval raises UnknownInterface.
+                def actionable():
+                    ref = keyed(key)
+                    if not ref or ENABLED not in states(access,ref):
+                        return None
+                    interfaces = call(access,ref,A,"GetInterfaces")[0]
+                    return ref if ACTION in interfaces else None
+                ref = wait(actionable,key+" enabled action")
                 time.sleep(.18)
-                ref = wait(lambda:keyed(key) if enabled(key) else None,key+" admitted")
+                admitted = wait(actionable,key+" admitted action")
+                assert admitted == ref, (key,ref,admitted)
                 actions = [call(access,ref,ACTION,"GetName",GLib.Variant("(i)",(i,)))[0]
                            for i in range(props(access,ref,ACTION)["NActions"])]
                 assert "click" in actions,(key,actions)

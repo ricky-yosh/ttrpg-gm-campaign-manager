@@ -221,3 +221,12 @@ The current parity branch will run the expanded suite separately.
   automatic retry or persisted change on adverse receipts. The completed
   relationship/map-fog/public-card focused report (3/3 PASS) SHA-256 is
   `a3428436571c1dfe1f85b38288feedbcaed7084623f7f3e2850787d7c21cf931`.
+
+- Expanded frozen current run at `95a53b9`, `first-save`: the initial case
+  failed before NPC Edit dispatch when the accessible was enabled but had
+  not yet published its Action interface. The verifier now observes the exact
+  same enabled actionable reference twice before dispatching one click and
+  never retries that dispatch. On the same pinned full-suite pair the entire
+  first/retained Save, independent fresh CLI and GUI journey passed. Report
+  SHA-256 `48957eac753655ea0637ddb7242329a4cec97e08ffd54c01f7256009e3027e7a`.
+  The original frozen-suite failure remains in its report.
