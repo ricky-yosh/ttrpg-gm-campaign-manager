@@ -130,16 +130,25 @@ historical receipt detail and earlier references.
   policy and redistribution approval remain separate from feature tests and the
   Apache-2.0 application license. See [Linux distribution](linux-native-distribution.md)
   and [final candidate notice review](linux-final-candidate-notice-review.md).
-- **Latest parity-branch verification reported:** root tests: 280 default and 322
-  all-feature; integrated native GUI tests: 502 passed in both default and all-feature
-  configurations, with two ignored opt-in tests in each. A separate actual
-  large-host journey verified the [large aggregate transport fix](native-large-aggregate-transport-proof.md),
-  opening, inspecting, saving and reading valid image-bearing campaigns larger
-  than the former 128 MiB response limit. The expanded frozen `95a53b9` GUI suite
-  (99 non-fixture plus two development fixture cases) has not yet completed;
-  its result is a separate gate from the focused parity passes. These checks do not prove all parity rows or release
-  gates complete. The [consolidation audit](native-consolidation-audit.md)
-  records exact clean optimized artifact hashes and focused synthetic results.
+- **Latest parity-branch verification reported:** product commit `21b9b7f`
+  passed 327 headless all-feature tests (70 CLI), 548 native all-feature tests
+  (two ignored opt-in tests), locked native build, and format/strict Clippy in
+  both workspaces. The [multi-point ruler](native-ruler-multipoint-proof.md)
+  and original generic display-tool journeys passed against the exact same
+  pinned native/host pair. Recent focused passes also cover
+  [H1/H3 continuous notes](native-h1-h3-continuous-proof.md) and
+  [Thread reminder recovery](native-thread-player-reminder-recovery-proof.md).
+  The previous frozen [107-case aggregate](native-regression-dispositions.md#separately-frozen-fa861d5-latest-registry--completed-original-run-targeted-dispositions)
+  observed every case, with 101 original passes and six failures subsequently
+  corrected in separately verified targeted runs; it remains a nonpassing
+  aggregate. A new frozen 110-case run began from `21b9b7f` and has not
+  completed. The earlier clean optimized product `30a5f0f` passed its
+  [14 focused synthetic qualification cases](native-release-candidate-stage-proof.md#third-complete-focused-qualification-all-14-passed);
+  it is not the current product. The separate
+  [large aggregate transport fix](native-large-aggregate-transport-proof.md)
+  verified opening, inspecting, saving and reading valid image-bearing
+  campaigns larger than the former 128 MiB response limit. None of these
+  checks establish all parity or release gates complete.
 
 Do not retire the reference app, alter original campaign data, or claim release
 readiness from a focused test or virtual display. Update the detailed domain
