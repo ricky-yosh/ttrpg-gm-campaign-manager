@@ -72,7 +72,7 @@ all fourteen focused checks in its third independent qualification run
 nonpassing; their separate corrected thumbnail and lifecycle retests are
 also recorded. The fresh packaged CLI schema consumer passed 397 successful
 responses against all 142 advertised schemas. See [exact latest stage qualification](native-release-candidate-stage-proof.md).
-The latest 107-case registry runs separately with a dedicated development-fixture pair.
+The latest 107-case registry ran separately with a dedicated development-fixture pair: 107/107 observed, 101 initial passes and six failures, both fixtures originally passed. All six failures have separate corrected exact-pair passing retests. The [original complete aggregate](native-regression-dispositions.md#separately-frozen-fa861d5-latest-registry--completed-original-run-targeted-dispositions) remains immutable and nonpassing; no all-passing full registry is asserted.
 Full current-registry, owner copy, physical and distribution gates remain;
 there is no release clearance.
 
