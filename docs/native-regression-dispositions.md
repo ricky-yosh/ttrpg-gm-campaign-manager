@@ -385,7 +385,7 @@ passes on the frozen pair, and both fixtures passed separate retests. These
 are not a rewritten original aggregate or a single all-passing current
 regression run.
 
-## Separately frozen 4ae4bae current registry — in-progress dispositions
+## Separately frozen 4ae4bae registry — completed original run, targeted dispositions
 
 The current serial registry uses immutable clean `4ae4bae478d7d72d05b0815febe453669f4a062e`, 103 selected cases (101 non-fixture, two separate development fixtures), and exact debug host/native hashes respectively `977b478bf384890e525e85e6e6b988d14294c3346a9e6c54c95180d33e876edf` and `5d8997c550474463df0865195953ea76610cb6536d6258439c1320291845348c`. It runs one synthetic GUI invocation at a time; its original results remain immutable. Targeted corrections below are separate evidence.
 
@@ -414,6 +414,6 @@ The current serial registry uses immutable clean `4ae4bae478d7d72d05b0815febe453
 
 - `location-dossier-recovery`: the original direct test observed an enabled retained-review restore offer but no transition after its single Action; no wire established the callback cause. The revised verifier rechecks the unique exact current enabled click interface immediately before one dispatch (retrying only read-only observations), records the ref and index, and never replays the action. Fresh actual Location direct pass on the unchanged frozen pair; exact source before/final readback is byte-identical, the detached campaign contains only the explicitly reviewed/applied/saved dossier values, and Presenter remains stopped with blank selections and no live frame. Report SHA-256 `7cf520e8becd9baa18df9b36e69ab77d1a74d6067180e8159ac7da5e5f77222b`, verifier `32842d4a7b181cece2e0de7a5bdaa8fa66bb5b2a1f2e2339045725eccce95132`, admission `3d60b82368fd954d27e05fa2a12b7a06260b1bdc44d47f84c5aa3fa81b7f63a9`. Evidence `/tmp/native-location-dossier-current-admission-retest/location-evidence`. Independent review approved; no product change and no established original product failure.
 
-All 101 non-fixture cases in the frozen original batch were observed (88 initial passes, 13 initial failures). All thirteen now have separate corrected direct/selected-case passing evidence. This is not a single all-passing run; fixture dispositions remain separate.
+All 101 non-fixture cases in the frozen original batch were observed (88 initial passes, 13 initial failures). All thirteen now have separate corrected direct/selected-case passing evidence. The original fixture workspace passed (285.83 seconds); lifecycle failed its final public-description assertion (471.32 seconds). The validated strict original aggregate is **103/103 observed, 89 passed, 14 failed, complete but not passing**, on the exact development-fixture native SHA-256 `cca3365f3c0b168bb106edc758c38cde9105a2f5f23a0c810654971e90f5db95`. Summary SHA-256 `50a742a58f5deded1fe04bd2a9d634a755d921f9350fa81b0326de839c72e8ef` (`/tmp/native-parity-final-current-results/summary.json`). Do not substitute targeted passes for the immutable original results. Lifecycle investigation remains open; this is not a single all-passing run.
 
 These corrected actual passes do not change the original frozen reports or establish an all-passing registry.
