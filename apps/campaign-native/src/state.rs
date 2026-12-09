@@ -442,6 +442,7 @@ enum RecoveryEditorExclusion {
     NpcName,
     Dossier,
     Item,
+    SessionBeatTitle,
     ChildLocation,
 }
 impl EditorTarget {
@@ -12531,7 +12532,8 @@ impl State {
             || !self.npc_artwork_slots.is_empty()
             || self.npc_reference_dirty_except_name()
             || (excluded != Some(RecoveryEditorExclusion::NpcName) && self.npc_name_dirty())
-            || self.session_editor.is_dirty()
+            || (excluded != Some(RecoveryEditorExclusion::SessionBeatTitle)
+                && self.session_editor.is_dirty())
             || self.scene_editor.is_dirty()
             || self.thread_editor.is_dirty()
             || self.stale_thread_editor.detached_dirty()
@@ -25135,6 +25137,9 @@ impl State {
             return vec![];
         }
         if let Some(fields) = self.capture_session_capture_recovery() {
+            return fields;
+        }
+        if let Some(fields) = self.capture_session_beat_title_recovery() {
             return fields;
         }
         if let Some(fields) = self.capture_npc_text_recovery() {

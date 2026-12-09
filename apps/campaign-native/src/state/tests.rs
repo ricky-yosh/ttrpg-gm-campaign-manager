@@ -6877,6 +6877,262 @@ fn session_capture_recovery_fixture(text: &str) -> State {
     ui
 }
 
+fn session_beat_edit_recovery_view(state: &State, _: &mut rune::Cx<State>) -> rune::El {
+    crate::session_editor::session_view(
+        &state.session_editor,
+        &rune_kit::Kit::neutral(true),
+        "session",
+        State::session_lens,
+        crate::rich_notes_view::OwnerActions {
+            apply: State::apply_external_draft,
+            discard: State::discard_external_draft,
+            // The explicit Runtime is a synthetic owner with no host worker.
+            note_admission: |_| true,
+        },
+    )
+}
+
+fn session_beat_title_recovery_fixture(text: &str) -> State {
+    use serde_json::json;
+    let mut ui = session_place_fixture();
+    ui.toggle_session_places();
+    let mut accepted = ui.model.editor_record.clone().unwrap();
+    accepted.record["beats"] = json!([{"id":"beat-1","title":"Existing accepted title","status":"planned",
+        "notes":[{"type":"p","children":[{"text":"Private note"}]}],"place":null}]);
+    ui.model.editor_record = Some(accepted);
+    ui.session_editor.clear().unwrap();
+    ui.loaded_editor = None;
+    ui.sync_editors(false).unwrap();
+    ui.edit_session_mode();
+    assert!(ui.session_editor.editing());
+    ui.session_editor.test_set_beat_title("beat-1", text);
+    let fields = ui
+        .capture_session_beat_title_recovery()
+        .expect("sole exact beat title");
+    ui.session_editor.discard();
+    ui.read_session_mode();
+    mark_recovered_text_review(&mut ui, fields);
+    ui.recovered_review_revision = Some(7);
+    ui
+}
+
+#[test]
+fn state_session_beat_title_recovery_refuses_live_rune_preedit() {
+    let mut ui = session_place_fixture();
+    ui.toggle_session_places();
+    let mut accepted = ui.model.editor_record.clone().unwrap();
+    accepted.record["beats"] = serde_json::json!([{"id":"beat-1","title":"Existing accepted title","status":"planned",
+        "notes":[{"type":"p","children":[{"text":"Private note"}]}],"place":null}]);
+    ui.model.editor_record = Some(accepted);
+    ui.session_editor.clear().unwrap();
+    ui.loaded_editor = None;
+    ui.sync_editors(false).unwrap();
+    ui.edit_session_mode();
+    let mut runtime = rune::Runtime::new(
+        ui,
+        session_beat_edit_recovery_view,
+        (1200., 1900.),
+        rune::Env::new(true, 1.),
+    );
+    settle_inventory(&mut runtime);
+    let (x, y) = runtime.find("session-beats-row-0").unwrap();
+    runtime.pointer_move(x, y);
+    runtime.pointer_down(x, y);
+    runtime.pointer_up(x, y);
+    settle_inventory(&mut runtime);
+    let (x, y) = runtime.find("session-beats-title").unwrap();
+    runtime.pointer_move(x, y);
+    runtime.pointer_down(x, y);
+    runtime.pointer_up(x, y);
+    settle_inventory(&mut runtime);
+    runtime.paste("Recovered title");
+    settle_inventory(&mut runtime);
+    assert!(
+        runtime
+            .state
+            .capture_session_beat_title_recovery()
+            .is_some()
+    );
+    runtime.ime(rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+    settle_inventory(&mut runtime);
+    assert!(
+        runtime
+            .state
+            .session_editor
+            .single_dirty_beat_title()
+            .is_none()
+    );
+    assert!(
+        runtime
+            .state
+            .capture_session_beat_title_recovery()
+            .is_none()
+    );
+}
+
+#[test]
+fn state_session_beat_title_recovery_is_exact_local_only_and_source_revision_bound() {
+    let mut ui = session_beat_title_recovery_fixture("Recovered exact beat title 🐉");
+    let accepted = ui.loaded_editor.as_ref().unwrap().record.clone();
+    let offer = ui
+        .session_beat_title_recovery_offer()
+        .expect("exact detached title offer");
+    let stale = ui.stale_session_beat_title_offer_for_test().unwrap();
+    ui.restore_session_beat_title_draft(&stale);
+    assert!(!ui.session_editor.editing() && !ui.retired_host_texts.is_empty());
+    ui.restore_session_beat_title_draft(&offer);
+    assert!(ui.session_editor.editing());
+    assert_eq!(
+        ui.session_editor.single_dirty_beat_title(),
+        Some((
+            "beat-1".into(),
+            "Existing accepted title".into(),
+            "Recovered exact beat title 🐉".into()
+        ))
+    );
+    assert_eq!(ui.loaded_editor.as_ref().unwrap().record, accepted);
+    assert!(ui.retired_host_texts.is_empty());
+    assert!(ui.worker.is_none() && ui.model.host.is_none());
+    // The reviewed source revision is distinct from the fresh detached host revision.
+    let mut fork = session_beat_title_recovery_fixture("Forked exact title");
+    fork.retired_host_texts[1].1 = fork.retired_host_texts[1]
+        .1
+        .replace("\"capturedRevision\":7", "\"capturedRevision\":6");
+    fork.recovered_review_revision = Some(6);
+    let offer = fork
+        .session_beat_title_recovery_offer()
+        .expect("source revision 6 binds detached 7");
+    fork.restore_session_beat_title_draft(&offer);
+    assert_eq!(
+        fork.session_editor.single_dirty_beat_title().unwrap().2,
+        "Forked exact title"
+    );
+    // Detached accepted state is intentionally not explicitly saved. The
+    // next automatic checkpoint must retain the exact local title with the
+    // new current revision, without an authoring mutation.
+    fork.model.campaign_dirty = true;
+    let fields = fork.capture_session_beat_title_recovery().unwrap();
+    let envelope: serde_json::Value = serde_json::from_str(&fields[1].1).unwrap();
+    assert_eq!(envelope["capturedRevision"], 7);
+    assert_eq!(envelope["text"], "Forked exact title");
+    assert!(fork.worker.is_none() && fork.model.host.is_none());
+}
+
+#[test]
+fn state_session_beat_title_recovery_rejects_mixed_fields() {
+    let mut ui = session_beat_title_recovery_fixture("Recovered title");
+    let offer = ui.session_beat_title_recovery_offer().unwrap();
+    ui.retired_host_texts
+        .push(("Session composition".into(), "preedit".into()));
+    assert!(ui.session_beat_title_recovery_offer().is_none());
+    ui.restore_session_beat_title_draft(&offer);
+    assert!(!ui.session_editor.editing() && ui.retired_host_texts.len() == 3);
+}
+
+#[test]
+fn state_session_beat_title_recovery_rejects_stale_field_digest() {
+    let mut changed_digest = session_beat_title_recovery_fixture("Recovered title");
+    let changed_offer = changed_digest.session_beat_title_recovery_offer().unwrap();
+    let changed_field = changed_digest.retired_host_texts[0].1.clone();
+    let new_title = "Replacement exact title";
+    changed_digest.retired_host_texts[0].1 = new_title.into();
+    changed_digest.retired_host_texts[1].1 = changed_digest.retired_host_texts[1].1.replace(
+        &format!("\"text\":\"{changed_field}\""),
+        &format!("\"text\":\"{new_title}\""),
+    );
+    changed_digest.restore_session_beat_title_draft(&changed_offer);
+    assert!(
+        !changed_digest.session_editor.editing()
+            && changed_digest.retired_host_texts[0].1 == new_title
+    );
+    let fresh = changed_digest.session_beat_title_recovery_offer().unwrap();
+    changed_digest.restore_session_beat_title_draft(&fresh);
+    assert!(changed_digest.session_editor.editing());
+}
+
+#[test]
+fn state_session_beat_title_recovery_rejects_places() {
+    let mut places = session_beat_title_recovery_fixture("Recovered title");
+    places.show_session_places = true;
+    assert!(places.session_beat_title_recovery_offer().is_none());
+    let mut places_dirty = session_beat_title_recovery_fixture("Recovered title");
+    // Model a late dirty Places composer alongside retained review. The
+    // ordinary UI gate correctly prevents starting it in this context.
+    let catalog = places_dirty
+        .session_places_catalog
+        .as_ref()
+        .unwrap()
+        .clone();
+    let composer = places_dirty.session_places.as_mut().unwrap();
+    let guard = composer.guard();
+    composer
+        .event(
+            &guard,
+            &catalog,
+            crate::session_places_view::ComposerEvent::Begin(
+                crate::session_places_view::FormKind::NewVisit,
+            ),
+        )
+        .unwrap();
+    assert!(places_dirty.session_places_dirty());
+    places_dirty.show_session_places = false;
+    assert!(places_dirty.session_beat_title_recovery_offer().is_none());
+}
+
+#[test]
+fn state_session_beat_title_recovery_rejects_wrong_beat_and_focus() {
+    let mut wrong_beat = session_beat_title_recovery_fixture("Recovered title");
+    wrong_beat.retired_host_texts[0].0 = wrong_beat.retired_host_texts[0]
+        .0
+        .replace("beat-1", "other-beat");
+    assert!(wrong_beat.session_beat_title_recovery_offer().is_none());
+    let mut wrong_focus = session_beat_title_recovery_fixture("Recovered title");
+    let original_tree = wrong_focus
+        .model
+        .workspace
+        .as_ref()
+        .unwrap()
+        .state
+        .working
+        .tree
+        .clone();
+    wrong_focus.model.workspace.as_mut().unwrap().state.working.tree=serde_json::from_value(serde_json::json!({
+        "kind":"pane","id":2,"activeTab":3,"tabs":[{"id":3,"destination":{"kind":"record","recordKind":"session","recordId":"other"},"position":{}}]
+    })).unwrap();
+    assert!(wrong_focus.session_beat_title_recovery_offer().is_none());
+    wrong_focus
+        .model
+        .workspace
+        .as_mut()
+        .unwrap()
+        .state
+        .working
+        .tree = original_tree;
+    wrong_focus.model.campaign = Some(
+        serde_json::from_value(serde_json::json!({
+            "id":"campaign","name":"Synthetic","npcs":[],
+            "locations":[{"id":"loc","name":"Quay","parentId":null}],
+            "sessions":[{"id":"session","title":"Market","number":1}],
+            "recordLifecycle":{"archived":[{"kind":"session","id":"session"}]}
+        }))
+        .unwrap(),
+    );
+    assert!(wrong_focus.session_beat_title_recovery_offer().is_none());
+}
+
+#[test]
+fn state_session_beat_title_recovery_rejects_stale_revision_and_baseline() {
+    let mut ui = session_beat_title_recovery_fixture("Recovered title");
+    ui.recovered_review_revision = Some(6);
+    assert!(ui.session_beat_title_recovery_offer().is_none());
+    ui.recovered_review_revision = Some(7);
+    let mut changed = ui.loaded_editor.as_ref().unwrap().record.clone();
+    changed["beats"][0]["title"] = serde_json::json!("Changed accepted baseline");
+    ui.loaded_editor.as_mut().unwrap().record = changed.clone();
+    ui.model.editor_record.as_mut().unwrap().record = changed;
+    assert!(ui.session_beat_title_recovery_offer().is_none());
+}
+
 #[test]
 fn state_session_capture_recovery_rejects_live_ime_composition() {
     let mut composing = session_place_fixture();

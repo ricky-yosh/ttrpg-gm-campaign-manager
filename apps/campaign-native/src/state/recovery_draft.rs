@@ -10,6 +10,7 @@ const LABEL: &str = "Native NPC text draft recovery v1";
 const DOSSIER_LABEL: &str = "Native dossier text draft recovery v1";
 const ITEM_LABEL: &str = "Native item typed draft recovery v1";
 const SESSION_CAPTURE_LABEL: &str = "Native session Quick Capture draft recovery v1";
+const SESSION_BEAT_TITLE_LABEL: &str = "Native session beat title draft recovery v1";
 // Existing NameDraft admits a 4096-byte accepted name, then limits raw
 // user input to 4096 Unicode scalar values. Intermediate values can still
 // fail the ordinary Apply validation (e.g. empty or >4096 UTF-8 bytes).
@@ -18,6 +19,7 @@ const MAX_NAME_CHARS: usize = 4096;
 const MAX_DESCRIPTION_BYTES: usize = 256 * 1024;
 const MAX_PRIVATE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CAPTURE_BYTES: usize = 64 * 1024;
+const MAX_SESSION_BEAT_TITLE_CHARS: usize = 16 * 1024;
 
 fn bounded_private_fields(fields: Vec<(String, String)>) -> Option<Vec<(String, String)>> {
     let encoded = serde_json::to_vec(&fields).ok()?;
@@ -111,6 +113,65 @@ impl SessionCaptureDraft {
         }
         let (label, envelope) = fields.last()?;
         if label != SESSION_CAPTURE_LABEL || envelope.len() > MAX_PRIVATE_BYTES {
+            return None;
+        }
+        let parsed: Self = serde_json::from_str(envelope).ok()?;
+        (parsed.complete_fields()?.as_slice() == fields).then_some(parsed)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SessionBeatTitleDraft {
+    version: u8,
+    session_id: String,
+    beat_id: String,
+    captured_revision: u64,
+    baseline_record_sha256: String,
+    baseline_title: String,
+    text: String,
+}
+impl SessionBeatTitleDraft {
+    fn valid(&self) -> bool {
+        let valid_id =
+            |s: &str| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control);
+        self.version == 1
+            && valid_id(&self.session_id)
+            && valid_id(&self.beat_id)
+            && self.captured_revision > 0
+            && self.baseline_record_sha256.len() == 64
+            && self
+                .baseline_record_sha256
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit())
+            && self.baseline_title.chars().count() <= MAX_SESSION_BEAT_TITLE_CHARS
+            && !self.baseline_title.chars().any(char::is_control)
+            && self.text.chars().count() <= MAX_SESSION_BEAT_TITLE_CHARS
+            && !self.text.chars().any(char::is_control)
+            && self.text != self.baseline_title
+    }
+    fn complete_fields(&self) -> Option<Vec<(String, String)>> {
+        if !self.valid() {
+            return None;
+        }
+        let owner = format!("Session {{ id: {:?} }}", self.session_id);
+        bounded_private_fields(vec![
+            (
+                format!("{owner}: Beat {} title", self.beat_id),
+                self.text.clone(),
+            ),
+            (
+                SESSION_BEAT_TITLE_LABEL.into(),
+                serde_json::to_string(self).ok()?,
+            ),
+        ])
+    }
+    fn parse_complete(fields: &[(String, String)]) -> Option<Self> {
+        if fields.len() != 2 {
+            return None;
+        }
+        let (label, envelope) = fields.last()?;
+        if label != SESSION_BEAT_TITLE_LABEL || envelope.len() > MAX_PRIVATE_BYTES {
             return None;
         }
         let parsed: Self = serde_json::from_str(envelope).ok()?;
@@ -216,6 +277,15 @@ pub(crate) struct SessionCaptureRecoveryOffer {
     generation: u64,
     fields_digest: [u8; 32],
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SessionBeatTitleRecoveryOffer {
+    campaign_id: String,
+    session_id: String,
+    beat_id: String,
+    revision: u64,
+    generation: u64,
+    fields_digest: [u8; 32],
+}
 
 impl State {
     fn selected_npc_matches_accepted(&self, npc: &NpcRecord) -> bool {
@@ -280,6 +350,67 @@ impl State {
             captured_revision: self.revision,
             baseline_record_sha256,
             text: self.session_editor.retained_capture().to_owned(),
+        }
+        .complete_fields()
+    }
+
+    pub(super) fn capture_session_beat_title_recovery(&self) -> Option<Vec<(String, String)>> {
+        if !self.session_editor.editing()
+            || self.session_editor.capture_dirty()
+            || self.record_editor_dirty_excluding(Some(RecoveryEditorExclusion::SessionBeatTitle))
+            || self.model.npc_draft_dirty()
+            || self.model.map_label_dirty()
+            || self.stale_description.is_composing()
+            || !self.stale_description.text.is_empty()
+            || !self.retired_host_texts.is_empty()
+            || self.recovery_draft.is_some()
+            || self.editor_conflict.is_some()
+            || self.recovered_review_campaign.is_some()
+            || self.artwork_editor.guard().is_some()
+            || self.model.active()
+            || self.busy()
+            || self.stop_requested
+            || self.show_relationships
+            || self.show_session_places
+            || self.session_places_dirty()
+        {
+            return None;
+        }
+        let (beat_id, baseline_title, text) = self.session_editor.single_dirty_beat_title()?;
+        let campaign = self.campaign.as_ref()?;
+        let accepted = self.loaded_editor.as_ref()?;
+        let EditorTarget::Session { id } = &accepted.target else {
+            return None;
+        };
+        let mut matching_beats = accepted.record["beats"]
+            .as_array()?
+            .iter()
+            .filter(|beat| beat["id"].as_str() == Some(beat_id.as_str()));
+        let beat_matches = matching_beats
+            .next()
+            .is_some_and(|beat| beat["title"].as_str() == Some(baseline_title.as_str()))
+            && matching_beats.next().is_none();
+        if !beat_matches
+            || campaign.id != accepted.campaign_id
+            || campaign.id != self.session_editor.identity()?.0
+            || id != self.session_editor.identity()?.1
+            || accepted.revision != self.revision
+            || self.model.focused_editor_target().as_ref() != Some(&accepted.target)
+            || campaign.is_archived("session", id)
+        {
+            return None;
+        }
+        SessionBeatTitleDraft {
+            version: 1,
+            session_id: id.clone(),
+            beat_id,
+            captured_revision: self.revision,
+            baseline_record_sha256: format!(
+                "{:x}",
+                Sha256::digest(serde_json::to_vec(&accepted.record).ok()?)
+            ),
+            baseline_title,
+            text,
         }
         .complete_fields()
     }
@@ -610,6 +741,129 @@ impl State {
         self.eligible_item_recovery().map(|(offer, _)| offer)
     }
 
+    fn eligible_session_beat_title_recovery(
+        &self,
+    ) -> Option<(SessionBeatTitleRecoveryOffer, SessionBeatTitleDraft)> {
+        if !self.recovered_text_context_eligible() {
+            return None;
+        }
+        let recovery = SessionBeatTitleDraft::parse_complete(&self.retired_host_texts)?;
+        let campaign = self.campaign.as_ref()?;
+        let accepted = self.loaded_editor.as_ref()?;
+        let target = EditorTarget::Session {
+            id: recovery.session_id.clone(),
+        };
+        let mut matching_beats = accepted.record["beats"]
+            .as_array()?
+            .iter()
+            .filter(|beat| beat["id"].as_str() == Some(recovery.beat_id.as_str()));
+        let beat_matches = matching_beats
+            .next()
+            .is_some_and(|beat| beat["title"].as_str() == Some(recovery.baseline_title.as_str()))
+            && matching_beats.next().is_none();
+        if self.recovered_review_revision != Some(recovery.captured_revision)
+            || accepted.campaign_id != campaign.id
+            || accepted.revision != self.revision
+            || accepted.target != target
+            || self.show_relationships
+            || self.show_session_places
+            || self.session_places_dirty()
+            || recovery.baseline_record_sha256
+                != format!(
+                    "{:x}",
+                    Sha256::digest(serde_json::to_vec(&accepted.record).ok()?)
+                )
+            || !beat_matches
+            || self.model.focused_editor_target().as_ref() != Some(&target)
+            || campaign.is_archived("session", &recovery.session_id)
+            || self.artwork_editor.guard().is_some()
+            || !self.session_editor.matches_clean_capture_owner(
+                &campaign.id,
+                self.revision,
+                &recovery.session_id,
+                &accepted.record,
+            )
+        {
+            return None;
+        }
+        let fields_digest =
+            Sha256::digest(serde_json::to_vec(&self.retired_host_texts).ok()?).into();
+        Some((
+            SessionBeatTitleRecoveryOffer {
+                campaign_id: campaign.id.clone(),
+                session_id: recovery.session_id.clone(),
+                beat_id: recovery.beat_id.clone(),
+                revision: self.revision,
+                generation: self.editor_generation,
+                fields_digest,
+            },
+            recovery,
+        ))
+    }
+    pub(crate) fn session_beat_title_recovery_offer(
+        &self,
+    ) -> Option<SessionBeatTitleRecoveryOffer> {
+        self.eligible_session_beat_title_recovery()
+            .map(|(offer, _)| offer)
+    }
+    #[cfg(test)]
+    pub(crate) fn stale_session_beat_title_offer_for_test(
+        &self,
+    ) -> Option<SessionBeatTitleRecoveryOffer> {
+        self.session_beat_title_recovery_offer()
+            .map(|offer| SessionBeatTitleRecoveryOffer {
+                generation: offer.generation.wrapping_add(1),
+                ..offer
+            })
+    }
+    pub(crate) fn is_session_beat_title_recovery_metadata(label: &str) -> bool {
+        label == SESSION_BEAT_TITLE_LABEL
+    }
+    pub(crate) fn restore_session_beat_title_draft(
+        &mut self,
+        expected: &SessionBeatTitleRecoveryOffer,
+    ) {
+        let Some((offer, recovery)) = self.eligible_session_beat_title_recovery() else {
+            return;
+        };
+        if &offer != expected {
+            return;
+        }
+        let Some(accepted_record) = self
+            .loaded_editor
+            .as_ref()
+            .map(|accepted| accepted.record.clone())
+        else {
+            return;
+        };
+        // Follow the ordinary Edit gate (as the exact NPC recovery does):
+        // only the strictly validated complete retained review is removed
+        // temporarily, and it is restored byte-for-byte on any failure.
+        let retained = std::mem::take(&mut self.retired_host_texts);
+        let campaign = self.recovered_review_campaign.take();
+        let captured_revision = self.recovered_review_revision.take();
+        self.edit_session_mode();
+        if !self.session_editor.editing()
+            || !self.session_editor.restore_beat_title_draft(
+                &offer.campaign_id,
+                offer.revision,
+                &offer.session_id,
+                &accepted_record,
+                (&offer.beat_id, &recovery.baseline_title, &recovery.text),
+            )
+        {
+            self.read_session_mode();
+            self.retired_host_texts = retained;
+            self.recovered_review_campaign = campaign;
+            self.recovered_review_revision = captured_revision;
+            return;
+        }
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        self.model.external_draft_dirty = self.external_dirty();
+        self.model.status =
+            "Session beat title restored locally. Review or cancel; nothing submitted.".into();
+    }
+
     fn eligible_session_capture_recovery(
         &self,
     ) -> Option<(SessionCaptureRecoveryOffer, SessionCaptureDraft)> {
@@ -850,6 +1104,75 @@ mod tests {
                 captured_revision: 42,
                 baseline_record_sha256: "ab".repeat(32),
                 text: "x".repeat(MAX_CAPTURE_BYTES + 1),
+            }
+            .complete_fields()
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn session_beat_title_recovery_is_exact_literal_and_bounded() {
+        let recovery = SessionBeatTitleDraft {
+            version: 1,
+            session_id: "session-7".into(),
+            beat_id: "beat-4".into(),
+            captured_revision: 42,
+            baseline_record_sha256: "cd".repeat(32),
+            baseline_title: "Existing title".into(),
+            text: "Recovered exact title 🐉".into(),
+        };
+        let fields = recovery.complete_fields().unwrap();
+        assert_eq!(
+            SessionBeatTitleDraft::parse_complete(&fields),
+            Some(recovery.clone())
+        );
+        assert_eq!(
+            fields[0].0,
+            "Session { id: \"session-7\" }: Beat beat-4 title"
+        );
+        for extra in [
+            ("Other Session field".into(), "mixed".into()),
+            (
+                "Session { id: \"session-7\" }: Beat beat-4 title (composition)".into(),
+                "preedit".into(),
+            ),
+        ] {
+            let mut mixed = fields.clone();
+            mixed.insert(1, extra);
+            assert!(SessionBeatTitleDraft::parse_complete(&mixed).is_none());
+        }
+        let mut wrong_owner = fields.clone();
+        wrong_owner[0].0 = "Session { id: \"other\" }: Beat beat-4 title".into();
+        assert!(SessionBeatTitleDraft::parse_complete(&wrong_owner).is_none());
+        let mut changed = fields.clone();
+        changed[0].1.push('x');
+        assert!(SessionBeatTitleDraft::parse_complete(&changed).is_none());
+        let mut unknown = fields.clone();
+        let mut envelope: serde_json::Value = serde_json::from_str(&unknown[1].1).unwrap();
+        envelope["unknown"] = serde_json::json!(true);
+        unknown[1].1 = envelope.to_string();
+        assert!(SessionBeatTitleDraft::parse_complete(&unknown).is_none());
+        let empty = SessionBeatTitleDraft {
+            text: String::new(),
+            ..recovery.clone()
+        };
+        let empty_fields = empty.complete_fields().unwrap();
+        assert_eq!(
+            SessionBeatTitleDraft::parse_complete(&empty_fields),
+            Some(empty)
+        );
+        assert!(
+            SessionBeatTitleDraft {
+                text: recovery.baseline_title.clone(),
+                ..recovery.clone()
+            }
+            .complete_fields()
+            .is_none()
+        );
+        assert!(
+            SessionBeatTitleDraft {
+                text: "x".repeat(MAX_SESSION_BEAT_TITLE_CHARS + 1),
+                ..recovery
             }
             .complete_fields()
             .is_none()

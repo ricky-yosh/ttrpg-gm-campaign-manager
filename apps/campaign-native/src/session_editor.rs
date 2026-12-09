@@ -579,6 +579,71 @@ impl SessionEditor {
     pub(crate) fn retained_capture_preedit(&self) -> Option<&str> {
         self.capture.preedit().map(|(text, _)| text)
     }
+    pub(crate) fn single_dirty_beat_title(&self) -> Option<(String, String, String)> {
+        if !self.editing
+            || self.capture_dirty()
+            || self.stale_beat_title_dirty()
+            || self.stale_notes.detached_dirty()
+        {
+            return None;
+        }
+        let draft = self.draft.as_ref()?;
+        if draft.title.dirty()
+            || draft.number.dirty()
+            || draft.date.dirty()
+            || draft.previous != draft.original_previous
+            || draft.notes.iter().any(RichNotesEditor::is_dirty)
+        {
+            return None;
+        }
+        let beats = draft.beats.as_ref()?;
+        let (id, baseline, text) = beats.single_dirty_title()?;
+        Some((id.to_owned(), baseline.to_owned(), text.to_owned()))
+    }
+    pub(crate) fn restore_beat_title_draft(
+        &mut self,
+        campaign_id: &str,
+        revision: u64,
+        session_id: &str,
+        accepted: &Value,
+        (beat_id, baseline, text): (&str, &str, &str),
+    ) -> bool {
+        if !self.editing
+            || self.is_dirty()
+            || self.capture_dirty()
+            || !self.matches_owner(campaign_id, revision, session_id, accepted)
+        {
+            return false;
+        }
+        self.draft
+            .as_mut()
+            .and_then(|draft| draft.beats.as_mut())
+            .is_some_and(|beats| beats.restore_title_draft(beat_id, baseline, text))
+    }
+    #[cfg(test)]
+    pub(crate) fn test_set_beat_title(&mut self, id: &str, text: &str) {
+        self.draft
+            .as_mut()
+            .expect("session draft")
+            .beats
+            .as_mut()
+            .expect("beat editor")
+            .test_set_title(id, text);
+    }
+    fn matches_owner(
+        &self,
+        campaign_id: &str,
+        revision: u64,
+        session_id: &str,
+        accepted: &Value,
+    ) -> bool {
+        self.draft.as_ref().is_some_and(|draft| {
+            draft.campaign_id == campaign_id
+                && draft.revision == revision
+                && draft.id == session_id
+                && &draft.original == accepted
+        })
+    }
     pub(crate) fn matches_clean_capture_owner(
         &self,
         campaign_id: &str,

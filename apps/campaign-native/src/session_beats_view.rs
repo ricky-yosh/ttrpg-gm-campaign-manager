@@ -438,6 +438,76 @@ impl Editor {
             )
         })
     }
+    /// Return one literal title draft only when every other beat operation is clean.
+    pub(crate) fn single_dirty_title(&self) -> Option<(&str, &str, &str)> {
+        if self.removal.is_some()
+            || self.detached_dirty()
+            || self.composing()
+            || self.beats.len() != self.original["beats"].as_array()?.len()
+            || self
+                .beats
+                .iter()
+                .enumerate()
+                .any(|(index, beat)| beat.original_index != Some(index))
+        {
+            return None;
+        }
+        let mut dirty = self.beats.iter().filter(|beat| beat.title_dirty());
+        let beat = dirty.next()?;
+        if dirty.next().is_some()
+            || self
+                .beats
+                .iter()
+                .any(|other| other.id != beat.id && other.dirty())
+            || beat.original_index.is_none()
+            || !beat.title_editable
+            || beat.status != beat.original_status
+            || beat.notes.as_ref().is_some_and(RichNotesEditor::is_dirty)
+        {
+            return None;
+        }
+        Some((
+            beat.id.as_str(),
+            beat.initial_title.as_str(),
+            beat.title.text.as_str(),
+        ))
+    }
+    /// Restore a reviewed title into an exact clean accepted beat. The baseline
+    /// may be nonempty, but must still equal both accepted and mounted values.
+    pub(crate) fn restore_title_draft(&mut self, id: &str, baseline: &str, text: &str) -> bool {
+        if self.is_dirty()
+            || self.composing()
+            || self.removal.is_some()
+            || text.chars().count() > MAX_TITLE
+            || text.chars().any(char::is_control)
+        {
+            return false;
+        }
+        let Ok(index) = self.index(id) else {
+            return false;
+        };
+        let beat = &self.beats[index];
+        if !beat.title_editable
+            || beat.initial_title != baseline
+            || beat.title.text != baseline
+            || text == baseline
+            || beat.original_index.is_none()
+        {
+            return false;
+        }
+        if self.bump().is_err() {
+            return false;
+        }
+        self.selected = Some(id.to_owned());
+        self.page = index / PAGE;
+        self.beats[index].title.replace_text(text.to_owned());
+        self.beats[index].title.text != baseline
+    }
+    #[cfg(test)]
+    pub(crate) fn test_set_title(&mut self, id: &str, text: &str) {
+        let index = self.index(id).expect("test beat");
+        self.beats[index].title.replace_text(text.to_owned());
+    }
     pub(crate) fn pending_removal(&self) -> Option<(&str, &Value)> {
         self.removal.as_ref().map(|r| (r.beat_id.as_str(), &r.raw))
     }
@@ -1998,6 +2068,60 @@ mod tests {
                 .unwrap(),
             changed
         );
+    }
+
+    #[test]
+    fn single_beat_title_recovery_preserves_intentional_empty_buffer() {
+        let mut draft = editor();
+        let baseline = draft.beats[0].initial_title.clone();
+        assert!(!baseline.is_empty());
+        assert!(draft.restore_title_draft(OLD, &baseline, ""));
+        assert_eq!(
+            draft.single_dirty_title(),
+            Some((OLD, baseline.as_str(), ""))
+        );
+    }
+
+    #[test]
+    fn single_beat_title_recovery_rejects_structural_edits() {
+        let mut draft = editor();
+        draft.test_set_title(OLD, "Changed literal title");
+        assert!(draft.single_dirty_title().is_some());
+        draft.beats.swap(0, 1);
+        assert!(draft.single_dirty_title().is_none());
+        draft.beats.swap(0, 1);
+        assert!(draft.single_dirty_title().is_some());
+        draft.beats.remove(1);
+        assert!(draft.single_dirty_title().is_none());
+        add(&mut draft, &[FRESH]).unwrap();
+        assert!(draft.single_dirty_title().is_none());
+        let mut added = editor();
+        added.test_set_title(OLD, "Changed literal title");
+        add(&mut added, &[FRESH]).unwrap();
+        assert!(added.single_dirty_title().is_none());
+    }
+
+    #[test]
+    fn actual_rune_single_beat_title_buffer_refuses_composition() {
+        let mut rt = Runtime::new(
+            Fixture {
+                editor: editor(),
+                blocked: false,
+                error: None,
+            },
+            view,
+            (1200., 1900.),
+            Env::new(true, 1.),
+        );
+        settle(&mut rt);
+        tap(&mut rt, "beats-row-0");
+        tap(&mut rt, "beats-title");
+        rt.paste(" recovered");
+        settle(&mut rt);
+        assert_eq!(rt.state.editor.single_dirty_title().unwrap().0, OLD);
+        rt.ime(rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+        settle(&mut rt);
+        assert!(rt.state.editor.single_dirty_title().is_none());
     }
 
     #[test]
