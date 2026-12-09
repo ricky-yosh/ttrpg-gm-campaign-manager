@@ -8,24 +8,26 @@ import sys
 import tempfile
 from pathlib import Path
 from PIL import Image
-app=Path(__file__).resolve().parent.parent
+app=Path(os.environ.get("CAMPAIGN_COMPOUND_APP",Path(__file__).resolve().parent.parent))
 host=os.environ.get("CAMPAIGN_REAL_HOST",os.environ.get("CAMPAIGN_HOST",str(app.parent.parent/"target/debug/campaign")))
 if os.environ.get("CAMPAIGN_COMPOUND_BAD_ACK"):
     child=subprocess.Popen([host,"serve"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
     try:
         with open(os.environ["CAMPAIGN_COMPOUND_WIRE"],"w",buffering=1)as log:
             for line in sys.stdin:
-                method=json.loads(line)["method"]
-                log.write(json.dumps({"method":method,"phase":"sent"})+"\n")
+                request=json.loads(line);method=request["method"]
+                log.write(json.dumps({"id":request["id"],"method":method,"phase":"sent","params":request["params"]})+"\n")
                 child.stdin.write(line);child.stdin.flush()
                 response=child.stdout.readline()
                 if not response:break
                 reply=json.loads(response)
+                assert reply["id"]==request["id"]
+                real_result=reply.get("result")
                 if method=="map.pin.createWithLocation"and "result"in reply:
                     reply["result"]={"unsupportedSyntheticAck":True}
                     response=json.dumps(reply)+"\n"
                 sys.stdout.write(response);sys.stdout.flush()
-                log.write(json.dumps({"method":method,"phase":"ack","ok":"result"in reply})+"\n")
+                log.write(json.dumps({"id":reply["id"],"method":method,"phase":"ack","ok":"result"in reply,"malformedInjected":method=="map.pin.createWithLocation","hostResult":real_result,"forwardedResult":reply.get("result")})+"\n")
     finally:
         child.stdin.close();child.wait()
     sys.exit()
@@ -76,25 +78,33 @@ events=[]
 def tap(t,key):events.append(dict(t=t,type="tap",key=key,hold=.04,window="gm"))
 def typ(t,text):events.append(dict(t=t,type="type",text=text,every=0,window="gm"))
 tap(.4,"browse-open");events.append(dict(t=.85,type="file-dialog",path=str(package),window="gm"));tap(1.4,"open-campaign")
-tap(3.,"map-compound");tap(4.5,"compound-pin-name");typ(4.7,"CANCELED_CANARY")
-tap(5.5,"compound-pin-arm");tap(7.1,"gm-map-canvas");tap(8.5,"compound-pin-cancel")
-tap(9.5,"map-compound");tap(11.,"compound-pin-name");typ(11.2,"PRIVATE_NEW_GARDEN")
-tap(12.,"compound-pin-label");typ(12.2,"PRIVATE_PIN_LABEL")
-tap(13.,"compound-pin-parent-0");tap(13.8,"compound-pin-destination-0")
-tap(14.7,"compound-pin-arm");tap(15.5,"gm-map-canvas");tap(16.3,"save-campaign");tap(17.3,"compound-pin-confirm")
+tap(4.,"map-compound");tap(6.,"compound-pin-name");typ(6.2,"CANCELED_CANARY")
+tap(8.,"compound-pin-arm");tap(10.5,"gm-map-canvas");tap(12.5,"compound-pin-cancel")
+tap(14.5,"map-compound");tap(16.5,"compound-pin-name");typ(16.7,"PRIVATE_NEW_GARDEN")
+tap(18.5,"compound-pin-label");typ(18.7,"PRIVATE_PIN_LABEL")
+tap(20.5,"compound-pin-parent-0");tap(22.5,"compound-pin-destination-0")
+tap(25.,"compound-pin-arm");tap(27.5,"gm-map-canvas");tap(29.5,"save-campaign");tap(31.5,"compound-pin-confirm")
 if recovery:
-    tap(19.5,"refresh-host");tap(22.7,"discard-retained-atlas")
+    tap(35.5,"refresh-host");tap(39.5,"discard-retained-atlas")
 else:
-    tap(19.5,"toggle-map-authoring");tap(20.5,"map-undo");tap(22.7,"map-redo")
-tap(25.1,"save-campaign")
+    tap(35.5,"toggle-map-authoring");tap(37.5,"map-undo");tap(39.5,"map-redo")
+tap(43.5,"save-campaign")
 script=work/"events.json";script.write_text(json.dumps(dict(events=events)))
 wire=out/"wire.jsonl"
 env=dict(os.environ,CAMPAIGN_HOST=str(app/"scripts/worker-host-proxy.py"),CAMPAIGN_REAL_HOST=host,CAMPAIGN_WORKER_TEST_MODE="pass-through",CAMPAIGN_WORKER_TEST_LOG=str(wire))
 if recovery:
     env.update(CAMPAIGN_HOST=str(Path(__file__).resolve()),CAMPAIGN_COMPOUND_BAD_ACK="1",CAMPAIGN_COMPOUND_WIRE=str(wire))
-args=[binary,"--realtime","--window","gm","--size","1600x1500","--fps","30","--scale","1","--script",str(script),"--at","27.5","--snap",str(out/"atlas.png"),"--tree",str(out/"atlas.json"),"--tree-at","4.2,7.8,9,14.5,16.1,16.9,18.8,22.3,24.7"]
+args=[binary,"--realtime","--window","gm","--size","1600x1500","--fps","30","--scale","1","--script",str(script),"--at","47","--snap",str(out/"atlas.png"),"--tree",str(out/"atlas.json"),"--tree-at","5.5,9.8,11.8,13.5,24,26.8,28.8,30.8,34.5,38.5,42.5"]
 with (out/"gui.log").open("w")as log:subprocess.run(args,env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
 rows=[json.loads(l)for l in wire.read_text().splitlines()]
+if recovery:
+    assert len(rows)%2==0
+    ids=[r["id"] for r in rows[::2]]
+    assert len(ids)==len(set(ids))
+    for sent,ack in zip(rows[::2],rows[1::2]):
+        assert sent["phase"]=="sent" and ack["phase"]=="ack" and sent["id"]==ack["id"] and sent["method"]==ack["method"] and ack["ok"]
+    injected=[r for r in rows if r.get("malformedInjected")]
+    assert len(injected)==1 and isinstance(injected[0]["hostResult"],dict) and injected[0]["forwardedResult"]=={"unsupportedSyntheticAck":True}
 def count(m):return sum(r["phase"]=="sent"and r["method"]==m for r in rows)
 assert count("map.pin.createWithLocation")==1 and count("location.create")==0 and count("map.update")==0
 assert count("history.undo")==int(not recovery) and count("history.redo")==int(not recovery) and count("campaign.save")==1
@@ -104,16 +114,20 @@ def has(t,key):return any(e.get("key")==key and not e.get("exiting") for e in t[
 def contains(t,str_):return any(str_ in str(e.get("text")or"") for e in t["elements"])
 assert has(frame(0),"compound-pin-parent-0") and not has(frame(0),"compound-pin-parent-1")
 assert has(frame(0),"compound-pin-destination-0") and not has(frame(0),"compound-pin-destination-1")
-# Scripted clicks cannot gate the next event on a tree. Frame 1 is the
-# same-run pre-cancel checkpoint at 7.8s, after the single artwork click at
-# 7.1s and before Cancel at 8.5s; fail closed unless the exact point mounted.
-assert has(frame(1),"compound-pin-point"),"artwork point was not observed before Cancel"
-assert not has(frame(2),"compound-pin-point"),"Cancel did not clear the provisional point"
-assert contains(frame(5),"Confirm or discard the compound new location and pin")
+# Timed runner doesn't expose a conditional event hook: independently bracket each
+# single gesture in the same run; never retry a gesture. These exact checkpoints
+# must all pass and the untouched host/raw assertions below remain mandatory.
+assert contains(frame(1),"Click the artwork to choose a provisional point."),"first arm was not observed before artwork click"
+assert contains(frame(2),"Selected artwork point: 0.500000, 0.500000") and has(frame(2),"compound-pin-confirm"),"first exact point absent"
+assert not has(frame(3),"compound-pin-point"),"Cancel did not clear provisional point"
+assert contains(frame(4),"PRIVATE_NEW_GARDEN") and contains(frame(4),"PRIVATE_PIN_LABEL")
+assert contains(frame(5),"Click the artwork to choose a provisional point."),"second arm was not observed before artwork click"
+assert contains(frame(6),"Selected artwork point: 0.500000, 0.500000") and has(frame(6),"compound-pin-confirm"),"second exact point absent"
+assert contains(frame(7),"Confirm or discard the compound new location and pin") and has(frame(7),"compound-pin-confirm")
 if recovery:
-    assert contains(frame(6),"Retained private atlas input") and contains(frame(6),"PRIVATE_NEW_GARDEN")
-    assert contains(frame(7),"Accepted record changed while a local draft was retained") and contains(frame(7),"PRIVATE_PIN_LABEL")
-    assert not contains(frame(8),"Retained private atlas input")
+    assert contains(frame(8),"Retained private atlas input") and contains(frame(8),"PRIVATE_NEW_GARDEN")
+    assert contains(frame(9),"Accepted record changed while a local draft was retained") and contains(frame(9),"PRIVATE_PIN_LABEL")
+    assert not contains(frame(10),"Retained private atlas input")
 req=[("campaign.open",{"path":str(package),"expectedRevision":0}),("campaign.inspect",{}),("presentation.status",{}),("presentation.live",{})]
 responses=[json.loads(l)for l in subprocess.check_output([host,"run"],input="".join(json.dumps(dict(method=m,params=p))+"\n"for m,p in req),text=True).splitlines()]
 assert all("result"in r for r in responses),responses
