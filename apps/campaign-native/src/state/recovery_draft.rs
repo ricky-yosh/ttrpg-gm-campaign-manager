@@ -2,12 +2,13 @@
 //! This is an extension of the existing private recovery-field array, not a
 //! campaign record, host command, or automatic merge/apply.
 use super::*;
-use crate::location_faction::DossierRecovery;
+use crate::{item_editor::ItemRecovery, location_faction::DossierRecovery};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 const LABEL: &str = "Native NPC text draft recovery v1";
 const DOSSIER_LABEL: &str = "Native dossier text draft recovery v1";
+const ITEM_LABEL: &str = "Native item typed draft recovery v1";
 // Existing NameDraft admits a 4096-byte accepted name, then limits raw
 // user input to 4096 Unicode scalar values. Intermediate values can still
 // fail the ordinary Apply validation (e.g. empty or >4096 UTF-8 bytes).
@@ -18,7 +19,9 @@ const MAX_PRIVATE_BYTES: usize = 4 * 1024 * 1024;
 
 fn bounded_private_fields(fields: Vec<(String, String)>) -> Option<Vec<(String, String)>> {
     let encoded = serde_json::to_vec(&fields).ok()?;
-    (fields.iter().all(|(label, _)| label.len() <= 512) && encoded.len() <= MAX_PRIVATE_BYTES)
+    (fields.len() <= 512
+        && fields.iter().all(|(label, _)| label.len() <= 512)
+        && encoded.len() <= MAX_PRIVATE_BYTES)
         .then_some(fields)
 }
 
@@ -38,6 +41,24 @@ fn parse_complete_dossier(fields: &[(String, String)]) -> Option<DossierRecovery
     }
     let parsed = serde_json::from_str(envelope).ok()?;
     (complete_dossier_fields(&parsed)?.as_slice() == fields).then_some(parsed)
+}
+
+fn complete_item_fields(recovery: &ItemRecovery) -> Option<Vec<(String, String)>> {
+    let mut fields = recovery.review_fields()?;
+    fields.push((ITEM_LABEL.into(), serde_json::to_string(recovery).ok()?));
+    bounded_private_fields(fields)
+}
+
+fn parse_complete_item(fields: &[(String, String)]) -> Option<ItemRecovery> {
+    if !(2..=512).contains(&fields.len()) {
+        return None;
+    }
+    let (label, envelope) = fields.last()?;
+    if label != ITEM_LABEL || envelope.len() > MAX_PRIVATE_BYTES {
+        return None;
+    }
+    let parsed = serde_json::from_str(envelope).ok()?;
+    (complete_item_fields(&parsed)?.as_slice() == fields).then_some(parsed)
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -119,6 +140,13 @@ pub(crate) struct NpcTextRecoveryOffer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DossierRecoveryOffer {
     scope: DossierPageScope,
+    generation: u64,
+    fields_digest: [u8; 32],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ItemRecoveryOffer {
+    scope: ItemPageScope,
     generation: u64,
     fields_digest: [u8; 32],
 }
@@ -218,6 +246,33 @@ impl State {
             return None;
         }
         complete_dossier_fields(&recovery)
+    }
+
+    pub(super) fn capture_item_recovery(&self) -> Option<Vec<(String, String)>> {
+        if !self.item_editing()
+            || self.record_editor_dirty_excluding(Some(RecoveryEditorExclusion::Item))
+            || self.stale_item_editor.is_dirty()
+            || self.session_editor.capture_dirty()
+            || self.model.npc_draft_dirty()
+            || self.model.map_label_dirty()
+            || self.stale_description.is_composing()
+            || !self.stale_description.text.is_empty()
+            || !self.retired_host_texts.is_empty()
+            || self.recovery_draft.is_some()
+            || self.editor_conflict.is_some()
+            || self.artwork_editor.guard().is_some()
+        {
+            return None;
+        }
+        let scope = self.item_page_scope()?;
+        let accepted = self.loaded_editor.as_ref()?;
+        let recovery = self
+            .item_editor
+            .capture_recovery(&accepted.record, accepted.item_fields.as_ref()?)?;
+        if recovery.id() != scope.id {
+            return None;
+        }
+        complete_item_fields(&recovery)
     }
 
     fn recovered_text_context_eligible(&self) -> bool {
@@ -392,6 +447,77 @@ impl State {
                 .into();
     }
 
+    fn eligible_item_recovery(&self) -> Option<(ItemRecoveryOffer, ItemRecovery)> {
+        if !self.recovered_text_context_eligible()
+            || self.stale_item_editor.is_dirty()
+            || self.artwork_editor.guard().is_some()
+        {
+            return None;
+        }
+        let recovery = parse_complete_item(&self.retired_host_texts)?;
+        let scope = self.item_page_scope()?;
+        let accepted = self.loaded_editor.as_ref()?;
+        if recovery.id() != scope.id
+            || !self.item_editor.can_restore_recovery(
+                &recovery,
+                &accepted.record,
+                accepted.item_fields.as_ref()?,
+            )
+        {
+            return None;
+        }
+        let fields_digest =
+            Sha256::digest(serde_json::to_vec(&self.retired_host_texts).ok()?).into();
+        Some((
+            ItemRecoveryOffer {
+                scope,
+                generation: self.editor_generation,
+                fields_digest,
+            },
+            recovery,
+        ))
+    }
+
+    pub(crate) fn item_recovery_offer(&self) -> Option<ItemRecoveryOffer> {
+        self.eligible_item_recovery().map(|(offer, _)| offer)
+    }
+
+    pub(crate) fn is_item_recovery_metadata(label: &str) -> bool {
+        label == ITEM_LABEL
+    }
+
+    pub(crate) fn restore_item_draft(&mut self, expected: &ItemRecoveryOffer) {
+        let Some((offer, recovery)) = self.eligible_item_recovery() else {
+            return;
+        };
+        if &offer != expected {
+            return;
+        }
+        let retained = std::mem::take(&mut self.retired_host_texts);
+        let campaign = self.recovered_review_campaign.take();
+        self.begin_item_edit(&offer.scope);
+        let restored = self.item_editing()
+            && self.loaded_editor.as_ref().is_some_and(|accepted| {
+                accepted.item_fields.as_ref().is_some_and(|definitions| {
+                    self.item_editor.restore_local_recovery(
+                        &recovery,
+                        &accepted.record,
+                        definitions,
+                    )
+                })
+            });
+        if !restored {
+            self.item_edit_scope = None;
+            self.retired_host_texts = retained;
+            self.recovered_review_campaign = campaign;
+            return;
+        }
+        self.model.external_draft_dirty = self.external_dirty();
+        self.model.status =
+            "Item draft restored locally. Review and Apply or Cancel; Save remains separate."
+                .into();
+    }
+
     pub(crate) fn restore_npc_text_draft(&mut self, expected: &NpcTextRecoveryOffer) {
         let Some((offer, envelope)) = self.eligible_npc_text_recovery() else {
             return;
@@ -525,5 +651,40 @@ mod tests {
         ] {
             assert!(parse_complete_dossier(&malformed).is_none());
         }
+    }
+
+    #[test]
+    fn item_recovery_requires_exact_closed_typed_review_and_presence() {
+        let recovery: ItemRecovery = serde_json::from_value(serde_json::json!({
+            "version":1,"id":"item","metadata":[{"field":"name","baseline":"Old","input":"New"}],
+            "properties":[
+                {"id":"missing","label":"Missing text","definitionSha256":"0".repeat(64),
+                 "accepted":{"presence":"missing"},"buffer":{"kind":"text","set":true,"input":""}},
+                {"id":"choice","label":"Choice","definitionSha256":"1".repeat(64),
+                 "accepted":{"presence":"present","value":null},"buffer":{"kind":"choice","set":true,"optionId":"opt"}}
+            ]
+        })).unwrap();
+        let fields = complete_item_fields(&recovery).unwrap();
+        assert_eq!(parse_complete_item(&fields), Some(recovery));
+        let mut reordered = fields.clone();
+        reordered.swap(0, 1);
+        let mut changed = fields.clone();
+        changed[1].1 = "forged value".into();
+        let mut missing_option = fields.clone();
+        missing_option[3].1 = missing_option[3].1.replace(",\"optionId\":\"opt\"", "");
+        let mut unknown_value = fields.clone();
+        unknown_value[3].1 = unknown_value[3]
+            .1
+            .replace("\"presence\":\"missing\"", "\"presence\":\"unknown\"");
+        for invalid in [
+            reordered,
+            changed,
+            missing_option,
+            unknown_value,
+            fields[..3].to_vec(),
+        ] {
+            assert!(parse_complete_item(&invalid).is_none());
+        }
+        assert!(bounded_private_fields(vec![("x".into(), "y".into()); 513]).is_none());
     }
 }

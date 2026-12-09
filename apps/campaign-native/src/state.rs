@@ -401,6 +401,7 @@ enum EditorTarget {
 enum RecoveryEditorExclusion {
     NpcName,
     Dossier,
+    Item,
 }
 impl EditorTarget {
     fn is_archived(&self, campaign: &CampaignOverview) -> bool {
@@ -12445,7 +12446,10 @@ impl State {
     fn other_record_editor_dirty(&self) -> bool {
         self.other_record_editor_dirty_excluding(None)
     }
-    fn other_record_editor_dirty_excluding(&self, excluded: Option<RecoveryEditorExclusion>) -> bool {
+    fn other_record_editor_dirty_excluding(
+        &self,
+        excluded: Option<RecoveryEditorExclusion>,
+    ) -> bool {
         self.detached_notes().next().is_some()
             || self.stale_session_editor.stale_beat_title_dirty()
             || (excluded != Some(RecoveryEditorExclusion::Dossier) && self.dossier.is_dirty())
@@ -12460,7 +12464,7 @@ impl State {
             || self.scene_editor.is_dirty()
             || self.thread_editor.is_dirty()
             || self.stale_thread_editor.detached_dirty()
-            || self.item_editor.is_dirty()
+            || (excluded != Some(RecoveryEditorExclusion::Item) && self.item_editor.is_dirty())
             || self.stale_item_editor.detached_dirty()
             || self.map_editor.is_dirty()
             || self.map_tools.is_dirty()
@@ -24993,6 +24997,9 @@ impl State {
             return fields;
         }
         if let Some(fields) = self.capture_dossier_recovery() {
+            return fields;
+        }
+        if let Some(fields) = self.capture_item_recovery() {
             return fields;
         }
         let mut fields = Vec::new();

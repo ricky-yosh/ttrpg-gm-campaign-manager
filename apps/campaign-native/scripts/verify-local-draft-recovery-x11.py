@@ -5,6 +5,7 @@ Pass exact sibling campaign-native path and new evidence directory.
 Works with default-off optimized release and normal development binary.
 Use --npc-text-rehydrate to verify explicit local NPC text rehydration;
 use --dossier-rehydrate location or faction for exact dossier text/parent recovery;
+use --item-rehydrate for typed existing Item property and metadata recovery;
 the default path keeps the existing mixed/private-note review/discard proof.
 """
 from importlib.util import spec_from_file_location, module_from_spec
@@ -26,7 +27,7 @@ FIRST_NPC = "Synthetic Rook"
 FIRST_PUBLIC = "A trusted guide."
 FIRST_NOTE = "PRIVATE first saved clue"
 
-def seed_dossier(host, env, package, kind, cwd):
+def seed_record(host, env, package, kind, cwd):
     """Create only a disposable package, with exact accepted owner and workspace."""
     with subprocess.Popen([host,"serve"],env=env,cwd=cwd,stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE,text=True) as p:
@@ -43,17 +44,36 @@ def seed_dossier(host, env, package, kind, cwd):
             if isinstance(result,dict):revision=result.get("revision",revision)
             return result
         def edit(method,**params):return call(method,expectedRevision=revision,**params)
-        cid=edit("campaign.new",name="Synthetic dossier recovery")["campaign"]["id"]
+        cid=edit("campaign.new",name="Synthetic item recovery" if kind=="item" else "Synthetic dossier recovery")["campaign"]["id"]
         parent=None
         if kind=="location":
             old_parent=edit("location.create",name="Synthetic old parent")["location"]
             parent=edit("location.create",name="Synthetic new parent")["location"]
             record=edit("location.create",name="Synthetic dossier",parentId=old_parent["id"])["location"]
             record.update(publicDescription="Old public place",gmNotes="PRIVATE saved clue",tags=["old tag"])
-        else:
+        elif kind=="faction":
             record=edit("faction.create",name="Synthetic dossier")["faction"]
             record.update(description="Old public faction",gmNotes="PRIVATE saved clue")
-        record=edit(kind+".update",**{kind:record})[kind]
+        else:
+            assert kind=="item"
+            definitions=[
+                dict(id="cost",label="Cost",kind="number",options=[]),
+                dict(id="charged",label="Charged",kind="checkbox",options=[]),
+                dict(id="quality",label="Quality",kind="choice",options=[dict(id="plain",label="Plain"),dict(id="fine",label="Fine")]),
+                dict(id="inscription",label="Inscription",kind="text",options=[]),
+                dict(id="optional",label="Optional",kind="text",options=[]),
+                dict(id="null-value",label="Null value",kind="text",options=[]),
+                dict(id="dormant",label="Dormant",kind="text",options=[]),
+            ]
+            record=edit("item.create",name="PRIVATE synthetic item")["item"]
+            record.update(description="Old private item description",gmNotes="PRIVATE saved clue",
+                          values={"cost":5,"charged":True,"quality":"plain","inscription":"Old inscription","null-value":None})
+            record=edit("item.update",item=record,newFields=definitions)["item"]
+            target=dict(kind="item",id=record["id"])
+            edit("record.publicCard.set",target=target,card=dict(title="Public saved card",description="Public approved card text"))
+            edit("record.publicCard.reveal",target=target,revealed=True)
+            record=call("item.get",itemId=record["id"])["item"]
+        if kind!="item":record=edit(kind+".update",**{kind:record})[kind]
         edit("campaign.save",path=str(package))
         ws=call("workspace.status")
         for action in (dict(kind="open",destination=dict(kind="record",recordKind=kind,recordId=record["id"])),
@@ -71,6 +91,7 @@ def main():
     modes=parser.add_mutually_exclusive_group()
     modes.add_argument("--npc-text-rehydrate", action="store_true")
     modes.add_argument("--dossier-rehydrate", choices=("location","faction"))
+    modes.add_argument("--item-rehydrate", action="store_true")
     args = parser.parse_args()
     native = args.native.absolute()
     host = native.with_name("campaign")
@@ -82,7 +103,7 @@ def main():
     hashes = {str(p):digest(p) for p in (native,host)}
     package = out/"synthetic.campaign"
     processes, logs = [], []
-    report = dict(candidate=hashes, script=digest(Path(__file__)), helper=digest(Path(common.__file__)), launches=[], scope="private X11, no host proxy; not physical display certification", npcTextRehydrate=args.npc_text_rehydrate, dossierRehydrate=args.dossier_rehydrate)
+    report = dict(candidate=hashes, script=digest(Path(__file__)), helper=digest(Path(common.__file__)), launches=[], scope="private X11, no host proxy; not physical display certification", npcTextRehydrate=args.npc_text_rehydrate, dossierRehydrate=args.dossier_rehydrate, itemRehydrate=args.item_rehydrate)
     # Tool paths belong to verifier only; no inherited app debug or workload flags.
     env = {k:v for k,v in os.environ.items() if not k.startswith("CAMPAIGN_")}
     for key in ("DISPLAY","WAYLAND_DISPLAY","WAYLAND_SOCKET","XAUTHORITY","AT_SPI_BUS_ADDRESS",
@@ -130,7 +151,8 @@ def main():
                    XDG_STATE_HOME=str(private/"state"), HOME=str(private/"home"),
                    GSETTINGS_BACKEND="memory", NO_AT_BRIDGE="0")
         try:
-            display = launch([xvfb,"-displayfd","1","-screen","0","3200x2300x24","-nolisten","tcp","-ac"],
+            screen="3200x2800x24" if args.item_rehydrate else "3200x2300x24"
+            display = launch([xvfb,"-displayfd","1","-screen","0",screen,"-nolisten","tcp","-ac"],
                              stdout=subprocess.PIPE,stderr=log("xvfb.log"),text=True)
             number = firstline(display)
             assert number.isdigit()
@@ -153,7 +175,7 @@ def main():
                 assert os.path.samefile(f"/proc/{p.pid}/exe",native)
                 report["launches"].append(dict(label=label,argv=argv,pid=p.pid,cwd=str(private/"caller")))
                 wid = wait(lambda:window("Campaign Manager"),"GM window")
-                xdo("windowsize",wid,1900,2100)
+                xdo("windowsize",wid,1900,2600 if args.item_rehydrate else 2100)
                 xdo("windowmove",wid,10,10)
                 xdo("windowactivate","--sync",wid)
                 def registered():
@@ -260,11 +282,166 @@ def main():
                     except FileNotFoundError:return True
                 wait(child_gone,"sibling host exited")
 
+            if args.item_rehydrate:
+                baseline,record,_=seed_record(host,env,package,"item",private/"caller")
+                store("baseline",baseline)
+                accepted_description="Accepted B private item description"
+                local_name="Recovered private item"
+                local_note="PRIVATE unapplied item clue"
+                reviewed_note=local_note+" (reviewed)"
+                hidden="Retain hidden inscription"
+                latent="Retain latent optional text"
+                accepted_items=copy.deepcopy(baseline["items"])
+                accepted_items[0]["description"]=accepted_description
+                def item_read():
+                    return enabled("item-edit") and not keyed("item-name") and keyed("item-read-field-0-value")
+                def source_readback(label):
+                    opened,inspected,status,live=rpc(host,env,[
+                        ("campaign.open",dict(path=str(package),expectedRevision=0)),
+                        ("campaign.inspect",{}),("presentation.status",{}),("presentation.live",{})])
+                    assert opened==inspected and opened["campaign"]==baseline
+                    assert status["status"]=="stopped" and live is None
+                    store(label,dict(campaign=inspected,status=status,live=live))
+                p,gm_wid,gm,native_ref=start("saved-item",True)
+                click("open-campaign")
+                wait(lambda:item_read() and text_present("PRIVATE synthetic item"),"exact seeded item page")
+                click("item-edit")
+                replace("item-description",accepted_description)
+                click("item-apply")
+                wait(lambda:item_read() and text_present(accepted_description),"B accepted but unsaved")
+                assert value("dirty-indicator")=="UNSAVED CHANGES"
+                click("item-edit")
+                replace("item-name",local_name)
+                replace("item-gm-notes",local_note)
+                replace("item-field-0-value","1e")
+                click("item-field-1-false")
+                click("item-field-2-choice-1")
+                replace("item-field-3-value",hidden);click("item-field-3-unset")
+                click("item-field-4-set")
+                click("item-field-5-set")
+                click("item-field-6-set");replace("item-field-6-value",latent);click("item-field-6-unset")
+                state_dir=private/"state"/"ttrpg-gm-campaign-manager-recovery-v1"
+                def checkpoint(note,number,cid=None):
+                    expected_buffers={
+                        "cost":dict(kind="number",set=True,input=number),
+                        "charged":dict(kind="checkbox",set=True,value=False),
+                        "quality":dict(kind="choice",set=True,optionId="fine"),
+                        "inscription":dict(kind="text",set=False,input=hidden),
+                        "optional":dict(kind="text",set=True,input=""),
+                        "null-value":dict(kind="text",set=True,input=""),
+                        "dormant":dict(kind="text",set=False,input=latent),
+                    }
+                    for candidate in state_dir.glob("auto-*.campaign-recovery.json"):
+                        try:payload=json.loads(candidate.read_text())["data"]
+                        except (OSError,ValueError):continue
+                        fields=payload.get("draftFields",[])
+                        if not fields or fields[-1][0]!="Native item typed draft recovery v1":
+                            continue
+                        envelope=json.loads(fields[-1][1])
+                        metadata={row["field"]:row["input"] for row in envelope["metadata"]}
+                        props={row["id"]:row for row in envelope["properties"]}
+                        if metadata!=dict(name=local_name,gmNotes=note) or {key:row["buffer"] for key,row in props.items()}!=expected_buffers:
+                            continue
+                        if cid is not None and payload["campaign"]["id"]==cid:
+                            continue
+                        assert envelope["id"]==record["id"] and props["optional"]["accepted"]==dict(presence="missing")
+                        assert props["null-value"]["accepted"]==dict(presence="present",value=None)
+                        assert list(props)==[row["id"] for row in baseline["itemFields"]]
+                        assert payload["campaign"]["items"]==accepted_items and payload["campaign"]["itemFields"]==baseline["itemFields"]
+                        assert local_name not in json.dumps(payload["campaign"]) and local_note not in json.dumps(payload["campaign"])
+                        return candidate,payload
+                    return None
+                snapshot,payload=wait(lambda:checkpoint(local_note,"1e"),"complete typed Item C separate from B")
+                snapshot_digest=digest(snapshot)
+                snapshot_mtime=snapshot.stat().st_mtime_ns
+                original_id=payload["campaign"]["id"]
+                store("captured-checkpoint",payload);capture(gm_wid,"unapplied-item")
+                child=report["launches"][-1]["sibling"]["pid"]
+                os.kill(child,signal.SIGKILL);p.kill();p.wait(timeout=10)
+                wait(lambda:not window("Campaign Manager"),"abrupt termination")
+                source_readback("unchanged-source")
+                assert digest(snapshot)==snapshot_digest
+                p,gm_wid,gm,native_ref=start("item-recovery-discovery")
+                wait(lambda:enabled("toggle-recovery"),"empty recovery controls")
+                click("toggle-recovery");click("recovery-auto-list")
+                wait(lambda:enabled("recovery-auto-0"),"discovered automatic Item snapshot")
+                click("recovery-auto-0");click("recovery-inspect")
+                wait(lambda:enabled("recovery-arm"),"verified recovery inspection")
+                click("recovery-arm");click("recovery-confirm")
+                wait(lambda:enabled("restore-item-typed-draft"),"exact item recovery offer")
+                assert not enabled("save-campaign") and not keyed("restore-npc-text-draft") and not keyed("restore-dossier-text-draft")
+                assert digest(snapshot)==snapshot_digest
+                capture(gm_wid,"retained-item-review")
+                click("restore-item-typed-draft")
+                wait(lambda:not keyed("retired-host-texts") and exact_input("item-name",local_name)
+                     and exact_input("item-gm-notes",local_note)
+                     and exact_input("item-description",accepted_description)
+                     and exact_input("item-field-0-value","1e"),"exact local Item recovery including invalid raw number")
+                assert not keyed("item-field-3-value") and not keyed("item-field-6-value")
+                # An empty Rune input may not expose the AT-SPI Text interface.
+                # Require both exact mounted editable controls; their complete
+                # raw empty values are checked by the separate post-restore C
+                # checkpoint and final independent campaign readback below.
+                for key in ("item-field-4-value","item-field-5-value"):
+                    assert EDITABLE in states(access,keyed(key)),key
+                click("item-field-3-set")
+                wait(lambda:exact_input("item-field-3-value",hidden),"hidden inscription retained when reenabled")
+                click("item-field-3-unset")
+                click("item-field-6-set")
+                wait(lambda:exact_input("item-field-6-value",latent),"latent unset text retained when reenabled")
+                capture(gm_wid,"restored-latent-input")
+                click("item-field-6-unset")
+                detached=out/"restored.campaign"
+                assert not detached.exists() and not window("Player preview")
+                replace("item-field-0-value","0")
+                replace("item-gm-notes",reviewed_note)
+                _,detached_payload=wait(lambda:checkpoint(reviewed_note,"0",original_id),"reviewed typed C still separate from exact B")
+                store("rehydrated-checkpoint",detached_payload)
+                click("item-apply")
+                wait(lambda:item_read() and text_present(local_name) and text_present(reviewed_note),"explicit item Apply")
+                assert value("dirty-indicator")=="UNSAVED CHANGES" and not detached.exists() and not window("Player preview")
+                capture(gm_wid,"applied-item-before-save")
+                replace("save-path",str(detached));click("save-campaign")
+                wait(lambda:detached.is_dir() and value("dirty-indicator")=="NATIVE RUNE","explicit detached Save")
+                close(p,gm_wid)
+                expected=copy.deepcopy(accepted_items)
+                expected[0].update(name=local_name,gmNotes=reviewed_note,
+                                   values={"cost":0,"charged":False,"quality":"fine","optional":"","null-value":""})
+                restored,status,live,card=rpc(host,env,[
+                    ("campaign.open",dict(path=str(detached),expectedRevision=0)),
+                    ("presentation.status",{}),("presentation.live",{}),
+                    ("record.publicCard.get",dict(target=dict(kind="item",id=record["id"])))])
+                assert restored["campaign"]["id"]!=original_id and restored["campaign"]["items"]==expected
+                assert restored["campaign"]["itemFields"]==baseline["itemFields"]
+                assert status["status"]=="stopped" and live is None
+                assert card["publicCard"]==record["publicCard"]==dict(title="Public saved card",description="Public approved card text",revealed=True)
+                assert local_name not in json.dumps(card) and local_note not in json.dumps(card)
+                store("detached-readback",dict(campaign=restored,status=status,live=live,card=card))
+                source_readback("source-final")
+                # More typed edits may create enough newer automatic checkpoints
+                # to legitimately evict the original from the bounded five-file
+                # store. It was verified unchanged through explicit restore.
+                # Require exact immutability if retained, otherwise prove the
+                # expected retention policy rather than treating any loss as OK.
+                auto,=rpc(host,env,[("recovery.autoList",{})])
+                kept=[Path(row["path"]) for row in auto["snapshots"]]
+                assert not auto["warnings"] and 0 < len(kept) <= 5
+                assert set(kept)==set(state_dir.glob("auto-*.campaign-recovery.json"))
+                if snapshot.exists():
+                    assert snapshot in kept and digest(snapshot)==snapshot_digest
+                else:
+                    assert len(kept)==5 and all(path.stat().st_mtime_ns>=snapshot_mtime for path in kept)
+                    assert any(row["campaignId"]==restored["campaign"]["id"] for row in auto["snapshots"])
+                store("automatic-retention",dict(originalDigest=snapshot_digest,originalRetained=snapshot.exists(),verified=auto))
+                report["passed"]=True
+                print("PASS: exact detached typed Item metadata/property recovery, explicit Apply/Save, unchanged source and separate public card")
+                return
+
             if args.dossier_rehydrate:
                 kind=args.dossier_rehydrate
                 # One independently seeded saved A, one explicit unsaved B
                 # authoring edit, then exact still-local C dossier fields.
-                baseline,record,parent=seed_dossier(host,env,package,kind,private/"caller")
+                baseline,record,parent=seed_record(host,env,package,kind,private/"caller")
                 store("baseline",baseline)
                 plural="locations" if kind=="location" else "factions"
                 public_key="publicDescription" if kind=="location" else "description"

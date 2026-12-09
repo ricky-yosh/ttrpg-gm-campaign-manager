@@ -2725,12 +2725,14 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
     if !state.retired_host_texts.is_empty() {
         let npc_recovery = state.npc_text_recovery_offer();
         let dossier_recovery = state.dossier_recovery_offer();
+        let item_recovery = state.item_recovery_offer();
         let mut drafts = col()
             .padding(8.)
             .child(muted("Retained local text (copy before explicit discard)"));
         for (index, (label, value)) in state.retired_host_texts.iter().enumerate() {
             if (npc_recovery.is_some() && State::is_npc_text_recovery_metadata(label))
                 || (dossier_recovery.is_some() && State::is_dossier_recovery_metadata(label))
+                || (item_recovery.is_some() && State::is_item_recovery_metadata(label))
             {
                 continue;
             }
@@ -2788,6 +2790,15 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                 "Restore dossier text draft",
                 true,
                 move |s| s.restore_dossier_draft(&offer),
+            ));
+        }
+        if let Some(offer) = item_recovery {
+            review = review.child(action_button(
+                &kit,
+                "restore-item-typed-draft",
+                "Restore item draft",
+                true,
+                move |s| s.restore_item_draft(&offer),
             ));
         }
         layout = layout.child(
