@@ -15,9 +15,11 @@ Actual synthetic X11 journey with one-to-one traced exact sibling host: saved so
 ## Exact evidence
 
 - Host `977b478bf384890e525e85e6e6b988d14294c3346a9e6c54c95180d33e876edf`, native `5b70222b1d7bc8c99a21ba91059d7bb09cc06378e113dc33d61e2e7275c1be1f`.
-- Verifier `551d374afeeedcf96cb0782b8e908eefbc07da639b88bd470106a9a8b2e69aa4`; registered exact-sibling case `npc-note-leaf-recovery`; six registry tests passed (selected registered GUI invocation pending at this milestone).
+- Verifier `551d374afeeedcf96cb0782b8e908eefbc07da639b88bd470106a9a8b2e69aa4`; registered exact-sibling case `npc-note-leaf-recovery`; six registry tests passed.
 - Evidence `/tmp/native-parity-npc-note-recovery-v2/gui-leaf`; report `b074dfda13b792b6359ef6b2e3d9c2eb81ee127a6d7219a3b95e0cbbdcec7a4c`, source wire `610e6da54717d7852f79ab78b34a5c0b2529ed46e9b575ea8f0572d019d54893`, detached wire `b05ad4566e1f16e17fd9ce73b7eae20f3667b52bd3873f38d94e90c661443266`.
 - Source before/after/final raw inspection `a3e74fd7e923eb95170617c4424e160b5aef2d5f6a105ed9cceb8c696ca45d15`, detached readback `60d6d3ea462ba11b99a59fab13207310b87e969597794f320b5caf292ed21a47`, public Player tree `155a5512241d05afc79d4d59e9382d5fc64b0b5bb94bba6fe6c02512e494569a`, screenshot `5692e4686896f38fcc5141a611ee9442f245eab4d871df5d69318ded6fa8eeb7`.
 - Native logs `/tmp/native-parity-npc-note-recovery`, root logs `/tmp/native-parity-npc-note-recovery-root-check`.
 
 This bounded proof is not arbitrary NPC rich-note recovery or complete specialized recovery parity, full regression acceptance, representative owner backup qualification, physical display qualification, or safe retirement of the legacy application.
+
+The registered exact-sibling selected case separately passed (42.58 seconds) on the same pinned pair. Wrapper report `b7c8f66bd0ad3b15dfd869d8be1f9f8e4971406250f8ea35e81c6b4d15733a82`, nested report `4f6a76d888bb76e9da116545dc8a70574cd49b7a23346aa9a62d3502963c509e`, source wire `aaa117445baac0e066f5d11c945a5a47f6f55869f5be3fefc360020739e8d324`, detached wire `6b1f8f0c5e59414f5101bb90edc92002cbbbdc309ed0a44407c726b889c96fd8`. Evidence `/tmp/native-parity-npc-note-recovery-registered/evidence`. This confirms registry invocation, not the whole registry.
