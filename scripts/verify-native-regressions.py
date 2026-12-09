@@ -69,6 +69,7 @@ CASES = {
     "dossiers-inventory": Case("verify-dossiers-inventory.py"),
     "inventory-page": Case("verify-inventory-page-x11.py", "system-python", timeout=900),
     "item-catalog": Case("verify-item-catalog.py"),
+    "item-catalog-aggregate": Case("verify-item-catalog-aggregate-x11.py", "system-python", timeout=900, exact_sibling=True),
     "item-page": Case("verify-item-page-x11.py", "system-python", timeout=900),
     "item-page-new": Case("verify-item-page-x11.py", "system-python", args=("--new-only",), timeout=900),
     "story-editors": Case("verify-story-editors.py"),
