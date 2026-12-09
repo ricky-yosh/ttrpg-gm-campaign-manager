@@ -211,17 +211,60 @@ class Desktop:
     def disabled(self,key,label):
         r=wait(lambda:node(self.c,self.gm_ref,key))
         assert r["name"]==label and 8 not in state(self.c,r["ref"]) and ACTION not in call(self.c,r["ref"],A,"GetInterfaces")[0],r
-    def snapshot(self,title,name,predicate=lambda tree:True):
+    def snapshot(self,title,name,predicate=lambda tree:True,settled_player=False):
         wid=wait(lambda:self.window(title));self.xdo("windowactivate","--sync",wid)
         def ready():
             ref=self.root(title)
             if not ref:return None
             tree=walk(self.c,ref,True)
-            return tree if predicate(tree)else None
-        tree=wait(ready,20)
-        (out/(name+".json")).write_text(json.dumps(tree,indent=2,ensure_ascii=False)+"\n")
-        time.sleep(.2);self.run("import","-window",wid,str(out/(name+".png")))
-        return tree
+            if not predicate(tree):return None
+            if settled_player:
+                ids={row["id"]:row for row in tree if row["id"]}
+                if not all(key in ids for key in ("public-card","public-name","public-map","public-map-raster")):
+                    return None
+                if ids["public-name"]["name"]!="Paper illustration":return None
+                states_=state(self.c,ref)
+                if 1 not in states_ or 12 not in states_:return None
+                if self.xdo("getwindowfocus").lower()!=str(wid).lower():return None
+            return ref,tree
+        if not settled_player:
+            ref,tree=wait(ready,20)
+            (out/(name+".json")).write_text(json.dumps(tree,indent=2,ensure_ascii=False)+"\n")
+            time.sleep(.2);self.run("import","-window",wid,str(out/(name+".png")))
+            return tree
+
+        # Player captures gate on the exact intended card, active X11/AT-SPI
+        # focus, and a visually rendered title. Then require three consecutive
+        # identical full-window captures with the same accessible identities.
+        # This rejects both an unfocused pre-paint frame and a stable stale
+        # frame that happens to retain the new accessibility subtree.
+        image_path=out/(name+".png")
+        prior_hash=None;prior_signature=None;stable=0
+        deadline=time.monotonic()+20
+        while time.monotonic()<deadline:
+            current=ready()
+            if not current:
+                prior_hash=prior_signature=None;stable=0;time.sleep(.12);continue
+            ref,tree=current
+            signature=[(row["ref"],row["id"],row["name"],row["depth"]) for row in tree]
+            self.run("import","-window",wid,str(image_path))
+            with Image.open(image_path) as captured:
+                rgb=captured.convert("RGB")
+                title_pixels=Counter(rgb.getdata())[(242,229,205)]
+                dimensions=rgb.size
+                pixel_hash_=hashlib.sha256(repr(dimensions).encode()+rgb.tobytes()).hexdigest()
+            if title_pixels<100:
+                prior_hash=prior_signature=None;stable=0;time.sleep(.12);continue
+            if pixel_hash_==prior_hash and signature==prior_signature:
+                stable+=1
+            else:
+                stable=1
+            prior_hash,prior_signature=pixel_hash_,signature
+            if stable>=3:
+                (out/(name+".json")).write_text(json.dumps(tree,indent=2,ensure_ascii=False)+"\n")
+                return tree
+            time.sleep(.18)
+        raise AssertionError("Timed out waiting for focused, rendered, stable player card: "+name)
     def close_native(self):
         if self.native.poll()is None:self.native.terminate()
         self.native.wait(timeout=8)
@@ -237,8 +280,22 @@ class Desktop:
 
 def has(desk,key):
     return node(desk.c,desk.gm_ref,key)
+def named_once(desk,name):
+    tree=walk(desk.c,desk.gm_ref)
+    matches=[row for row in tree if row["name"]==name]
+    return matches[0] if len(matches)==1 else None
+def enabled_click(desk,key,name):
+    row=has(desk,key)
+    if not row or row["name"]!=name or 8 not in state(desk.c,row["ref"]):return None
+    if ACTION not in call(desk.c,row["ref"],A,"GetInterfaces")[0]:return None
+    actions=[call(desk.c,row["ref"],ACTION,"GetName",GLib.Variant("(i)",(i,)))[0]
+             for i in range(props(desk.c,row["ref"],ACTION)["NActions"])]
+    return row if actions.count("click")==1 else None
 def place(desk,x=.5,y=.5):
     desk.action("artwork-outline-arm-point","Choose artwork point")
+    # The arm-point click remounts the draft into its Armed phase. Do not
+    # infer admission from a canvas or Preview key that exists in Form too.
+    wait(lambda:named_once(desk,"Choose a normalized point inside the current artwork."),20)
     canvas=wait(lambda:has(desk,"gm-map-canvas"))
     # Component coordinates are in the actual X11 screen. Click the visible
     # center of the artwork at fit, not a synthetic method call.
@@ -247,7 +304,13 @@ def place(desk,x=.5,y=.5):
     artw=min(w,h*400/300);arth=min(h,w*300/400)
     desk.xdo("mousemove",round(px+(w-artw)/2+artw*x),round(py+(h-arth)/2+arth*y))
     desk.xdo("click",1)
-    wait(lambda:has(desk,"artwork-outline-preview"))
+    # The point is accepted only when the exact selection message appears and
+    # the uniquely keyed Preview control is enabled with one click action.
+    def selected_and_preview_admitted():
+        tree=walk(desk.c,desk.gm_ref)
+        if not any(row["name"]=="Point selected on artwork." for row in tree):return None
+        return enabled_click(desk,"artwork-outline-preview","Preview decorative outline")
+    wait(selected_and_preview_admitted,20)
 def input_(desk,key,value):
     field=wait(lambda:has(desk,key))
     assert call(desk.c,field["ref"],COMPONENT,"GrabFocus")[0]
@@ -275,7 +338,7 @@ with tempfile.TemporaryDirectory(prefix="campaign-outlines-x11-") as private:
         desk.action("pause","Pause","presentation.pause")
         from presenter_mode_proof import return_gm_after_play
         return_gm_after_play(desk.c,desk.gm_ref)
-        before=photo(desk,"Player preview","player-before",lambda t:text_has(t,"Paper illustration"))
+        before=desk.snapshot("Player preview","player-before",lambda t:text_has(t,"Paper illustration"),settled_player=True)
         assert mid not in json.dumps(before) and legacy["id"] not in json.dumps(before)
         desk.action("map-decorations","Private outlines","template.list")
         desk.action("shell-mode-presenter","Presenter workspace")
@@ -320,7 +383,7 @@ with tempfile.TemporaryDirectory(prefix="campaign-outlines-x11-") as private:
         desk.action("toggle-map-authoring","Edit map")
         desk.action("map-undo","Undo last campaign edit","history.undo")
         desk.action("save-campaign","Save","campaign.save")
-        after=photo(desk,"Player preview","player-held",lambda t:text_has(t,"Paper illustration"))
+        after=desk.snapshot("Player preview","player-held",lambda t:text_has(t,"Paper illustration"),settled_player=True)
         assert pixel_hash(out/"player-before.png")==pixel_hash(out/"player-held.png")
         assert mid not in json.dumps(after) and legacy["id"] not in json.dumps(after)
         # Verify the actual rendered decoration pixels, not merely form/tree
