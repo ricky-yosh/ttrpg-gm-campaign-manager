@@ -4133,6 +4133,41 @@ fn mark_test_elapsed(ui: &mut State) -> crate::host_worker::Ticket {
 }
 
 #[test]
+fn workspace_action_controls_disable_without_inerting_local_editor_during_heartbeat() {
+    let mut ui = npc_editor_fixture();
+    held_edit_test_setup(&mut ui);
+    assert!(ui.workspace_action_controls_enabled());
+    assert!(!ui.workspace_input_blocked());
+
+    let release = hold_test_worker(&mut ui);
+    let ticket = mark_test_elapsed(&mut ui);
+    assert!(ui.blocked() && ui.elapsed_heartbeat_only());
+    assert!(
+        !ui.workspace_action_controls_enabled(),
+        "focus/close/move/reorder buttons must match request_workspace_action's rejection gate"
+    );
+    assert!(
+        !ui.workspace_input_blocked(),
+        "the workspace must stay mounted so local text remains editable"
+    );
+    assert!(ui.local_edit_entry_allowed());
+
+    let scope = ui.npc_reference_scope().expect("accepted NPC input scope");
+    ui.begin_npc_edit(&scope);
+    assert!(ui.npc_editing());
+    ui.npc_description_scoped_lens(&scope)
+        .replace_text("PRIVATE local during passive heartbeat");
+    assert_eq!(
+        ui.model.description.text,
+        "PRIVATE local during passive heartbeat"
+    );
+    assert_eq!(ui.worker.as_ref().unwrap().outstanding(), Some(&ticket));
+
+    ui.heartbeat_pending = None;
+    release_test_worker(&mut ui, release);
+}
+
+#[test]
 fn automatic_recovery_only_keeps_lifecycle_text_input_mounted() {
     let mut ui = npc_editor_fixture();
     let release = hold_test_worker(&mut ui);

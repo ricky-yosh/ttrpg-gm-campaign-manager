@@ -19158,6 +19158,13 @@ impl State {
             && self.recovery_draft.is_none()
             && self.draft_transition.is_none()
     }
+    /// Workspace actions share the ordinary serial worker. Keep their native
+    /// affordances disabled whenever the dispatcher would reject them, while
+    /// `workspace_input_blocked` may still allow local editor text during an
+    /// elapsed-only Presenter heartbeat.
+    pub(crate) fn workspace_action_controls_enabled(&self) -> bool {
+        !self.blocked() && self.pending.is_none() && self.pending_workspace.is_none()
+    }
     pub(crate) fn workspace_input_blocked(&self) -> bool {
         self.blocked()
             && (self.heartbeat_pending.is_none()
@@ -20733,6 +20740,7 @@ impl State {
         if self.recent_gm_tabs_scope().as_ref() != Some(scope)
             || !self.recent_gm_tabs_open()
             || !self.direct_record_navigation_allowed()
+            || !self.workspace_action_controls_enabled()
             || !self.recent_gm_tab_available(layout_id, tab_id)
         {
             return;
@@ -20746,11 +20754,7 @@ impl State {
         });
     }
     pub(crate) fn request_workspace_action(&mut self, action: WorkspaceAction) {
-        if self.draft_transition.is_some()
-            || self.blocked()
-            || self.pending.is_some()
-            || self.pending_workspace.is_some()
-        {
+        if !self.workspace_action_controls_enabled() {
             return;
         }
         if action.may_change_focus() && self.draft_dirty() {

@@ -64,6 +64,7 @@ CASES = {
     "record-editor-view-positions": Case("verify-record-editor-view-positions-x11.py", "system-python", timeout=900, group="shell"),
     "docking": Case("verify-docking-x11.py", "system-python", group="shell"),
     "keyboard-split-retention": Case("verify-keyboard-split-retention-x11.py", "system-python", timeout=900, group="shell"),
+    "workspace-heartbeat-guard": Case("verify-heartbeat-workspace-action-guard-x11.py", "system-python", timeout=900, group="shell"),
     "recent-gm-tabs": Case("verify-recent-gm-tabs-x11.py", "system-python", group="shell", exact_sibling=True),
     "accessibility": Case("verify-accessibility-x11.py", "system-python", group="shell"),
     "records": Case("verify-record-lifecycle.py"),

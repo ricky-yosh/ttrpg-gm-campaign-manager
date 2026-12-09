@@ -20,14 +20,22 @@ use rune_kit::{
     shell::{TabItem, TabOrientation, TabOverflow, TearOutSpec},
 };
 
-fn button(kit: &Kit, key: &str, label: &str, primary: bool, enabled: bool, action: Action) -> El {
+fn button(
+    state: &State,
+    kit: &Kit,
+    key: &str,
+    label: &str,
+    primary: bool,
+    enabled: bool,
+    action: Action,
+) -> El {
     Button::new(label)
         .variant(if primary {
             ButtonVariant::Contrast
         } else {
             ButtonVariant::Ghost
         })
-        .disabled(!enabled)
+        .disabled(!enabled || !state.workspace_action_controls_enabled())
         .on_press(move |state: &mut State| {
             let command = action.clone();
             state.request_workspace_action(command)
@@ -44,6 +52,7 @@ pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
     let mut layouts = row().gap(4.0).center_y().scroll_x();
     for layout in &status.state.layouts {
         layouts = layouts.child(button(
+            state,
             kit,
             &format!("layout-{}", layout.id),
             &layout.name,
@@ -56,6 +65,7 @@ pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
         ));
         if layout.id != active {
             layouts = layouts.child(button(
+                state,
                 kit,
                 &format!("delete-layout-{}", layout.id),
                 &format!("Delete {}", layout.name),
@@ -81,6 +91,7 @@ pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
                 .center_y()
                 .scroll_x()
                 .child(button(
+                    state,
                     kit,
                     "workspace-reopen",
                     "Reopen closed tab",
@@ -89,6 +100,7 @@ pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
                     Action::Reopen { disposition: None },
                 ))
                 .child(button(
+                    state,
                     kit,
                     "workspace-search",
                     "Search",
@@ -102,6 +114,7 @@ pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
                     },
                 ))
                 .child(button(
+                    state,
                     kit,
                     "workspace-archive",
                     "Archive",
@@ -115,6 +128,7 @@ pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
                     },
                 ))
                 .child(button(
+                    state,
                     kit,
                     "workspace-characters",
                     "Characters",
@@ -128,6 +142,7 @@ pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
                     },
                 ))
                 .child(button(
+                    state,
                     kit,
                     "workspace-maps",
                     "Maps",
@@ -141,6 +156,7 @@ pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
                     },
                 ))
                 .child(button(
+                    state,
                     kit,
                     "workspace-locations",
                     "Locations",
@@ -154,6 +170,7 @@ pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
                     },
                 ))
                 .child(button(
+                    state,
                     kit,
                     "workspace-factions",
                     "Factions",
@@ -167,6 +184,7 @@ pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
                     },
                 ))
                 .child(button(
+                    state,
                     kit,
                     "workspace-items",
                     "Item catalog",
@@ -180,6 +198,7 @@ pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
                     },
                 ))
                 .child(button(
+                    state,
                     kit,
                     "workspace-inventory",
                     "Inventory",
@@ -191,6 +210,7 @@ pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
                     },
                 ))
                 .child(button(
+                    state,
                     kit,
                     "workspace-sessions",
                     "Sessions",
@@ -204,6 +224,7 @@ pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
                     },
                 ))
                 .child(button(
+                    state,
                     kit,
                     "workspace-threads",
                     "Story threads",
@@ -217,6 +238,7 @@ pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
                     },
                 ))
                 .child(button(
+                    state,
                     kit,
                     "workspace-scenes",
                     "Scenes",
@@ -278,22 +300,18 @@ pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
                     })
                     .w(150.0),
                 )
-                .child(action_button(
-                    kit,
-                    "new-layout",
-                    "New layout",
-                    false,
-                    |state| {
+                .child(
+                    action_button(kit, "new-layout", "New layout", false, |state| {
                         let name = state.layout_name.text.clone();
-                        state.report(move |state| {
-                            state.workspace_action(Action::CreateLayout {
-                                name,
-                                disposition: None,
-                            })
+                        state.request_workspace_action(Action::CreateLayout {
+                            name,
+                            disposition: None,
                         });
-                    },
-                ))
+                    })
+                    .disabled(!state.workspace_action_controls_enabled()),
+                )
                 .child(button(
+                    state,
                     kit,
                     "save-layout",
                     "Save layout",
@@ -301,34 +319,25 @@ pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
                     status.layout_dirty,
                     Action::SaveLayout {},
                 ))
-                .child(action_button(
-                    kit,
-                    "save-layout-as",
-                    "Save as",
-                    false,
-                    |state| {
+                .child(
+                    action_button(kit, "save-layout-as", "Save as", false, |state| {
                         let name = state.layout_name.text.clone();
-                        state.report(move |state| {
-                            state.workspace_action(Action::SaveLayoutAs { name })
-                        });
-                    },
-                ))
-                .child(action_button(
-                    kit,
-                    "rename-layout",
-                    "Rename",
-                    false,
-                    move |state| {
+                        state.request_workspace_action(Action::SaveLayoutAs { name });
+                    })
+                    .disabled(!state.workspace_action_controls_enabled()),
+                )
+                .child(
+                    action_button(kit, "rename-layout", "Rename", false, move |state| {
                         let name = state.layout_name.text.clone();
-                        state.report(move |state| {
-                            state.workspace_action(Action::RenameLayout {
-                                layout_id: active,
-                                name,
-                            })
+                        state.request_workspace_action(Action::RenameLayout {
+                            layout_id: active,
+                            name,
                         });
-                    },
-                ))
+                    })
+                    .disabled(!state.workspace_action_controls_enabled()),
+                )
                 .child(button(
+                    state,
                     kit,
                     "revert-layout",
                     "Revert layout",
@@ -372,7 +381,11 @@ pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
             list = list.child(
                 Button::new(label)
                     .variant(ButtonVariant::Ghost)
-                    .disabled(!available || !state.direct_record_navigation_allowed())
+                    .disabled(
+                        !available
+                            || !state.direct_record_navigation_allowed()
+                            || !state.workspace_action_controls_enabled(),
+                    )
                     .on_press(move |state: &mut State| {
                         state.reopen_recent_gm_tab(&scope, layout_id, tab_id);
                     })
@@ -1250,6 +1263,7 @@ fn pane_content(state: &State, kit: &Kit, pane_id: Id, active: Option<&Tab>, foc
             .padding(12.)
             .gap(6.)
             .child(button(
+                state,
                 kit,
                 &format!("focus-pane-{pane_id}"),
                 if state.editor_archived(&tab.destination) {
@@ -2383,7 +2397,7 @@ fn pane_record_content(
                 }else{
                     crate::scene_editor::directory_view(directory,&crate::scene_editor::DirectoryScope{campaign_id:c.id.clone(),revision:state.revision},kit,"scene-library",State::scene_directory_event,state.blocked()||state.draft_dirty())
                 }
-            }else{col().w_full().padding(12.).child(button(kit,&format!("focus-pane-{pane_id}"),"Focus Scenes",true,true,Action::Focus{tab_id:tab.id}))}
+            }else{col().w_full().padding(12.).child(button(state, kit,&format!("focus-pane-{pane_id}"),"Focus Scenes",true,true,Action::Focus{tab_id:tab.id}))}
         }
         Destination::Record{record_kind:RecordKind::Scene,..}=>{
             if focused && state.editor_ready(&tab.destination){
@@ -2391,7 +2405,7 @@ fn pane_record_content(
                     browse:State::browse_scene_image,prepare:State::prepare_scene_image,cancel:State::cancel_image_job,image_ticket:state.image_job_ticket(),image_available:state.image_job_available(),image_cancel_available:state.image_job_cancel_available(),image_status:state.image_job_status().into(),apply:State::apply_scene,discard:State::discard_scene
                 },state.blocked(),state.workspace_input_blocked())
             }else{
-                col().w_full().padding(12.).child(heading(&title(state,&tab.destination))).child(if focused{muted("Accepted Scene unavailable; refresh explicitly.")}else{button(kit,&format!("focus-pane-{pane_id}"),"Focus Scene",true,true,Action::Focus{tab_id:tab.id})})
+                col().w_full().padding(12.).child(heading(&title(state,&tab.destination))).child(if focused{muted("Accepted Scene unavailable; refresh explicitly.")}else{button(state, kit,&format!("focus-pane-{pane_id}"),"Focus Scene",true,true,Action::Focus{tab_id:tab.id})})
             }
         }
         Destination::Directory{directory:DirectoryKind::Search}=>{
@@ -2400,14 +2414,14 @@ fn pane_record_content(
                 crate::record_search_view::record_search_view(&state.record_search,kit,"record-search",&context,state.search_actions_blocked(),
                     move |s:&mut State,g|s.search_lens(&input_owner,g),move |s:&mut State,event|s.search_event(&owner,event))
             }else{
-                col().w_full().padding(12.).child(button(kit,&format!("focus-pane-{pane_id}"),"Focus search",true,true,Action::Focus{tab_id:tab.id}))
+                col().w_full().padding(12.).child(button(state, kit,&format!("focus-pane-{pane_id}"),"Focus search",true,true,Action::Focus{tab_id:tab.id}))
             }
         }
         Destination::Directory{directory:DirectoryKind::Archive}=>{
             if focused && let Some(c)=&state.campaign && let Some(directory)=&state.archive_directory {
                 crate::record_lifecycle_view::lifecycle_directory_view(directory,kit,"record-archive",&c.id,state.revision,state.blocked()||state.draft_dirty(),State::archive_event)
             }else{
-                col().w_full().padding(12.).child(button(kit,&format!("focus-pane-{pane_id}"),"Focus archive",true,true,Action::Focus{tab_id:tab.id}))
+                col().w_full().padding(12.).child(button(state, kit,&format!("focus-pane-{pane_id}"),"Focus archive",true,true,Action::Focus{tab_id:tab.id}))
             }
         }
         Destination::Record { .. } if tab.destination.npc_id().is_some() => {
@@ -2427,7 +2441,7 @@ fn pane_record_content(
                     panel = panel
                         .child(muted("Read-only until this tab is focused."))
                         .child(text(npc.public_description()).font(type_::BODY).color(tint("#e8e3d8")).wrap())
-                        .child(if state.editor_archived(&tab.destination){muted("Archived record (read only). Restore it explicitly before editing.")}else if focused{muted("Accepted NPC notes unavailable; reopen or refresh explicitly.")}else{button(kit, &format!("focus-pane-{pane_id}"), "Focus to edit", true, true, Action::Focus { tab_id: tab.id })});
+                        .child(if state.editor_archived(&tab.destination){muted("Archived record (read only). Restore it explicitly before editing.")}else if focused{muted("Accepted NPC notes unavailable; reopen or refresh explicitly.")}else{button(state, kit, &format!("focus-pane-{pane_id}"), "Focus to edit", true, true, Action::Focus { tab_id: tab.id })});
                 } else {
                     panel = panel.child(muted("This record is unavailable."));
                 }
@@ -2435,7 +2449,7 @@ fn pane_record_content(
             }
         }
         Destination::Record { .. } if tab.destination.map_id().is_some() => {
-            if focused && state.active_map.is_some() && state.editor_ready(&tab.destination) && !state.editor_archived(&tab.destination) { crate::map_view::gm_map(state, kit) } else { col().w_full().padding(16.0).gap(12.0).child(heading(&title(state, &tab.destination))).child(button(kit, &format!("focus-pane-{pane_id}"), "Focus map", true, true, Action::Focus { tab_id: tab.id })) }
+            if focused && state.active_map.is_some() && state.editor_ready(&tab.destination) && !state.editor_archived(&tab.destination) { crate::map_view::gm_map(state, kit) } else { col().w_full().padding(16.0).gap(12.0).child(heading(&title(state, &tab.destination))).child(button(state, kit, &format!("focus-pane-{pane_id}"), "Focus map", true, true, Action::Focus { tab_id: tab.id })) }
         }
         Destination::Record {record_kind:RecordKind::Location|RecordKind::Faction,..} => {
             if focused && state.editor_ready(&tab.destination) {
@@ -2467,7 +2481,7 @@ fn pane_record_content(
                 }
             } else {
                 col().w_full().padding(16.).gap(12.).child(heading(&title(state,&tab.destination)))
-                    .child(if state.editor_archived(&tab.destination) {muted("Archived record (read only). Restore it explicitly before editing.")} else if focused {muted("Accepted record unavailable; open or refresh explicitly.")} else {button(kit,&format!("focus-pane-{pane_id}"),"Focus to edit",true,true,Action::Focus{tab_id:tab.id})})
+                    .child(if state.editor_archived(&tab.destination) {muted("Archived record (read only). Restore it explicitly before editing.")} else if focused {muted("Accepted record unavailable; open or refresh explicitly.")} else {button(state, kit,&format!("focus-pane-{pane_id}"),"Focus to edit",true,true,Action::Focus{tab_id:tab.id})})
             }
         }
         Destination::Record {record_kind:RecordKind::Item,..} => {
@@ -2485,7 +2499,7 @@ fn pane_record_content(
                 }))
             }else{
                 col().w_full().padding(16.).gap(12.).child(heading(&title(state,&tab.destination)))
-                    .child(if state.editor_archived(&tab.destination){muted("Archived item (read only). Restore it explicitly before editing.")}else if focused{muted("Accepted item unavailable; reopen or refresh explicitly.")}else{button(kit,&format!("focus-pane-{pane_id}"),"Focus to edit",true,true,Action::Focus{tab_id:tab.id})})
+                    .child(if state.editor_archived(&tab.destination){muted("Archived item (read only). Restore it explicitly before editing.")}else if focused{muted("Accepted item unavailable; reopen or refresh explicitly.")}else{button(state, kit,&format!("focus-pane-{pane_id}"),"Focus to edit",true,true,Action::Focus{tab_id:tab.id})})
             }
         }
         Destination::Directory {directory:DirectoryKind::Items} => {
@@ -2507,7 +2521,7 @@ fn pane_record_content(
                 })
             } else {
                 col().w_full().padding(16.).gap(12.).child(heading("Party inventory"))
-                    .child(if focused{muted("Accepted inventory unavailable; reopen or refresh explicitly.")}else{button(kit,&format!("focus-pane-{pane_id}"),"Focus to edit",true,true,Action::Focus{tab_id:tab.id})})
+                    .child(if focused{muted("Accepted inventory unavailable; reopen or refresh explicitly.")}else{button(state, kit,&format!("focus-pane-{pane_id}"),"Focus to edit",true,true,Action::Focus{tab_id:tab.id})})
             }
         }
         Destination::Directory { directory: directory_kind @ (DirectoryKind::Locations|DirectoryKind::Factions) } => {
@@ -2568,7 +2582,7 @@ fn pane_record_content(
                 col().w_full().gap(4.).child(history).child(content)
             }else{
                 col().w_full().padding(16.).gap(12.).child(heading(&title(state,&tab.destination)))
-                    .child(if state.editor_archived(&tab.destination){muted("Archived record (read only). Restore it explicitly before editing.")}else if focused{muted("Accepted story record unavailable; reopen or refresh explicitly.")}else{button(kit,&format!("focus-pane-{pane_id}"),"Focus to edit",true,true,Action::Focus{tab_id:tab.id})})
+                    .child(if state.editor_archived(&tab.destination){muted("Archived record (read only). Restore it explicitly before editing.")}else if focused{muted("Accepted story record unavailable; reopen or refresh explicitly.")}else{button(state, kit,&format!("focus-pane-{pane_id}"),"Focus to edit",true,true,Action::Focus{tab_id:tab.id})})
             }
         }
         Destination::Directory{directory:DirectoryKind::Sessions}=>story_directory(state,kit,pane_id,tab,crate::story_directory::Kind::Sessions),
@@ -2576,7 +2590,7 @@ fn pane_record_content(
         Destination::Directory { directory: DirectoryKind::Maps } => {
             let mut directory = col().w_full().padding(16.0).gap(10.0).child(heading("Maps"));
             if focused {directory=directory.child(crate::map_view::create_map_panel(state,kit));}
-            for (index,map) in state.map_directory.iter().enumerate() { directory = directory.child(button(kit, &format!("directory-{pane_id}-map-{index}"), &format!("{} · {} · {}×{}", map.name, map.kind, map.width,map.height), false, true, Action::Open { destination: Destination::map(map.id.clone()), pane_id: Some(pane_id) })); }
+            for (index,map) in state.map_directory.iter().enumerate() { directory = directory.child(button(state, kit, &format!("directory-{pane_id}-map-{index}"), &format!("{} · {} · {}×{}", map.name, map.kind, map.width,map.height), false, true, Action::Open { destination: Destination::map(map.id.clone()), pane_id: Some(pane_id) })); }
             directory
         }
         Destination::Directory { directory: DirectoryKind::Characters } => {
@@ -2593,6 +2607,7 @@ fn pane_record_content(
             if let Some(campaign) = &state.campaign {
                 for (index, npc) in campaign.npcs.iter().enumerate().filter(|(_,npc)|!campaign.is_archived("npc",&npc.id)) {
                     directory = directory.child(button(
+                        state,
                         kit, &format!("directory-{pane_id}-npc-{index}"), &npc.name, false, true,
                         Action::Open { destination: Destination::npc(npc.id.clone()), pane_id: Some(pane_id) },
                     ));
@@ -2665,12 +2680,13 @@ fn pane(
         })
     } else {
         strip
-    }
-    .build(kit)
-    .h(34.0)
-    .min_h(34.0)
-    .max_h(34.0)
-    .w_full();
+    };
+    let strip = strip.build(kit).h(34.0).min_h(34.0).max_h(34.0).w_full();
+    let strip = if state.workspace_action_controls_enabled() {
+        strip
+    } else {
+        strip.inert().opacity(0.55)
+    };
 
     let preview = state.docking_preview(pane_id);
     let dock_label = match preview {
@@ -2698,6 +2714,7 @@ fn pane(
         if tabs.len() > 1 {
             controls = controls
                 .child(button(
+                    state,
                     kit,
                     &format!("split-right-{pane_id}"),
                     "Split →",
@@ -2711,6 +2728,7 @@ fn pane(
                     },
                 ))
                 .child(button(
+                    state,
                     kit,
                     &format!("split-down-{pane_id}"),
                     "Split ↓",
@@ -2725,6 +2743,7 @@ fn pane(
                 ));
         }
         controls = controls.child(button(
+            state,
             kit,
             &format!("close-tab-{}", tab.id),
             "Close",
@@ -2734,6 +2753,7 @@ fn pane(
         ));
         for target in all_panes.iter().filter(|candidate| **candidate != pane_id) {
             controls = controls.child(button(
+                state,
                 kit,
                 &format!("move-tab-{}-to-{target}", tab.id),
                 &format!("Move to {target}"),
