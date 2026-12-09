@@ -364,11 +364,18 @@ def proof():
                         (OUT/(second+f"-attempt-{attempt}-content.png")).write_bytes((OUT/(second+"-content.png")).read_bytes())
                     (OUT/(second+f"-attempt-{attempt}.png")).write_bytes((OUT/(second+".png")).read_bytes())
                 raise AssertionError((first,second,"no pixel-identical settled crop"))
-            def scroll(tab,notches):
+            def scroll(tab,expected):
+                # Do not depend on coalescing two physical notch events:
+                # observe each intentional single-notch checkpoint exactly
+                # before a distinct next gesture.
+                initial=offset(tab)
+                before=len(actions())
+                assert expected==initial+240. and before==wire_count("workspace.apply")
                 pointer(910,720)
-                xdo("click","--repeat",notches,"--delay",35,5)
-                wait(lambda:offset(tab)>100)
-                time.sleep(.7)
+                xdo("click",5)
+                actual,points=settle_scroll(before,tab,initial,True,expected)
+                assert actual==expected
+                return actual,points
             wait(lambda:enabled("open-campaign"));click("open-campaign")
             wait(lambda:wire_count("campaign.open")==1);wait(lambda:enabled("stage-npc"))
             click("stage-npc");wait(lambda:wire_count("presentation.stage")==1)
@@ -379,9 +386,50 @@ def proof():
             return_gm_after_play(access,gm_ref)
             click("pause");wait(lambda:wire_count("presentation.pause")==1)
             capture(player_wid,"held-before")
-            # Real wheel input on the focused NPC outer viewport.
+            # Real wheel input on the focused NPC outer viewport. A Pause
+            # ACK may precede follow-up live reads and the visible remount.
+            # Admit this one initial wheel gesture only after the exact
+            # paused/elapsed state and current focused scroll geometry settle.
+            heartbeat_before=wire_count("presentation.heartbeat")
+            prior_actions=len(actions())
+            assert offset(NT)==0
+            def initial_wheel_ready():
+                history=wire()
+                if len(history)%2 or any(a["phase"]!="sent" or b["phase"]!="ack"
+                                        or a["method"]!=b["method"] or not b["ok"]
+                                        for a,b in zip(history[::2],history[1::2],strict=True)):
+                    return None
+                if wire_count("presentation.heartbeat")<=heartbeat_before or len(actions())!=prior_actions:
+                    return None
+                heartbeat=next(r for r in reversed(history) if r["phase"]=="ack" and r["method"]=="presentation.heartbeat")
+                elapsed=heartbeat["result"]["elapsedMs"]
+                expected_label=f"Checkpoint elapsed: {elapsed//1000} s"
+                if (keyed("presenter-status")["name"]!="Paused • Live held"
+                        or keyed("presenter-elapsed")["name"]!=expected_label
+                        or not enabled("npc-edit") or offset(NT)!=0):
+                    return None
+                ws=last_ws()["state"]["working"]
+                if ws["focusedPane"]!=PANE or ws["tree"]["kind"]!="pane" or ws["tree"]["activeTab"]!=NT:
+                    return None
+                candidates=[r for r in rows() if r["id"].startswith("directory-scroll-")
+                            and f"-{NT}-Record {{ record_kind: Npc," in r["id"] and r["id"].endswith("-true")]
+                if len(candidates)!=1:
+                    return None
+                viewport=candidates[0]
+                bounds=call(access,tuple(viewport["ref"]),COMPONENT,"GetExtents",GLib.Variant("(u)",(1,)))[0]
+                x,y,w,h=bounds
+                if not (w>0 and h>0 and x<910<x+w and y<720<y+h):
+                    return None
+                if find_ref(viewport["id"])!=tuple(viewport["ref"]) or wire()!=history:
+                    return None
+                return dict(heartbeatBefore=heartbeat_before,heartbeatAfter=wire_count("presentation.heartbeat"),
+                            elapsedMs=elapsed,elapsedLabel=expected_label,workspaceActionCount=prior_actions,
+                            tabId=NT,viewportKey=viewport["id"],viewportRef=list(viewport["ref"]),
+                            viewportBounds=bounds,pointer=[910,720],singleGesture=True)
+            wheel_admission=wait(initial_wheel_ready,seconds=30)
             prior=last_ws()
-            scroll(NT,2);ny=offset(NT);assert ny>100
+            ny,npc_wheel_points=scroll(NT,240.);assert ny==240.
+            (OUT/"initial-wheel-admission.json").write_text(json.dumps(wheel_admission,indent=2)+"\n")
             after=last_ws()
             assert prior["state"]["historyIndex"]==after["state"]["historyIndex"]
             assert len(prior["state"]["history"])==len(after["state"]["history"])
@@ -392,10 +440,11 @@ def proof():
             assert position(NT)==expected
             screenshot("npc-scrolled")
             wait_action(key_tab(CT),"focus")
-            scroll(CT,1);cy=offset(CT);assert cy>100
+            cy,thread_wheel_points=scroll(CT,240.);assert cy==240.
             screenshot("thread-scrolled")
             wait_action(key_tab(ST),"focus")
-            scroll(ST,2);sy=offset(ST);assert sy>cy+100
+            _,session_first_wheel_points=scroll(ST,240.)
+            sy,session_second_wheel_points=scroll(ST,480.);assert sy==480. and sy>cy+100
             screenshot("session-scrolled")
             wait_action(key_tab(NT),"focus")
             assert offset(NT)==ny
@@ -545,7 +594,9 @@ def proof():
             pixel_diff=subprocess.run(["compare","-metric","AE",str(OUT/"held-before.png"),str(OUT/"held-after.png"),"null:"],capture_output=True,text=True)
             assert pixel_diff.returncode==0,pixel_diff.stderr
             click("stop");wait(lambda:wire_count("presentation.stop")==1 and not window("Player preview"))
-            (OUT/"measurements.json").write_text(json.dumps(dict(session=sy,thread=cy,npc=ny,npc_clean=original_y,edit_clean=edit_y,edit_interaction=input_y,reveal_scroll_points=reveal_points,restore_scroll_points=restore_points,expose_input_points=expose_input_points,dirty_scroll_points=dirty_points,dirty_draft_retained=True,session_tab=ST,thread_tab=CT,npc_tab=reopened,native_sha256=HASHES["native"],host_sha256=HASHES["host"]),indent=2))
+            (OUT/"measurements.json").write_text(json.dumps(dict(session=sy,thread=cy,npc=ny,npc_initial_wheel_points=npc_wheel_points,
+                thread_initial_wheel_points=thread_wheel_points,session_first_wheel_points=session_first_wheel_points,
+                session_second_wheel_points=session_second_wheel_points,npc_clean=original_y,edit_clean=edit_y,edit_interaction=input_y,reveal_scroll_points=reveal_points,restore_scroll_points=restore_points,expose_input_points=expose_input_points,dirty_scroll_points=dirty_points,dirty_draft_retained=True,session_tab=ST,thread_tab=CT,npc_tab=reopened,native_sha256=HASHES["native"],host_sha256=HASHES["host"]),indent=2))
         finally:
             for p in reversed(PROCESSES):
                 if p.poll() is None:p.terminate()
@@ -584,9 +635,20 @@ assert all(b>a for a,b in zip([0.]+restore,restore)),restore
 assert all(b>a for a,b in zip([m["edit_clean"]]+expose,expose)),expose
 assert all(b<a for a,b in zip([m["edit_interaction"]]+points,points)),points
 extra=reveal+restore+expose+points
-assert [action["kind"] for action in actions]==["setPosition","focus","setPosition","focus","setPosition","focus","navigate","navigate","navigate","navigate","close","reopen","split","move"]+["setPosition"]*len(extra)+["saveLayout"]
-assert [a["tabId"] for a in actions if a["kind"]=="setPosition"]==[NT,CT,ST]+[m["npc_tab"]]*len(extra)
-assert [a["position"]["scrollY"] for a in actions if a["kind"]=="setPosition"]==[m["npc_clean"],m["thread"],m["session"]]+extra
+npc_initial=m["npc_initial_wheel_points"];thread_initial=m["thread_initial_wheel_points"]
+session_first=m["session_first_wheel_points"];session_second=m["session_second_wheel_points"]
+for initial,witness,final in ((0.,npc_initial,240.),(0.,thread_initial,240.),
+                               (0.,session_first,240.),(240.,session_second,480.)):
+    assert 1<=len(witness)<=8 and witness[-1]==final
+    assert all(b>a for a,b in zip([initial]+witness,witness)),witness
+assert (m["npc_clean"],m["thread"],m["session"])==(240.,240.,480.)
+session_initial=session_first+session_second
+initial_actions=(["setPosition"]*len(npc_initial)+["focus"]
+                 +["setPosition"]*len(thread_initial)+["focus"]
+                 +["setPosition"]*len(session_initial))
+assert [action["kind"] for action in actions]==initial_actions+["focus","navigate","navigate","navigate","navigate","close","reopen","split","move"]+["setPosition"]*len(extra)+["saveLayout"]
+assert [a["tabId"] for a in actions if a["kind"]=="setPosition"]==[NT]*len(npc_initial)+[CT]*len(thread_initial)+[ST]*len(session_initial)+[m["npc_tab"]]*len(extra)
+assert [a["position"]["scrollY"] for a in actions if a["kind"]=="setPosition"]==npc_initial+thread_initial+session_initial+extra
 # Every checkpoint is an exact independently read-back position-only
 # mutation on the intended focused record. Reconstruct the whole raw status
 # rather than allowing arbitrary workspace writes in the dirty interval.
