@@ -121,6 +121,22 @@ def journey(name,window,at,tree_times=None,proxy_mode="pass-through"):
     scroll(49.2,1100)
     tap(50.4,"resume")
     tap(53.4,"stop")
+    # Leave explicit receipt/render admission for the Thread editor open,
+    # Configure, and separate permission toggle. These actions each retain
+    # their original order and are never automatically retried.
+    if proxy_mode=="pass-through":
+        def shifted(t):
+            return t+sum(delay for boundary,delay in ((25,1.5),(28,2.0),(30,2.5)) if t>=boundary)
+        for event in e:
+            event["t"]=shifted(event["t"])
+        at=shifted(at)
+        if tree_times:
+            times=[shifted(float(t)) for t in tree_times.split(",")]
+            if name=="gm":
+                # Before Configure (31.5), then after accepted Configure
+                # and before Reveal (36.0), on the very same GUI run.
+                times += [30.5,35.0]
+            tree_times=",".join(str(t) for t in sorted(times))
     script=package.parent/"journey.json";script.write_text(json.dumps({"events":e}))
     wire=out/(name+"-wire.jsonl")
     env=dict(os.environ,CAMPAIGN_HOST=str(proxy),CAMPAIGN_REAL_HOST=str(host),
@@ -158,7 +174,23 @@ if mode=="probe":
 elif mode in ("all","gm"):
     # A GM run verifies explicit controls and full authoritative readback.
     package,item,thread,archived,original,tree,wire=journey("gm","gm",55.0,"6.8,8.8,10.8,12.8,20.1,35.5,37.5,45.5,49.0")
-    g=[json.loads((out/f"gm.{i}.json").read_text())for i in range(9)]
+    all_g=[json.loads((out/f"gm.{i}.json").read_text())for i in range(11)]
+    def enabled_label(tree,key,label):
+        rows=[x for x in tree["elements"] if x.get("key")==key and not x.get("exiting",False)]
+        assert len(rows)==1 and rows[0].get("focusable"),rows
+        def nodes(node):
+            yield node
+            for child in node.get("children",[]):
+                yield from nodes(child)
+        ax=[node for node in nodes(tree["accessibility"]) if node.get("key")==key]
+        assert len(ax)==1 and ax[0].get("name")==label and "click" in ax[0].get("actions",[]) and "disabled" not in ax[0].get("states",[]),ax
+    pending,ready=all_g[5:7]
+    for admitted in (pending,ready):
+        assert "PRIVATE_THREAD_TITLE" in json.dumps(admitted) and THREAD_TITLE in json.dumps(admitted) and THREAD_DESC in json.dumps(admitted),admitted
+        assert has(admitted,"stage-card-unavailable")
+    enabled_label(pending,"public-card-configure","Apply public text")
+    enabled_label(ready,"public-card-permission","Reveal card")
+    g=all_g[:5]+all_g[7:]
     assert sent(wire,"record.publicCard.set")==2 and sent(wire,"record.publicCard.reveal")==3,wire
     assert sent(wire,"campaign.save")==3 and sent(wire,"presentation.stage")==2,wire
     assert sent(wire,"presentation.layers.apply")==2 and sent(wire,"presentation.pause")==1 and sent(wire,"presentation.resume")==1 and sent(wire,"presentation.stop")==1,wire

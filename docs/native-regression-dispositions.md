@@ -212,3 +212,12 @@ The current parity branch will run the expanded suite separately.
   `62540b66326f752039e7f61fbceb5b16afd1ffc6d3d8edbe7748ca3f6a3d39fe`,
   `5d92eb0fc0c437e85f77a6badf61c5bcbd31e9be625dd74f12c2fa9424ef7581`,
   `abac986d91eb2d8be664766dd5690f6d6bb4839cbe959ebdc747fb7d8fd091be`.
+
+- The parity public-card regression now separately verifies exact Thread
+  configure admission, draft/private text and Reveal admission, before the
+  existing saved-only staging and paused revocation/readback assertions. All
+  normal and uncertainty journeys passed on the integrated candidate in
+  242.45 seconds; held output remained exact, no unauthorized publication,
+  automatic retry or persisted change on adverse receipts. The completed
+  relationship/map-fog/public-card focused report (3/3 PASS) SHA-256 is
+  `a3428436571c1dfe1f85b38288feedbcaed7084623f7f3e2850787d7c21cf931`.
