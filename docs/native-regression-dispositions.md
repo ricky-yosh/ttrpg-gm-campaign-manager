@@ -203,3 +203,12 @@ The current parity branch will run the expanded suite separately.
   measurements SHA-256 is
   `cb3c104d67cd2ecdee210c48a896607510c2680dde441d767feb5723863e495d`.
   This is private virtual-X11 evidence; physical display still gated.
+
+- The parity focused map/fog regression retained exact coordinates, two
+  acknowledged updates and explicit Save ordering, held player pixels and
+  independent persisted data. The independently reviewed same-run wire
+  recorder and readiness correction passed on the integrated pair in
+  218.93 seconds. Held/Next/Resume exact ledger hashes respectively:
+  `62540b66326f752039e7f61fbceb5b16afd1ffc6d3d8edbe7748ca3f6a3d39fe`,
+  `5d92eb0fc0c437e85f77a6badf61c5bcbd31e9be625dd74f12c2fa9424ef7581`,
+  `abac986d91eb2d8be664766dd5690f6d6bb4839cbe959ebdc747fb7d8fd091be`.
