@@ -71,6 +71,12 @@ write("save-path", package)
 tap("save-campaign")  # Applies local draft, saves an unused package.
 (work / "first-save-at.txt").write_text(str(t - 0.2))
 tap("npc-edit")
+# Observe the editor after it has had time to render. The script driver resolves
+# keyed actions synchronously; the prior 180 ms gap was shorter than occasional
+# Rune frame stalls after saving this package.
+pending_edit_tree_at = t + 0.8
+(work / "pending-edit-tree-at.txt").write_text(str(pending_edit_tree_at))
+t += 1.2
 write("description-field", "A retained draft.", replace=True)
 write("open-path", package)
 tap("open-campaign")
@@ -103,6 +109,7 @@ PY
 "$binary" --realtime --window gm --size "$gm_size" --scale 1 --script "$work/firstsav.json" --at "$(cat "$work/first-save-at.txt")" \
   --snap "$out/first-save.png" --tree "$out/first-save.json"
 "$binary" --realtime --window gm --size "$gm_size" --scale 1 --script "$work/pendingx.json" --at "$(cat "$work/pending-at.txt")" \
+  --tree-at "$(cat "$work/pending-edit-tree-at.txt")" \
   --snap "$out/pending.png" --tree "$out/pending.json"
 "$binary" --realtime --window gm --size "$gm_size" --scale 1 --script "$work/lifecycle.json" --at "$(cat "$work/lifecycle-at.txt")" \
   --snap "$out/reopened.png" --tree "$out/reopened.json"
@@ -196,6 +203,8 @@ assert names["selected-npc"] == "Rook" and "npc-edit" in names, names
 assert "A trusted guide." in json.dumps(first_save)
 assert "UNSAVED CHANGES" not in json.dumps(first_save)
 assert "reconcile" not in names["status"].lower(), names
+pending_edit = json.loads((out / "pending.0.json").read_text())
+assert any(el.get("key") == "description-field" for el in pending_edit["elements"]), pending_edit
 pending, names = tree("pending")
 assert "unsaved-confirmation" in json.dumps(pending), names
 assert "A retained draft." in json.dumps(pending)
