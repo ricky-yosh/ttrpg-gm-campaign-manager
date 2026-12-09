@@ -55,3 +55,38 @@ Pinned host SHA-256:
 Native decoding/rendering and actual held/revoke/reopen proof use a separate
 integration slice; no physical monitor or owner campaign qualification is
 claimed by the headless results.
+
+## Native directory rendering and actual acceptance
+
+The Rune client decodes the closed relation/name DTO, rejects wrong-directory
+kind and private fields, bounds entries to 64 summaries each and 256 total,
+and counts escaped directory JSON without allocating a second serialized
+buffer. Earlier entries with omitted links still decode in all three kinds.
+Rendering is read-only: positional keys, relation labels and public names,
+with no GM authoring identity, click, navigation, role or private payload.
+
+The final actual private X11/AT-SPI run used separate synthetic packages for
+selected cards, Factions directory and Locations directory. Stage/Play before
+Save showed no newly authorized summary. Saving projected the authorized
+faction relations or public map titles. Paused revoke+Save kept the entire
+held Player frame byte-identical; Resume showed only the surviving authorized
+summary. Stop and fresh reopen/Play verified saved state. Independent raw
+campaign readback, exact link permission mutation/save sequence, private
+canaries and all original selected-card uncertainty checks passed.
+
+- Attestation report SHA-256 `f84acd9a442b6a2ece246132cf5c22ddffe50c4f6e1a4ec696e5e09191e21837`.
+- Exact host SHA-256 `977b478bf384890e525e85e6e6b988d14294c3346a9e6c54c95180d33e876edf`.
+- Exact native SHA-256 `46e2a6f989c3b5a63055d6839a55a065190b3501b482b71b6bb4b5402d23a908`.
+- Exact verifier SHA-256 `37be06e22d803a4cd461a2c558fe760a927e8f229abe238a281b23dbbbb3b71b`.
+- Faction held-before/after PNG SHA-256 `4efc38135fefe648670e4847e3e74aaa880c98a78c9b4b8b690dc32fa4a948e7` (identical).
+- Location held-before/after PNG SHA-256 `8c759e2b7d4d72dee78604f02fa374149fda33205fcf1b68c84d1bc4b3fe547f` (identical).
+- Independent faction and location readback SHA-256 respectively
+  `0d5eca41ce064cc80f9aaaf000d295ff162df67dda35c39e85884645191d582a` and
+  `fd5f1ee26334db6ec66298d0bba1db2196a2af16b36f2ccf8e32913786e14f48`.
+- Retained synthetic evidence `/tmp/player-links-attested-final`.
+
+Full integrated native default/all-feature tests each passed 507 (two
+ignored), strict Clippy passed both, formatting and locked build passed.
+This is a bounded native directory and selected-card proof, not arbitrary
+player navigation, chart publication, physical monitor or all-current-suite
+acceptance.

@@ -27,6 +27,29 @@ use std::{
     process::Command,
 };
 
+const MAX_DIRECTORY_RELATION_SUMMARIES: usize = 256;
+// The core limits each serialized base frame to 32 MiB. Reserve room for the
+// directory envelope while counting its escaped entry JSON without allocation.
+const MAX_PUBLIC_DIRECTORY_JSON_BYTES: usize = 32 * 1024 * 1024 - 128;
+
+struct BoundedJsonWriter {
+    bytes: usize,
+}
+impl std::io::Write for BoundedJsonWriter {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        self.bytes = self
+            .bytes
+            .checked_add(buffer.len())
+            .filter(|size| *size <= MAX_PUBLIC_DIRECTORY_JSON_BYTES)
+            .ok_or_else(|| std::io::Error::other("public directory JSON limit exceeded"))?;
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 mod overview;
 use overview::{OverviewState, SummaryMapList};
 
@@ -494,7 +517,10 @@ impl<'de> Deserialize<'de> for PublicFrame {
             Composition(Composed),
         }
         Ok(match Wire::deserialize(d)? {
-            Wire::Base(base) => Self::Base(base),
+            Wire::Base(base) => {
+                Self::validate_directory(&base).map_err(serde::de::Error::custom)?;
+                Self::Base(base)
+            }
             Wire::Composition(Composed {
                 kind: Tag::Composition,
                 base,
@@ -503,6 +529,7 @@ impl<'de> Deserialize<'de> for PublicFrame {
                 hint,
                 viewport,
             }) => {
+                Self::validate_directory(&base).map_err(serde::de::Error::custom)?;
                 if spotlight.is_none() && presence.is_none() && hint.is_none() && viewport.is_none()
                 {
                     return Err(serde::de::Error::custom(
@@ -525,6 +552,51 @@ impl<'de> Deserialize<'de> for PublicFrame {
 }
 
 impl PublicFrame {
+    fn validate_directory(base: &PublicBaseFrame) -> Result<(), String> {
+        if let PublicBaseFrame::Directory {
+            directory_kind,
+            entries,
+        } = base
+        {
+            // Count escaped typed JSON without allocating a second directory
+            // string. Reserve space for the small enclosing frame object.
+            serde_json::to_writer(&mut BoundedJsonWriter { bytes: 0 }, entries)
+                .map_err(|_| "Public directory JSON budget exceeded.".to_owned())?;
+            let mut summaries = 0usize;
+            for entry in entries {
+                if entry.links.is_empty() {
+                    continue;
+                }
+                for link in &entry.links {
+                    let valid = match directory_kind {
+                        DirectoryKind::Factions => !matches!(
+                            link.kind,
+                            crate::player_link_editor::Relation::MapOf
+                                | crate::player_link_editor::Relation::AppearsOn
+                        ),
+                        DirectoryKind::Locations => matches!(
+                            link.kind,
+                            crate::player_link_editor::Relation::MapOf
+                                | crate::player_link_editor::Relation::AppearsOn
+                        ),
+                        DirectoryKind::Characters => false,
+                    };
+                    if !valid {
+                        return Err(
+                            "Public directory relationship kind does not match its directory."
+                                .into(),
+                        );
+                    }
+                }
+                summaries = summaries
+                    .checked_add(entry.links.len())
+                    .filter(|n| *n <= MAX_DIRECTORY_RELATION_SUMMARIES)
+                    .ok_or("Directory relationship summary limit exceeded.")?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn has_hint(&self) -> bool {
         matches!(self, Self::Composition(composition) if composition.hint.is_some())
     }
@@ -1902,6 +1974,109 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Package
         let control: PresenterControl = serde_json::from_value(future_status.clone()).unwrap();
         assert_eq!(control.status, Playback::Live);
         assert!(serde_json::from_value::<PresenterStatus>(future_status).is_err());
+    }
+
+    #[test]
+    fn public_directories_accept_safe_links_and_reject_wrong_scope_or_private_shapes() {
+        for directory_kind in ["factions", "locations", "characters"] {
+            let old = json!({
+                "kind":"directory","directoryKind":directory_kind,"entries":[
+                    {"name":"A","description":"","imageUrl":null}
+                ]
+            });
+            let old_frame: PublicFrame = serde_json::from_value(old).unwrap();
+            let PublicBaseFrame::Directory { entries, .. } = old_frame.base() else {
+                panic!("expected directory")
+            };
+            assert!(entries[0].links.is_empty());
+        }
+
+        let safe = json!({
+            "kind":"directory","directoryKind":"factions","entries":[
+                {"name":"A","description":"","imageUrl":null,"links":[
+                    {"kind":"ally","name":"B"},
+                    {"kind":"member","name":"Guide"}
+                ]}
+            ]
+        });
+        assert!(serde_json::from_value::<PublicFrame>(safe).is_ok());
+        let safe_location = json!({
+            "kind":"directory","directoryKind":"locations","entries":[
+                {"name":"Harbor","description":"","imageUrl":null,"links":[
+                    {"kind":"mapOf","name":"Public Atlas"},
+                    {"kind":"appearsOn","name":"Public Atlas"}
+                ]}
+            ]
+        });
+        assert!(serde_json::from_value::<PublicFrame>(safe_location).is_ok());
+        let over_budget = json!({
+            "kind":"directory","directoryKind":"locations","entries":
+                (0..5).map(|i| json!({"name":format!("Harbor {i}"),"description":"","imageUrl":null,"links":
+                    (0..64).map(|_| json!({"kind":"mapOf","name":"Public Atlas"})).collect::<Vec<_>>()
+                })).collect::<Vec<_>>()
+        });
+        assert!(serde_json::from_value::<PublicFrame>(over_budget).is_err());
+        for count in [0, 65] {
+            let invalid = json!({
+                "kind":"directory","directoryKind":"locations","entries":[
+                    {"name":"Harbor","description":"","imageUrl":null,"links":
+                        (0..count).map(|_| json!({"kind":"mapOf","name":"Public Atlas"})).collect::<Vec<_>>()
+                    }
+                ]
+            });
+            assert!(serde_json::from_value::<PublicFrame>(invalid).is_err());
+        }
+        let wrong_scope = json!({
+            "kind":"directory","directoryKind":"characters","entries":[
+                {"name":"A","description":"","imageUrl":null,"links":[{"kind":"ally","name":"B"}]}
+            ]
+        });
+        assert!(serde_json::from_value::<PublicFrame>(wrong_scope).is_err());
+        for (directory_kind, relation) in [
+            ("factions", "mapOf"),
+            ("locations", "ally"),
+            ("characters", "member"),
+        ] {
+            let wrong_relation = json!({
+                "kind":"directory","directoryKind":directory_kind,"entries":[
+                    {"name":"A","description":"","imageUrl":null,"links":[{"kind":relation,"name":"Counterpart"}]}
+                ]
+            });
+            assert!(serde_json::from_value::<PublicFrame>(wrong_relation).is_err());
+        }
+        for field in ["id", "role", "label", "privateNotes"] {
+            let mut invalid = json!({
+                "kind":"directory","directoryKind":"factions","entries":[
+                    {"name":"A","description":"","imageUrl":null,"links":[{"kind":"member","name":"Guide"}]}
+                ]
+            });
+            invalid["entries"][0]["links"][0][field] = json!("PRIVATE");
+            assert!(
+                serde_json::from_value::<PublicFrame>(invalid).is_err(),
+                "{field}"
+            );
+        }
+        let wrong_relation = json!({
+            "kind":"directory","directoryKind":"factions","entries":[
+                {"name":"A","description":"","imageUrl":null,"links":[{"kind":"mapOf","name":"Map"}]}
+            ]
+        });
+        assert!(serde_json::from_value::<PublicFrame>(wrong_relation).is_err());
+    }
+
+    #[test]
+    fn directory_json_writer_counts_escaped_bytes_and_rejects_excess() {
+        let text = "\n\"";
+        let exact = serde_json::to_vec(&text).unwrap().len();
+        let mut accepted = BoundedJsonWriter {
+            bytes: MAX_PUBLIC_DIRECTORY_JSON_BYTES - exact,
+        };
+        serde_json::to_writer(&mut accepted, &text).unwrap();
+        assert_eq!(accepted.bytes, MAX_PUBLIC_DIRECTORY_JSON_BYTES);
+        let mut rejected = BoundedJsonWriter {
+            bytes: MAX_PUBLIC_DIRECTORY_JSON_BYTES - exact + 1,
+        };
+        assert!(serde_json::to_writer(&mut rejected, &text).is_err());
     }
 
     #[test]

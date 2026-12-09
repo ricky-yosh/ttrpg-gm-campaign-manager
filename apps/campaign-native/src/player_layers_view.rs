@@ -3,6 +3,7 @@
 //! never loads an image from its URL. The worker supplies bounded validated
 //! public pixels; unavailable or unsupported images use explicit placeholders.
 
+use crate::player_link_editor::Summary;
 use crate::public_card_images::{ImageSlot, PublicCardImages};
 use rune::{El, ScrollSpec, TextStyle, col, color::hex, el, row, text};
 use serde::{Deserialize, Deserializer, Serialize, de};
@@ -25,12 +26,18 @@ impl DirectoryKind {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct DirectoryEntry {
     pub name: String,
     pub description: String,
     pub image_url: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::player_link_editor::directory_summaries"
+    )]
+    pub links: Vec<Summary>,
 }
 
 /// Only explicitly public cards can occupy a spotlight. A base
@@ -288,6 +295,13 @@ pub(crate) fn directory_view(
         }
         if !entry.description.is_empty() {
             card = card.child(body(&entry.description, if full { 15.0 } else { 12.0 }));
+        }
+        if !entry.links.is_empty() {
+            card = card.child(crate::player_link_editor::summary_view(
+                &entry.links,
+                &format!("{key}-directory-links-{index}"),
+                full,
+            ));
         }
         list = list.child(card);
     }
@@ -674,6 +688,55 @@ mod tests {
         }
     }
 
+    #[test]
+    fn directory_relationships_are_typed_and_old_frames_decode() {
+        let old: Base = serde_json::from_value(json!({
+            "kind":"directory","directoryKind":"factions","entries":[
+                {"name":"A","description":"","imageUrl":null}
+            ]
+        }))
+        .unwrap();
+        let Base::Directory { entries, .. } = old;
+        assert!(entries[0].links.is_empty());
+
+        let public: Base = serde_json::from_value(json!({
+            "kind":"directory","directoryKind":"factions","entries":[
+                {"name":"A","description":"","imageUrl":null,"links":[
+                    {"kind":"ally","name":"B"},
+                    {"kind":"member","name":"Guide"}
+                ]}
+            ]
+        }))
+        .unwrap();
+        let Base::Directory { entries, .. } = public;
+        assert_eq!(entries[0].links.len(), 2);
+        assert_eq!(entries[0].links[0].name, "B");
+        for canary in ["id", "role", "label", "privateNotes"] {
+            let mut malformed = json!({
+                "kind":"directory","directoryKind":"factions","entries":[
+                    {"name":"A","description":"","imageUrl":null,"links":[
+                        {"kind":"member","name":"Guide"}
+                    ]}
+                ]
+            });
+            malformed["entries"][0]["links"][0][canary] = json!("PRIVATE");
+            assert!(
+                serde_json::from_value::<Base>(malformed).is_err(),
+                "{canary}"
+            );
+        }
+        let wrong_kind = json!({
+            "kind":"directory","directoryKind":"factions","entries":[
+                {"name":"A","description":"","imageUrl":null,"links":[
+                    {"kind":"mapOf","name":"Map"}
+                ]}
+            ]
+        });
+        // DirectoryEntry is shared by all three directory kinds. The actual
+        // public envelope enforces the cross-field kind constraint.
+        assert!(serde_json::from_value::<crate::client::PublicFrame>(wrong_kind).is_err());
+    }
+
     fn view(state: &Composition<Base>, _: &mut Cx<Composition<Base>>) -> El {
         let Base::Directory {
             directory_kind,
@@ -741,5 +804,20 @@ mod tests {
         assert!(runtime.find("fixture-entry-0").is_some());
         assert!(runtime.find("fixture-presence-0").is_some());
         assert!(runtime.find("fixture-hint-Characters").is_some());
+    }
+
+    #[test]
+    fn faction_directory_renders_public_relationship_summary() {
+        let mut value = fixture();
+        value["base"]["directoryKind"] = serde_json::json!("factions");
+        value["base"]["entries"][0]["links"] = serde_json::json!([
+            {"kind":"ally","name":"Public Ally"}
+        ]);
+        let state: Composition<Base> = serde_json::from_value(value).unwrap();
+        let mut runtime = Runtime::new(state, view, (900.0, 700.0), Env::new(true, 1.0));
+        for _ in 0..30 {
+            runtime.frame(1.0 / 60.0);
+        }
+        assert!(runtime.find("fixture-directory-links-0-link-0").is_some());
     }
 }
