@@ -277,7 +277,11 @@ pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
                         format!("Recently closed ({})", status.state.recently_closed.len())
                     })
                     .variant(ButtonVariant::Ghost)
-                    .disabled(recent_scope.is_none() || status.state.recently_closed.is_empty())
+                    .disabled(
+                        recent_scope.is_none()
+                            || status.state.recently_closed.is_empty()
+                            || !state.workspace_action_controls_enabled(),
+                    )
                     .on_press(move |state: &mut State| {
                         if let Some(scope) = &recent_scope {
                             state.toggle_recent_gm_tabs(scope);
@@ -406,6 +410,7 @@ pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
             action_button(kit, key, title, primary, move |state| {
                 state.report(move |state| state.confirm_workspace(value))
             })
+            .disabled(state.blocked())
         };
         let mut confirmation = row()
             .key("workspace-confirmation")

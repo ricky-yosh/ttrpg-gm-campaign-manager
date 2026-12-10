@@ -3073,11 +3073,13 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
     let gm = state.shell_mode == shell_shortcuts::Mode::Gm || state.editor_conflict.is_some();
     if gm {
         if let Some(toolbar) = workspace_view::toolbar(state, &kit) {
-            layout = layout.child(if state.blocked() {
-                toolbar.inert()
-            } else {
-                toolbar
-            });
+            layout = layout.child(
+                if state.blocked() && !state.workspace_toolbar_name_input_only() {
+                    toolbar.inert()
+                } else {
+                    toolbar
+                },
+            );
         }
         layout = layout.child(presenter_panel(state, &kit));
     }

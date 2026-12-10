@@ -68,3 +68,12 @@ read-only canonical hierarchy. The arbitrary legacy named subgroup,
 reporting and chart design remains an owner decision, not silently
 implemented or deferred as a complete chart. Preserve original data and
 legacy app until all cutover gates pass.
+
+The registered selected-case wrapper also passed in 36.72 seconds on
+clean source commit `d5c4c0f` and the same isolated exact binary pair.
+Wrapper report `ed3656afe1ab1d03b29ba50cc13bdecbbba342b100c0ac9ca2a12101c73939d0`;
+inner report `f456ed5efa6ad9a847202e1e1d3c2198b10b3d911a5b5995d8866d8a47542761`;
+wire `5a966defdba7f8ad44a0ac39737ae88fbe6db1df5d4e1a2e31d340b64999165d`.
+Evidence `/tmp/native-parity-d5c4c0f-faction-outline-registry/evidence`.
+Independent review confirmed the registered verifier's argument-only
+adaptation preserved the scenario and assertions.

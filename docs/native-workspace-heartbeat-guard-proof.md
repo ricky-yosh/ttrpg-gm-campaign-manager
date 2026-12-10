@@ -50,3 +50,41 @@ control: the feedback message itself is verified by the deterministic State
 tests. The actual proof independently establishes that the normal guard and
 permitted local editor input still work. No physical hardware or full suite
 release claim follows.
+
+## Local layout-name input during the exact checkpoint
+
+The extended actual journey exposed a separate defect: the whole toolbar
+was inert during an elapsed-only heartbeat, so the local Layout name
+field could not accept focus even though it is not a host mutation.
+The narrow fix keeps the toolbar mounted and interactive only for the
+exact exclusive heartbeat or lifecycle-recovery checkpoint. Every
+authoritative toolbar action remains individually disabled, including
+Recently closed, and pending workspace confirmations retain their own
+normal decision guard. No workspace action is queued or replayed.
+
+The exact isolated source passed 635 native tests (zero failed, two
+ignored), including real Rune local-input coverage for both checkpoint
+types and the normal confirmation Cancel path; native format, strict
+Clippy and locked default-off build passed. Headless all-feature tests
+passed (332), with root format and strict Clippy; both combined-source
+format checks passed. The final
+combined candidate's full checks remain a separate release gate.
+
+The extended real X11 verifier passed on native
+`693aedeee32144ef0864abfeec719325b426f4a629fc58ff61f6f8f4872a56f8`,
+host `115cff5a0e224da6478324e3e3388ebd7b49f676d21a5cd4d4e4554dc733d770`.
+Independent evidence review verified the exact editable and focused
+local layout-name literal, GM X focus, genuine heartbeat still held,
+and all authoritative toolbar actions disabled. The original Session
+input remains functional; 41 matching successful wire pairs close with
+exactly one workspace Focus after release and explicit Discard, no
+workspace mutation while held, exact fresh raw/history/workspace
+readback, and stopped presentation with null live output. The held
+Player rasters remain identical and private content absent.
+
+Evidence `/tmp/native-parity-workspace-toolbar-input-v2/gui-evidence`;
+report `e2a0876554081febfe53f6c4ab44d59846c4592f1fad80445c14f9a430c50ee5`;
+wire `7d8b50ffaa27c4a9aad68def02847668afdcbe3e6a95cf0a001095ae05822aea`;
+held local input `d600556e66d4bdb8dccdc57462a01dfddb020ece52990342de0293302baaa877`;
+verifier `d37d51cb58a05fec220a1fb023790f2898caa4d775874f72f4cfa11d33ed2fc8`.
+This is synthetic Linux X11 evidence, not physical projector acceptance.

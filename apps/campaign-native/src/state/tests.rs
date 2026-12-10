@@ -4448,6 +4448,71 @@ fn mark_test_elapsed(ui: &mut State) -> crate::host_worker::Ticket {
 }
 
 #[test]
+fn heartbeat_and_recovery_keep_only_local_layout_name_input_interactive_in_rune() {
+    for recovery in [false, true] {
+        let mut ui = npc_editor_fixture();
+        if !recovery {
+            held_edit_test_setup(&mut ui);
+        }
+        let release = hold_test_worker(&mut ui);
+        let ticket = if recovery {
+            let ticket = ui.worker.as_ref().unwrap().outstanding().unwrap().clone();
+            ui.auto_recovery_pending = Some(ticket.clone());
+            ticket
+        } else {
+            mark_test_elapsed(&mut ui)
+        };
+        assert!(ui.workspace_toolbar_name_input_only());
+        assert!(!ui.workspace_action_controls_enabled());
+
+        let mut rt = rune::Runtime::new(ui, crate::view, (1500., 1000.), rune::Env::new(true, 1.));
+        settle_inventory(&mut rt);
+        assert!(
+            rt.find("layout-name").is_some(),
+            "local name input remains mounted"
+        );
+        assert!(
+            rt.find("workspace-search").is_some(),
+            "toolbar remains mounted"
+        );
+        assert!(!rt.state.workspace_action_controls_enabled());
+        let (x, y) = rt.find("layout-name").expect("layout name input");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle_inventory(&mut rt);
+        rt.paste("held-checkpoint-layout-name");
+        settle_inventory(&mut rt);
+        assert_eq!(rt.state.layout_name.text, "held-checkpoint-layout-name");
+        assert_eq!(
+            rt.state.worker.as_ref().unwrap().outstanding(),
+            Some(&ticket)
+        );
+        assert!(rt.state.pending.is_none() && rt.state.pending_workspace.is_none());
+
+        rt.state
+            .request_workspace_action(crate::workspace::Action::SaveLayoutAs {
+                name: "must-not-dispatch".into(),
+            });
+        assert_eq!(
+            rt.state.worker.as_ref().unwrap().outstanding(),
+            Some(&ticket)
+        );
+        assert!(rt.state.pending.is_none() && rt.state.pending_workspace.is_none());
+        assert!(
+            rt.state
+                .model
+                .status
+                .contains("Background checkpoint in progress")
+        );
+
+        rt.state.heartbeat_pending = None;
+        rt.state.auto_recovery_pending = None;
+        release_test_worker(&mut rt.state, release);
+    }
+}
+
+#[test]
 fn workspace_action_controls_disable_without_inerting_local_editor_during_heartbeat() {
     let mut ui = npc_editor_fixture();
     held_edit_test_setup(&mut ui);
@@ -4555,6 +4620,68 @@ fn workspace_action_feedback_does_not_mask_pending_workspace_decision() {
     ui.heartbeat_pending = None;
     ui.pending_workspace = None;
     release_test_worker(&mut ui, release);
+}
+
+#[test]
+fn rune_pending_workspace_cancel_remains_available_without_host_dispatch() {
+    use crate::workspace::Action;
+
+    let mut ui = npc_editor_fixture();
+    ui.pending_workspace = Some(Action::SaveLayout {});
+    ui.model.status = "Replace this named layout with the working arrangement?".into();
+    assert!(ui.model.host.is_none(), "fixture has no host connection");
+    let (wake, events) = std::sync::mpsc::channel();
+    let mut worker = Worker::start(
+        || Ok(()),
+        |_, mut task: Task| {
+            (task.operation)(&mut task.model).unwrap();
+            Ok(success_outcome(task.model))
+        },
+        move || {
+            let _ = wake.send(());
+        },
+    )
+    .unwrap();
+    events.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(matches!(worker.poll().unwrap(), Some(Event::Ready)));
+    ui.worker = Some(worker);
+    let before_workspace = format!("{:?}", ui.model.workspace);
+    let before_revision = ui.model.revision;
+
+    let mut rt = rune::Runtime::new(ui, crate::view, (1500., 1000.), rune::Env::new(true, 1.));
+    settle_inventory(&mut rt);
+    assert!(rt.find("layout-confirm-cancel").is_some());
+    assert!(rt.accessibility_action(
+        "layout-confirm-cancel",
+        rune::accesskit::Action::Click,
+        None,
+    ));
+    settle_inventory(&mut rt);
+    assert!(rt.state.worker.as_ref().unwrap().outstanding().is_some());
+    events.recv_timeout(Duration::from_secs(5)).unwrap();
+    let worker = rt.state.worker.as_mut().unwrap();
+    let Some(Event::Completed(receipt)) = worker.poll().unwrap() else {
+        panic!("expected local workspace decision result")
+    };
+    rt.state.adopt(receipt.ticket, receipt.result.unwrap());
+    assert!(rt.state.pending_workspace.is_none());
+    assert_eq!(format!("{:?}", rt.state.model.workspace), before_workspace);
+    assert_eq!(rt.state.model.revision, before_revision);
+    assert!(
+        rt.state.model.host.is_none(),
+        "Keep editing did not contact a host"
+    );
+    assert_eq!(
+        rt.state.model.status,
+        "Layout operation canceled; working arrangement retained."
+    );
+    let worker = rt.state.worker.as_mut().unwrap();
+    worker.shutdown();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while worker.try_join().is_none() {
+        assert!(Instant::now() < deadline, "synthetic worker did not join");
+        std::thread::yield_now();
+    }
 }
 
 #[test]

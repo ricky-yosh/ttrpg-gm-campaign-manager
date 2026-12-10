@@ -261,6 +261,10 @@ def proof():
         def xdo(*args,required=True): return run(env,xdotool,*args,required=required)
         def window(title): return next(iter(xdo("search","--onlyvisible","--name",f"^{title}$",required=False).splitlines()),None)
         def capture(wid,name): run(env,"import","-window",wid,str(OUT/(name+".png")))
+        def focused_window():
+            value=xdo("getwindowfocus").strip()
+            try:return int(value,0)
+            except ValueError:return int(value,10)
         try:
             xv=launch(env,[xvfb,"-displayfd","1","-screen","0","2500x1640x24","-nolisten","tcp","-ac"],stdout=subprocess.PIPE,stderr=open_log("xvfb.log"),text=True)
             display=startup_line(xv);assert display.isdigit()
@@ -392,6 +396,90 @@ def proof():
             assert source_after is None or FRAME in source_after["states"]
             assert pick(after_attempts,f"pane-{SP}-focus-state")["name"]=="Focused pane"
             assert FOCUSED in pick(after_attempts,"session-capture-text")["states"]
+            # During the very same deliberately held heartbeat, prove a
+            # separate ordinary workspace-local input can take exact focus
+            # and accept one literal. This is local TextEdit input only: no
+            # Save As button or workspace RPC is dispatched.
+            layout_literal="PRIVATE_HEARTBEAT_LAYOUT_NAME_DRAFT"
+            assert not sent("workspace.apply")
+            xdo("windowactivate","--sync",gm_wid)
+            wait(lambda:focused_window()==int(gm_wid,0),seconds=3)
+            def exact_empty_layout_name():
+                # Avoid nested default waits while the proxy's fixed hold
+                # deadline is running; the outer wait retries only reads.
+                snapshot=walk(access,gm_ref)
+                row=pick(snapshot,"layout-name")
+                interfaces=set(row["interfaces"])
+                text_interfaces={TEXT,EDITABLE_TEXT}&interfaces
+                if (row["name"]!="Layout name" or row["role"]!=TEXT_ENTRY
+                        or EDITABLE not in row["states"]):
+                    return None
+                if text_interfaces:
+                    if text_interfaces!={TEXT,EDITABLE_TEXT} or row.get("text")!="":
+                        return None
+                elif row.get("text") not in (None,""):
+                    return None
+                return row
+            layout_field=wait(exact_empty_layout_name,seconds=3)
+            assert COMPONENT in layout_field["interfaces"],layout_field
+            layout_rect=call(access,tuple(layout_field["ref"]),COMPONENT,"GetExtents",
+                             GLib.Variant("(u)",(0,)))[0]
+            lx,ly,lw,lh=layout_rect
+            assert lw>0 and lh>0 and 0<=lx<2500 and 0<=ly<1640 and lx+lw<=2500 and ly+lh<=1640,layout_rect
+            xdo("mousemove","--sync",lx+lw//2,ly+lh//2)
+            assert tuple(keyed("layout-name")["ref"])==tuple(layout_field["ref"])
+            xdo("click","1")
+            def focused_empty_layout_name():
+                row=keyed("layout-name")
+                interfaces=set(row["interfaces"])
+                text_interfaces={TEXT,EDITABLE_TEXT}&interfaces
+                if (row["name"]!="Layout name" or row["role"]!=TEXT_ENTRY
+                        or EDITABLE not in row["states"] or FOCUSED not in row["states"]
+                        or focused_window()!=int(gm_wid,0)):
+                    return None
+                if text_interfaces:
+                    if text_interfaces!={TEXT,EDITABLE_TEXT} or row.get("text")!="":
+                        return None
+                elif row.get("text") not in (None,""):
+                    return None
+                return row
+            layout_field=wait(focused_empty_layout_name,seconds=3)
+            assert_held_wire_unchanged()
+            xdo("type","--clearmodifiers","--delay","35",layout_literal)
+            def exact_typed_layout_name():
+                row=keyed("layout-name")
+                return row if (row["name"]=="Layout name" and row["role"]==TEXT_ENTRY
+                    and EDITABLE in row["states"] and FOCUSED in row["states"]
+                    and {TEXT,EDITABLE_TEXT}.issubset(row["interfaces"])
+                    and row.get("text")==layout_literal
+                    and focused_window()==int(gm_wid,0)) else None
+            typed_layout=wait(exact_typed_layout_name,seconds=4)
+            assert_held_wire_unchanged()
+            assert not sent("workspace.apply") and len(sent("presentation.heartbeat"))==base_heartbeats+1 and len(ack("presentation.heartbeat"))==base_heartbeats
+            (OUT/"heartbeat-held-layout-name.json").write_text(json.dumps({
+                "id":"layout-name","name":typed_layout["name"],"role":typed_layout["role"],
+                "text":typed_layout["text"],"states":typed_layout["states"],
+                "interfaces":typed_layout["interfaces"],"xFocusedWindow":focused_window(),
+                "gmWindow":int(gm_wid,0),"heartbeatStillHeld":True,
+                "workspaceApplySent":len(sent("workspace.apply"))},indent=2)+"\n")
+            # Return focus to the original Session Places field before its
+            # pre-existing literal-input journey continues unchanged.
+            xdo("windowactivate","--sync",gm_wid)
+            session_field=keyed("session-capture-text")
+            session_interfaces=set(session_field["interfaces"])
+            session_text_interfaces={TEXT,EDITABLE_TEXT}&session_interfaces
+            assert (not session_text_interfaces and session_field.get("text") in (None,"")
+                    or session_text_interfaces=={TEXT,EDITABLE_TEXT}
+                    and session_field.get("text")==""),session_field
+            sx,sy,sw,sh=call(access,tuple(session_field["ref"]),COMPONENT,"GetExtents",
+                             GLib.Variant("(u)",(0,)))[0]
+            assert sw>0 and sh>0, (sx,sy,sw,sh)
+            xdo("mousemove","--sync",sx+sw//2,sy+sh//2)
+            assert tuple(keyed("session-capture-text")["ref"])==tuple(session_field["ref"])
+            xdo("click","1")
+            wait(lambda:FOCUSED in keyed("session-capture-text")["states"]
+                 and focused_window()==int(gm_wid,0),seconds=3)
+            assert_held_wire_unchanged()
             # Confirm editable text remains mounted/focused and accepts actual X11 text.
             field=keyed("session-capture-text")
             assert EDITABLE in field["states"] and FOCUSED in field["states"]
@@ -446,7 +534,7 @@ def proof():
             diff=subprocess.run(["compare","-metric","AE",str(OUT/"held-before.png"),str(OUT/"held-after.png"),"null:"],env=env,text=True,capture_output=True)
             assert diff.returncode==0,(diff.stdout,diff.stderr)
             public=snapshot(access,player_ref,"held-player-tree")
-            assert all(c not in json.dumps(public) for c in ["PRIVATE_HEARTBEAT_LOCAL_DRAFT",CID,LOCATION["id"],DUP["id"],THREAD["id"],str(PACKAGE)])
+            assert all(c not in json.dumps(public) for c in [layout_literal,"PRIVATE_HEARTBEAT_LOCAL_DRAFT",CID,LOCATION["id"],DUP["id"],THREAD["id"],str(PACKAGE)])
             # No automatic click retry: after the one accepted focus intent,
             # focus is now already in NP and no second workspace.apply exists.
             assert len(sent("workspace.apply"))==1 and sent("workspace.apply")[0]["params"]["action"]==expected

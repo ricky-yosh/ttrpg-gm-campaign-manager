@@ -19324,6 +19324,12 @@ impl State {
     pub(crate) fn workspace_action_controls_enabled(&self) -> bool {
         !self.blocked() && self.pending.is_none() && self.pending_workspace.is_none()
     }
+    /// Keep only the local layout-name field interactive while the serial
+    /// worker performs the exact passive heartbeat or lifecycle recovery.
+    /// The toolbar's authoritative controls remain disabled independently.
+    pub(crate) fn workspace_toolbar_name_input_only(&self) -> bool {
+        self.blocked() && self.workspace_action_waiting_for_checkpoint()
+    }
     fn workspace_action_waiting_for_checkpoint(&self) -> bool {
         let heartbeat = self.elapsed_heartbeat_only();
         let recovery = self.lifecycle_recovery_input_only();
