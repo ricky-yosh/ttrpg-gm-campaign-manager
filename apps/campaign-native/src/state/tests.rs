@@ -8758,6 +8758,238 @@ fn session_note_sections_fixture(campaign_id: &str) -> State {
     ui
 }
 
+fn capture_session_metadata_fields() -> Vec<(String, String)> {
+    let mut source = session_note_sections_fixture("source-A");
+    source.edit_session_mode();
+    source
+        .session_editor
+        .test_set_metadata("  New title 🐉  ", "not numeric", "Next week", true);
+    source
+        .capture_session_metadata_recovery()
+        .expect("exact metadata recovery")
+}
+
+fn detached_session_metadata_fixture() -> State {
+    let fields = capture_session_metadata_fields();
+    let mut detached = session_note_sections_fixture("detached-B");
+    mark_recovered_text_review(&mut detached, fields);
+    detached.recovered_review_source_campaign_id = Some("source-A".into());
+    detached
+}
+
+#[test]
+fn session_metadata_recovery_is_exact_local_only_and_preserves_invalid_intermediate() {
+    let mut ui = detached_session_metadata_fixture();
+    let original = ui.loaded_editor.as_ref().unwrap().record.clone();
+    let retained = ui.retired_host_texts.clone();
+    let offer = ui
+        .session_metadata_recovery_offer()
+        .expect("exact metadata offer");
+    ui.editor_generation = ui.editor_generation.wrapping_add(1);
+    ui.restore_session_metadata_draft(&offer);
+    assert!(!ui.session_editor.editing());
+    assert_eq!(ui.retired_host_texts, retained);
+    let offer = ui.session_metadata_recovery_offer().unwrap();
+    ui.restore_session_metadata_draft(&offer);
+    assert!(ui.session_editor.editing());
+    assert!(ui.retired_host_texts.is_empty());
+    let changes = ui.session_editor.dirty_metadata_changes().unwrap();
+    assert_eq!(changes.len(), 4);
+    assert!(
+        ui.candidate_editor().is_err(),
+        "invalid literal number must not become accepted"
+    );
+    assert_eq!(ui.loaded_editor.as_ref().unwrap().record, original);
+    assert!(ui.worker.is_none() && ui.model.host.is_none());
+    ui.session_editor
+        .test_set_metadata("  New title 🐉  ", "3", "Next week", true);
+    let mut expected = original.clone();
+    expected["title"] = serde_json::json!("New title 🐉");
+    expected["number"] = serde_json::json!(3);
+    expected["date"] = serde_json::json!("Next week");
+    expected["previous"] = serde_json::json!(true);
+    assert_eq!(
+        ui.session_editor
+            .candidate("detached-B", ui.revision)
+            .unwrap()
+            .session(),
+        &expected
+    );
+    assert_eq!(ui.loaded_editor.as_ref().unwrap().record, original);
+    let fields = ui
+        .capture_session_metadata_recovery()
+        .expect("recapture under detached identity");
+    let envelope: serde_json::Value = serde_json::from_str(&fields.last().unwrap().1).unwrap();
+    assert_eq!(envelope["sourceCampaignId"], "detached-B");
+    assert_eq!(envelope["capturedRevision"], ui.revision);
+    ui.discard_external_draft();
+    assert!(!ui.session_editor.is_dirty());
+    assert_eq!(ui.loaded_editor.as_ref().unwrap().record, original);
+    assert!(ui.worker.is_none() && ui.model.host.is_none());
+}
+
+#[test]
+fn session_metadata_recovery_rejects_wrong_source() {
+    let mut wrong_source = detached_session_metadata_fixture();
+    wrong_source.recovered_review_source_campaign_id = Some("different".into());
+    assert!(wrong_source.session_metadata_recovery_offer().is_none());
+}
+
+#[test]
+fn session_metadata_recovery_rejects_wrong_revision() {
+    let mut wrong_revision = detached_session_metadata_fixture();
+    wrong_revision.recovered_review_revision = Some(6);
+    assert!(wrong_revision.session_metadata_recovery_offer().is_none());
+}
+
+#[test]
+fn session_metadata_recovery_rejects_changed_accepted_record() {
+    let mut changed = detached_session_metadata_fixture();
+    changed.loaded_editor.as_mut().unwrap().record["futureOpaque"] = serde_json::json!(null);
+    assert!(changed.session_metadata_recovery_offer().is_none());
+}
+
+#[test]
+fn session_metadata_recovery_rejects_mixed_review_fields() {
+    let mut mixed = detached_session_metadata_fixture();
+    let offer = mixed.session_metadata_recovery_offer().unwrap();
+    mixed
+        .retired_host_texts
+        .push(("Other owner".into(), "late".into()));
+    let fields = mixed.retired_host_texts.clone();
+    mixed.restore_session_metadata_draft(&offer);
+    assert_eq!(mixed.retired_host_texts, fields);
+    assert!(!mixed.session_editor.editing());
+}
+
+#[test]
+fn session_metadata_recovery_rejects_stale_workspace_offer() {
+    let mut remount = detached_session_metadata_fixture();
+    let old = remount.session_metadata_recovery_offer().unwrap();
+    remount.model.workspace.as_mut().unwrap().workspace_revision += 1;
+    assert!(remount.session_metadata_recovery_offer().is_some());
+    remount.restore_session_metadata_draft(&old);
+    assert!(!remount.session_editor.editing());
+    assert!(!remount.retired_host_texts.is_empty());
+}
+
+#[test]
+fn session_metadata_recovery_rejects_detached_input() {
+    let mut detached_input = detached_session_metadata_fixture();
+    detached_input
+        .session_editor
+        .test_set_detached_input("late input");
+    assert!(detached_input.session_metadata_recovery_offer().is_none());
+}
+
+#[test]
+fn session_metadata_recovery_rejects_wrong_focused_or_archived_owner() {
+    let mut wrong = detached_session_metadata_fixture();
+    let offer = wrong.session_metadata_recovery_offer().unwrap();
+    let retained = wrong.retired_host_texts.clone();
+    let original_tree = wrong
+        .model
+        .workspace
+        .as_ref()
+        .unwrap()
+        .state
+        .working
+        .tree
+        .clone();
+    wrong.model.workspace.as_mut().unwrap().state.working.tree = serde_json::from_value(
+        serde_json::json!({"kind":"pane","id":2,"activeTab":3,"tabs":[{"id":3,
+            "destination":{"kind":"record","recordKind":"session","recordId":"other"},"position":{}}]})
+    ).unwrap();
+    assert!(wrong.session_metadata_recovery_offer().is_none());
+    wrong.restore_session_metadata_draft(&offer);
+    assert_eq!(wrong.retired_host_texts, retained);
+    wrong.model.workspace.as_mut().unwrap().state.working.tree = original_tree;
+    wrong.model.campaign.as_mut().unwrap().record_lifecycle =
+        serde_json::from_value(serde_json::json!({"archived":[{"kind":"session","id":"session"}]}))
+            .unwrap();
+    assert!(wrong.session_metadata_recovery_offer().is_none());
+    wrong.restore_session_metadata_draft(&offer);
+    assert_eq!(wrong.retired_host_texts, retained);
+    assert!(!wrong.session_editor.editing());
+}
+
+#[test]
+fn session_metadata_capture_rejects_stale_loaded_and_draft_versus_model_record() {
+    let mut ui = session_note_sections_fixture("source-A");
+    ui.edit_session_mode();
+    ui.session_editor
+        .test_set_metadata("Local title", "1", "", false);
+    let accepted = ui.loaded_editor.as_ref().unwrap().clone();
+    assert_eq!(ui.model.editor_record.as_ref(), Some(&accepted));
+    assert!(ui.capture_session_metadata_recovery().is_some());
+    ui.model.editor_record.as_mut().unwrap().record["futureOpaque"] = serde_json::json!(null);
+    assert_eq!(ui.loaded_editor.as_ref(), Some(&accepted));
+    assert!(ui.session_editor.matches_note_recovery_owner(
+        "source-A",
+        ui.revision,
+        "session",
+        &accepted.record,
+    ));
+    assert!(ui.capture_session_metadata_recovery().is_none());
+    assert!(ui.session_editor.dirty_metadata_changes().is_some());
+}
+
+#[test]
+fn session_metadata_offer_rejects_stale_loaded_and_draft_versus_model_record() {
+    let mut ui = detached_session_metadata_fixture();
+    let offer = ui.session_metadata_recovery_offer().unwrap();
+    let fields = ui.retired_host_texts.clone();
+    let accepted = ui.loaded_editor.as_ref().unwrap().clone();
+    assert_eq!(ui.model.editor_record.as_ref(), Some(&accepted));
+    ui.model.editor_record.as_mut().unwrap().record["futureOpaque"] = serde_json::json!(null);
+    assert_eq!(ui.loaded_editor.as_ref(), Some(&accepted));
+    assert!(ui.session_editor.matches_clean_capture_owner(
+        "detached-B",
+        ui.revision,
+        "session",
+        &accepted.record,
+    ));
+    assert!(ui.session_metadata_recovery_offer().is_none());
+    ui.restore_session_metadata_draft(&offer);
+    assert_eq!(ui.retired_host_texts, fields);
+    assert!(!ui.session_editor.editing());
+}
+
+#[test]
+fn session_metadata_capture_rejects_workspace_campaign_mismatch() {
+    let mut ui = session_note_sections_fixture("source-A");
+    ui.edit_session_mode();
+    ui.session_editor
+        .test_set_metadata("Local title", "1", "", false);
+    assert!(ui.capture_session_metadata_recovery().is_some());
+    ui.model.workspace.as_mut().unwrap().campaign_id = "other".into();
+    assert!(ui.capture_session_metadata_recovery().is_none());
+}
+
+#[test]
+fn session_metadata_recovery_refuses_live_ime_preedit() {
+    let mut ui = session_note_sections_fixture("campaign");
+    ui.edit_session_mode();
+    let mut runtime = rune::Runtime::new(
+        ui,
+        session_beat_edit_recovery_view,
+        (1200., 1900.),
+        rune::Env::new(true, 1.),
+    );
+    settle_inventory(&mut runtime);
+    let (x, y) = runtime.find("session-title").unwrap();
+    runtime.pointer_move(x, y);
+    runtime.pointer_down(x, y);
+    runtime.pointer_up(x, y);
+    settle_inventory(&mut runtime);
+    runtime.paste("Recovered title");
+    settle_inventory(&mut runtime);
+    assert!(runtime.state.capture_session_metadata_recovery().is_some());
+    runtime.ime(rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+    settle_inventory(&mut runtime);
+    assert!(runtime.state.capture_session_metadata_recovery().is_none());
+}
+
 fn capture_session_note_section_fields(
     section: crate::session_editor::NoteSection,
     text: &str,

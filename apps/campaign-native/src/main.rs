@@ -2747,6 +2747,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         let dossier_recovery = state.dossier_recovery_offer();
         let item_recovery = state.item_recovery_offer();
         let session_capture_recovery = state.session_capture_recovery_offer();
+        let session_metadata_recovery = state.session_metadata_recovery_offer();
         let session_beat_title_recovery = state.session_beat_title_recovery_offer();
         let session_beat_note_leaf_recovery = state.session_beat_note_leaf_recovery_offer();
         let session_note_leaf_recovery = state.session_note_leaf_recovery_offer();
@@ -2764,6 +2765,8 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                 || (item_recovery.is_some() && State::is_item_recovery_metadata(label))
                 || (session_capture_recovery.is_some()
                     && State::is_session_capture_recovery_metadata(label))
+                || (session_metadata_recovery.is_some()
+                    && State::is_session_metadata_recovery_metadata(label))
                 || (session_beat_title_recovery.is_some()
                     && State::is_session_beat_title_recovery_metadata(label))
                 || (session_beat_note_leaf_recovery.is_some()
@@ -2860,6 +2863,15 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                 "Restore session Quick Capture",
                 true,
                 move |s| s.restore_session_capture_draft(&offer),
+            ));
+        }
+        if let Some(offer) = session_metadata_recovery {
+            review = review.child(action_button(
+                &kit,
+                "restore-session-metadata-draft",
+                "Restore Session metadata",
+                true,
+                move |s| s.restore_session_metadata_draft(&offer),
             ));
         }
         if let Some(offer) = session_beat_title_recovery {

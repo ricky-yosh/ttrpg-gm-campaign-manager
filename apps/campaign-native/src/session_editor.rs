@@ -352,6 +352,68 @@ enum Metadata {
     Date,
 }
 
+/// Literal local metadata changes only. The closed variants distinguish the
+/// previous/upcoming flag from arbitrary text (including invalid intermediate
+/// title/number input, which must remain subject to the ordinary Apply gate).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(tag = "field", rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) enum SessionMetadataChange {
+    Title { baseline: String, text: String },
+    Number { baseline: String, text: String },
+    Date { baseline: String, text: String },
+    Previous { baseline: bool, value: bool },
+}
+impl SessionMetadataChange {
+    fn rank(&self) -> u8 {
+        match self {
+            Self::Title { .. } => 0,
+            Self::Number { .. } => 1,
+            Self::Date { .. } => 2,
+            Self::Previous { .. } => 3,
+        }
+    }
+    fn valid(&self) -> bool {
+        match self {
+            Self::Title { baseline, text }
+            | Self::Number { baseline, text }
+            | Self::Date { baseline, text } => {
+                baseline != text
+                    && baseline.chars().count() <= MAX_FIELD_CHARS
+                    && text.chars().count() <= MAX_FIELD_CHARS
+                    && !baseline.chars().any(char::is_control)
+                    && !text.chars().any(char::is_control)
+            }
+            Self::Previous { baseline, value } => baseline != value,
+        }
+    }
+    pub(crate) fn review_field(&self) -> (&'static str, String) {
+        match self {
+            Self::Title { text, .. } => ("Session title", text.clone()),
+            Self::Number { text, .. } => ("Session number", text.clone()),
+            Self::Date { text, .. } => ("Session date", text.clone()),
+            Self::Previous { value, .. } => ("Session previous", value.to_string()),
+        }
+    }
+    pub(crate) fn canonical(changes: &[Self]) -> bool {
+        !changes.is_empty()
+            && changes.len() <= 4
+            && changes.iter().all(Self::valid)
+            && changes
+                .windows(2)
+                .all(|pair| pair[0].rank() < pair[1].rank())
+    }
+    pub(crate) fn matches_accepted(&self, accepted: &Value) -> bool {
+        match self {
+            Self::Title { baseline, .. } => accepted["title"].as_str() == Some(baseline.as_str()),
+            Self::Number { baseline, .. } => accepted["number"]
+                .as_u64()
+                .is_some_and(|number| number.to_string() == *baseline),
+            Self::Date { baseline, .. } => accepted["date"].as_str() == Some(baseline.as_str()),
+            Self::Previous { baseline, .. } => accepted["previous"].as_bool() == Some(*baseline),
+        }
+    }
+}
+
 pub(crate) struct SessionEditor {
     draft: Option<Draft>,
     stale_input: TextEdit,
@@ -620,6 +682,138 @@ impl SessionEditor {
     pub(crate) fn retained_capture_preedit(&self) -> Option<&str> {
         self.capture.preedit().map(|(text, _)| text)
     }
+    pub(crate) fn dirty_metadata_changes(&self) -> Option<Vec<SessionMetadataChange>> {
+        use SessionMetadataChange as Change;
+        if !self.editing
+            || self.capture_dirty()
+            || self.detached_input_dirty()
+            || self.detached_notes().next().is_some()
+            || self.detached_beat_titles().next().is_some()
+        {
+            return None;
+        }
+        let draft = self.draft.as_ref()?;
+        if draft.notes.iter().any(RichNotesEditor::is_dirty)
+            || draft.beats.as_ref().is_some_and(beats::Editor::is_dirty)
+            || [&draft.title, &draft.number, &draft.date]
+                .iter()
+                .any(|field| field.edit.is_composing())
+        {
+            return None;
+        }
+        let mut changes = Vec::new();
+        for (metadata, field) in [
+            (Metadata::Title, &draft.title),
+            (Metadata::Number, &draft.number),
+            (Metadata::Date, &draft.date),
+        ] {
+            if !field.dirty() {
+                continue;
+            }
+            let (baseline, text) = (field.original.clone(), field.edit.text.clone());
+            changes.push(match metadata {
+                Metadata::Title => Change::Title { baseline, text },
+                Metadata::Number => Change::Number { baseline, text },
+                Metadata::Date => Change::Date { baseline, text },
+            });
+        }
+        if draft.previous != draft.original_previous {
+            changes.push(Change::Previous {
+                baseline: draft.original_previous,
+                value: draft.previous,
+            });
+        }
+        (Change::canonical(&changes)
+            && changes
+                .iter()
+                .all(|change| change.matches_accepted(&draft.original)))
+        .then_some(changes)
+    }
+
+    pub(crate) fn restore_metadata_draft(
+        &mut self,
+        campaign_id: &str,
+        revision: u64,
+        session_id: &str,
+        accepted: &Value,
+        changes: &[SessionMetadataChange],
+    ) -> bool {
+        use SessionMetadataChange as Change;
+        if !self.editing
+            || self.is_dirty()
+            || self.capture_dirty()
+            || self.detached_input_dirty()
+            || self.detached_notes().next().is_some()
+            || self.detached_beat_titles().next().is_some()
+            || !self.matches_owner(campaign_id, revision, session_id, accepted)
+            || !Change::canonical(changes)
+            || !changes
+                .iter()
+                .all(|change| change.matches_accepted(accepted))
+        {
+            return false;
+        }
+        let Some(draft) = self.draft.as_mut() else {
+            return false;
+        };
+        // Preflight every field and prepare independent buffers. Never
+        // partially install a recovered draft if any one field is invalid.
+        let mut replacement = Vec::new();
+        let mut previous = None;
+        for change in changes {
+            let (metadata, field, baseline, text) = match change {
+                Change::Title { baseline, text } => (Metadata::Title, &draft.title, baseline, text),
+                Change::Number { baseline, text } => {
+                    (Metadata::Number, &draft.number, baseline, text)
+                }
+                Change::Date { baseline, text } => (Metadata::Date, &draft.date, baseline, text),
+                Change::Previous { baseline, value } => {
+                    if draft.original_previous != *baseline || draft.previous != *baseline {
+                        return false;
+                    }
+                    previous = Some(*value);
+                    continue;
+                }
+            };
+            if !field.editable || field.original != *baseline || field.edit.text != *baseline {
+                return false;
+            }
+            let mut edit = field.edit.clone();
+            edit.replace_text(text.clone());
+            if edit.text != *text {
+                return false;
+            }
+            replacement.push((metadata, edit));
+        }
+        for (metadata, edit) in replacement {
+            let field = match metadata {
+                Metadata::Title => &mut draft.title,
+                Metadata::Number => &mut draft.number,
+                Metadata::Date => &mut draft.date,
+            };
+            field.edit = edit;
+        }
+        if let Some(previous) = previous {
+            draft.previous = previous;
+        }
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_set_metadata(
+        &mut self,
+        title: &str,
+        number: &str,
+        date: &str,
+        previous: bool,
+    ) {
+        let draft = self.draft.as_mut().expect("session draft");
+        draft.title.edit.replace_text(title);
+        draft.number.edit.replace_text(number);
+        draft.date.edit.replace_text(date);
+        draft.previous = previous;
+    }
+
     pub(crate) fn single_dirty_beat_title(&self) -> Option<(String, String, String)> {
         if !self.editing
             || self.capture_dirty()
@@ -1633,6 +1827,68 @@ mod tests {
         editor.open("campaign-1".into(), 8, fixture()).unwrap();
         editor.mount_beats(1, None, (1, 2, 3), vec![]);
         editor
+    }
+
+    #[test]
+    fn metadata_recovery_keeps_literal_invalid_input_and_exact_accepted_record() {
+        let mut source = editor();
+        source.set_editing(true).unwrap();
+        source.test_set_metadata("  New title 🐉  ", "not a number", "", true);
+        let changes = source.dirty_metadata_changes().unwrap();
+        assert_eq!(changes.len(), 4);
+        assert!(source.candidate("campaign-1", 8).is_err());
+        let accepted = fixture();
+        let mut target = editor();
+        target.set_editing(true).unwrap();
+        let mut mismatched = changes.clone();
+        mismatched[1] = SessionMetadataChange::Number {
+            baseline: "8".into(),
+            text: "not a number".into(),
+        };
+        assert!(!target.restore_metadata_draft(
+            "campaign-1",
+            8,
+            "session-1",
+            &accepted,
+            &mismatched
+        ));
+        assert!(!target.is_dirty());
+        assert!(!target.restore_metadata_draft("campaign-1", 9, "session-1", &accepted, &changes));
+        assert!(!target.restore_metadata_draft("campaign-1", 8, "wrong", &accepted, &changes));
+        assert!(target.restore_metadata_draft("campaign-1", 8, "session-1", &accepted, &changes));
+        assert_eq!(target.dirty_metadata_changes(), Some(changes));
+        assert!(target.candidate("campaign-1", 8).is_err());
+        target.test_set_metadata("  New title 🐉  ", "12", "", true);
+        let mut expected = accepted.clone();
+        expected["title"] = json!("New title 🐉");
+        expected["number"] = json!(12);
+        expected["date"] = json!("");
+        expected["previous"] = json!(true);
+        assert_eq!(
+            target.candidate("campaign-1", 8).unwrap().session(),
+            &expected
+        );
+        assert_eq!(accepted, fixture());
+        target.discard();
+        assert!(!target.is_dirty());
+        assert_eq!(
+            target.candidate("campaign-1", 8).unwrap().session(),
+            &accepted
+        );
+    }
+
+    #[test]
+    fn metadata_recovery_declines_mixed_note_and_detached_input() {
+        let mut editor = editor();
+        editor.set_editing(true).unwrap();
+        editor.test_set_metadata("New title", "7", "2026-12-05", false);
+        assert_eq!(editor.dirty_metadata_changes().unwrap().len(), 1);
+        editor.test_set_where_left_off_text("Mixed private note");
+        assert!(editor.dirty_metadata_changes().is_none());
+        editor.discard();
+        editor.test_set_metadata("New title", "7", "2026-12-05", false);
+        editor.test_set_detached_input("detached");
+        assert!(editor.dirty_metadata_changes().is_none());
     }
 
     #[test]

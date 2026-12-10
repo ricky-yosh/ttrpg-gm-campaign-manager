@@ -5,7 +5,7 @@ use super::*;
 use crate::{
     item_editor::ItemRecovery,
     location_faction::DossierRecovery,
-    session_editor::{NoteSection as SessionNoteSection, RecoveryNotePath},
+    session_editor::{NoteSection as SessionNoteSection, RecoveryNotePath, SessionMetadataChange},
     thread_editor::{NoteSection as ThreadNoteSection, ThreadNoteLeafInput},
 };
 use serde::{Deserialize, Serialize};
@@ -15,6 +15,7 @@ const LABEL: &str = "Native NPC text draft recovery v1";
 const NPC_NOTE_LABEL: &str = "Native NPC private note leaf draft recovery v1";
 const DOSSIER_LABEL: &str = "Native dossier text draft recovery v1";
 const ITEM_LABEL: &str = "Native item typed draft recovery v1";
+const SESSION_METADATA_LABEL: &str = "Native Session metadata draft recovery v1";
 const SESSION_CAPTURE_LABEL: &str = "Native session Quick Capture draft recovery v1";
 const SESSION_BEAT_TITLE_LABEL: &str = "Native session beat title draft recovery v1";
 const SESSION_BEAT_NOTE_LABEL: &str = "Native Session beat private note leaf draft recovery v1";
@@ -189,6 +190,67 @@ impl SessionBeatTitleDraft {
         }
         let (label, envelope) = fields.last()?;
         if label != SESSION_BEAT_TITLE_LABEL || envelope.len() > MAX_PRIVATE_BYTES {
+            return None;
+        }
+        let parsed: Self = serde_json::from_str(envelope).ok()?;
+        (parsed.complete_fields()?.as_slice() == fields).then_some(parsed)
+    }
+}
+
+/// Exact private literal metadata envelope. Source identity is mandatory
+/// from the first version; the fresh detached campaign is a different owner.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SessionMetadataDraft {
+    version: u8,
+    source_campaign_id: String,
+    session_id: String,
+    captured_revision: u64,
+    baseline_record_sha256: String,
+    changes: Vec<SessionMetadataChange>,
+}
+impl SessionMetadataDraft {
+    fn valid(&self) -> bool {
+        self.version == 1
+            && !self.source_campaign_id.is_empty()
+            && self.source_campaign_id.len() <= 1024
+            && !self.source_campaign_id.chars().any(char::is_control)
+            && !self.session_id.is_empty()
+            && self.session_id.len() <= 128
+            && !self.session_id.chars().any(char::is_control)
+            && self.captured_revision > 0
+            && self.baseline_record_sha256.len() == 64
+            && self
+                .baseline_record_sha256
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            && SessionMetadataChange::canonical(&self.changes)
+    }
+    fn complete_fields(&self) -> Option<Vec<(String, String)>> {
+        if !self.valid() {
+            return None;
+        }
+        let owner = format!("Session {{ id: {:?} }}", self.session_id);
+        let mut fields = self
+            .changes
+            .iter()
+            .map(|change| {
+                let (label, value) = change.review_field();
+                (format!("{owner}: {label}"), value)
+            })
+            .collect::<Vec<_>>();
+        fields.push((
+            SESSION_METADATA_LABEL.into(),
+            serde_json::to_string(self).ok()?,
+        ));
+        bounded_private_fields(fields)
+    }
+    fn parse_complete(fields: &[(String, String)]) -> Option<Self> {
+        if !(2..=5).contains(&fields.len()) {
+            return None;
+        }
+        let (label, envelope) = fields.last()?;
+        if label != SESSION_METADATA_LABEL || envelope.len() > MAX_PRIVATE_BYTES {
             return None;
         }
         let parsed: Self = serde_json::from_str(envelope).ok()?;
@@ -722,6 +784,21 @@ pub(crate) struct SessionCaptureRecoveryOffer {
     fields_digest: [u8; 32],
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SessionMetadataRecoveryOffer {
+    campaign_id: String,
+    source_campaign_id: String,
+    session_id: String,
+    revision: u64,
+    workspace_revision: u64,
+    layout_id: crate::workspace::Id,
+    pane_id: crate::workspace::Id,
+    tab_id: crate::workspace::Id,
+    host_generation: u64,
+    mode_generation: u64,
+    generation: u64,
+    fields_digest: [u8; 32],
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SessionBeatTitleRecoveryOffer {
     campaign_id: String,
     session_id: String,
@@ -975,6 +1052,82 @@ impl State {
                 .collect::<Option<Vec<_>>>()?,
             baseline: leaf.baseline,
             text: leaf.text,
+        }
+        .complete_fields()
+    }
+
+    pub(super) fn capture_session_metadata_recovery(&self) -> Option<Vec<(String, String)>> {
+        if !self.session_editor.editing()
+            || self.shell_mode != shell::Mode::Gm
+            || self.dialog_pending()
+            || self.failed
+            || self.show_recovery
+            || self.settings.is_some()
+            || self.palette.is_some()
+            || self.show_keyboard_help
+            || self.record_editor_dirty_excluding(Some(RecoveryEditorExclusion::SessionMetadata))
+            || self.session_editor.capture_dirty()
+            || self.model.npc_draft_dirty()
+            || self.model.map_label_dirty()
+            || self.stale_description.is_composing()
+            || !self.stale_description.text.is_empty()
+            || !self.retired_host_texts.is_empty()
+            || self.recovery_draft.is_some()
+            || self.editor_conflict.is_some()
+            || self.recovered_review_campaign.is_some()
+            || self.artwork_editor.guard().is_some()
+            || self.model.active()
+            || self.player_window.is_some()
+            || self.busy()
+            || self.stop_requested
+            || self.model.pending.is_some()
+            || self.model.pending_workspace.is_some()
+            || self.draft_transition.is_some()
+            || self.reconciling
+            || self.reconcile_required.is_some()
+            || self.show_relationships
+            || self.show_session_places
+            || self.session_places_dirty()
+            || self.stale_session_editor.detached_input_dirty()
+            || self.stale_session_editor.capture_dirty()
+        {
+            return None;
+        }
+        let changes = self.session_editor.dirty_metadata_changes()?;
+        let campaign = self.campaign.as_ref()?;
+        let accepted = self.loaded_editor.as_ref()?;
+        let EditorTarget::Session { id } = &accepted.target else {
+            return None;
+        };
+        let workspace = self.model.workspace.as_ref()?;
+        if accepted.campaign_id != campaign.id
+            || workspace.campaign_id != campaign.id
+            || self.model.editor_record.as_ref() != Some(accepted)
+            || accepted.revision != self.revision
+            || !self.session_editor.matches_note_recovery_owner(
+                &campaign.id,
+                self.revision,
+                id,
+                &accepted.record,
+            )
+            || self.model.focused_editor_target().as_ref() != Some(&accepted.target)
+            || campaign.is_archived("session", id)
+            || !changes
+                .iter()
+                .all(|change| change.matches_accepted(&accepted.record))
+        {
+            return None;
+        }
+        SessionMetadataDraft {
+            version: 1,
+            source_campaign_id: campaign.id.clone(),
+            session_id: id.clone(),
+            captured_revision: self.revision,
+            baseline_record_sha256: format!(
+                "{:x}",
+                Sha256::digest(serde_json::to_vec(&accepted.record).ok()?)
+            ),
+            changes,
         }
         .complete_fields()
     }
@@ -1732,6 +1885,124 @@ impl State {
 
     pub(crate) fn item_recovery_offer(&self) -> Option<ItemRecoveryOffer> {
         self.eligible_item_recovery().map(|(offer, _)| offer)
+    }
+
+    fn eligible_session_metadata_recovery(
+        &self,
+    ) -> Option<(SessionMetadataRecoveryOffer, SessionMetadataDraft)> {
+        if !self.recovered_text_context_eligible()
+            || self.show_relationships
+            || self.show_session_places
+            || self.session_places_dirty()
+            || self.artwork_editor.guard().is_some()
+            || self.session_editor.detached_input_dirty()
+            || self.stale_session_editor.detached_input_dirty()
+            || self.stale_session_editor.capture_dirty()
+        {
+            return None;
+        }
+        let recovery = SessionMetadataDraft::parse_complete(&self.retired_host_texts)?;
+        let campaign = self.campaign.as_ref()?;
+        let accepted = self.loaded_editor.as_ref()?;
+        let target = EditorTarget::Session {
+            id: recovery.session_id.clone(),
+        };
+        let workspace = self.model.workspace.as_ref()?;
+        let tab = workspace.focused_tab()?;
+        if self.recovered_review_revision != Some(recovery.captured_revision)
+            || self.recovered_review_source_campaign_id.as_deref()
+                != Some(recovery.source_campaign_id.as_str())
+            || accepted.campaign_id != campaign.id
+            || self.model.editor_record.as_ref() != Some(accepted)
+            || accepted.revision != self.revision
+            || accepted.target != target
+            || recovery.baseline_record_sha256
+                != format!(
+                    "{:x}",
+                    Sha256::digest(serde_json::to_vec(&accepted.record).ok()?)
+                )
+            || !recovery
+                .changes
+                .iter()
+                .all(|change| change.matches_accepted(&accepted.record))
+            || workspace.campaign_id != campaign.id
+            || self.model.focused_editor_target().as_ref() != Some(&target)
+            || campaign.is_archived("session", &recovery.session_id)
+            || !self.session_editor.matches_clean_capture_owner(
+                &campaign.id,
+                self.revision,
+                &recovery.session_id,
+                &accepted.record,
+            )
+        {
+            return None;
+        }
+        let fields_digest =
+            Sha256::digest(serde_json::to_vec(&self.retired_host_texts).ok()?).into();
+        Some((
+            SessionMetadataRecoveryOffer {
+                campaign_id: campaign.id.clone(),
+                source_campaign_id: recovery.source_campaign_id.clone(),
+                session_id: recovery.session_id.clone(),
+                revision: self.revision,
+                workspace_revision: workspace.workspace_revision,
+                layout_id: workspace.state.active_layout,
+                pane_id: workspace.state.working.focused_pane,
+                tab_id: tab.id,
+                host_generation: self.generation,
+                mode_generation: self.mode_generation,
+                generation: self.editor_generation,
+                fields_digest,
+            },
+            recovery,
+        ))
+    }
+
+    pub(crate) fn session_metadata_recovery_offer(&self) -> Option<SessionMetadataRecoveryOffer> {
+        self.eligible_session_metadata_recovery()
+            .map(|(offer, _)| offer)
+    }
+    pub(crate) fn is_session_metadata_recovery_metadata(label: &str) -> bool {
+        label == SESSION_METADATA_LABEL
+    }
+    pub(crate) fn restore_session_metadata_draft(
+        &mut self,
+        expected: &SessionMetadataRecoveryOffer,
+    ) {
+        let Some((offer, recovery)) = self.eligible_session_metadata_recovery() else {
+            return;
+        };
+        if &offer != expected {
+            return;
+        }
+        let Some(accepted) = self.loaded_editor.as_ref().map(|a| a.record.clone()) else {
+            return;
+        };
+        // Normal Edit gate; a nonadmitted or nonmatching mount must leave
+        // the complete retained review and provenance available verbatim.
+        let retained = std::mem::take(&mut self.retired_host_texts);
+        let campaign = self.recovered_review_campaign.take();
+        let source_campaign = self.recovered_review_source_campaign_id.take();
+        let source_revision = self.recovered_review_revision.take();
+        self.edit_session_mode();
+        if !self.session_editor.restore_metadata_draft(
+            &offer.campaign_id,
+            offer.revision,
+            &offer.session_id,
+            &accepted,
+            &recovery.changes,
+        ) {
+            self.read_session_mode();
+            self.retired_host_texts = retained;
+            self.recovered_review_campaign = campaign;
+            self.recovered_review_source_campaign_id = source_campaign;
+            self.recovered_review_revision = source_revision;
+            return;
+        }
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        self.model.external_draft_dirty = self.external_dirty();
+        self.model.status =
+            "Session metadata restored locally. Review or cancel; nothing submitted.".into();
     }
 
     fn eligible_session_beat_title_recovery(
@@ -2660,6 +2931,77 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn metadata_envelope_is_canonical_closed_and_literal() {
+        use SessionMetadataChange as Change;
+        let draft = SessionMetadataDraft {
+            version: 1,
+            source_campaign_id: "source".into(),
+            session_id: "session".into(),
+            captured_revision: 7,
+            baseline_record_sha256: "ab".repeat(32),
+            changes: vec![
+                Change::Title {
+                    baseline: "Title".into(),
+                    text: "".into(),
+                },
+                Change::Number {
+                    baseline: "1".into(),
+                    text: "  not numeric  ".into(),
+                },
+                Change::Previous {
+                    baseline: false,
+                    value: true,
+                },
+            ],
+        };
+        let fields = draft.complete_fields().unwrap();
+        assert_eq!(fields[0].1, "");
+        assert_eq!(fields[1].1, "  not numeric  ");
+        assert_eq!(fields[2].1, "true");
+        assert_eq!(
+            SessionMetadataDraft::parse_complete(&fields),
+            Some(draft.clone())
+        );
+        let mut wrong = fields.clone();
+        wrong[1].1 = "different".into();
+        assert!(SessionMetadataDraft::parse_complete(&wrong).is_none());
+        let mut wrong = fields.clone();
+        wrong.push(("Mixed payload".into(), "retained".into()));
+        assert!(SessionMetadataDraft::parse_complete(&wrong).is_none());
+        let mut wrong = fields.clone();
+        wrong.last_mut().unwrap().1 = wrong.last().unwrap().1.replacen(
+            r#""version":1"#,
+            r#""version":1,"unexpected":false"#,
+            1,
+        );
+        assert!(SessionMetadataDraft::parse_complete(&wrong).is_none());
+        let mut malformed = draft.clone();
+        malformed.changes.swap(0, 1);
+        assert!(malformed.complete_fields().is_none());
+        let mut malformed = draft.clone();
+        malformed.changes.insert(1, malformed.changes[0].clone());
+        assert!(malformed.complete_fields().is_none());
+        let mut malformed = draft.clone();
+        malformed.source_campaign_id.clear();
+        assert!(malformed.complete_fields().is_none());
+        let mut malformed = draft.clone();
+        malformed.changes[0] = Change::Title {
+            baseline: "Title".into(),
+            text: "x".repeat(16_385),
+        };
+        assert!(malformed.complete_fields().is_none());
+        let mut malformed = draft.clone();
+        malformed.changes[0] = Change::Title {
+            baseline: "Title".into(),
+            text: "Title".into(),
+        };
+        assert!(malformed.complete_fields().is_none());
+        let mut malformed = draft;
+        malformed.version = 2;
+        assert!(malformed.complete_fields().is_none());
+    }
 
     #[test]
     fn thread_reminder_recovery_is_exact_literal_and_rejects_mixed_fields() {
