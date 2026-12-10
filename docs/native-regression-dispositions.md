@@ -701,3 +701,33 @@ passing, independently reviewed and committed targeted retests, including
 the actual release Search replacement. The original aggregate remains
 complete and nonpassing; subsequent product changes require separate
 qualification.
+
+## Separate exact 7d31314 current-registry corrections
+
+- **Workspace fixture (case 2):** the original focus action emitted no host
+  request after Save as; the [separate corrected exact fixture retest](native-workspace-fixture-dynamic-proof.md#exact-7d31314-current-registry-workspace-retest)
+  passed full physical layout/draft/held/raw evidence. The frozen case stays failed.
+- **Records (case 29):** frozen offscreen replay found no `draft-nav-cancel`
+  after the fixed 0.5 s dirty NPC navigation interval. Exact prior reads and
+  automatic recovery ACK were observed, no archive or NPC update. The
+  separate timing-only verifier preserves the one disabled Archive tap,
+  one navigation and Cancel, shifts the later action suffix, and leaves
+  all original proof assertions, other branches and mutation counts intact.
+  Passed on the exact [7d31314 nonshipping replay pair](native-7d31314-optimized-stage-proof.md).
+  Independent review checked five complete branches and 186 ordered
+  successful method pairs (not JSON-RPC ID correlation): archived NPC 40,
+  explicit delete 31, directory 49, map 45, definition 21. Archive-first,
+  Restore, two explicit delete previews with Cancel then one confirmed
+  permanent deletion, separate Save, map active/archived staging guards
+  and historical definition backlink were verified. Fresh in-process
+  readback checked exact record lifecycle and unchanged baseline Presenter
+  Live/Next; no separate Player window or full raw whole-DTO equivalence
+  is claimed. Captured logs have no targeted identity warnings. Evidence
+  `/tmp/native-parity-records-timing-only/evidence`, verifier
+  `aa231d7a3e8e10167cf121f4440f55d0c4b0dc58c3765c9aef45a4bb3e4a5d8e`,
+  NPC wire `e516f8456aa22d64d7dbb7cba4303a3dd0623b7c147d6d968a94882da5577c98`,
+  delete `e754d1f82a77b3ad2ba4c7ab5c1b4d163395a903f9383a397cfe408c58f5c149`,
+  directory `8bc7a7bfbfef55a6a1a407b3c58e46b23d5662896ee78d4a47407a2e88495d2b`,
+  map `fe937b9cd22deb612b1febe6c821a471537bb8405cd96d44c6d77ebe483ec94b`,
+  definition `b42ff13e968a5d7290df32fe0be112ba4b7444b93ca1a6f9c6cf1888bb90dc2c`.
+  The original frozen failure remains separate.

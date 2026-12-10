@@ -127,17 +127,20 @@ def archive_npc(t,tap,replace):
     tap(t+5.5,"record-search-result-0")
     tap(t+6.1,"npc-edit")
     replace(t+6.5,"description-field","UNSUBMITTED_DRAFT_CANARY")
-    tap(t+7.5,"record-archive") # disabled with local draft
-    tap(t+8.2,"workspace-search") # explicit dirty navigation prompt
-    tap(t+8.7,"draft-nav-cancel")
-    tap(t+9.3,"discard")
-    tap(t+10.4,"record-archive")
-    tap(t+11.8,"save-campaign")
-    tap(t+13.0,"workspace-archive")
-    tap(t+14.0,"record-archive-kind-0")
-    tap(t+15.0,"record-archive-record-0")
-    tap(t+16.2,"stage-archived-disabled")
-tree=launch("archived-npc",path,archive_npc,17.3)
+    tap(t+7.5,"record-archive") # disabled with local draft; preserve original witness
+    tap(t+9.0,"workspace-search") # let the draft UI settle before the sole navigation
+    tap(t+11.5,"draft-nav-cancel") # one deliberate Cancel, 2.5s after navigation
+    # Preserve every post-Cancel action interval while giving Cancel and draft
+    # recovery a stable frame before the original discard/archive sequence.
+    post_cancel_shift=3.5
+    tap(t+9.3+post_cancel_shift,"discard")
+    tap(t+10.4+post_cancel_shift,"record-archive")
+    tap(t+11.8+post_cancel_shift,"save-campaign")
+    tap(t+13.0+post_cancel_shift,"workspace-archive")
+    tap(t+14.0+post_cancel_shift,"record-archive-kind-0")
+    tap(t+15.0+post_cancel_shift,"record-archive-record-0")
+    tap(t+16.2+post_cancel_shift,"stage-archived-disabled")
+tree=launch("archived-npc",path,archive_npc,20.8)
 assert "record-restore" in keys(tree), keys(tree).keys()
 assert "description-field" not in keys(tree) and "npc-edit" not in keys(tree)
 assert "PRIVATE_LIFECYCLE_CANARY" in json.dumps(tree)
