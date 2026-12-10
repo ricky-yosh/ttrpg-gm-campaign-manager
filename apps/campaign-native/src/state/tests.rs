@@ -4684,6 +4684,187 @@ fn rune_pending_workspace_cancel_remains_available_without_host_dispatch() {
     }
 }
 
+// Exercise actual composed Rune session controls rather than only testing the
+// State predicate. The held worker is a synthetic exact recovery/heartbeat;
+// the local note/editor mount remains present but its mode action does not.
+fn seed_session_mode_lifecycle(ui: &mut State) {
+    let scope = ui.focused_record_scope().unwrap();
+    ui.model.lifecycle_panel = Some(
+        LifecyclePanel::new(
+            scope.clone(),
+            LifecycleRecordResponse {
+                revision: scope.revision,
+                record: crate::record_lifecycle_view::LifecycleSummary {
+                    target: scope.target,
+                    name: "Market".into(),
+                    name_truncated: false,
+                    status: RecordStatus::Active,
+                },
+            },
+        )
+        .unwrap(),
+    );
+}
+
+fn assert_session_mode_control_held_then_available(editing: bool, recovery: bool) {
+    let mut ui = session_place_fixture();
+    ui.toggle_session_places();
+    if editing {
+        ui.edit_session_mode();
+    }
+    if !recovery {
+        held_edit_test_setup(&mut ui);
+    }
+    seed_session_mode_lifecycle(&mut ui);
+    assert_eq!(ui.session_editor.editing(), editing);
+    assert!(ui.session_mode_change_allowed());
+    let key = if editing {
+        "session-read"
+    } else {
+        "session-edit"
+    };
+    let release = hold_test_worker(&mut ui);
+    let ticket = if recovery {
+        let ticket = ui.worker.as_ref().unwrap().outstanding().unwrap().clone();
+        ui.auto_recovery_pending = Some(ticket.clone());
+        assert!(ui.lifecycle_recovery_input_only());
+        ticket
+    } else {
+        mark_test_elapsed(&mut ui)
+    };
+    assert!(ui.blocked() && !ui.workspace_input_blocked());
+    assert!(!ui.session_mode_change_allowed());
+    let mut rt = rune::Runtime::new(ui, crate::view, (1500., 1900.), rune::Env::new(true, 1.));
+    settle_inventory(&mut rt);
+    assert!(rt.find(key).is_some(), "mode control remains visible");
+    let node = rt
+        .accessibility_tree()
+        .nodes
+        .into_iter()
+        .find(|(_, n)| n.author_id() == Some(key))
+        .unwrap()
+        .1;
+    assert!(node.is_disabled());
+    assert!(!node.supports_action(rune::accesskit::Action::Click));
+    assert!(!rt.accessibility_action(key, rune::accesskit::Action::Click, None));
+    settle_inventory(&mut rt);
+    assert_eq!(rt.state.session_editor.editing(), editing);
+    assert_eq!(
+        rt.state.worker.as_ref().unwrap().outstanding(),
+        Some(&ticket)
+    );
+    rt.update(|s, tx| {
+        s.heartbeat_pending = None;
+        s.auto_recovery_pending = None;
+        release_test_worker(s, release);
+        tx.instant();
+    });
+    settle_inventory(&mut rt);
+    assert!(rt.state.session_mode_change_allowed());
+    let node = rt
+        .accessibility_tree()
+        .nodes
+        .into_iter()
+        .find(|(_, n)| n.author_id() == Some(key))
+        .unwrap()
+        .1;
+    assert!(!node.is_disabled());
+    assert!(node.supports_action(rune::accesskit::Action::Click));
+    assert!(rt.accessibility_action(key, rune::accesskit::Action::Click, None));
+    settle_inventory(&mut rt);
+    assert_eq!(rt.state.session_editor.editing(), !editing);
+}
+
+#[test]
+fn session_mode_read_affordance_matches_held_automatic_recovery_gate() {
+    assert_session_mode_control_held_then_available(true, true);
+}
+
+#[test]
+fn session_mode_edit_affordance_matches_held_automatic_recovery_gate() {
+    assert_session_mode_control_held_then_available(false, true);
+}
+
+#[test]
+fn session_mode_read_affordance_matches_held_heartbeat_gate() {
+    assert_session_mode_control_held_then_available(true, false);
+}
+
+#[test]
+fn session_mode_edit_affordance_matches_held_heartbeat_gate() {
+    assert_session_mode_control_held_then_available(false, false);
+}
+
+#[test]
+fn session_mode_gate_refuses_dirty_capture_and_stale_read_epoch() {
+    let mut ui = session_place_fixture();
+    ui.toggle_session_places();
+    ui.session_editor.test_set_capture("unsubmitted");
+    assert!(!ui.session_mode_change_allowed());
+    ui.edit_session_mode();
+    assert!(!ui.session_editor.editing());
+    ui.discard_capture();
+    ui.edit_session_mode();
+    assert!(ui.session_mode_change_allowed() && ui.session_editor.editing());
+    let old = ui.session_editor.mode_epoch().unwrap();
+    ui.session_editor.discard();
+    let current = ui.session_editor.mode_epoch().unwrap();
+    assert_ne!(old, current);
+    ui.read_session_mode_for_epoch(old);
+    assert!(ui.session_editor.editing());
+    ui.read_session_mode_for_epoch(current);
+    assert!(!ui.session_editor.editing());
+}
+
+#[test]
+fn session_mode_gate_refuses_dirty_metadata_without_discarding_it() {
+    let mut ui = session_place_fixture();
+    ui.toggle_session_places();
+    ui.edit_session_mode();
+    ui.session_editor
+        .test_set_metadata("Local title", "not a number", "", false);
+    let before = ui.session_editor.dirty_metadata_changes().unwrap();
+    let epoch = ui.session_editor.mode_epoch().unwrap();
+    assert!(!ui.session_mode_change_allowed());
+    ui.read_session_mode_for_epoch(epoch);
+    assert!(ui.session_editor.editing());
+    assert_eq!(ui.session_editor.dirty_metadata_changes(), Some(before));
+    assert_eq!(ui.session_editor.mode_epoch(), Some(epoch));
+    assert_eq!(
+        ui.model.status,
+        "Apply or discard the current draft before changing session mode."
+    );
+}
+
+#[test]
+fn session_mode_gate_matches_queued_directory_position_checkpoint() {
+    let mut ui = session_place_fixture();
+    ui.toggle_session_places();
+    seed_session_mode_lifecycle(&mut ui);
+    ui.begin_directory_scroll_render();
+    let w = ui.workspace.as_ref().unwrap();
+    let pane = w.state.working.focused_pane;
+    let tab = w.focused_tab().unwrap().clone();
+    let (scope, _, _, _) = ui.directory_scroll_view(pane, &tab).unwrap();
+    let mut event = rune::ScrollPos::default();
+    event.offset = [0., 180.];
+    event.max = [0., 600.];
+    event.source = rune::ScrollSource::Direct;
+    ui.directory_scroll_observer(scope)(event);
+    assert!(!ui.directory_scroll.borrow().is_empty());
+    assert!(!ui.session_mode_change_allowed());
+    ui.edit_session_mode();
+    assert!(!ui.session_editor.editing());
+    assert_eq!(
+        ui.model.status,
+        "Wait for the view position checkpoint before changing editor mode."
+    );
+    ui.directory_scroll.borrow_mut().clear();
+    assert!(ui.session_mode_change_allowed());
+    ui.edit_session_mode();
+    assert!(ui.session_editor.editing());
+}
+
 #[test]
 fn automatic_recovery_only_keeps_lifecycle_text_input_mounted() {
     let mut ui = npc_editor_fixture();
@@ -9384,6 +9565,7 @@ fn state_session_capture_recovery_rejects_live_ime_composition() {
             |_| {},
             |_| {},
             |_| None,
+            true,
             true,
             |_, _, _, _| {},
         )

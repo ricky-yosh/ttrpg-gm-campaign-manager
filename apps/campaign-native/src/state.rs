@@ -16221,21 +16221,42 @@ impl State {
         }
         &mut self.session_editor
     }
+    fn session_mode_change_context_allowed(&self) -> bool {
+        !self.blocked()
+            && !self.show_relationships
+            && !self.show_session_places
+            && !self.session_places_dirty()
+            && self.directory_scroll.borrow().is_empty()
+    }
+    pub(crate) fn session_mode_change_allowed(&self) -> bool {
+        self.session_mode_change_context_allowed()
+            && !self.session_editor.is_dirty()
+            && !self.session_editor.capture_dirty()
+    }
     pub fn edit_session_mode(&mut self) {
         self.set_session_mode(true);
     }
     pub fn read_session_mode(&mut self) {
         self.set_session_mode(false);
     }
+    pub(crate) fn read_session_mode_for_epoch(&mut self, expected_epoch: u64) {
+        if self.session_editor.mode_epoch() == Some(expected_epoch) {
+            self.read_session_mode();
+        }
+    }
     fn set_session_mode(&mut self, editing: bool) {
         if !self.scroll_mode_change_ready() {
             return;
         }
-        if self.blocked()
-            || self.show_relationships
-            || self.show_session_places
-            || self.session_places_dirty()
-        {
+        if !self.session_mode_change_allowed() {
+            // Preserve the existing direct invocation diagnostic; blocked
+            // worker/modal/owner context still fails closed without action.
+            if self.session_mode_change_context_allowed()
+                && self.session_editor.editing() != editing
+            {
+                self.model.status =
+                    "Apply or discard the current draft before changing session mode.".into();
+            }
             return;
         }
         self.editor_generation = self.editor_generation.wrapping_add(1);

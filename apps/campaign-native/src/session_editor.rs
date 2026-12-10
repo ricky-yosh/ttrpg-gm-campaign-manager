@@ -665,6 +665,9 @@ impl SessionEditor {
             );
         }
     }
+    pub(crate) fn mode_epoch(&self) -> Option<u64> {
+        self.draft.as_ref().map(|draft| draft.epoch)
+    }
     pub(crate) fn editing(&self) -> bool {
         self.editing
     }
@@ -1570,6 +1573,7 @@ pub(crate) fn session_read_view<S: 'static>(
     edit: fn(&mut S),
     discard: fn(&mut S),
     mention_navigation: impl Fn(&str) -> Option<crate::rich_notes_view::MentionNavigation<S>>,
+    mode_change_allowed: bool,
     beat_admission: bool,
     read_beat: fn(&mut S, u64, beats::Guard, beats::ReadEvent),
 ) -> El {
@@ -1584,7 +1588,7 @@ pub(crate) fn session_read_view<S: 'static>(
     let mut panel=col().w_full().min_w(0.).gap(10.).padding(10.)
         .child(heading(format!("Game session · {}",read_excerpt(&d.title.original))))
         .child(muted(format!("Session {} · {} · {}",d.number.original,if d.date.original.is_empty(){"No date".into()}else{read_excerpt(&d.date.original)},if d.original_previous{"Previous"}else{"Upcoming/current"})))
-        .child(button(kit,format!("{prefix}-edit"),"Edit session",false,!editor.capture_dirty(),move|s|{if lens(s).matches(epoch){edit(s);}}))
+        .child(button(kit,format!("{prefix}-edit"),"Edit session",false,mode_change_allowed && !editor.is_dirty() && !editor.capture_dirty(),move|s|{if lens(s).matches(epoch){edit(s);}}))
         .child(heading("Private Quick Capture"))
         .child(muted("Append one literal private paragraph to What happened. Capture does not save or publish."))
         .child(text_input(&editor.capture,TextStyle::new(14.,400.))
@@ -2449,6 +2453,7 @@ PRIVATE_CAPTURE_CANARY"}]}));
                 },
                 |s| s.editor.discard_capture(),
                 |_| None,
+                true,
                 !s.editor.capture_dirty() && !s.editor.is_dirty(),
                 |s, epoch, g, event| {
                     s.editor.read_beat_event(epoch, g, event).unwrap();

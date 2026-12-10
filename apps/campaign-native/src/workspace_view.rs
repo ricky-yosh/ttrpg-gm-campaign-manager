@@ -2529,7 +2529,8 @@ fn pane_record_content(
                     .child(action_button(kit,"story-history-redo","Redo campaign edit",false,|s|s.step_map_history(true)).disabled(state.draft_dirty()))};
                 let content=relationship_record_panel(state,kit,||if matches!(tab.destination,Destination::Record{record_kind:RecordKind::Session,..}){
                     if state.session_editor.editing(){
-                        col().w_full().gap(4.).child(action_button(kit,"session-read","Read / Quick Capture",false,State::read_session_mode).disabled(state.session_editor.is_dirty()))
+                        let epoch=state.session_editor.mode_epoch();
+                        col().w_full().gap(4.).child(action_button(kit,"session-read","Read / Quick Capture",false,move |s|if let Some(epoch)=epoch{s.read_session_mode_for_epoch(epoch)}).disabled(!state.session_mode_change_allowed()))
                             .child(session_view(&state.session_editor,kit,"session",State::session_lens,note_owner_actions()))
                     }else if state.show_session_places {
                         let panel=state.session_places.as_ref().zip(state.session_places_catalog.as_ref()).map_or_else(
@@ -2544,7 +2545,7 @@ fn pane_record_content(
                         col().w_full().gap(4.)
                             .child(action_button(kit,"session-places-open","Planned places / recorded visits",false,State::toggle_session_places)
                                 .disabled(state.draft_dirty()||state.blocked()||state.session_places_catalog.is_none()))
-                            .child(session_read_view(&state.session_editor,kit,"session",State::session_lens,State::capture_session_note,State::edit_session_mode,State::discard_capture,|field|state.mention_navigation(field),state.session_beat_read_allowed(),State::read_session_beat)).child(session_nav_cards(state,kit))
+                            .child(session_read_view(&state.session_editor,kit,"session",State::session_lens,State::capture_session_note,State::edit_session_mode,State::discard_capture,|field|state.mention_navigation(field),state.session_mode_change_allowed(),state.session_beat_read_allowed(),State::read_session_beat)).child(session_nav_cards(state,kit))
                     }
                 }else{
                     public_card_record_panel(state,kit,||{
