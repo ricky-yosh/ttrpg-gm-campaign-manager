@@ -20,11 +20,12 @@ from presenter_mode_proof import return_gm_after_play, wait_mode
 APP = Path(__file__).resolve().parent.parent
 HOST = Path(os.environ.get("CAMPAIGN_HOST", APP.parent.parent / "target/debug/campaign")).resolve()
 NATIVE = Path(os.environ.get("CAMPAIGN_NATIVE_BIN", APP / "target/debug/campaign-native")).resolve()
-OUT = Path(sys.argv[1]).resolve() if len(sys.argv) == 2 else Path(tempfile.mkdtemp(prefix="native-a11y-proof-"))
+assert sys.argv[2:] in ([], ["--port-save-shortcut"]), "unexpected shell verifier argument"
+OUT = Path(sys.argv[1]).resolve() if len(sys.argv) >= 2 else Path(tempfile.mkdtemp(prefix="native-a11y-proof-"))
 OUT.mkdir(parents=True, exist_ok=True)
 PACKAGE = Path(tempfile.mkdtemp(prefix="synthetic-", dir=OUT)) / "synthetic.campaign"
 WIRE = OUT / "wire.jsonl"
-SAVE_SHORTCUT = os.environ.get("CAMPAIGN_PORT_SAVE_SHORTCUT") == "1"
+SAVE_SHORTCUT = "--port-save-shortcut" in sys.argv[2:] or os.environ.get("CAMPAIGN_PORT_SAVE_SHORTCUT") == "1"
 
 PRIVATE = ["PRIVATE_CAMPAIGN_CANARY", "PRIVATE_NOTES_CANARY", "PRIVATE_REFERENCE_CANARY",
            "PRIVATE_RELATIONSHIP_CANARY", "PRIVATE_TARGET_CANARY"]

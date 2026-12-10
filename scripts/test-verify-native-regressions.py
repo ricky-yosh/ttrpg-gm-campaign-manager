@@ -73,7 +73,7 @@ class RunnerTests(unittest.TestCase):
                      "note-images npc-reference capture-origin session-beats session-beats-recovery "
                      "beat-images beat-images-recovery relationships faction-membership compound-pin "
                      "compound-pin-recovery map-authoring image-jobs map-fog public-cards presenter-layers "
-                     "scene-editor worker host-restart recovery".split())
+                     "scene-editor worker host-restart recovery native-document-ingress bundle-host-path campaign-file-picker".split())
         self.assertEqual({name for name, case in runner.CASES.items() if case.replay}, replay)
         self.assertEqual({name for name, case in runner.CASES.items() if case.development_fixture},
                          {"lifecycle", "workspace"})
@@ -83,6 +83,9 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(runner.CASES["map-display"].mode_marker, "[mode=release]")
         self.assertEqual(runner.CASES["search"].mode_marker, "[mode=release]")
         self.assertTrue(runner.CASES["search"].exact_sibling)
+        self.assertEqual(runner.CASES["shell-save-shortcut"].args, ("--port-save-shortcut",))
+        self.assertEqual(runner.CASES["projector-placement"].mode_marker, "[mode=release]")
+        self.assertEqual(runner.CASES["campaign-file-picker"].timeout, 1800)
 
     def test_mode_rejects_mixed_missing_and_mislabeled_selection(self):
         runner.validate_binary_mode(["map-display"], "release")
