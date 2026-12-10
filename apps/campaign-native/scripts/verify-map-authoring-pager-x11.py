@@ -343,9 +343,9 @@ def main():
                     return rect if rect[2]>0 and rect[3]>0 else None
                 except GLib.Error:return None
             dispatches=[]
-            def click(key,expected_name=None):
+            def click(key,expected_name=None,page_context=None):
                 placement=key in ("map-edit-confirm-placement","map-edit-cancel-placement")
-                if key.startswith("map-edit-") and not placement:
+                if key.startswith("map-edit-") and not placement and page_context is None:
                     scroll_control_into_view(key)
                 previous=[None,0]
                 def admitted():
@@ -362,7 +362,8 @@ def main():
                 # scroll tail require fresh stable geometry before this sole
                 # semantic dispatch; other controls retain their exact AT-SPI
                 # semantic admission and existing bounded scroll path.
-                r=(admit_placement_control(key,expected_name) if placement else
+                r=(admit_page_control(key,expected_name,*page_context) if page_context is not None else
+                   admit_placement_control(key,expected_name) if placement else
                    wait(admitted,key+" stable unique enabled exact semantic target",seconds=35))
                 i=r["actions"].index("click")
                 dispatches.append(dict(key=key,name=r["name"],ref=r["ref"],role=r["role"],actionIndex=i))
@@ -834,6 +835,121 @@ def main():
                 except Exception:
                     persist("placement-not-admitted-no-dispatch")
                     raise
+            def admit_page_control(key,expected_name,prefix,page,total):
+                # Page captions and controls have a common cursor-scoped
+                # parent. A same-named Next may survive only briefly during a
+                # presenter heartbeat/remount; never dispatch based on its
+                # logical key alone. Re-establish the selected source scope,
+                # exact current page, cursor mount, and closed wire before
+                # the sole action. Do not replay if its transition is missed.
+                assert key in (prefix+"-page-next",prefix+"-page-prev")
+                assert expected_name==("Next" if key.endswith("-next") else "Previous")
+                caption=f"Page {page} of {(total+31)//32} · {total} choices"
+                status_key=prefix+"-page-status"
+                original_wire=wait(settled_wire,"closed prefix before exact page admission")
+                original_dispatch_count=len(dispatches)
+                allowed={"presentation.heartbeat","presentation.status","presentation.live",
+                         "recovery.autoCheckpoint"}
+                margin=4.
+                deadline=time.monotonic()+40
+                moves=0
+                previous=None
+                trace=[]
+                def persist(result):
+                    scroll_observations.append(dict(target=key,result=result,page=page,total=total,
+                        scope=dict(campaignId=cid,layoutId=active_layout,paneId=focused_pane,
+                                   sourceTabKey=source_tab_key,mapId=ids["map"]),
+                        initialWireCount=len(original_wire),initialSemanticDispatchCount=original_dispatch_count,
+                        interiorMargin=margin,scrollCount=moves,steps=trace))
+                    save_scroll_observations()
+                def guard(wire):
+                    assert len(dispatches)==original_dispatch_count
+                    assert wire[:len(original_wire)]==original_wire
+                    tail=wire[len(original_wire):]
+                    assert closed_prefix(tail) and all(r["method"] in allowed for r in tail[::2]),tail
+                    for r in tail[1::2]:
+                        if r["method"]=="presentation.status":
+                            assert r["result"]["status"]=="paused" and r["result"]["live"]==live_before and r["result"]["next"]==next_before
+                    ws=current_workspace()
+                    assert ws and ws["campaignId"]==cid
+                    assert ws["workspaceRevision"]==accepted_workspace["workspaceRevision"]
+                    assert ws["state"]==accepted_workspace["state"]
+                def interior(rect,viewport):
+                    return rect is not None and fully_inside(rect,viewport) and (
+                        rect[0]>=viewport[0]+margin and rect[1]>=viewport[1]+margin
+                        and rect[0]+rect[2]<=viewport[0]+viewport[2]-margin
+                        and rect[1]+rect[3]<=viewport[1]+viewport[3]-margin)
+                try:
+                    while time.monotonic()<deadline:
+                        wire=settled_wire()
+                        if wire is None:
+                            previous=None;time.sleep(.12);continue
+                        guard(wire)
+                        try:
+                            rows=light_rows()
+                            tabs=rows.get(source_tab_key,[]);views=rows.get(viewport_key,[])
+                            controls=rows.get(key,[]);statuses=rows.get(status_key,[])
+                            if len(tabs)!=1 or len(views)!=1:
+                                previous=None;time.sleep(.12);continue
+                            tab=node(access,tabs[0][0]);viewport=component_rect(views[0][0])
+                            assert tab["id"]==source_tab_key and tab["name"]==source["name"] and SELECTED in tab["states"],tab
+                            assert len(controls)<=1 and len(statuses)<=1,(key,controls,statuses)
+                            if int(subprocess.run([xdotool,"getwindowfocus"],env=env,text=True,
+                                    capture_output=True,check=True).stdout.strip(),0)!=int(gm_xid,0):
+                                previous=None;time.sleep(.12);continue
+                            control=node(access,controls[0][0]) if controls else None
+                            status_row=node(access,statuses[0][0]) if statuses else None
+                            rect=observed_rect(control["ref"]) if control else None
+                            caption_rect=observed_rect(status_row["ref"]) if status_row else None
+                            scope_ref=tuple(props(access,control["ref"]).get("Parent",())) if control else ()
+                            status_parent=tuple(props(access,status_row["ref"]).get("Parent",())) if status_row else ()
+                            scope_key=props(access,scope_ref).get("AccessibleId","") if len(scope_ref)==2 and all(scope_ref) else ""
+                            scope_tail=scope_key.removeprefix(prefix+"-scope-").removesuffix("-pager").split("-")
+                            scoped=(len(scope_tail)==4 and scope_tail[0].isdigit() and scope_tail[1]==str(page-1)
+                                and scope_tail[2].isdigit() and len(scope_tail[3])==16
+                                and all(ch in "0123456789abcdef" for ch in scope_tail[3])
+                                and scope_key==prefix+"-scope-"+"-".join(scope_tail)+"-pager"
+                                and scope_ref==status_parent
+                                and rows.get(scope_key,[]) and len(rows[scope_key])==1 and rows[scope_key][0][0]==scope_ref)
+                            semantic=bool(control and control["id"]==key and control["name"]==expected_name
+                                and control["role"]==43 and ENABLED in control["states"] and control.get("actions")==["click"])
+                            page_exact=bool(status_row and status_row["id"]==status_key and status_row["name"]==caption)
+                            witness=dict(viewport=viewport,targetRect=rect,captionRect=caption_rect,
+                                target=control,caption=status_row,sourceTab=tab,scopeRef=scope_ref,scopeKey=scope_key,
+                                exactPage=page_exact,exactScope=bool(scoped),semantic=semantic,wireCount=len(wire))
+                        except (GLib.Error,IndexError,KeyError,OSError):
+                            previous=None;time.sleep(.12);continue
+                        after=settled_wire()
+                        if after is None or after!=wire:
+                            previous=None;time.sleep(.12);continue
+                        guard(after)
+                        if scoped and semantic and page_exact and interior(rect,viewport) and interior(caption_rect,viewport):
+                            signature=(tuple(control["ref"]),tuple(status_row["ref"]),scope_ref,scope_key,tuple(tab["ref"]),
+                                       tuple(control["states"]),rect,caption_rect,viewport,len(wire))
+                            trace.append(dict(result="ready-observation",**witness))
+                            if signature==previous:
+                                persist("page-stably-admitted")
+                                return control
+                            previous=signature;time.sleep(.25);continue
+                        previous=None
+                        # The page caption can be at a clipped viewport edge.
+                        # Only a known exact prior caption or its missing
+                        # registration may trigger bounded local wheel input.
+                        if moves<12 and (page_exact or status_row is None) and (
+                                not interior(rect,viewport) or not interior(caption_rect,viewport)):
+                            anchor=rect or caption_rect
+                            direction="up" if anchor is not None and anchor[1]<viewport[1]+margin else "down"
+                            trace.append(dict(result="bounded-reexpose-before-page-dispatch",direction=direction,**witness))
+                            workspace_scroll_once(direction)
+                            moves+=1;time.sleep(.25)
+                        else:
+                            trace.append(dict(result="waiting-current-page-scope",**witness))
+                            time.sleep(.12)
+                    raise AssertionError(("page control never stably admitted before dispatch",key,page,
+                                          "inspect scroll-observations.json"))
+                except Exception:
+                    persist("page-not-admitted-no-dispatch")
+                    raise
             def status(page_prefix,page,total):
                 key=page_prefix+"-page-status"
                 scroll_control_into_view(key)
@@ -844,7 +960,7 @@ def main():
                 for page in range(start+step,target+step,step):
                     control=prefix+("-page-next" if step==1 else "-page-prev")
                     scroll_control_into_view(control)
-                    click(control,"Next" if step==1 else "Previous")
+                    click(control,"Next" if step==1 else "Previous",page_context=(prefix,page-step,total))
                     status(prefix,page,total)
             def item_key(prefix,index,ordered_ids,unavailable_ids=()):
                 if prefix.endswith("-selected"):

@@ -207,3 +207,41 @@ dispatches `1f2860468f1c223caf3773be0fdcff34b8054fe6a815136e9ca0abd8a93242ff`;
 verifier `f498d99ee84531b132a23fb57dfc23948b1d5410b9b701496a98e625d898eeee`.
 The original optimized selected aggregate remains nonpassing; this
 separate corrected case does not qualify the whole current registry.
+
+## Settled pager cursor scope on optimized 10787c1
+
+The registered v7 case had previously passed optimized a568047 but
+failed on the newer 10787c1 pair at an expected destination Page 3:
+the AT-SPI dispatch returned true, the page remained 2, and the later
+actual control reference differed from the dispatched reference. No
+map/campaign mutation was accepted. This is consistent with a stale
+mount/cursor or busy admission, not evidence of a pager geometry defect.
+
+The corrected v8 admits a page change only after two exact current
+observations of the prior caption, shared source-backed cursor-scope
+parent, selected source tab, unchanged workspace, closed wire prefix,
+unique enabled action and interior geometry. Only bounded pre-dispatch
+wheel re-exposure is allowed. Every semantic action remains single
+dispatch, with exact post-page assertion and no replay. All previous
+placement, choice, cancellation, private/public and raw gates remain.
+
+The exact v8 passed the [10787c1 optimized pair](native-10787c1-optimized-stage-proof.md).
+Independent audit checked 32 page admissions (eight Next for each of
+four nine-page lists), 53 total semantic dispatches, and 110 unique
+successful request/ACK pairs. Browse, attachment Discard, first Cancel
+and pre-Confirm brackets contain only permitted heartbeats.
+Exactly map.update 79 accepted revision 2, separate Save 97 accepted
+revision 3, and Stop 107 retained the paused checkpoint; all four held
+Player PNGs were identical and four actual public trees lacked private
+identity/canaries. Fresh independent raw open/inspect equals the
+baseline except the intended late private first-pin links and timestamp,
+clean, stopped and null Live.
+
+Evidence `/tmp/native-parity-map-authoring-pager-v8-10787-optimized-actual/evidence`;
+report `593360544383dbaa604f98d8d3b644c4e23e7c5ad78cc209b3f0f3c682a8f863`;
+wire `1e1c640ea262f789d31a5b7569042d95caa8aa1ea140e75cf2ad1bbf4c80052d`;
+scroll/admission `652c5763db30c9877fdd784e8aaf7ebd878008b0fc7d6ad0501836844b173399`;
+dispatch `487c74fb3701019f749fc769698d07af456014d903b84bb4deab70edc4eac867`;
+verifier `71e52088239bb388b585c946003199fe627c44b24031a61cac2a332258028e55`.
+Original focused failure remains preserved; this is a separate
+synthetic virtual Linux engineering proof.
