@@ -501,3 +501,27 @@ The development-fixture lifecycle report `219a4b6bef14c56d4a3a555b6a78db5ccf5d1f
 This exact clean frozen source has 117 nonfixture cases and two development fixtures. The original registry is still running; independent scoped reruns do not rewrite its original outcomes.
 
 - **`keyboard-split-retention`:** original case exit 1 (85.1 s) after the first retention Right key's acknowledged `workspace.apply` at revision 13. The verifier's read-only ratio poll asked GetInterfaces then GetAll(Action) on a transiently remounted AT-SPI object, raising UnknownInterface; the original `wait` did not catch GLib.Error. The corrected verifier retries only complete read observations inside the original deadline, records the transient exception/outcome, and leaves all input outside the loop. Fresh exact frozen debug pair exit 0, including the same UnknownInterface independently observed once and recovered on a read poll. All original exact assertions retained: four retention keys each one ACK, same handle reference and focused state, workspace revisions 13–16, live ratios exactly matched ACK within prior tolerance (.08797583, .18797582, .06797583, .93202418), reopened max .93202418, stopped unchanged Player. Independent review confirmed 36 successful matched pairs (one campaign.open, 15 workspace.apply, other reads), no Stage/Play/Pause, record update or campaign Save. Exact host `977b478bf384890e525e85e6e6b988d14294c3346a9e6c54c95180d33e876edf` and native `a61d50aeb706931fa33ba78d3236fd90e20f4e247a933d0bb561dc76c7e81075` unchanged before/after. Verifier `b25e10530d006aec6a7d79d1782d7f1470c4e2609bddecff5f87573b1aed4bab`, wire `7c2dde6b51155414eacdd63e2b3481a41cf868994fd82997dea95b0ebd13847f`, recovered-error log `16deac06c85f5532d6f654f738ced0d63529395b658b3abd45c1075f619650be`, focus trace `dc6e766e206512bae151ed7aaddfcc2d88e4771f0370051b874c546018ce71c9`, reopened readback `b61f406e986a2fda5424d85328188b7ec43460c1c4f930706b0b33c95b3b98d8`. Evidence `/tmp/native-parity-81298de-keyboard-readretry/evidence`. The original failure remains immutable, and the result does not establish universal AT-SPI timing/physical accessibility or full current-registry acceptance.
+
+### Frozen `81298de` continuous-column explicit Save readiness
+
+The original registered `note-continuous-columns` repeat exited 1 after
+`npc.update` was acknowledged, with an unsaved indicator. Its wire contained
+no `campaign.save` request or ACK while recovery/heartbeat work was active.
+The original aggregate remains a failure, not a pass. The corrected verifier
+waits for the current host requests to settle and the exact enabled Save
+control, dispatches once, then requires the uniquely matching successful Save
+ACK before checking that the native indicator is clean.
+
+The fresh exact-pair selected columns journey passed independently: native
+`a61d50ae`, host `977b478b`, verifier
+`c0bf0bdb49435a39ad5af846e7433e0630bbeb8a380d9cb4e65dee071fd981d6`,
+report `1fff9ae2ef8da6416a4f5cd5b0bc612492f8321cf40b4777506808148e838710`.
+All 50 requests have unique matching successful ACKs; Save ID 38 used
+revision 2 and returned revision 3, the same synthetic path and `dirty: false`.
+Independent raw readback after Stop and reopen matched the exact expected
+column edit, preserved opaque and explicit-false nodes and the unrelated NPC,
+and was stopped with null Live. Held Player raster equality remained exact
+and trees contained no private canaries. Wire SHA-256
+`2021e5303869afedd81853427900c843c30c396fa57a59ebd5814858c78b477e`.
+No product binary changed. Evidence:
+`/tmp/native-parity-81298de-continuous-save-v2-actual/evidence`.

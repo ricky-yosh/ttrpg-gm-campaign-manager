@@ -539,7 +539,37 @@ print(json.dumps({'text':board.wait_for_text(),'html':bytes(html.get_data()).dec
             store("owner-update-wire",dict(request=updates[0],ack=owner_ack))
             wait(lambda:read_mode() and value("dirty-indicator")=="UNSAVED CHANGES","applied owner edit")
             assert same_pixels(held,player_shot("held-after-apply"))
-            click("save-campaign")
+            # Background recovery and Presenter heartbeat work share the
+            # serial host worker. Admit one Save only while every observed host
+            # request is paired and the current enabled Save control is visible.
+            def save_ready():
+                save_ref=keyed("save-campaign")
+                return (current_heartbeat_settled()
+                        and value("dirty-indicator")=="UNSAVED CHANGES"
+                        and save_ref is not None
+                        and props(access,save_ref).get("Name")=="Save"
+                        and ENABLED in states(access,save_ref))
+            wait(save_ready,"settled host and current enabled Save control")
+            save_sent_before=len(sent("campaign.save"))
+            save_acks_before=len(acknowledgements("campaign.save"))
+            click("save-campaign",ready=save_ready)
+            def exact_save_ack():
+                requests=sent("campaign.save")
+                replies=acknowledgements("campaign.save")
+                if (len(requests)!=save_sent_before+1
+                        or len(replies)!=save_acks_before+1):
+                    return None
+                request=requests[-1]
+                reply=replies[-1]
+                assert request.get("params",{}).get("expectedRevision")==owner_ack["response"]["result"]["revision"],request
+                assert reply.get("id")==request.get("id"), (request,reply)
+                assert reply.get("ok") is True and "result" in reply.get("response",{}),reply
+                result=reply["response"]["result"]
+                assert result.get("path")==str(package) and result.get("dirty") is False,result
+                assert result.get("campaign",{}).get("id")==baseline["id"],result
+                assert result.get("revision")==owner_ack["response"]["result"]["revision"]+1,result
+                return reply
+            wait(exact_save_ack,"one matching successful campaign.save acknowledgement")
             wait(lambda:value("dirty-indicator")=="NATIVE RUNE","explicit save clean")
             assert PUBLIC in public_content()
             assert same_pixels(held,player_shot("held-after-save"))
