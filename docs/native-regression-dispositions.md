@@ -658,3 +658,36 @@ wire `3097afab670dacfa4a62680478cc21f7d4ed2cc6c82d6f7bd86690492e5b24b2`.
 Evidence: `/tmp/native-parity-81298de-location-thumbnails-strict-actual/evidence`.
 The original aggregate failure remains unchanged; no product binary,
 physical projector or owner package qualification claim is made.
+
+## Separately frozen `81298de` 119-case registry — completed original run
+
+The immutable original run is complete: **119/119 observed, 109 passed,
+10 failed**, aggregate exit 1. Source
+`81298de27320a1726523852626cac1addcb98b96`; exact non-fixture native
+`a61d50aeb706931fa33ba78d3236fd90e20f4e247a933d0bb561dc76c7e81075`,
+development-fixture native
+`8785e7b28b0b23b45cc2d07861c7387f8ea99e66912691f7e83115d8a9ed731b`,
+common host `977b478bf384890e525e85e6e6b988d14294c3346a9e6c54c95180d33e876edf`.
+Summary `c05b9a11e55dd9828935352d56faa6f02a918294224395006546d23af3753160`;
+evidence `/tmp/native-parity-81298de-registry`. The 117 non-fixture
+cases include 109 initial passes/eight failures; both separate
+development fixtures failed. These are original results, not rewritten
+by any later isolated retest.
+
+| Original failure | Independent diagnosis or separate disposition |
+| --- | --- |
+| keyboard-split-retention | Corrected separate exact current-scope input proof; original failure retained. |
+| note-continuous-columns | [Exact continuous column editing](native-continuous-column-notes-proof.md) separate settled Save and raw/held proof passed. |
+| private-artwork | [Private artwork](native-private-artwork-v28-proof.md) separate exact transition, crop/banner and held-output proof passed. |
+| location-thumbnails | Separate exact guarded current Location navigation proof above passed. |
+| creature-recovery | [Dynamic actual X11](native-creature-markers-proof.md#dynamic-actual-x11-uncertain-acknowledgement-regression) passed on frozen pair and registered selected case. |
+| creature-markers | [Dynamic exact identity and historical marker lifecycle](native-creature-markers-proof.md#dynamic-actual-x11-creature-and-marker-lifecycle-regression) passed on frozen pair and newer optimized pair. |
+| image-jobs | Original received seven subcase passes then failed before the held Stop/Start setup reached New map. Dynamic admission subsequently identified an unrelated image-preparation cancellation after authoritative Stop; product guard correction in progress. |
+| map-display | Fixed-time original calibration stopped at one local point, no calibration/measure RPC, and later ruler control absent. A dynamic actual Stage/Play/Pause/calibration/ruler/fog/Save/Resume verifier is in progress. |
+| lifecycle (development fixture) | Actual Apply accepted but fixed-time Save was missed in paused GM capture; committed WAL/GUI evidence retains old saved description, correct old Next, while separate resumed/other captures saved revised description. Dynamic exact disposition in progress. |
+| workspace (development fixture) | Original script exited with missing `split-down-2` before that semantic step; independent diagnosis pending. |
+
+No whole-current or physical/owner-copy release pass follows. The newer
+combined [optimized stage](native-a568047-optimized-stage-proof.md)
+and separately verified focused product slices have their own pair and
+evidence.

@@ -196,7 +196,9 @@ historical receipt detail and earlier references.
   against all 142 advertised schemas in a fresh run.
   The current registry has 127 cases, not a whole-current pass. Earlier frozen
   aggregates remain nonpassing (107 cases: 101 pass; 110 cases: 103 pass;
-  [113 cases: 104 pass](native-regression-dispositions.md#separately-frozen-7387368-113-case-registry--in-progress-targeted-dispositions)).
+  [113 cases: 104 pass](native-regression-dispositions.md#separately-frozen-7387368-113-case-registry--in-progress-targeted-dispositions);
+  [119 original cases: 109 pass](native-regression-dispositions.md#separately-frozen-81298de-119-case-registry--completed-original-run)).
+  Targeted corrected witnesses do not change those original outcomes.
   The latest completed clean optimized stage is combined product
   [a568047](native-a568047-optimized-stage-proof.md), with packaged CLI/GUI
   startup and 398 actual schema-validated results. The previous immutable
