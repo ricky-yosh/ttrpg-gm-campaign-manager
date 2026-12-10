@@ -110,6 +110,7 @@ CASES = {
     "relationships": Case("verify-relationships.py", "system-python", timeout=1200),
     "faction-membership": Case("verify-faction-membership.py", "system-python"),
     "faction-direct-subfactions": Case("verify-native-subfactions-x11.py", "system-python", timeout=900),
+    "faction-hierarchy-outline": Case("verify-native-faction-hierarchy-outline-x11.py", "system-python", timeout=900, exact_sibling=True),
     "artwork-knowledge": Case("verify-artwork-knowledge.py", "system-python", timeout=900),
     "dossier-art": Case("verify-dossier-art-x11.py", "system-python", timeout=900),
     "npc-dossier-page": Case("verify-dossier-art-x11.py", "system-python", args=("--npc-page",), timeout=900),

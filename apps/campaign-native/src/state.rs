@@ -15443,7 +15443,7 @@ impl State {
             return Ok(());
         };
         let catalog = self.model.faction_catalog(&g)?;
-        self.faction_panel = Some(affiliations::Panel::open(g, r.record.clone())?);
+        self.faction_panel = Some(affiliations::Panel::open(g, r.record.clone(), &catalog)?);
         self.faction_panel_catalog = Some(catalog);
         Ok(())
     }
@@ -24835,8 +24835,11 @@ impl State {
                             &sent,
                             &prior,
                             catalog,
-                            next,
-                            owner.record,
+                            affiliations::AcceptedFactionOwner {
+                                guard: next,
+                                record: owner.record,
+                                catalog: &next_catalog,
+                            },
                             &raw,
                         )?;
                         self.faction_panel_catalog = Some(next_catalog);
