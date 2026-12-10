@@ -404,7 +404,12 @@ assert session["links"]==[dict(link(ids["old"],"Archived session link"),kind="np
 assert r[-1] is None
 assert "PRIVATE_" not in json.dumps(r[-2:])
 # Fresh player renderer never receives private links, labels or role.
-e=opening(pkg);tap(e,4.5,"play")
+# --size selects the captured Player window, not the GM peer. The
+# default 1200x760 GM sidebar clips npc-0 below its scroll viewport
+# after the directory rows. Resize that separate GM viewport using
+# the same 1800x1900 geometry already used by the dossier Player replay.
+e=[dict(t=.1,type="resize",dw=600,dh=1140,dur=.2,window="gm")]
+e.extend(opening(pkg));tap(e,4.5,"play")
 player,pwire=run("player",work,e,6.7,window="player")
 assert visible(player,"public-name")=="A Guide" and visible(player,"public-description")=="A patient guide.",player
 assert "PRIVATE_" not in json.dumps(player)
