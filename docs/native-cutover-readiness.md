@@ -80,7 +80,10 @@ distinguish independently passing exact-pair retests, the less strict
 visible-dossier retest, and unresolved fixture/artwork verification. A
 newer exact `7387368` optimized stage has built and passed all 20 focused
 cases ([exact stage proof](native-7387368-optimized-stage-proof.md)). Its
-separately frozen 113-case registry is not yet complete. The later private
+separately frozen 113-case registry is complete, with 104 initial passes and
+nine original failures (including the open workspace development fixture).
+See [immutable aggregate and targeted dispositions](native-regression-dispositions.md#separately-frozen-7387368-113-case-registry--in-progress-targeted-dispositions).
+The later private
 [Session note leaf recovery](native-session-note-leaf-recovery-proof.md) has
 its own exact proof; it is not included in that stage. The newer frozen
 [81298de optimized stage](native-81298de-optimized-stage-proof.md) passed all

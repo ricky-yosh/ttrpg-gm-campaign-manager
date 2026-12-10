@@ -157,7 +157,8 @@ historical receipt detail and earlier references.
   with formatting/strict Clippy, and the detached local
   restore, explicit Cancel and separate Save journey on an exact pair.
   The current registry has 122 cases, not a whole-current pass. Earlier frozen
-  aggregates remain nonpassing (107 cases: 101 pass; 110 cases: 103 pass).
+  aggregates remain nonpassing (107 cases: 101 pass; 110 cases: 103 pass;
+  [113 cases: 104 pass](native-regression-dispositions.md#separately-frozen-7387368-113-case-registry--in-progress-targeted-dispositions)).
   The latest completed clean optimized stage is frozen product
   [81298de, all 29 focused passes](native-81298de-optimized-stage-proof.md).
   A first stage stopped at its disk reserve safeguard; the separate clean retry
