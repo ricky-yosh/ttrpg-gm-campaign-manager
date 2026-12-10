@@ -345,7 +345,8 @@ def main():
             dispatches=[]
             def click(key,expected_name=None,page_context=None):
                 placement=key in ("map-edit-confirm-placement","map-edit-cancel-placement")
-                if key.startswith("map-edit-") and not placement and page_context is None:
+                staging=key=="map-edit-relink"
+                if key.startswith("map-edit-") and not placement and not staging and page_context is None:
                     scroll_control_into_view(key)
                 previous=[None,0]
                 def admitted():
@@ -364,6 +365,7 @@ def main():
                 # semantic admission and existing bounded scroll path.
                 r=(admit_page_control(key,expected_name,*page_context) if page_context is not None else
                    admit_placement_control(key,expected_name) if placement else
+                   admit_stage_control(key,expected_name) if staging else
                    wait(admitted,key+" stable unique enabled exact semantic target",seconds=35))
                 i=r["actions"].index("click")
                 dispatches.append(dict(key=key,name=r["name"],ref=r["ref"],role=r["role"],actionIndex=i))
@@ -553,61 +555,160 @@ def main():
                     save_pending_witnesses()
                 return valid
             def require_exact_editor_after_ack():
-                def exact_selected_source(rows):
-                    matches=[r for r in rows if r["id"]==source_tab_key]
-                    return (len(matches)==1 and matches[0]["name"]==source["name"]
-                            and SELECTED in matches[0]["states"])
-                current=gm_rows()
-                if not exact_selected_source(current):
-                    scroll_observations.append(dict(target="post-ack-editor-view",
-                        result="exact-source-tab-unavailable",
-                        visibleIds=[r["id"] for r in current if r.get("id") and
-                                    (r["id"].startswith("t-tab-") or r["id"] in ("status",viewport_key))],
-                        status=next((r["name"] for r in current if r["id"]=="status"),None)))
+                # An acknowledged map update can rebuild the authoring pane
+                # and reset its page geometry. A one-shot scroll followed by
+                # a second full tree may observe an obsolete visible ref.
+                # Obtain exact, separate stable top and bottom observations
+                # with bounded read-only pane scroll. Do not dispatch a
+                # semantic control or retry the acknowledged update.
+                nonlocal post_ack_witness
+                original_dispatch_count=len(dispatches)
+                prefix=wait(settled_wire,"closed wire after exact map update")
+                prior_updates=[r for r in prefix if r["phase"]=="ack" and r["method"]=="map.update"]
+                assert prior_updates==[update_ack] and update_ack["ok"]
+                update_index=prefix.index(update_ack)
+                revision=update_ack["result"]["revision"]
+                accepted_map=update_ack["result"]["map"]
+                assert accepted_map["id"]==ids["map"]
+                pin=[p for p in accepted_map["pins"] if p["id"]==ids["pin"]]
+                assert len(pin)==1 and pin[0]["locationId"]==ids["locLate"] and pin[0]["destinationMapId"]==ids["destLate"]
+                allowed={"campaign.inspect","map.list","map.get","token.list","record.lifecycle.get",
+                         "workspace.status","presentation.status","presentation.live","presentation.heartbeat","recovery.autoCheckpoint"}
+                def guard(wire):
+                    assert len(dispatches)==original_dispatch_count
+                    assert wire[:len(prefix)]==prefix
+                    tail=wire[update_index+1:]
+                    assert closed_prefix(tail) and all(r["method"] in allowed for r in tail[::2]),tail
+                    assert all(r["method"] not in ("map.update","campaign.save") for r in tail)
+                    ws=current_workspace()
+                    assert ws and ws["campaignId"]==cid and ws["workspaceRevision"]==accepted_workspace["workspaceRevision"]
+                    assert ws["state"]==accepted_workspace["state"]
+                    for r in tail[1::2]:
+                        if r["method"]=="presentation.status":
+                            assert r["result"]["status"]=="paused" and r["result"]["live"]==live_before and r["result"]["next"]==next_before
+                    reads=[r for r in tail[1::2] if r["method"]=="map.get"]
+                    if not reads:return False
+                    assert any(r["result"]["revision"]==revision and r["result"]["map"]==accepted_map for r in reads)
+                    return True
+                def closed_accepted():
+                    wire=settled_wire()
+                    return wire if wire and guard(wire) else None
+                wait(closed_accepted,"exact accepted map readback before read-only editor witness",seconds=45)
+                result=dict(target="post-ack-editor-view",result="post-ack-not-admitted",
+                    scope=dict(campaignId=cid,layoutId=active_layout,paneId=focused_pane,sourceTabKey=source_tab_key,
+                               mapId=ids["map"],mapUpdateRequestId=update_ack["requestId"],acceptedRevision=revision),
+                    initialWireCount=len(prefix),semanticDispatchCount=original_dispatch_count,groups=[])
+                def persist():
+                    if result not in scroll_observations:scroll_observations.append(result)
                     save_scroll_observations()
-                    raise AssertionError("acknowledged map update lost the exact selected source-map tab")
-                for key in ("toggle-map-authoring","map-edit-confirm-placement","map-edit-cancel-placement"):
-                    try:scroll_control_into_view(key)
-                    except AssertionError as error:
-                        raise AssertionError(
-                            "acknowledged map update left the exact source-map editor controls unavailable: "+key
-                        ) from error
-                    current=gm_rows()
-                    if not exact_selected_source(current):
-                        raise AssertionError("source-map tab changed during bounded control visibility search")
-                    if visible_exact(key,current) is None:
-                        raise AssertionError("source-map editor control did not have a visible exact extent: "+key)
+                def stable_controls(keys,group,direction):
+                    expected={"toggle-map-authoring":"Close map editing",
+                              "map-edit-confirm-placement":"Confirm placement",
+                              "map-edit-cancel-placement":"Cancel placement"}
+                    deadline=time.monotonic()+65
+                    moves=0;previous=None
+                    evidence=dict(group=group,keys=keys,scrollCount=0,observations=[],admitted=False)
+                    result["groups"].append(evidence);persist()
+                    while time.monotonic()<deadline:
+                        wire=closed_accepted()
+                        if not wire:
+                            previous=None;time.sleep(.12);continue
+                        try:
+                            rows=light_rows()
+                            tabs=rows.get(source_tab_key,[]);views=rows.get(viewport_key,[])
+                            statuses=rows.get("status",[])
+                            if len(tabs)!=1 or len(views)!=1 or len(statuses)!=1:
+                                previous=None;time.sleep(.12);continue
+                            tab=node(access,tabs[0][0]);view_ref=views[0][0];viewport=component_rect(view_ref)
+                            status=node(access,statuses[0][0])
+                            assert tab["name"]==source["name"] and SELECTED in tab["states"],tab
+                            if not status["name"].startswith("Record applied"):
+                                previous=None;time.sleep(.12);continue
+                            controls={};rects={}
+                            visible=True;semantic=True
+                            for key in keys:
+                                matches=rows.get(key,[])
+                                assert len(matches)<=1,(key,matches)
+                                if not matches:
+                                    visible=False;semantic=False;continue
+                                control=node(access,matches[0][0]);bounds=observed_rect(control["ref"])
+                                controls[key]=control;rects[key]=bounds
+                                visible=visible and bounds is not None and fully_inside(bounds,viewport)
+                                expected_enabled=key=="toggle-map-authoring"
+                                semantic=semantic and control["id"]==key and control["name"]==expected[key] and control["role"]==43
+                                semantic=semantic and (ENABLED in control["states"])==expected_enabled
+                                semantic=semantic and (control.get("actions")==["click"] if expected_enabled else "click" not in control.get("actions",[]))
+                            ghost=rows.get("map-edit-ghost",[])
+                            if group=="bottom":
+                                semantic=semantic and not ghost
+                            tab_rect=component_rect(tab["ref"])
+                            observation=dict(sourceTab=tab,sourceTabRect=tab_rect,viewportRect=viewport,
+                                controls=controls,rects=rects,status=status,ghostPresent=bool(ghost),wireCount=len(wire))
+                            if settled_wire()!=wire:
+                                previous=None;time.sleep(.12);continue
+                            guard(wire)
+                            if visible and semantic:
+                                signature=(tab["ref"],view_ref,viewport,tab_rect,status["name"],len(wire),
+                                    tuple((key,tuple(controls[key]["ref"]),tuple(controls[key]["states"]),rects[key]) for key in keys))
+                                evidence["observations"].append(dict(result="ready-observation",**observation))
+                                if signature==previous:
+                                    evidence["admitted"]=True
+                                    evidence["scrollCount"]=moves;persist()
+                                    return observation
+                                previous=signature;time.sleep(.25);continue
+                            previous=None
+                            # Known top/bottom control groups; if a currently
+                            # mounted target is clipped, follow its exact
+                            # geometry. Otherwise continue toward its known
+                            # location. This is wheel-only before readback.
+                            if not visible and moves<80:
+                                actual_direction=direction
+                                for bounds in rects.values():
+                                    if bounds is not None and not fully_inside(bounds,viewport):
+                                        actual_direction="up" if bounds[1]<viewport[1] else "down"
+                                        break
+                                evidence["observations"].append(dict(result="bounded-read-only-reexpose",
+                                    direction=actual_direction,**observation))
+                                workspace_scroll_once(actual_direction);moves+=1;evidence["scrollCount"]=moves
+                                time.sleep(.20)
+                            else:
+                                evidence["observations"].append(dict(result="waiting-exact-post-ack-controls",**observation))
+                                time.sleep(.12)
+                        except (GLib.Error,IndexError,KeyError,OSError):
+                            previous=None;time.sleep(.12)
+                    persist()
+                    raise AssertionError("source-map editor controls not stably visible after acknowledged update: "+group)
+                try:
+                    top=stable_controls(("toggle-map-authoring",),"top","up")
+                    bottom=stable_controls(("map-edit-confirm-placement","map-edit-cancel-placement"),"bottom","down")
+                    assert not bottom["ghostPresent"] and len(dispatches)==original_dispatch_count
+                    post_ack_witness=dict(status=bottom["status"]["name"],
+                        top=dict(sourceTab=top["sourceTab"],toggle=top["controls"]["toggle-map-authoring"],
+                            viewportRect=top["viewportRect"],sourceTabRect=top["sourceTabRect"],
+                            toggleRect=top["rects"]["toggle-map-authoring"]),
+                        bottom=dict(sourceTab=bottom["sourceTab"],confirm=bottom["controls"]["map-edit-confirm-placement"],
+                            cancel=bottom["controls"]["map-edit-cancel-placement"],viewportRect=bottom["viewportRect"],
+                            sourceTabRect=bottom["sourceTabRect"],confirmRect=bottom["rects"]["map-edit-confirm-placement"],
+                            cancelRect=bottom["rects"]["map-edit-cancel-placement"],ghostPresent=False),
+                        semanticDispatchCount=original_dispatch_count)
+                    result["result"]="post-ack-editor-stably-visible";persist()
+                except Exception:
+                    persist();raise
+            post_ack_witness=None
             def wait_confirmed_absent():
-                try:wait(lambda:pending_absent("Record applied"),"confirmed ghost gone")
-                except AssertionError as error:
-                    scroll_control_into_view("toggle-map-authoring")
-                    top=gm_rows()
-                    top_tab=any(r["id"]==source_tab_key and r["name"]==source["name"]
-                                and SELECTED in r["states"] for r in top)
-                    toggle_rows=[r for r in top if r["id"]=="toggle-map-authoring"]
-                    toggle_visible=visible_exact("toggle-map-authoring",top) is not None
-                    scroll_control_into_view("map-edit-confirm-placement")
-                    scroll_control_into_view("map-edit-cancel-placement")
-                    current=gm_rows()
-                    exact_tab=any(r["id"]==source_tab_key and r["name"]==source["name"]
-                                  and SELECTED in r["states"] for r in current)
-                    controls={key:visible_exact(key,current) is not None for key in
-                              ("map-edit-confirm-placement","map-edit-cancel-placement")}
-                    status=next((r["name"] for r in current if r["id"]=="status"),None)
-                    if (not top_tab or not exact_tab or len(toggle_rows)!=1
-                            or toggle_rows[0]["name"]!="Close map editing" or not toggle_visible
-                            or not all(controls.values())):
-                        raise AssertionError(
-                            "exact selected source-map editor view unavailable after acknowledged map.update; "
-                            f"topTab={top_tab}, bottomTab={exact_tab}, toggleCount={len(toggle_rows)}, "
-                            f"toggleVisible={toggle_visible}, controls={controls}, status={status}"
-                        ) from error
-                    raise AssertionError(
-                        "source-map editor remained visible after acknowledged update but ghost/mode did not clear; "
-                        f"confirmEnabled={ENABLED in next(r for r in current if r['id']=='map-edit-confirm-placement')['states']}, "
-                        f"cancelEnabled={ENABLED in next(r for r in current if r['id']=='map-edit-cancel-placement')['states']}, "
-                        f"ghostPresent={any(r['id']=='map-edit-ghost' for r in current)}, status={status}"
-                    ) from error
+                # The preceding exact post-ACK read-only journey already
+                # witnessed both fully visible disabled controls at the
+                # same accepted owner (and the distinct visible top toggle).
+                # Preserve the original negative witness format without
+                # repeating a potentially remounting geometric sweep.
+                assert post_ack_witness is not None
+                assert post_ack_witness["semanticDispatchCount"]==len(dispatches)
+                assert post_ack_witness["status"].startswith("Record applied")
+                bottom=post_ack_witness["bottom"]
+                assert ENABLED not in bottom["confirm"]["states"] and ENABLED not in bottom["cancel"]["states"]
+                assert not bottom["ghostPresent"]
+                pending_witnesses.append(post_ack_witness)
+                save_pending_witnesses()
             def state_caption(key,expected):
                 if key.startswith("map-edit-") or key=="toggle-map-authoring":
                     scroll_control_into_view(key)
@@ -669,7 +770,7 @@ def main():
                 # Placement rows are at the tail of the same pane. A missing
                 # registration or bottom-clipped rect is not a reason to sweep
                 # toward the top first; prefer the known toward-tail direction.
-                placement=key in ("map-edit-confirm-placement","map-edit-cancel-placement")
+                placement=key in ("map-edit-confirm-placement","map-edit-cancel-placement","map-edit-ghost")
                 below=(initial["targetRect"] is None or
                        initial["targetRect"][1]+initial["targetRect"][3]>
                        initial["viewport"][1]+initial["viewport"][3])
@@ -835,6 +936,144 @@ def main():
                 except Exception:
                     persist("placement-not-admitted-no-dispatch")
                     raise
+            def admit_stage_control(key,expected_name):
+                # Stage pin edit is local, but its enabled AT-SPI object can
+                # remount at an elapsed checkpoint boundary. Admit only the
+                # current exact source, dirty pin form, and new adopted
+                # heartbeat with stable visible geometry. No semantic replay.
+                assert key=="map-edit-relink" and expected_name=="Stage pin edit"
+                scroll_control_into_view(key)
+                original=wait(settled_wire,"closed prefix before staged pin admission")
+                original_dispatch_count=len(dispatches)
+                allowed={"presentation.heartbeat","presentation.status","presentation.live","recovery.autoCheckpoint"}
+                bracket=checkpoints.get("cancel_end",checkpoints["attachment_discard_end"])
+                floor={r["requestId"] for r in original[::2] if r["method"]=="presentation.heartbeat"}
+                deadline=time.monotonic()+50
+                witness=dict(target=key,result="stage-not-admitted-no-dispatch",scope=dict(campaignId=cid,
+                    layoutId=active_layout,paneId=focused_pane,sourceTabKey=source_tab_key,mapId=ids["map"],
+                    pinId=ids["pin"],locationId=ids["locLate"],destinationMapId=ids["destLate"]),
+                    initialSemanticDispatchCount=original_dispatch_count,initialWireCount=len(original),
+                    attempts=[],scrollCount=0)
+                def persist():
+                    if witness not in scroll_observations:scroll_observations.append(witness)
+                    save_scroll_observations()
+                def guard(wire):
+                    assert len(dispatches)==original_dispatch_count and wire[:len(original)]==original
+                    tail=wire[bracket:]
+                    assert closed_prefix(tail) and all(r["method"] in allowed for r in tail[::2])
+                    for r in tail[1::2]:
+                        if r["method"]=="presentation.status":
+                            assert r["result"]["status"]=="paused" and r["result"]["live"]==live_before and r["result"]["next"]==next_before
+                    ws=current_workspace()
+                    assert ws and ws["campaignId"]==cid and ws["workspaceRevision"]==accepted_workspace["workspaceRevision"]
+                    assert ws["state"]==accepted_workspace["state"]
+                def heartbeat():
+                    wire=settled_wire()
+                    if not wire:return None
+                    guard(wire)
+                    found=[(q,r) for q,r in zip(wire[::2],wire[1::2]) if q["method"]=="presentation.heartbeat" and q["requestId"] not in floor]
+                    return (found[-1],wire) if found else None
+                def hit_inside(point,ref):
+                    root=current_gm()
+                    if root is None:return None
+                    hit=call(access,root,COMPONENT,"GetAccessibleAtPoint",GLib.Variant("(iiu)",(*point,0)))[0]
+                    if not isinstance(hit,(tuple,list)) or len(hit)!=2 or not all(hit):return None
+                    current=tuple(hit)
+                    for _ in range(40):
+                        if current==tuple(ref):return tuple(hit)
+                        parent=props(access,current).get("Parent")
+                        if not isinstance(parent,(tuple,list)) or len(parent)!=2 or not all(parent):return None
+                        current=tuple(parent)
+                    return None
+                try:
+                    for _ in range(4):
+                        remaining=deadline-time.monotonic()
+                        if remaining<=0:break
+                        (q,ack),wire=wait(heartbeat,"fresh elapsed heartbeat before exact Stage",seconds=min(12,remaining))
+                        floor.update(r["requestId"] for r in wire[::2] if r["method"]=="presentation.heartbeat")
+                        result=ack["result"];observed=time.monotonic()
+                        assert q["params"]["campaignId"]==cid==result["campaignId"]
+                        assert q["params"]["expectedPresentationRevision"]==paused["presentationRevision"]==result["presentationRevision"]
+                        caption=f"Checkpoint elapsed: {result['elapsedMs']//1000} s"
+                        attempt=dict(request=q,ack=ack,expectedElapsed=caption,observations=[],admitted=False)
+                        witness["attempts"].append(attempt);persist()
+                        limit=min(deadline,observed+2.5)
+                        previous=None
+                        while time.monotonic()<limit:
+                            current=settled_wire()
+                            if not current:break
+                            guard(current)
+                            if any(r["method"]=="presentation.heartbeat" and r["requestId"]>q["requestId"] for r in current[::2]):break
+                            try:
+                                rows=light_rows()
+                                required=(key,source_tab_key,viewport_key,"presenter-elapsed","presenter-status","map-edit-pin-label")
+                                if any(len(rows.get(k,[]))!=1 for k in required):
+                                    previous=None;time.sleep(.05);continue
+                                ref=rows[key][0][0];target=node(access,ref);tab=node(access,rows[source_tab_key][0][0])
+                                elapsed=node(access,rows["presenter-elapsed"][0][0]);status=node(access,rows["presenter-status"][0][0])
+                                form=node(access,rows["map-edit-pin-label"][0][0])
+                                assert tab["name"]==source["name"] and SELECTED in tab["states"]
+                                if elapsed["name"]!=caption or status["name"]!="Paused • Live held":
+                                    previous=None;continue
+                                if not (form["name"]=="Private pin label" and form.get("text")==PRIVATE_PIN):
+                                    previous=None;continue
+                                if rows.get("map-edit-ghost",[]):
+                                    raise AssertionError("unexpected already-staged ghost; never replay Stage")
+                                # Both exact choices were individually selected and their
+                                # page identities proven before this admission. Any
+                                # mounted binding remains on those exact page captions.
+                                for prefix,total,choice_id,name in (
+                                    ("map-edit-pin-location",LOC_COUNT,ids["locLate"],PRIVATE_LOCATION),
+                                    ("map-edit-destination",MAP_COUNT,ids["destLate"],PRIVATE_MAP)):
+                                    page_rows=rows.get(prefix+"-page-status",[])
+                                    if page_rows:
+                                        assert len(page_rows)==1 and page_rows[0][1]==f"Page 9 of 9 · {total} choices"
+                                    choice_rows=rows.get(prefix+"-256",[])
+                                    if choice_rows:
+                                        assert len(choice_rows)==1 and choice_rows[0][1]==name+" · "+choice_id
+                                    assert not rows.get(prefix+"-off-page",[])
+                                confirms=rows.get("map-edit-confirm-placement",[])
+                                if confirms and (len(confirms)!=1 or ENABLED in node(access,confirms[0][0])["states"]):
+                                    previous=None;continue
+                                viewport=component_rect(rows[viewport_key][0][0])
+                                bounds=observed_rect(ref)
+                                semantic=(target["id"]==key and target["name"]==expected_name and target["role"]==43
+                                          and ENABLED in target["states"] and target.get("actions")==["click"])
+                                if int(subprocess.run([xdotool,"getwindowfocus"],env=env,text=True,capture_output=True,
+                                        check=True).stdout.strip(),0)!=int(gm_xid,0) or settled_wire()!=current:
+                                    previous=None;continue
+                                if bounds is None or not fully_inside(bounds,viewport):
+                                    previous=None
+                                    if witness["scrollCount"]>=8:break
+                                    direction="up" if bounds is not None and bounds[1]<viewport[1] else "down"
+                                    attempt["observations"].append(dict(result="bounded-reexpose-before-stage",direction=direction,
+                                                                        targetRect=bounds,viewport=viewport))
+                                    workspace_scroll_once(direction);witness["scrollCount"]+=1
+                                    time.sleep(.15);continue
+                                x,y,w,h=bounds;point=(round(x+w/2),round(y+h/2))
+                                if not semantic or not (x+4<=point[0]<x+w-4 and y+4<=point[1]<y+h-4):
+                                    previous=None;continue
+                                hit=hit_inside(point,ref)
+                                if hit is None or settled_wire()!=current:
+                                    previous=None;continue
+                                signature=(ref,tuple(target["states"]),bounds,viewport,hit,tab["ref"],
+                                           form["ref"],form.get("text"),elapsed["name"],len(current))
+                                observation=dict(result="ready-observation",target=target,targetRect=bounds,viewport=viewport,
+                                                 sourceTab=tab,pinLabel=form,elapsed=elapsed,point=point,hit=hit,
+                                                 wireCount=len(current),ageSeconds=time.monotonic()-observed)
+                                attempt["observations"].append(observation)
+                                if signature!=previous:
+                                    previous=signature;time.sleep(.08);continue
+                                if time.monotonic()>=limit or settled_wire()!=current:break
+                                attempt["admitted"]=True;witness["result"]="stage-stably-admitted"
+                                persist();return target
+                            except (GLib.Error,IndexError,KeyError,OSError):
+                                previous=None
+                            time.sleep(.05)
+                        persist()
+                    raise AssertionError("no sufficiently fresh Stage control admitted; no dispatch")
+                except Exception:
+                    persist();raise
             def admit_page_control(key,expected_name,prefix,page,total):
                 # Page captions and controls have a common cursor-scoped
                 # parent. A same-named Next may survive only briefly during a

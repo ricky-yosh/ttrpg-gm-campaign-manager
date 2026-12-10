@@ -249,3 +249,37 @@ dispatch `487c74fb3701019f749fc769698d07af456014d903b84bb4deab70edc4eac867`;
 verifier `71e52088239bb388b585c946003199fe627c44b24031a61cac2a332258028e55`.
 Original focused failure remains preserved; this is a separate
 synthetic virtual Linux engineering proof.
+
+## Exact 22671de optimized final-registry targeted retest
+
+Frozen case 97 did not observe the first staged ghost after one Stage action;
+all 30 bounded scroll samples lacked its registration, with no map mutation.
+The separate verifier v1 qualified Stage using exact source and pin scope,
+private late choice IDs, a fresh acknowledged/adopted heartbeat, and two
+stable visible/hit geometries before one dispatch. Both Stage intents and the
+sole explicit map update succeeded, but a one-shot post-ACK Confirm-control
+visibility observation failed before Save. V2 additionally reacquires stable
+top and bottom exact editor control geometry using bounded read-only scrolling
+and verifies the accepted map/readback, exact selected owner, absent ghost,
+and disabled Confirm/Cancel. It does not repeat either semantic action or
+relax the original raw campaign, held Player, or privacy assertions.
+
+V2 **passed** on the exact optimized pair from [the 22671de stage](native-22671de-optimized-stage-proof.md).
+Independent review checked 96 closed successful RPC pairs, all 32 exact page
+transitions (four nine-page catalogs), 53 semantic dispatches, two deliberate
+Stage intents and corresponding explicit Cancel and Confirm, one map update
+(revision 1→2), one explicit Save (revision 2→3), and stable post-ACK negative
+witnesses. Browse, attachment discard, cancellation and pre-confirm brackets
+contained only heartbeat operations. Four held Player rasters were
+byte-identical, Player trees excluded private IDs/canaries, and a new host
+reopened the exact durable map/campaign with only the intended private pin
+links and timestamp changed, stopped with null Live. The original frozen
+case and v1 remain recorded as failed; this is a separate passing targeted
+retest, not a replacement aggregate or physical qualification.
+
+Evidence `/tmp/native-parity-map-authoring-final-retest-v2/evidence`:
+- verifier `7fe6e4735f47dc7b8bd0accaeb64902772bef7bcf80abe6d723d3f9cae280d0f`
+- result `08c0279ac3f8f15d9d1dd1bfb9457efb5ddca2ff044125e8f8475c7c2836f5ca`
+- wire `05381b3c493e39b42a9d41ca67ce2843c638fcaf3fac33876e24b1df5037ddc7`
+- scroll/admission geometry `c73d05e19a894d22c9fb80763d74b8f1be1bbbc0cf1ca2c6720004b1f7179d51`
+- negative witnesses `bc12a20af8d6be7f2ba1bd8272b8e2f28f11e6154ef3691120a707cdae8707fc`
