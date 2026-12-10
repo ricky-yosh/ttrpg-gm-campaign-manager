@@ -153,13 +153,12 @@ historical receipt detail and earlier references.
   exact Apply/Save, held Player and fresh reopen journey.
   The current registry has 121 cases, not a whole-current pass. Earlier frozen
   aggregates remain nonpassing (107 cases: 101 pass; 110 cases: 103 pass).
-  The latest completed clean optimized stage is older product
-  [7387368, 20 focused passes](native-7387368-optimized-stage-proof.md);
-  a clean stage for 81298de stopped at its disk reserve safeguard, and a
-  separate retry built successfully, validated 400 actual CLI outputs against
-  all 142 schemas, and began focused GUI qualification. Its exact newer
-  evidence and later mixed
-  editor have not yet completed release qualification. The [large aggregate
+  The latest completed clean optimized stage is frozen product
+  [81298de, all 29 focused passes](native-81298de-optimized-stage-proof.md).
+  A first stage stopped at its disk reserve safeguard; the separate clean retry
+  built successfully, validated 400 actual CLI outputs against all 142 schemas,
+  and completed focused qualification. The later mixed editor and Traits
+  changes have not yet completed optimized qualification. The [large aggregate
   transport fix](native-large-aggregate-transport-proof.md) verifies valid
   image-bearing campaigns beyond the former 128 MiB response limit. None
   of these checks establishes all parity or release gates complete.

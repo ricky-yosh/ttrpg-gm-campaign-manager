@@ -1,6 +1,6 @@
 # Native Rust migration — cutover readiness
 
-**Cutover remains gated: do not retire the legacy app or treat the native candidate as a qualified public release.** PR #1 contains the Rust native migration and large aggregate transport correction; the separate `rust/native-consolidation` branch improves architecture, documentation and verification without merging. The local `rust/native-parity` follow-up extends parity and performance; it is not merged or released. Original campaigns and the React/Tauri behavioral reference are preserved. The most recent completed clean optimized product stage and its twelve focused passing cases are recorded in the [01d8fb2 stage proof](native-focus-optimized-stage-proof.md); earlier optimized evidence belongs to its own historical pair.
+**Cutover remains gated: do not retire the legacy app or treat the native candidate as a qualified public release.** PR #1 contains the Rust native migration and large aggregate transport correction; the separate `rust/native-consolidation` branch improves architecture, documentation and verification without merging. The local `rust/native-parity` follow-up extends parity and performance; it is not merged or released. Original campaigns and the React/Tauri behavioral reference are preserved. The most recent completed clean optimized product stage and its 29 focused passing cases are recorded in the [81298de stage proof](native-81298de-optimized-stage-proof.md); earlier optimized evidence belongs to its own historical pair.
 
 ## What is verified now
 
@@ -82,7 +82,11 @@ newer exact `7387368` optimized stage has built and passed all 20 focused
 cases ([exact stage proof](native-7387368-optimized-stage-proof.md)). Its
 separately frozen 113-case registry is not yet complete. The later private
 [Session note leaf recovery](native-session-note-leaf-recovery-proof.md) has
-its own exact proof; it is not included in that stage.
+its own exact proof; it is not included in that stage. The newer frozen
+[81298de optimized stage](native-81298de-optimized-stage-proof.md) passed all
+29 focused cases and checked 400 successful actual CLI responses against
+all 142 schemas, including the exact directory-tree-health and tab-position
+journeys. This is not a current-product or distribution qualification.
 Full current-registry, owner copy, physical and distribution gates remain;
 there is no release clearance.
 
