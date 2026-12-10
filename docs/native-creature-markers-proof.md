@@ -123,3 +123,42 @@ the same frozen exact pair, 13.41 seconds. Wrapper report
 inner report `5c6bd8185b60abf12e218cfec8547857d110f26098e72c232de1931eeb2ca6ec`;
 wire `5d28d815d17d20b36adbeef1acac94784bf2d6b1a5f1f8843d2d37c292cfdab1`.
 Evidence `/tmp/native-parity-8594bb8-creature-recovery-registry/evidence`.
+
+## Dynamic actual-X11 creature and marker lifecycle regression
+
+The frozen `81298de` marker case also failed before its timed Confirm;
+no marker/definition mutation was exercised. The dynamic replacement
+recreates the original fictional seed: an active opaque Paper Fox
+definition, a historical instance and its map marker created while the
+source is active, then archived instance/definition, plus the active NPC
+and generated artwork. An initial dynamic seed attempt correctly failed
+when it tried creating a marker after archival; the final version
+restores the original exact order. No actual GUI mutation occurred in
+that failed setup.
+
+The final dynamic verifier passed on the same frozen exact sibling
+pair as the recovery proof above. Actual input creates one Paper Bird
+definition; deliberately attempts Save during its local review with no
+host Save; creates `Paper Fox One` from the original opaque definition
+with private notes; updates its name only and retains both notes and
+opaque statblock; opens the exact map and source; cancels one center
+placement with zero token RPC; confirms one distinct center token; then
+explicitly removes the exact old archived marker, not the new token.
+The final explicit Save and fresh package readback preserve all
+unrelated fields and historical identity. The new marker has exact
+acknowledged x/y .5/.5, center anchor and footprint 1.
+
+Independent audit verified **86** unique closed successful request/ACK
+pairs, exact one each definition/instance/create/update/token
+create/remove/Save, and no movement, publication or unintended write.
+The only Save follows removal, and the final whole-campaign readback
+matches the exact expected synthetic transition. The actual Player
+window is absent and live output null; no held physical display claim
+is made.
+
+Evidence `/tmp/native-parity-creature-markers-dynamic-v3-actual/evidence`;
+report `1f7f14c2b621245559a24a7211a5b1ce7d01985b73910af071a4a6d92af13244`;
+wire `112318bd511121c6ae09264b59d6e46f281d190b3018111a65843381f2f5a173`;
+verifier `770f92ba65d822101fe1d81efe00cca9304279129bdaf0eafc9ec6cedc39eb8a`.
+The registered case now uses this dynamic exact-sibling verifier; the
+older original aggregate remains nonpassing.
