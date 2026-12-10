@@ -115,3 +115,38 @@ logs method/phase and workspace ACK, not request parameters/IDs.
 This specific proof has stopped/blank output and no active Player
 pixel or direct AT-SPI SetValue gesture; the active held-output
 proofs above are separate.
+
+## Settled Reopen admission in the full workspace journey
+
+The old v2 repeat's Close was acknowledged (workspace revision 9→10,
+exact Mira tab 3 and recently closed Ivo tab 4); the AT-SPI click on
+enabled Reopen returned successfully, but no Reopen request reached
+the host, and subsequent traffic was only heartbeat. It did not
+establish an application reopen failure. The two full slow-held
+runs above had already reopened the identical tab successfully.
+
+The next verifier version preserves every slow-held and lifecycle
+assertion and admits Reopen after observing a genuine new heartbeat
+ACK plus the exact adopted checkpoint elapsed label, clean current
+pane/tab and recently-closed identity, two stable enabled control
+observations, focused GM window and closed unchanged wire. Within
+the bounded cadence window it performs exactly one physical click,
+never semantic replay.
+
+The exact same fixture pair passed the full v4 journey independently
+audited with 227 native pairs (43/140/16/28, two intentional
+dirty-layout rejections). Natural heartbeat 80 was acknowledged at
+68911ms (actual elapsed label 68 s); one physical Reopen admitted at
+about .744 seconds, followed immediately by exact Reopen 81,
+revision 10→11, tab 4 active and recent list empty. Both actual
+slow-held drags remained mutation-free until sole release Resize
+36, ratio .5649350881576538. All other workspace, raw campaign and
+held Player privacy assertions again passed.
+
+Evidence `/tmp/native-parity-split-workspace-v4-actual/evidence`;
+report `2688546b35bcdd1d3e444b49dfecbe6f6af6716f50e59edd823411cb8339e425`;
+Reopen admission `3ab75f648d404d69a17e642c3149d7e346c390f37b0ca634a8613d7082d9ee69`;
+main wire `4cb3ba05b7fff8b17d03bd8dcb2f932680f519a073fdc9a8b4f2c288a3472849`;
+verifier `b3746b906c065af5315a013bcddb42df2b1c4bccaa68d1358e08c4026841c32f`.
+This is another distinct synthetic actual-input pass; the former
+old-verifier failure remains retained.

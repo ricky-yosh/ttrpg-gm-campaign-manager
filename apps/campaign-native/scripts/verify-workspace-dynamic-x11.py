@@ -464,6 +464,148 @@ class Journey:
         assert sent['params']['expectedWorkspaceRevision']==prior['workspaceRevision']
         result=ack['result'];assert result['workspaceRevision']>=prior['workspaceRevision']
         return result
+    def reopen_closed_tab(self,closed,mira_id,ivo_id):
+        # The old v2 actual run admitted the button near an elapsed-only
+        # checkpoint boundary: DoAction returned true but no Reopen request
+        # reached the host. A closed wire alone is not proof the UI has
+        # adopted it, or that enough time remains before the next checkpoint.
+        # Qualify a new observed heartbeat, its exact adopted elapsed label,
+        # current clean closed-tab scope, and a short bounded physical action
+        # window. Never replay a semantic action that has been dispatched.
+        focused(closed,2,3);tab_in(closed,2,3,mira_id)
+        assert pane_ids(layout_tree(closed))=={2}
+        assert [t['id'] for t in layout_tree(closed)['tabs']]==[3]
+        recently=closed['state']['recentlyClosed']
+        assert len(recently)==1 and recently[0]['tab']['id']==4
+        assert recently[0]['tab']['destination']==dict(kind='record',recordKind='npc',recordId=ivo_id)
+        self.activate_gm()
+        prefix=wait(self.pairs,'closed exact wire before Reopen qualification')
+        before=sum(q['method']=='workspace.apply' for q,r in prefix)
+        floor={q['id'] for q,r in prefix if q['method']=='presentation.heartbeat'}
+        evidence=dict(beforeWorkspaceRevision=closed['workspaceRevision'],heartbeatAttempts=[],dispatched=False)
+        evidence_path=self.directory/'reopen-admission.json'
+        def store():
+            evidence_path.write_text(json.dumps(evidence,indent=2,ensure_ascii=False)+'\n')
+        store()
+        deadline=time.monotonic()+45
+        qualified=None
+        # A missed admission window has no semantic dispatch. Wait for the
+        # next actual checkpoint, not another click. At most four periods.
+        for attempt in range(4):
+            def new_heartbeat():
+                pairs=self.pairs()
+                if not pairs:return None
+                assert pairs[:len(prefix)]==prefix
+                found=[(q,r) for q,r in pairs if q['method']=='presentation.heartbeat' and q['id'] not in floor]
+                if not found:return None
+                return found[-1]
+            remaining=deadline-time.monotonic()
+            if remaining<=0:break
+            heartbeat,ack=wait(new_heartbeat,'fresh elapsed-only heartbeat before Reopen',min(12,remaining))
+            observed_at=time.monotonic()
+            floor.update(q['id'] for q in self.records('presentation.heartbeat','sent'))
+            result=ack['result']
+            assert ack['ok'] and result['campaignId']==closed['campaignId']==heartbeat['params']['campaignId']
+            assert result['presentationRevision']==heartbeat['params']['expectedPresentationRevision']
+            assert set(result)=={'campaignId','presentationRevision','checkpointed','elapsedMs'}
+            expected_elapsed=f"Checkpoint elapsed: {result['elapsedMs']//1000} s"
+            observation=dict(id=heartbeat['id'],ack=ack,expectedElapsed=expected_elapsed)
+            evidence['heartbeatAttempts'].append(observation);store()
+            # Native scheduler's 5-second next-attempt delay starts on
+            # *adoption*, not send. An exact elapsed label is positive proof
+            # of adoption. Use at most 2.5s since earliest observed ACK.
+            limit=min(deadline,observed_at+2.5)
+            while time.monotonic()<limit:
+                try:
+                    pairs=self.pairs()
+                    if not pairs:
+                        # A new in-flight operation means this is no longer
+                        # the exact closed admission interval.
+                        break
+                    if any(q['method']=='presentation.heartbeat' and q['id']>heartbeat['id'] for q,r in pairs):
+                        break
+                    assert self.workspace()==closed
+                    assert sum(q['method']=='workspace.apply' for q,r in pairs)==before
+                    rows=self.rows()
+                    if rows is None:continue
+                    by_key={}
+                    for row in rows:
+                        if row['id']:
+                            assert row['id'] not in by_key,row['id']
+                            by_key[row['id']]=row
+                    required={'workspace-reopen','presenter-elapsed','presenter-status','shell-mode-gm',
+                              'dirty-indicator','draft-status','selected-npc','npc-edit','t-tab-3','pane-2-focus-state'}
+                    if not required<=by_key.keys():continue
+                    if any(k in by_key for k in ('t-tab-4','description-field','draft-navigation-confirmation','workspace-confirmation')):continue
+                    r=by_key['workspace-reopen'];elapsed=by_key['presenter-elapsed']
+                    if elapsed['name']!=expected_elapsed:continue
+                    if (by_key['presenter-status']['name']!='Live'
+                        or by_key['dirty-indicator']['name']!='NATIVE RUNE'
+                        or by_key['draft-status']['name']!='Read-only NPC dossier'
+                        or by_key['selected-npc']['name']!=MIRA
+                        or by_key['pane-2-focus-state']['name']!='Focused pane'
+                        or SELECTED not in by_key['t-tab-3']['states']
+                        or PRESSED not in by_key['shell-mode-gm']['states']
+                        or ENABLED not in by_key['npc-edit']['states']):continue
+                    if r['name']!='Reopen closed tab' or r['role']!=BUTTON or ENABLED not in r['states'] or r.get('actions')!=['click']:continue
+                    ref=tuple(r['ref'])
+                    box=rpc(self.access,ref,'org.a11y.atspi.Component','GetExtents',GLib.Variant('(u)',(0,)))[0]
+                    x,y,w,h=box
+                    assert w>0 and h>0,box
+                    window=dict(line.split('=',1) for line in self.xdo('getwindowgeometry','--shell',self.gm).splitlines() if '=' in line)
+                    gx,gy,gw,gh=(int(window[k]) for k in ('X','Y','WIDTH','HEIGHT'))
+                    assert gx<=x+w*.5<=gx+gw and gy<=y+h*.5<=gy+gh,(box,window)
+                    if self.pairs()!=pairs or self.focused_window()!=int(self.gm,0) or time.monotonic()>=limit:continue
+                    self.xdo('mousemove',round(x+w*.5),round(y+h*.5))
+                    # Second live observation of the exact mounted control
+                    # and elapsed witness, after real pointer positioning.
+                    again=node(self.access,ref)
+                    elapsed_again=node(self.access,tuple(elapsed['ref']))
+                    box_again=rpc(self.access,ref,'org.a11y.atspi.Component','GetExtents',GLib.Variant('(u)',(0,)))[0]
+                    if (again['id']!='workspace-reopen' or again['name']!=r['name'] or again['role']!=BUTTON
+                        or ENABLED not in again['states'] or again.get('actions')!=['click']
+                        or elapsed_again['name']!=expected_elapsed or box_again!=box
+                        or self.pairs()!=pairs or self.focused_window()!=int(self.gm,0)
+                        or time.monotonic()>=limit):continue
+                    age=time.monotonic()-observed_at
+                    observation.update(admitted=True,ageSeconds=age,box=list(box),row=again,elapsedRow=elapsed_again,
+                                       wirePairs=len(pairs))
+                    qualified=(again,pairs)
+                    store()
+                    break
+                except GLib.Error as error:
+                    if not transient_tree_error(error):raise
+                time.sleep(.05)
+            if qualified:break
+            observation['admitted']=False
+            store()
+        assert qualified is not None,'no sufficiently fresh adopted heartbeat window; no Reopen dispatched'
+        r,pairs=qualified
+        # Exactly one actual physical click. The only pointer movement above
+        # is nonsemantic and may be repeated before dispatch.
+        assert self.pairs()==pairs and self.focused_window()==int(self.gm,0)
+        assert time.monotonic()<limit,'Reopen admission expired before dispatch'
+        evidence['dispatched']=True
+        self.dispatches.append(dict(kind='physical-click',key='workspace-reopen',row=r,beforeWire=2*len(pairs)))
+        store()
+        (self.directory/'dispatches.json').write_text(json.dumps(self.dispatches,indent=2,ensure_ascii=False)+'\n')
+        self.xdo('click',1)
+        try:
+            sent,ack=self.next_receipt('workspace.apply',before,dict(kind='reopen',disposition=None))
+        except Exception:
+            # Preserve the actual post-dispatch tree/status this v2 failure
+            # lacked. Never click again even if the host request was absent.
+            try:self.snapshot('reopen-failed')
+            except Exception:pass
+            evidence['failureWire']=self.wire()
+            store()
+            raise
+        assert sent['params']['campaignId']==closed['campaignId']
+        assert sent['params']['expectedWorkspaceRevision']==closed['workspaceRevision']
+        assert ack['result']['workspaceRevision']==closed['workspaceRevision']+1
+        evidence['request']=sent;evidence['ack']=ack;store()
+        return ack['result']
+
     def presentation(self,key,name,method):
         before=self.count(method);self.click(key,name)
         sent,ack=self.next_receipt(method,before)
@@ -801,7 +943,7 @@ def proof_main():
         assert pane_ids(layout_tree(closed))=={2};focused(closed,2,3)
         assert any(x['tab']['id']==4 for x in closed['state']['recentlyClosed']),closed
         g.assert_selected(MIRA,2);g.assert_panes({2});g.snapshot('closed')
-        reopened=g.action('workspace-reopen','Reopen closed tab',dict(kind='reopen',disposition=None))
+        reopened=g.reopen_closed_tab(closed,ids[MIRA],ids[IVO])
         assert pane_ids(layout_tree(reopened))=={2};focused(reopened,2,4);tab_in(reopened,2,4,ids[IVO])
         assert [t['id'] for t in layout_tree(reopened)['tabs']]==[3,4]
         assert reopened['state']['recentlyClosed']==[]
@@ -970,7 +1112,7 @@ def main():
     (OUT/'binary-hashes-after.json').write_text(json.dumps(hashes_after,indent=2)+'\n')
     assert hashes_after==hashes_before
     (OUT/'report.json').write_text(json.dumps(dict(result='PASS',source='actual-X11 genuine synthetic development fixture',
-        originalScope=dict(horizontalSplit=True,slowHeldReleaseOnly=True,backForward=True,draftGuard=True,closeReopen=True,
+        originalScope=dict(horizontalSplit=True,slowHeldReleaseOnly=True,backForward=True,draftGuard=True,closeReopen=True,adoptedHeartbeatReopen=True,
         verticalSplit=True,namedLayoutDecisions=True,sidebar=True,livePlayerPrivacy=True,
         ordinaryFreshReopen=True,physicalReorder=True),
         horizontal='horizontal',main='main',restore='ordinary-reopen',reorder='reorder',binaryHashes=hashes_after),indent=2)+'\n')
