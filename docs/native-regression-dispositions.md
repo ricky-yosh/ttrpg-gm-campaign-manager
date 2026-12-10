@@ -691,3 +691,13 @@ No whole-current or physical/owner-copy release pass follows. The newer
 combined [optimized stage](native-a568047-optimized-stage-proof.md)
 and separately verified focused product slices have their own pair and
 evidence.
+
+## Complete frozen 22671de registry
+
+The [independent exact 133-case audit](native-22671de-final-aggregate-audit.md)
+records 126 passing and seven failing results, no missing or timed-out
+runner results, and both registry/summary exit 1. All seven have separate
+passing, independently reviewed and committed targeted retests, including
+the actual release Search replacement. The original aggregate remains
+complete and nonpassing; subsequent product changes require separate
+qualification.
