@@ -13,3 +13,40 @@ Evidence `/tmp/native-parity-workspace-heartbeat-check/gui-heartbeat-v7`: report
 The separate actual deferred-GM-navigation and recent-GM-tabs registered cases passed against this exact candidate. Keyboard-split and draft-navigation registered regressions encountered transient verifier/read or action-admission failures; diagnostic attempts are preserved, not counted as passing. The visibility-comparison stricter journey reached correct draft prompt after explicit navigation but later actions encountered admission failures: these remain separate from the held-heartbeat proof. This is a bounded synthetic X11 verification, not proof of every workspace flow or physical projector/release qualification.
 
 The portable registered verifier accepts the registry's exact CAMPAIGN_HOST environment as well as the direct CAMPAIGN_HOST_BIN override. After the product commit, a fresh selected-case wrapper run passed in 33.07 seconds with the same exact pair and 41 matched successful pairs, one Focus and exact fresh readback. Wrapper report `e02401056d3339ec4288d723f0f266714fa2a56b3fb74cd07a5c6b771e94b546`, direct report `ba409189dfdd31ac82aaa7cb79b5d156052c52f25f7a753747be924e1f37902f`, wire `ad8ef6c00d3612f441c6069264f3f186a14ad060a249a0ab813beb69957c9829`, tracked verifier `917f7310a11c8c692d690cd192241d55629a20641bedf9f791f100dcbf0b4c14`. Evidence `/tmp/native-parity-workspace-heartbeat-check/gui-registered-final`. The earlier wrapper attempt before tracking the new verifier was correctly rejected by the runner's manifest guard and never ran the GUI.
+
+## Feedback for a stale workspace action
+
+The existing disabled-control and no-dispatch gate remains authoritative.
+If a stale workspace callback arrives while the sole blocker is an exact
+elapsed heartbeat or automatic recovery checkpoint, the GM footer now
+explains that the workspace action was not sent and can be attempted after
+the checkpoint. It does not queue or replay the mutation. Other pending
+decisions, modal state, conflicts or operational blockers retain their
+higher-priority status.
+
+The final exact isolated source passed the three focused workspace action
+tests, including both held checkpoint types and a pending-decision
+non-overwrite test. Full native suite: 633 passed, zero failed, two ignored;
+native fmt, strict Clippy and debug build, root fmt/all-feature tests/strict
+Clippy all passed. The first test-only compile failure (workspace status and
+action lack PartialEq) was corrected using the exact debug snapshot and
+explicit get/no-pending assertions without changing production types.
+
+The existing real held-heartbeat X11 regression passed on native
+`f2c6f97829ffae5c8f60723c2a376492dbfb3b0e6f15620b064c526efa1cea0f`,
+host `115cff5a0e224da6478324e3e3388ebd7b49f676d21a5cd4d4e4554dc733d770`.
+Independent audit confirms disabled layout/navigation controls while a real
+successful heartbeat ACK is held, zero workspace mutations while held,
+exact focused local Session text, one Focus request ID29 after heartbeat
+ACK ID28, 41 unique matching successful pairs, exact held Player pixels
+and private canary isolation, and fresh raw/history/workspace readback.
+
+Report `50130f2e7c2bdb8859a921c03453ecd8269eb077cb3f6ab459baecb38dcecda0`;
+wire `15970f6a2ea9d27cd217b245ec374147d091086e19d15ee2a3a063fe7fc948c4`.
+Evidence: `/tmp/native-parity-workspace-feedback-v2/gui-evidence`.
+
+The actual GUI proof does **not** force dispatch of a disabled or stale
+control: the feedback message itself is verified by the deterministic State
+tests. The actual proof independently establishes that the normal guard and
+permitted local editor input still work. No physical hardware or full suite
+release claim follows.

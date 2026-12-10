@@ -19324,6 +19324,27 @@ impl State {
     pub(crate) fn workspace_action_controls_enabled(&self) -> bool {
         !self.blocked() && self.pending.is_none() && self.pending_workspace.is_none()
     }
+    fn workspace_action_waiting_for_checkpoint(&self) -> bool {
+        let heartbeat = self.elapsed_heartbeat_only();
+        let recovery = self.lifecycle_recovery_input_only();
+        let no_other_blocker = self.pending.is_none()
+            && self.pending_workspace.is_none()
+            && self.draft_transition.is_none()
+            && !self.starting
+            && !self.failed
+            && !self.stop_requested
+            && !self.dialog_pending()
+            && self.reconcile_required.is_none()
+            && self.editor_conflict.is_none()
+            && self.recovery_draft.is_none()
+            && self.retired_host_texts.is_empty()
+            && !self.reconciling
+            && self.palette.is_none()
+            && self.settings.is_none()
+            && !self.show_recovery
+            && !self.show_keyboard_help;
+        no_other_blocker && (heartbeat != recovery)
+    }
     pub(crate) fn workspace_input_blocked(&self) -> bool {
         self.blocked()
             && (self.heartbeat_pending.is_none()
@@ -20914,6 +20935,11 @@ impl State {
     }
     pub(crate) fn request_workspace_action(&mut self, action: WorkspaceAction) {
         if !self.workspace_action_controls_enabled() {
+            if self.workspace_action_waiting_for_checkpoint() {
+                self.model.status =
+                    "Background checkpoint in progress; workspace action not sent. Try again when it completes."
+                        .into();
+            }
             return;
         }
         if action.may_change_focus() && self.draft_dirty() {

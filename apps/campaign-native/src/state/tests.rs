@@ -4483,6 +4483,81 @@ fn workspace_action_controls_disable_without_inerting_local_editor_during_heartb
 }
 
 #[test]
+fn workspace_action_rejection_during_exact_checkpoint_is_visible_without_dispatch() {
+    use crate::workspace::Action;
+
+    for recovery in [false, true] {
+        let mut ui = npc_editor_fixture();
+        if !recovery {
+            held_edit_test_setup(&mut ui);
+        }
+        let release = hold_test_worker(&mut ui);
+        let ticket = if recovery {
+            let ticket = ui.worker.as_ref().unwrap().outstanding().unwrap().clone();
+            ui.auto_recovery_pending = Some(ticket.clone());
+            assert!(ui.lifecycle_recovery_input_only());
+            ticket
+        } else {
+            mark_test_elapsed(&mut ui)
+        };
+        assert_eq!(
+            ui.worker.as_ref().and_then(|worker| worker.outstanding()),
+            Some(&ticket)
+        );
+        assert!(!ui.workspace_action_controls_enabled());
+        let before_workspace = format!("{:?}", ui.model.workspace);
+        let before_revision = ui.model.revision;
+        assert!(ui.pending_workspace.is_none());
+
+        ui.request_workspace_action(Action::SaveLayoutAs {
+            name: "Synthetic saved layout".into(),
+        });
+
+        assert_eq!(
+            format!("{:?}", ui.model.workspace),
+            before_workspace,
+            "rejected action must not change accepted workspace"
+        );
+        assert_eq!(ui.model.revision, before_revision);
+        assert!(ui.pending_workspace.is_none());
+        assert_eq!(
+            ui.worker.as_ref().and_then(|worker| worker.outstanding()),
+            Some(&ticket)
+        );
+        assert_eq!(
+            ui.model.status,
+            "Background checkpoint in progress; workspace action not sent. Try again when it completes."
+        );
+        ui.heartbeat_pending = None;
+        ui.auto_recovery_pending = None;
+        release_test_worker(&mut ui, release);
+    }
+}
+
+#[test]
+fn workspace_action_feedback_does_not_mask_pending_workspace_decision() {
+    use crate::workspace::Action;
+
+    let mut ui = npc_editor_fixture();
+    held_edit_test_setup(&mut ui);
+    let release = hold_test_worker(&mut ui);
+    mark_test_elapsed(&mut ui);
+    ui.pending_workspace = Some(Action::SaveLayout {});
+    ui.model.status = "Resolve the existing workspace decision first.".into();
+    ui.request_workspace_action(Action::SaveLayoutAs {
+        name: "Synthetic saved layout".into(),
+    });
+    assert_eq!(
+        ui.model.status,
+        "Resolve the existing workspace decision first."
+    );
+    assert!(ui.pending_workspace.is_some());
+    ui.heartbeat_pending = None;
+    ui.pending_workspace = None;
+    release_test_worker(&mut ui, release);
+}
+
+#[test]
 fn automatic_recovery_only_keeps_lifecycle_text_input_mounted() {
     let mut ui = npc_editor_fixture();
     let release = hold_test_worker(&mut ui);
