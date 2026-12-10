@@ -136,6 +136,7 @@ CASES = {
     "compound-pin-recovery": Case("verify-compound-pin.py", args=("--recovery",), group="atlas"),
     "map-authoring": Case("verify-map-authoring.py", group="atlas"),
     "map-authoring-pager": Case("verify-map-authoring-pager-x11.py", "system-python", timeout=900, group="atlas"),
+    "map-record-lifecycle": Case("verify-map-record-lifecycle-x11.py", "system-python", timeout=900, group="atlas"),
     "pin-session-history": Case("verify-pin-session-history-x11.py", "system-python", timeout=900, group="atlas"),
     "image-jobs": Case("verify-image-jobs.py", "system-python", timeout=900, group="atlas"),
     "map-display": Case("verify-map-display-tools.py", group="atlas"),
