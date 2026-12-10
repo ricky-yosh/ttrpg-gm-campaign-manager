@@ -88,3 +88,41 @@ wire `7d8b50ffaa27c4a9aad68def02847668afdcbe3e6a95cf0a001095ae05822aea`;
 held local input `d600556e66d4bdb8dccdc57462a01dfddb020ece52990342de0293302baaa877`;
 verifier `d37d51cb58a05fec220a1fb023790f2898caa4d775874f72f4cfa11d33ed2fc8`.
 This is synthetic Linux X11 evidence, not physical projector acceptance.
+
+## Settled post-heartbeat Discard admission
+
+A later strict clean-source runner case on optimized 10787c1 failed
+after the post-ACK Focus opened the draft modal: the AT-SPI Discard
+call returned true but no semantic workspace request was sent. The
+draft prompt and both literals remained intact; successful natural
+heartbeat traffic continued. This is consistent with an uncertain
+admission across a natural heartbeat, not demonstrated authoring loss.
+
+The corrected verifier waits read-only for the next genuine natural
+heartbeat ACK, then requires exact enabled modal Discard, source pane,
+both draft literals, current action/ref/geometry, GM X focus and
+closed unchanged nonheartbeat wire. It performs one physical click
+inside the bounded exclusive observation window, never retries a
+semantic action, and retains all original held and final assertions.
+
+The exact optimized [10787c1 pair](native-10787c1-optimized-stage-proof.md)
+passed the corrected journey. Independent audit verified 39 unique
+successful paired requests, genuine held heartbeat 26, the three
+disabled workspace controls without click actions, both local
+literals retained, natural heartbeat 27 as the bounded admission
+anchor, one physical Discard and exact workspace Focus 28, and
+Stop 37. Held Player screenshots were byte-identical and the actual
+public tree contained no private canaries. Three independent full
+Inspect responses agree exactly; the fresh-host source assertions
+verified entire baseline/history/workspace and stopped/null Live,
+though that fresh response body is not separately retained. Independent
+read-only copy inspection matched the persisted workspace/checkpoint.
+
+Evidence `/tmp/native-parity-10787c1-heartbeat-discard-admission-actual/evidence`;
+report `fbfca3d537b64802e9d945b55fefe722f355e72b639d757d4db2f88e407e7d60`;
+wire `553aca3d5bdac8d96e17cf2dd3f104d51f1c3322703a4710062d507a19d59366`;
+admission `856d4d0b461096599bc242d65734b1d56988f4f0df7020f05f30ad0e716ed471`;
+verifier `e824361fec9b6924500c0b1160bae30379649758aa7abf7b7acd967306f1e5ae`.
+The original failed strict-runner result remains preserved. This is a
+separate synthetic X11 proof, not evidence every heartbeat race is
+impossible or a physical-display qualification.

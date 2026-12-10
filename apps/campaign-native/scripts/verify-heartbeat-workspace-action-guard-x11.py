@@ -515,9 +515,79 @@ def proof():
             assert not sent("workspace.apply"),"dirty navigation prompt must precede host mutation"
             assert keyed("session-capture-text").get("text")=="PRIVATE_HEARTBEAT_LOCAL_DRAFT"
             # Explicitly discard this local-only capture and continue once.
-            do_click(access,pick(prompt,"draft-nav-discard"))
+            # Natural elapsed heartbeats remain active during the modal.
+            # A previously enabled AT-SPI row can race a later busy heartbeat;
+            # a successful DoAction transport response alone does not prove
+            # that its guarded semantic handler was admitted. Anchor fresh
+            # exact admission to a newly observed natural successful ACK, and
+            # send ONE physical pointer click on the actual Discard control.
+            # Repeated checks below are read-only; never retry a semantic click.
+            xdo("windowactivate","--sync",gm_wid)
+            assert focused_window()==int(gm_wid,0)
+            admitted=None
+            observed=len(ack("presentation.heartbeat"))
+            prior_nonheartbeat=[r for r in wire() if r["method"]!="presentation.heartbeat"]
+            admission_deadline=time.monotonic()+25
+            while admitted is None and time.monotonic()<admission_deadline:
+                current_acks=ack("presentation.heartbeat")
+                if len(current_acks)<=observed or not closed_pairs():
+                    time.sleep(.05);continue
+                observed=len(current_acks)
+                anchor=current_acks[-1]
+                assert anchor["ok"] and anchor["result"]["campaignId"]==CID
+                assert anchor["result"]["presentationRevision"]==hr["presentationRevision"]
+                assert [r for r in wire() if r["method"]!="presentation.heartbeat"]==prior_nonheartbeat
+                start_admission=time.monotonic()
+                # Source cadence is five seconds after native adoption. Allow
+                # at most 2.5s from observing this ACK; if tree/geometry reads
+                # consume that budget, wait for another natural checkpoint.
+                while time.monotonic()-start_admission<2.5 and time.monotonic()<admission_deadline:
+                    try:
+                        current=walk(access,gm_ref)
+                        controls=[pick(current,k) for k in ("draft-nav-save","draft-nav-discard","draft-nav-cancel")]
+                        assert [r["name"] for r in controls]==["Save and continue","Discard and continue","Cancel"],controls
+                        assert pick(current,f"pane-{SP}-focus-state")["name"]=="Focused pane"
+                        assert pick(current,"session-capture-text").get("text")=="PRIVATE_HEARTBEAT_LOCAL_DRAFT"
+                        assert pick(current,"layout-name").get("text")==layout_literal
+                        if not all(ENABLED in r["states"] and r.get("actions",[]).count("click")==1 for r in controls):
+                            time.sleep(.05);continue
+                        target=controls[1];ref=tuple(target["ref"])
+                        assert target["role"]==BUTTON and COMPONENT in target["interfaces"],target
+                        rect=call(access,ref,COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0]
+                        dx,dy,dw,dh=rect
+                        assert dw>0 and dh>0 and 0<=dx<2500 and 0<=dy<1640 and dx+dw<=2500 and dy+dh<=1640,rect
+                        centre=(dx+dw//2,dy+dh//2)
+                        xdo("mousemove","--sync",*centre)
+                        fresh=node(access,ref)
+                        fresh_rect=call(access,ref,COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0]
+                        if (fresh["id"]!="draft-nav-discard" or fresh["name"]!="Discard and continue"
+                                or fresh["role"]!=BUTTON or ENABLED not in fresh["states"]
+                                or fresh.get("actions",[]).count("click")!=1 or fresh_rect!=rect
+                                or focused_window()!=int(gm_wid,0)):
+                            time.sleep(.05);continue
+                    except GLib.Error as error:
+                        # Only transient dangling AT-SPI object reads can be
+                        # retried. Semantic assertions are not swallowed.
+                        if "org.freedesktop.DBus.Error.UnknownObject" not in str(error):raise
+                        time.sleep(.05);continue
+                    if (time.monotonic()-start_admission>=2.5 or not closed_pairs()
+                            or len(sent("presentation.heartbeat"))!=observed
+                            or len(ack("presentation.heartbeat"))!=observed):
+                        break
+                    assert [r for r in wire() if r["method"]!="presentation.heartbeat"]==prior_nonheartbeat
+                    assert not sent("workspace.apply")
+                    admitted=dict(heartbeatAckId=anchor["id"],heartbeatAckCount=observed,
+                                  admissionSeconds=time.monotonic()-start_admission,
+                                  exactControl=fresh,rect=list(rect),centre=list(centre),
+                                  gmWindow=int(gm_wid,0),xFocusedWindow=focused_window(),
+                                  semanticClicks=1)
+                    break
+            assert admitted is not None,"no bounded fresh Discard admission after natural heartbeat ACK"
+            (OUT/"discard-admission.json").write_text(json.dumps(admitted,indent=2)+"\n")
+            xdo("click","1")
             expected={"kind":"focus","tabId":NT}
             wait(lambda:len(sent("workspace.apply"))==1 and len(ack("workspace.apply"))==1,seconds=15)
+            wait(lambda:not exists("draft-navigation-confirmation"),seconds=8)
             action_row=sent("workspace.apply")[0]
             assert action_row["params"]["action"]==expected,action_row
             assert closed_pairs()
