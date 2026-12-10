@@ -140,7 +140,7 @@ CASES = {
     "map-record-lifecycle": Case("verify-map-record-lifecycle-x11.py", "system-python", timeout=900, group="atlas"),
     "pin-session-history": Case("verify-pin-session-history-x11.py", "system-python", timeout=900, group="atlas"),
     "image-jobs": Case("verify-image-jobs.py", "system-python", timeout=900, group="atlas"),
-    "map-display": Case("verify-map-display-tools.py", group="atlas"),
+    "map-display": Case("verify-map-display-tools-x11.py", "system-python", timeout=900, group="atlas", exact_sibling=True),
     "map-ruler-multipoint": Case("verify-ruler-multipoint-x11.py", "system-python", timeout=900, group="atlas", exact_sibling=True),
     "map-fog": Case("verify-map.py", timeout=900, group="atlas"),
     # The parent launches an AT-SPI helper that imports Gio/GLib (`gi`).
