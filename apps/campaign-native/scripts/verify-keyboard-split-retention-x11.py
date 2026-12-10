@@ -76,6 +76,7 @@ EDITABLE, ENABLED, FOCUSABLE, FOCUSED, SENSITIVE = 7, 8, 11, 12, 24
 FRAME, LABEL, BUTTON, TEXT_ENTRY = 23, 29, 43, 79
 PROCESSES = []
 LOGS = []
+READ_POLL_GLIB_ERRORS = []
 
 
 def connect(address):
@@ -161,11 +162,34 @@ def snapshot(connection, ref, name):
 
 def wait(fn, seconds=15, description="native accessibility/UI transition"):
     deadline = time.monotonic() + seconds
+    transient_count = 0
+    last_exception = None
     while time.monotonic() < deadline:
-        if value := fn():
-            return value
+        try:
+            if value := fn():
+                if transient_count:
+                    READ_POLL_GLIB_ERRORS.append(dict(
+                        description=description, outcome="recovered",
+                        transientErrorCount=transient_count,
+                        lastException=str(last_exception),
+                    ))
+                return value
+        except GLib.Error as exc:
+            # All wait predicates observe live UI/RPC state. A transient AT-SPI
+            # interface/tree remount is retried as a read only; input actions
+            # stay outside wait() and are therefore never redispatched.
+            transient_count += 1
+            last_exception = exc
         time.sleep(.1)
-    raise AssertionError("Timed out waiting for " + description)
+    if transient_count:
+        READ_POLL_GLIB_ERRORS.append(dict(
+            description=description, outcome="timed-out",
+            transientErrorCount=transient_count,
+            lastException=str(last_exception),
+        ))
+    detail = (f" (transient GLib errors={transient_count}; last={last_exception})"
+              if transient_count else "")
+    raise AssertionError("Timed out waiting for " + description + detail)
 
 
 def wire_count(method, *, sent=False):
@@ -530,6 +554,8 @@ def proof():
                     p.wait()
             for f in LOGS:
                 f.close()
+            (OUT/"read-poll-glib-errors.json").write_text(
+                json.dumps(READ_POLL_GLIB_ERRORS, indent=2, ensure_ascii=False)+"\n")
 
 
 proof()
