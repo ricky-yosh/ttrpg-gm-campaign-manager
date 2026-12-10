@@ -4,6 +4,8 @@ import importlib.util
 import json
 from pathlib import Path
 import plistlib
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -85,6 +87,10 @@ class StageTest(unittest.TestCase):
                          ["LSMinimumSystemVersion"], "15.0")
         manifest = json.loads((out / "manifest.json").read_text())
         self.assertEqual(manifest["format"], stage.FORMAT)
+        self.assertIs(manifest["experimentalDocumentIngress"], False)
+        plist = plistlib.loads((private.parent / "Info.plist").read_bytes())
+        self.assertNotIn("CFBundleDocumentTypes", plist)
+        self.assertNotIn("UTExportedTypeDeclarations", plist)
         self.assertEqual([entry["mode"] for entry in manifest["files"]],
                          ["0644", "0755", "0755", "0644", "0644"])
         (private / stage.HOST).chmod(0o700)
@@ -111,6 +117,50 @@ class StageTest(unittest.TestCase):
         extra.symlink_to(self.root, target_is_directory=True)
         with self.assertRaises(ValueError):
             stage.verify_stage(out)
+
+    def test_experimental_document_ingress_is_explicit_and_exact(self):
+        out = self.root / "experimental"
+        stage.stage_files(out, self.host, self.native, self.metadata(),
+                          experimental_document_ingress=True)
+        stage.verify_stage(out)
+        bundle = out / stage.APP / "Contents"
+        plist = plistlib.loads((bundle / "Info.plist").read_bytes())
+        manifest = json.loads((out / "manifest.json").read_text())
+        self.assertIs(manifest["experimentalDocumentIngress"], True)
+        self.assertEqual(plist["UTExportedTypeDeclarations"], [{
+            "UTTypeIdentifier": "io.github.ricky-yosh.campaign-package",
+            "UTTypeDescription": "Campaign GM Campaign Package",
+            "UTTypeConformsTo": ["com.apple.package"],
+            "UTTypeTagSpecification": {"public.filename-extension": ["campaign"]},
+        }])
+        self.assertEqual(plist["CFBundleDocumentTypes"], [{
+            "CFBundleTypeName": "Campaign GM Campaign Package",
+            "CFBundleTypeRole": "Editor",
+            "LSHandlerRank": "Alternate",
+            "LSItemContentTypes": ["io.github.ricky-yosh.campaign-package"],
+            "LSTypeIsPackage": True,
+        }])
+        self.assertIn(stage.EXPERIMENTAL_INGRESS_WARNING, (out / "README.txt").read_text())
+        # A wrong declaration must fail even if all internal payload digests
+        # have been recalculated by the creator of a malformed archive.
+        plist["CFBundleDocumentTypes"][0]["LSHandlerRank"] = "Owner"
+        (bundle / "Info.plist").write_bytes(plistlib.dumps(plist))
+        manifest["files"] = [stage.file_entry(out, name) for name in stage.PAYLOAD]
+        (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+        (out / "SHA256SUMS").write_text("".join(
+            f"{stage.digest(out / name)}  {name}\n" for name in (*stage.PAYLOAD, "manifest.json")))
+        with self.assertRaises(AssertionError):
+            stage.verify_stage(out)
+
+    def test_verify_only_does_not_enable_experimental_ingress(self):
+        out = self.root / "ordinary-stage"
+        stage.stage_files(out, self.host, self.native, self.metadata())
+        command = [sys.executable, stage.__file__, "--verify-stage", str(out)]
+        self.assertEqual(subprocess.run(command, capture_output=True).returncode, 0)
+        result = subprocess.run([*command, "--experimental-document-ingress"], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--verify-stage must be used alone", result.stderr)
+        stage.verify_stage(out)
 
     def test_macho_version_records_are_exact(self):
         output = """binary:

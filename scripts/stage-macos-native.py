@@ -19,13 +19,22 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = "Campaign GM.app"
 NATIVE = "campaign-native"
 HOST = "campaign"
-FORMAT = "campaign-native-macos-stage-v2"
+FORMAT = "campaign-native-macos-stage-v3"
+CAMPAIGN_TYPE = "io.github.ricky-yosh.campaign-package"
+EXPERIMENTAL_INGRESS_WARNING = (
+    "Experimental document ingress: owner-approved local testing only. "
+    "Exposing this app to Finder or LaunchServices may register the type and influence "
+    "the default .campaign handler even with LSHandlerRank=Alternate. "
+    "Use a separate test account and synthetic or verified campaign copies only. "
+    "The stager does not invoke LaunchServices registration or set a default handler."
+)
 PAYLOAD = (
     f"{APP}/Contents/Info.plist",
     f"{APP}/Contents/MacOS/{HOST}",
@@ -160,14 +169,8 @@ def file_entry(destination: Path, name: str) -> dict:
             "mode": f"{stat.S_IMODE(path.stat().st_mode):04o}"}
 
 
-def stage_files(destination: Path, host: Path, native: Path, metadata: dict) -> None:
-    macos = destination / APP / "Contents" / "MacOS"
-    macos.mkdir(parents=True, exist_ok=False)
-    for source, name in ((host, HOST), (native, NATIVE)):
-        target = macos / name
-        shutil.copyfile(source, target)
-        target.chmod(0o755)
-    (macos.parent / "Info.plist").write_bytes(plistlib.dumps({
+def bundle_plist(minimum_os: str, experimental_document_ingress: bool) -> dict:
+    plist = {
         "CFBundleIdentifier": "io.github.ricky-yosh.campaign-native",
         "CFBundleName": "Campaign GM",
         "CFBundleDisplayName": "Campaign GM",
@@ -176,23 +179,59 @@ def stage_files(destination: Path, host: Path, native: Path, metadata: dict) -> 
         "CFBundleShortVersionString": "0.1.0",
         "CFBundleVersion": "0.1.0",
         "NSHighResolutionCapable": True,
-        "LSMinimumSystemVersion": metadata["bundleMinimumOS"],
-    }))
-    shutil.copyfile(ROOT / "LICENSE", destination / "LICENSE")
-    (destination / "README.txt").write_text(
+        "LSMinimumSystemVersion": minimum_os,
+    }
+    if experimental_document_ingress:
+        # Rune's native Open Documents hook requires declared document types.
+        # This metadata is not a request to change the user's default handler.
+        plist["UTExportedTypeDeclarations"] = [{
+            "UTTypeIdentifier": CAMPAIGN_TYPE,
+            "UTTypeDescription": "Campaign GM Campaign Package",
+            "UTTypeConformsTo": ["com.apple.package"],
+            "UTTypeTagSpecification": {"public.filename-extension": ["campaign"]},
+        }]
+        plist["CFBundleDocumentTypes"] = [{
+            "CFBundleTypeName": "Campaign GM Campaign Package",
+            "CFBundleTypeRole": "Editor",
+            "LSHandlerRank": "Alternate",
+            "LSItemContentTypes": [CAMPAIGN_TYPE],
+            "LSTypeIsPackage": True,
+        }]
+    return plist
+
+
+def stage_readme(experimental_document_ingress: bool) -> str:
+    text = (
         "Local unsigned macOS engineering stage only. Not an installer or redistribution artifact.\n"
         "Both sibling executables must remain inside the app bundle.\n"
         "Use synthetic campaigns or independently verified copies only.\n"
         "The bundle minimum OS is derived from load commands, not a tested support promise.\n"
-        "Signing, notarization, file association and physical output are unqualified.\n",
-        encoding="utf-8",
+        "Signing, notarization, file association and physical output are unqualified.\n"
     )
+    if experimental_document_ingress:
+        text += EXPERIMENTAL_INGRESS_WARNING + "\n"
+    return text
+
+
+def stage_files(destination: Path, host: Path, native: Path, metadata: dict, *,
+                experimental_document_ingress: bool = False) -> None:
+    macos = destination / APP / "Contents" / "MacOS"
+    macos.mkdir(parents=True, exist_ok=False)
+    for source, name in ((host, HOST), (native, NATIVE)):
+        target = macos / name
+        shutil.copyfile(source, target)
+        target.chmod(0o755)
+    (macos.parent / "Info.plist").write_bytes(plistlib.dumps(bundle_plist(
+        metadata["bundleMinimumOS"], experimental_document_ingress)))
+    shutil.copyfile(ROOT / "LICENSE", destination / "LICENSE")
+    (destination / "README.txt").write_text(stage_readme(experimental_document_ingress), encoding="utf-8")
     for name in PAYLOAD:
         if not name.startswith(f"{APP}/Contents/MacOS/"):
             (destination / name).chmod(0o644)
     manifest = {
         "format": FORMAT,
         "releaseStatus": "local-unsigned-staging-only",
+        "experimentalDocumentIngress": experimental_document_ingress,
         "build": metadata,
         "files": [file_entry(destination, name) for name in PAYLOAD],
     }
@@ -226,10 +265,15 @@ def verify_stage(destination: Path) -> None:
         for name in (*PAYLOAD, "manifest.json")
     )
     bundle = destination / APP / "Contents"
-    plist = plistlib.loads((bundle / "Info.plist").read_bytes())
-    assert plist["CFBundleExecutable"] == NATIVE
+    plist_bytes = (bundle / "Info.plist").read_bytes()
+    plist = plistlib.loads(plist_bytes)
     build = manifest["build"]
-    assert plist["LSMinimumSystemVersion"] == build["bundleMinimumOS"]
+    experimental_ingress = manifest["experimentalDocumentIngress"]
+    assert type(experimental_ingress) is bool
+    assert plist_bytes == plistlib.dumps(bundle_plist(build["bundleMinimumOS"], experimental_ingress))
+    # A warning stays with the experimental archive even when it is copied
+    # independently from the terminal command that produced it.
+    assert (destination / "README.txt").read_text(encoding="utf-8") == stage_readme(experimental_ingress)
     assert set(build["binaries"]) == {HOST, NATIVE}
     for name, binary in build["binaries"].items():
         assert binary["sha256"] == digest(bundle / "MacOS" / name)
@@ -283,11 +327,14 @@ def main() -> None:
     parser.add_argument("--output", type=Path)
     parser.add_argument("--source-revision", help="Clean HEAD recorded before either build")
     parser.add_argument("--expected-deployment-target", help="Expected minimum OS in both Mach-O files")
+    parser.add_argument("--experimental-document-ingress", action="store_true",
+                        help="Owner-local opt-in test metadata; Finder registration may influence defaults")
     parser.add_argument("--verify-stage", type=Path, help="Verify the extracted payload bytes and modes only")
     args = parser.parse_args()
     if args.verify_stage is not None:
-        if any(value is not None for value in (args.host_log, args.native_log, args.output,
-                                               args.source_revision, args.expected_deployment_target)):
+        if args.experimental_document_ingress or any(
+                value is not None for value in (args.host_log, args.native_log, args.output,
+                                                args.source_revision, args.expected_deployment_target)):
             parser.error("--verify-stage must be used alone")
         verify_stage(args.verify_stage)
         print("Stage payload bytes and modes PASS (not Mach-O or GUI execution evidence)")
@@ -296,6 +343,8 @@ def main() -> None:
         parser.error("staging requires --host-log, --native-log and --output")
     if platform.system() != "Darwin":
         raise SystemExit("Stage requires native macOS")
+    if args.experimental_document_ingress:
+        print(EXPERIMENTAL_INGRESS_WARNING, file=sys.stderr)
     target = unused_destination(args.output)
     parent = target.parent
     revision = checkout_revision(args.source_revision)
@@ -332,7 +381,8 @@ def main() -> None:
     }
     with tempfile.TemporaryDirectory(prefix=".macos-stage-", dir=parent) as temporary:
         candidate = Path(temporary) / "manager"
-        stage_files(candidate, host, native, metadata)
+        stage_files(candidate, host, native, metadata,
+                    experimental_document_ingress=args.experimental_document_ingress)
         verify_stage(candidate)
         subprocess.run(["plutil", "-lint", str(candidate / APP / "Contents" / "Info.plist")], check=True)
         for name, info in binaries.items():
