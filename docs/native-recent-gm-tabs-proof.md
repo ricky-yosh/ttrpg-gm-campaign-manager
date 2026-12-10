@@ -110,3 +110,36 @@ tool environment documented in the [native application guide](../apps/campaign-n
 
 Additional independent GM windows, broader whole-shell UX and physical
 platform acceptance remain outside this bounded proof.
+
+## Exact 22671de optimized direct-sibling retest
+
+The original frozen 133-case recent-GM-tabs run stopped waiting for its
+two recently closed rows after one menu click. Its failed tree retained
+the exact current NPC local draft, both tab identities in the closed
+menu count, and held Player output. The older click observation did
+not bind the dispatch to the newly adopted checkpoint; this does not
+establish a product mutation or data loss.
+
+The corrected direct unproxied journey verifies the exact current-NPC
+automatic recovery field and full GM workspace owner/recent identities,
+then observes a naturally adopted new elapsed label, two stable current
+target/ref/status/geometry/hit observations and exact selected owner.
+Each menu or row action is one physical click, without action replay.
+The actual six admissions at elapsed 11/16/21/26/31/36 seconds cover
+opening the two-row menu, exact nonlatest row, explicit Cancel
+preserving the draft, renewed user-directed selection and explicit
+Discard, then the one remaining menu open/close. Exact fresh reopening
+preserves the older tab's filter and the other closed identity. Both
+direct actual native parent / exact sibling host lineages are verified;
+no relay or replay is introduced. The fresh raw campaign equals the
+original synthetic baseline, and readbacks and held Player rasters/
+public trees are byte-identical where required.
+
+- Release host `586b3fa090f6dd42223746cca044489c352e64c72564b99a73259d3a4b2b5e24`; native `682b63b9d2f2dfbb7849d196203a08bb46b6e82301b440f297383b625a7608a4`.
+- Exact verifier `06835ed2d7b08529b8dca0ea53cea17e2f0621b8071c2d31926b29ccbd617e47`; evidence `/tmp/native-parity-recent-gm-tabs-final-retest/evidence`.
+- Report `bdb75722239245111e2b68d4b1bf9fddf7be2b0a9cba6ac87411816544c249ad`; admission `b9f60632c3a88e5905e0972323362813881595b8268f9324fec02b6eaf486a6d`.
+- Both durable readbacks `fda5c38e667277a40a4e802898a2a727e1b4da3143b2436a3c77bef6ef770cf0`; held PNG `2feb73037e703b36de365120ee8a405f4dc1d5c0abf08db453037eda3e966618`; held public tree `dc2ac484edd3a05a596d65610a8138d70b1cece171baf14d555cb543e36e6eb5`.
+
+The exact corrected verifier passed and was independently reviewed.
+The original frozen failure is retained; no full aggregate or physical
+projector qualification is implied.

@@ -12,7 +12,7 @@ common = module_from_spec(spec)
 spec.loader.exec_module(common)
 from gi.repository import Gio, GLib
 from presenter_mode_proof import return_gm_after_play
-import argparse, json, os, select, subprocess, tempfile, time
+import argparse, hashlib, json, os, select, subprocess, tempfile, time
 
 A, ACTION, COMPONENT, TEXT = common.A, common.ACTION, common.COMPONENT, common.TEXT
 PROPERTIES, DBUS, REGISTRY = common.PROPERTIES, common.DBUS, common.REGISTRY
@@ -234,25 +234,187 @@ def main():
                     return (ref,actions.index("click")) if "click" in actions else None
                 ref,index = wait(admitted,key+" enabled click interface")
                 assert call(access,ref,ACTION,"DoAction",GLib.Variant("(i)",(index,)))[0],key
+            recent_admissions=[]
+            def elapsed_seconds():
+                name=value("presenter-elapsed")
+                prefix="Checkpoint elapsed: "
+                if name and name.startswith(prefix) and name.endswith(" s"):
+                    number=name[len(prefix):-2]
+                    if number.isdigit():return int(number)
+                return None
+            def exact_draft_snapshot():
+                # Automatic recovery may briefly disable the recent controls
+                # after typing. Observe actual publication of the complete
+                # private draft before its first menu admission. No host proxy
+                # or mutation is introduced: the exact sibling still runs
+                # directly, and this is an app-owned synthetic snapshot read.
+                state_dir=private/"state"/"ttrpg-gm-campaign-manager-recovery-v1"
+                for path in state_dir.glob("auto-*.campaign-recovery.json"):
+                    try:
+                        raw=path.read_bytes();document=json.loads(raw)
+                    except (OSError,ValueError):continue
+                    body=document.get("data",{})
+                    fields=body.get("draftFields",[])
+                    label=f'Npc {{ id: "{records[2]["id"]}" }}: NPC player description'
+                    if [label,DRAFT] not in fields:continue
+                    if body.get("campaign",{}).get("id")!=baseline["id"]:continue
+                    assert body["campaign"]==baseline
+                    assert body["capturedRevision"]>0 and document["integritySha256"]
+                    ws=body["workspace"];working=ws["working"];pane=working["tree"]
+                    assert ws["activeLayout"]==layout_id and working["focusedPane"]==2
+                    assert pane["kind"]=="pane" and pane["id"]==2 and pane["activeTab"]==tabs[2]
+                    assert len(pane["tabs"])==1 and pane["tabs"][0]["destination"]==dict(kind="record",recordKind="npc",recordId=records[2]["id"])
+                    recent=ws["recentlyClosed"]
+                    assert len(recent)==2 and {(v["layoutId"],v["tab"]["id"],v["tab"]["destination"]["recordId"]) for v in recent}=={(layout_id,tabs[i],records[i]["id"]) for i in (0,1)}
+                    return dict(path=str(path),sha256=hashlib.sha256(raw).hexdigest(),
+                                capturedRevision=body["capturedRevision"],integritySha256=document["integritySha256"],
+                                draftFields=fields,workspace=ws)
+                return None
             def click_recent_control(key,label):
-                # Earlier exact-pair runs observed enabled remounts but an
-                # immediate AT-SPI activation did not dispatch the menu
-                # toggle or row. Require the settled rendered control and a
-                # real screen coordinate for one physical click; no replay.
-                def admitted():
-                    ref = keyed(key)
-                    if not ref or ENABLED not in states(access,ref) or props(access,ref).get("Name") != label:
-                        return None
-                    x,y,w,h = call(access,ref,COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0]
-                    gx,gy,gw,gh = call(access,gm,COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0]
-                    cx,cy = x+w//2,y+h//2
-                    if w > 0 and h > 0 and gx <= cx < gx+gw and gy <= cy < gy+gh:
-                        return cx,cy
+                # Original no-proxy scope retained. An elapsed-only checkpoint
+                # is autonomously adopted by the native state; its changed
+                # exact rendered elapsed label is a positive witness. Wait
+                # for a *new* label and use only the short post-adoption
+                # cadence window, not a fixed sleep or a replayed click.
+                def geometry(ref):
+                    return tuple(call(access,ref,COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0])
+                def contains(bounds,window_bounds):
+                    x,y,w,h=bounds;gx,gy,gw,gh=window_bounds
+                    return w>8 and h>8 and gx<=x and gy<=y and x+w<=gx+gw and y+h<=gy+gh
+                def exact_hit(point,ref):
+                    hit=call(access,gm,COMPONENT,"GetAccessibleAtPoint",GLib.Variant("(iiu)",(*point,0)))[0]
+                    if not isinstance(hit,(tuple,list)) or len(hit)!=2 or not all(hit):return None
+                    current=tuple(hit)
+                    for _ in range(40):
+                        if current==ref:return tuple(hit)
+                        parent=props(access,current).get("Parent")
+                        if not isinstance(parent,(tuple,list)) or len(parent)!=2 or not all(parent):return None
+                        current=tuple(parent)
+                    return None
+                dirty=key in (first_key,second_key) or label=="Recently closed (2)"
+                # This journey only selects the older first row; after its
+                # successful discard/reopen, the sole remaining list is clean.
+                focused=tabs[2] if dirty else tabs[0]
+                expected_name="Current synthetic guide" if dirty else NAME
+                expected_revision=3 if dirty else 4
+                expected_menu=label if key=="workspace-recent-menu" else "Hide recently closed"
+                expected_count=2 if dirty else 1
+                assert key=="workspace-recent-menu" or key==first_key
+                if key!= "workspace-recent-menu":
+                    assert label==f"Reopen {NAME} · NPC · Default · tab {tabs[0]}"
+                if dirty:
+                    draft_snapshot=wait(exact_draft_snapshot,"complete automatic draft snapshot before recent menu",45)
+                else:draft_snapshot=None
                 xdo("windowactivate","--sync",gm_wid)
-                wait(admitted, "recent control rendered: " + label)
-                time.sleep(.35)
-                cx,cy = wait(admitted, "settled recent control: " + label)
-                xdo("mousemove",cx,cy,"click",1)
+                floor=wait(lambda:(v if (v:=elapsed_seconds()) is not None else None),"current accepted elapsed label")
+                deadline=time.monotonic()+50
+                witness=dict(key=key,label=label,scope=dict(campaignId=baseline["id"],layoutId=layout_id,
+                    paneId=2,tabId=focused,expectedWorkspaceRevision=expected_revision,
+                    recentCount=expected_count,localDraft=DRAFT if dirty else None),
+                    draftSnapshot=draft_snapshot,attempts=[],dispatched=False)
+                recent_admissions.append(witness)
+                def persist():store("recent-admission",recent_admissions)
+                persist()
+                for _ in range(4):
+                    remaining=deadline-time.monotonic()
+                    if remaining<=0:break
+                    fresh=wait(lambda:(v if (v:=elapsed_seconds()) is not None and v>floor else None),
+                               "fresh adopted elapsed checkpoint before "+key,min(12,remaining))
+                    observed=time.monotonic();floor=fresh
+                    caption=f"Checkpoint elapsed: {fresh} s"
+                    attempt=dict(elapsed=fresh,observedAtMonotonic=observed,readyObservations=[],
+                                 admitted=False)
+                    witness["attempts"].append(attempt);persist()
+                    limit=min(deadline,observed+2.5)
+                    previous=None;moved=None
+                    while time.monotonic()<limit:
+                        try:
+                            current=rows(True); by={}
+                            for row in current:
+                                if row["id"]:
+                                    assert row["id"] not in by,row["id"]
+                                    by[row["id"]]=row
+                            required={key,"workspace-recent-menu","workspace-status","presenter-elapsed","presenter-status",
+                                      "shell-mode-gm","dirty-indicator","draft-status",f"t-tab-{focused}","pane-2-focus-state"}
+                            if not required<=by.keys():
+                                previous=None;continue
+                            if by["presenter-elapsed"]["name"]!=caption:break
+                            if (by["presenter-status"]["name"]!="Paused • Live held"
+                                or 20 not in by["shell-mode-gm"]["states"]
+                                or by["pane-2-focus-state"]["name"]!="Focused pane"
+                                or by[f"t-tab-{focused}"]["name"]!=expected_name
+                                or 23 not in by[f"t-tab-{focused}"]["states"]
+                                or sum(r["id"].startswith("t-tab-") and 23 in r["states"] for r in current)!=1
+                                or by["workspace-status"]["name"]!=f"Workspace checkpointed · unsaved named layout · revision {expected_revision}"
+                                or by["workspace-recent-menu"]["name"]!=expected_menu
+                                or by["dirty-indicator"]["name"]!=("UNSAVED CHANGES" if dirty else "NATIVE RUNE")
+                                or "draft-navigation-confirmation" in by
+                                or "workspace-confirmation" in by):
+                                previous=None;continue
+                            if dirty:
+                                d=by.get("description-field")
+                                if (not d or d.get("text")!=DRAFT or EDITABLE not in d["states"]
+                                    or by["draft-status"]["name"]!="Uncommitted draft — does not change the player window"):
+                                    previous=None;continue
+                            else:
+                                if ("description-field" in by or "npc-edit" not in by
+                                    or by["draft-status"]["name"]!="Read-only NPC dossier"
+                                    or not any(r["name"]==NOTES[0] for r in current)
+                                    or any(r["name"]==NOTES[1] for r in current)):
+                                    previous=None;continue
+                            expected_keys={second_key} if not dirty else {first_key,second_key}
+                            observed_keys={k for k in by if k.startswith("workspace-recent-") and k not in
+                                           ("workspace-recent-menu","workspace-recent-list")}
+                            if (expected_menu=="Hide recently closed" and observed_keys!=expected_keys
+                                or expected_menu!="Hide recently closed" and observed_keys):
+                                previous=None;continue
+                            r=by[key];ref=tuple(r["ref"])
+                            if (r["name"]!=label or ENABLED not in r["states"]
+                                or ACTION not in r["interfaces"] or call(access,ref,A,"GetRole")[0]!=43
+                                or int(xdo("getwindowfocus"),0)!=int(gm_wid,0)):
+                                previous=None;continue
+                            actions=[call(access,ref,ACTION,"GetName",GLib.Variant("(i)",(i,)))[0]
+                                for i in range(props(access,ref,ACTION)["NActions"])]
+                            if actions!=["click"]:
+                                previous=None;continue
+                            bounds=geometry(ref);gm_bounds=geometry(gm)
+                            if not contains(bounds,gm_bounds):
+                                previous=None;continue
+                            x,y,w,h=bounds;point=(x+w//2,y+h//2)
+                            if not (x+4<=point[0]<x+w-4 and y+4<=point[1]<y+h-4):
+                                previous=None;continue
+                            hit=exact_hit(point,ref)
+                            if hit is None:
+                                previous=None;continue
+                            if moved!=point:
+                                xdo("mousemove","--sync",*point);moved=point;previous=None;continue
+                            # Re-read the same fresh target and actual elapsed
+                            # label after traversal and hit test. Residual races
+                            # are not recovered by replaying a semantic action.
+                            st=states(access,ref)
+                            if (props(access,ref).get("Name")!=label or st!=r["states"]
+                                or geometry(ref)!=bounds or elapsed_seconds()!=fresh
+                                or int(xdo("getwindowfocus"),0)!=int(gm_wid,0)
+                                or time.monotonic()>=limit):
+                                previous=None;continue
+                            signature=(ref,tuple(st),bounds,gm_bounds,point,hit,
+                                tuple(by[f"t-tab-{focused}"]["ref"]),by["workspace-status"]["name"],caption)
+                            observation=dict(ref=list(ref),states=st,bounds=bounds,windowBounds=gm_bounds,
+                                point=point,hit=list(hit),workspace=by["workspace-status"],selectedTab=by[f"t-tab-{focused}"],
+                                elapsedRow=by["presenter-elapsed"],menu=by["workspace-recent-menu"],ageSeconds=time.monotonic()-observed)
+                            attempt["readyObservations"].append(observation)
+                            if signature!=previous:
+                                previous=signature;time.sleep(.08);continue
+                            if time.monotonic()>=limit:break
+                            attempt["admitted"]=True
+                            witness["dispatched"]=True;persist()
+                            xdo("click",1)
+                            return
+                        except (GLib.Error,IndexError,KeyError,OSError):
+                            previous=None
+                        time.sleep(.05)
+                    persist()
+                raise AssertionError(("no sufficiently fresh exact recent action window; no dispatch",key,label))
             def click_recent_menu(label):
                 click_recent_control("workspace-recent-menu",label)
             def replace(key,text):
@@ -318,9 +480,9 @@ def main():
 
             def open_recent():
                 click_recent_menu("Recently closed (2)")
-                wait(lambda:enabled(first_key) and enabled(second_key), "both exact recent tabs")
+                wait(lambda:value("workspace-recent-menu")=="Hide recently closed" and enabled(first_key) and enabled(second_key), "both exact recent tabs")
                 for key,tab in ((first_key,tabs[0]),(second_key,tabs[1])):
-                    assert NAME in value(key) and f"tab {tab}" in value(key), value(key)
+                    assert value(key)==f"Reopen {NAME} · NPC · Default · tab {tab}", value(key)
                 assert value(first_key) != value(second_key)
 
             open_recent()
