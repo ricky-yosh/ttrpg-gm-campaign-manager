@@ -806,6 +806,105 @@ pub(crate) fn decode_rich_fragment(bytes: Vec<u8>) -> Result<(Vec<Value>, String
     Ok((blocks, text))
 }
 
+/// Deterministic interoperable projection for a validated native rich range.
+/// The exact private JSON format remains authoritative; HTML is omitted when
+/// explicit-false marks or normalization-sensitive whitespace would be lost
+/// by a standard HTML paste.
+pub(crate) fn rich_fragment_html(blocks: &[Value]) -> Option<Vec<u8>> {
+    validate_rich_fragment(blocks).ok()?;
+    if blocks.iter().any(|block| {
+        canonical_paragraph_leaves(block).is_none_or(|leaves| {
+            let mut paragraph = String::new();
+            for leaf in leaves {
+                let Some(text) = leaf["text"].as_str() else {
+                    return true;
+                };
+                if leaf.as_object().is_some_and(|object| {
+                    object.iter().any(|(key, value)| {
+                        key != "text" && value.as_bool() == Some(false)
+                    })
+                }) || (text.contains('\n') && leaf.as_object().is_some_and(|object| {
+                    // HTML <br> imports as an unmarked soft break, even
+                    // inside an inline style tag. Preserve marked newlines
+                    // exactly in the private MIME; omit the lossy projection.
+                    object.iter().any(|(key, value)| key != "text" && value.as_bool() == Some(true))
+                })) || text.chars().any(|character| character.is_control() && character != '\n')
+                    // Leading/trailing spaces at a leaf boundary can be
+                    // normalized away when HTML consumers reopen inline tags.
+                    || text.starts_with(' ')
+                    || text.ends_with(' ')
+                    || text.contains("  ")
+                    || text
+                        .split('\n')
+                        .any(|line| line.starts_with(' ') || line.ends_with(' '))
+                {
+                    return true;
+                }
+                paragraph.push_str(text);
+            }
+            paragraph
+                .split('\n')
+                .any(|line| line.starts_with(' ') || line.ends_with(' ') || line.contains("  "))
+        })
+    }) {
+        return None;
+    }
+
+    fn escape(text: &str, html: &mut String) {
+        for character in text.chars() {
+            match character {
+                '&' => html.push_str("&amp;"),
+                '<' => html.push_str("&lt;"),
+                '>' => html.push_str("&gt;"),
+                '"' => html.push_str("&quot;"),
+                '\'' => html.push_str("&#39;"),
+                '\n' => html.push_str("<br>"),
+                _ => html.push(character),
+            }
+        }
+    }
+
+    let mut html = String::new();
+    for block in blocks {
+        html.push_str("<p>");
+        for leaf in canonical_paragraph_leaves(block)? {
+            let marks = [
+                ("bold", "strong"),
+                ("italic", "em"),
+                ("underline", "u"),
+                ("strikethrough", "s"),
+                ("code", "code"),
+            ];
+            let active: Vec<_> = marks
+                .iter()
+                .filter(|(mark, _)| leaf[*mark].as_bool() == Some(true))
+                .map(|(_, tag)| *tag)
+                .collect();
+            for tag in &active {
+                html.push('<');
+                html.push_str(tag);
+                html.push('>');
+            }
+            escape(leaf["text"].as_str()?, &mut html);
+            for tag in active.iter().rev() {
+                html.push_str("</");
+                html.push_str(tag);
+                html.push('>');
+            }
+        }
+        html.push_str("</p>");
+        if html.len() > MAX_RICH_FRAGMENT_BYTES {
+            return None;
+        }
+    }
+    Some(html.into_bytes())
+}
+
+pub(crate) fn rich_fragment_html_from_bytes(bytes: &[u8]) -> Option<Vec<u8>> {
+    let (blocks, _) = decode_rich_fragment(bytes.to_vec()).ok()?;
+    rich_fragment_html(&blocks)
+}
+
 fn range_after(
     guard: &RangeGuard,
     replacement: RangeReplacement<'_>,
@@ -2780,6 +2879,64 @@ line tail kept"
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn canonical_rich_fragment_html_is_escaped_bounded_and_loss_aware() {
+        let supported = json!([
+            {"type":"p","children":[{"text":"α<&\"'","bold":true,"italic":true,"underline":true,"strikethrough":true,"code":true},{"text":"soft\nbreak"}]},
+            {"type":"p","children":[{"text":"second"}]}
+        ]);
+        assert_eq!(
+            rich_fragment_html(supported.as_array().unwrap()).unwrap(),
+            b"<p><strong><em><u><s><code>\xce\xb1&lt;&amp;&quot;&#39;</code></s></u></em></strong>soft<br>break</p><p>second</p>"
+        );
+        assert!(
+            rich_fragment_html(
+                json!([
+                    {"type":"p","children":[{"text":"literal","bold":false}]}
+                ])
+                .as_array()
+                .unwrap()
+            )
+            .is_none()
+        );
+        for unsupported in [
+            json!([{"type":"p","children":[{"text":"x","future":true}]}]),
+            json!([{"type":"p","children":[{"text":"x"}],"metadata":{}}]),
+            json!([{"type":"img","children":[{"text":"x"}]}]),
+        ] {
+            assert!(
+                rich_fragment_html(unsupported.as_array().unwrap()).is_none(),
+                "{unsupported}"
+            );
+        }
+        let whitespace_ambiguous = [
+            json!([{"type":"p","children":[{"text":"two  spaces"}]}]),
+            json!([{"type":"p","children":[{"text":" leading"}]}]),
+            json!([{"type":"p","children":[{"text":"trailing "}]}]),
+            json!([{"type":"p","children":[{"text":"before \nafter"}]}]),
+            json!([{"type":"p","children":[{"text":"before\n after"}]}]),
+            json!([{"type":"p","children":[{"text":"marked ","bold":true},{"text":"boundary"}]}]),
+            json!([{"type":"p","children":[{"text":"a\tb"}]}]),
+            json!([{"type":"p","children":[{"text":"marked\nsoft break","italic":true}]}]),
+            json!([{"type":"p","children":[{"text":"line "}]},{"type":"p","children":[{"text":" next"}]}]),
+        ];
+        for ambiguous in whitespace_ambiguous {
+            assert!(
+                rich_fragment_html(ambiguous.as_array().unwrap()).is_none(),
+                "{ambiguous}"
+            );
+        }
+        // The input is valid and within the exact private fragment budget,
+        // but escaping quotes and adding all five tags per leaf expands HTML
+        // beyond that output budget.
+        let leaf = json!({"text":"\"".repeat(16),"bold":true,"italic":true,
+            "underline":true,"strikethrough":true,"code":true});
+        let oversized_html = vec![json!({"type":"p","children":vec![leaf; MAX_RANGE_LEAVES]})];
+        assert!(validate_rich_fragment(&oversized_html).is_ok());
+        assert!(serde_json::to_vec(&oversized_html).unwrap().len() < MAX_RICH_FRAGMENT_BYTES);
+        assert!(rich_fragment_html(&oversized_html).is_none());
     }
 
     #[test]

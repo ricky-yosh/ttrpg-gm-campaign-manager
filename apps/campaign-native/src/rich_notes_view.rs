@@ -1293,9 +1293,14 @@ impl RichNotesEditor {
         let (start, end) = work.endpoints()?;
         let guard = self.history.range_guard(&doc, start, end)?;
         let bytes = self.history.copy_rich_range(&doc, &guard)?;
-        Ok(rune::ClipboardOffer::new()
+        let html = structure::rich_fragment_html_from_bytes(&bytes);
+        let mut offer = rune::ClipboardOffer::new()
             .mime(structure::RICH_RANGE_MIME, bytes)
-            .text(guard.removed()))
+            .text(guard.removed());
+        if let Some(html) = html {
+            offer = offer.mime("text/html", html);
+        }
+        Ok(offer)
     }
     fn finish_rich_range_paste(&mut self, ticket: RangeTicket, bytes: Option<Vec<u8>>) {
         if ticket.purpose != RangePendingKind::Paste
@@ -1415,9 +1420,13 @@ impl RichNotesEditor {
         let fragment = plan
             .cut_fragment()
             .ok_or("Exact cut fragment unavailable.")?;
-        let offer = rune::ClipboardOffer::new()
-            .mime(structure::RICH_RANGE_MIME, fragment.to_vec())
+        let fragment = fragment.to_vec();
+        let mut offer = rune::ClipboardOffer::new()
+            .mime(structure::RICH_RANGE_MIME, fragment.clone())
             .text(plan.removed());
+        if let Some(html) = structure::rich_fragment_html_from_bytes(&fragment) {
+            offer = offer.mime("text/html", html);
+        }
         let work_nonce = work.nonce;
         let scope = work.scope.clone();
         self.nonce = self.nonce.wrapping_add(1);
@@ -5420,7 +5429,7 @@ mod tests {
     }
 
     #[test]
-    fn real_rune_rich_cut_copies_both_formats_then_changes_only_local_document() {
+    fn real_rune_rich_cut_copies_loss_aware_formats_then_changes_only_local_document() {
         let (editor, raw, expected, fragment) = cut_fixture();
         let mut rt = Runtime::new(Fixture { editor }, view, (1000., 1250.), Env::new(true, 1.));
         let board = rune::clipboard::memory();
@@ -5450,6 +5459,7 @@ mod tests {
         click(&mut rt, "notes-range-confirm-cut");
         settle(&mut rt);
         assert_eq!(board.content().unwrap().text(), "XSTART\nEND β");
+        assert!(board.read_format("text/html").is_none());
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(
                 &board.read_format(structure::RICH_RANGE_MIME).unwrap()

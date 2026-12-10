@@ -769,6 +769,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn canonical_rich_fragment_html_round_trips_supported_marks_and_boundaries() {
+        let expected = json!([
+            {"type":"p","children":[{"text":"α<&\"'","bold":true},{"text":"italic","italic":true},{"text":"soft\nbreak"}]},
+            {"type":"p","children":[{"text":"second","code":true}]}
+        ]);
+        let html = String::from_utf8(
+            crate::rich_note_structure::rich_fragment_html(expected.as_array().unwrap()).unwrap(),
+        )
+        .unwrap();
+        let parsed = TextEdit::from_html_with_color(&html);
+        assert_eq!(
+            encode(&parsed, RunKind::Paragraph).unwrap().as_slice(),
+            expected.as_array().unwrap().as_slice()
+        );
+    }
+
+    #[test]
     fn continuous_mixed_body_choices_are_exact_and_preserve_barriers_and_soft_types() {
         let raw = json!([
             {"type":"p","children":[{"text":"Lead "},{"text":"α"}]},
