@@ -1,5 +1,7 @@
 # Native Rust migration checklist
 
+See the [requirements-by-requirements status report](native-parity-requirements-status.md) for current bounded evidence and remaining cutover gates.
+
 **Authority:** Owner-approved product decisions in
 [the decision register](product-readiness/decisions.md) define scope. The
 [native requirements audit](native-requirements-audit.md) is the detailed
