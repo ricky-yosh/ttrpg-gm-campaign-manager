@@ -77,3 +77,29 @@ wire `5a966defdba7f8ad44a0ac39737ae88fbe6db1df5d4e1a2e31d340b64999165d`.
 Evidence `/tmp/native-parity-d5c4c0f-faction-outline-registry/evidence`.
 Independent review confirmed the registered verifier's argument-only
 adaptation preserved the scenario and assertions.
+
+The exact combined optimized stage later exposed a direct-child pager
+harness race: a control located before the directory-scroll checkpoint
+could remount before the physical click. The initial optimized run
+reached both outline pages but retained direct page one; no host
+authoring mutation occurred. V16 resolved the direct Next but failed
+before Previous when its fresh enabled tree and direct state read
+differed during a heartbeat. The final v17 waits passively for two
+stable exact current target observations (name, ref, enabled action,
+bounds, GM focus and closed unique-ID wire) after scroll settling,
+then issues one physical click without semantic replay.
+
+The corrected v17 passed on the exact
+[combined optimized pair](native-a568047-optimized-stage-proof.md).
+Independent audit verified 28 successful correlated native request/ACK
+pairs, the exact seeded root and both complete local pager cycles,
+duplicate IDs and archived labeling, exclusion of the ally-only
+edge, no workspace/authoring writes or Save, exact fresh raw campaign,
+stopped/null Live and the unchanged public held raster/tree.
+
+Evidence `/tmp/native-parity-faction-hierarchy-v17-optimized-actual/evidence`;
+report `e3b13d7fc73309b06c59f8b34cc0d6f75b8b7c15dbfd7d6243da13551d550bf1`;
+wire `0c0c9b3402ad9022cc06e880f3126ba8b89d4323bc75fde5964cd5be3ed3644c`;
+verifier `be4d1dff9438116799bc58c64e875a89aea65621c23add88289f28000d91dc41`.
+The earlier optimized aggregate remains nonpassing; the separate root
+scope remains unchanged (not a combined child-navigation/structure test).

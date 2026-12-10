@@ -344,6 +344,46 @@ def main():
                     if stable>=2:return count
                     prior=count;time.sleep(.35)
                 raise AssertionError("directory scroll checkpoint stream did not settle")
+            def stable_enabled_control(key):
+                # A heartbeat can remount/disable the exact pager between
+                # the tree snapshot and a direct state read. Retry only the
+                # passive, paired readiness observation; dispatch no action
+                # until two exact enabled/visible/closed-wire observations.
+                previous=None
+                names={"faction-subfactions-next":"Next sub-factions",
+                       "faction-subfactions-prev":"Previous sub-factions"}
+                def observe():
+                    nonlocal previous
+                    try:
+                        matches=[r for r in rows() if r["id"]==key]
+                        if len(matches)!=1:
+                            previous=None;return None
+                        row=matches[0];ref=tuple(row["ref"])
+                        if (row["name"]!=names[key] or ENABLED not in row["states"]
+                                or ENABLED not in common.states(access,ref)
+                                or ACTION not in row["interfaces"]):
+                            previous=None;return None
+                        count=common.props(access,ref,ACTION)["NActions"]
+                        actions=tuple(common.call(access,ref,ACTION,"GetName",GLib.Variant("(i)",(i,)))[0]
+                                      for i in range(count))
+                        if actions.count("click")!=1 or not control_visible(ref) or focused_window()!=int(gm_wid,0):
+                            previous=None;return None
+                        bounds=extents(ref)
+                        stream=wire()
+                        requests=[r["request"] for r in stream if r["phase"]=="sent"]
+                        responses=[r["response"] for r in stream if r["phase"]=="ack"]
+                        ids=[q["id"] for q in requests]
+                        if (len(requests)!=len(responses) or len(ids)!=len(set(ids))
+                                or not all(q["id"]==a["id"] and "result" in a and "error" not in a
+                                           for q,a in zip(requests,responses))):
+                            previous=None;return None
+                        observation=(ref,actions,bounds,row["name"],tuple(ids))
+                        if observation!=previous:
+                            previous=observation;return None
+                        return ref
+                    except (GLib.Error,OSError,IndexError,KeyError):
+                        previous=None;return None
+                return common.wait(observe,key+" exact stable enabled action, geometry, GM focus and closed wire",30)
             def workspace_apply_acks_ready(entries=None):
                 entries=wire() if entries is None else entries
                 request_ids=[e["request"].get("id") for e in entries
@@ -683,8 +723,9 @@ def main():
             assert_outline_page(page1_again,0)
             assert nonbackground_sent()==before_outline,"outline previous-page action reached the host"
             # Existing direct-child paging stays independently exact and local.
-            next_direct=common.wait(lambda:ensure_visible("faction-subfactions-next"),"direct sub-factions Next in live viewport")
+            common.wait(lambda:ensure_visible("faction-subfactions-next"),"direct sub-factions Next in live viewport")
             settle_directory_scroll()
+            next_direct=stable_enabled_control("faction-subfactions-next")
             before_direct_page=nonbackground_sent()
             physical_click_ref(next_direct,"faction-subfactions-next")
             direct2=common.wait(lambda:direct_page_with_count(2),
@@ -693,8 +734,9 @@ def main():
             archived_direct=next(r for r in direct2 if fixture["archivedChildId"] in r["name"])
             assert "archived" in archived_direct["name"].lower(),archived_direct
             assert nonbackground_sent()==before_direct_page,"direct-child page action reached the host"
-            prev_direct=common.wait(lambda:ensure_visible("faction-subfactions-prev"),"direct sub-factions Previous in live viewport")
+            common.wait(lambda:ensure_visible("faction-subfactions-prev"),"direct sub-factions Previous in live viewport")
             settle_directory_scroll()
+            prev_direct=stable_enabled_control("faction-subfactions-prev")
             before_direct_prev=nonbackground_sent()
             physical_click_ref(prev_direct,"faction-subfactions-prev")
             direct1_again=common.wait(lambda:direct_page_with_count(25),
