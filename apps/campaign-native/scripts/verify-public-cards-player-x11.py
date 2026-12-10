@@ -308,9 +308,180 @@ def proof():
                 # Hide saved item while paused; exact single Save, then select
                 # the remaining Thread source while the held player frame stays frozen.
                 xdo("windowactivate","--sync",gmwid);wait_mode(access,gmref,"presenter");click(access,gmref,"shell-mode-gm");wait_mode(access,gmref,"gm")
-                click(access,gmref,f"t-tab-{item_tab}");click(access,gmref,"public-card-open")
-                action("public-card-permission","record.publicCard.reveal")
-                b=n("campaign.save","sent");click(access,gmref,"save-campaign");ack(access,gmref,wire,"campaign.save",b)
+                # Qualify each action separately after exact GM mode. The
+                # window tree may remount on a heartbeat; do not dispatch
+                # against the old tab ref from a previous full traversal.
+                def qualified_gm_click(key,name,roles,scope):
+                    wire_floor=len(wwire())//2
+                    paused=pause_ack["result"]
+                    keys=(key,"active-path","shell-mode-gm","shell-mode-presenter","presenter-elapsed")
+                    def idle():
+                        rows=wwire()
+                        if len(rows)%2 or len(rows)//2<=wire_floor:return None
+                        q,a=rows[-2:]
+                        if not (q["phase"]=="sent" and a["phase"]=="ack" and q["method"]==a["method"]=="presentation.heartbeat" and a["ok"]):return None
+                        value=a["result"]
+                        assert q["params"]==dict(campaignId=paused["campaignId"],expectedPresentationRevision=paused["presentationRevision"])
+                        assert value["campaignId"]==paused["campaignId"] and value["presentationRevision"]==paused["presentationRevision"] and value["checkpointed"]
+                        return len(rows)//2,value["elapsedMs"]
+                    def admitted():
+                        beat=idle()
+                        if beat is None:return None
+                        current=walk(access,gmref)
+                        matches={k:[row for row in current if row["id"]==k] for k in keys}
+                        if not all(len(v)==1 for v in matches.values()):return None
+                        refs={k:v[0]["ref"] for k,v in matches.items()}
+                        def sample():
+                            rows={k:node(access,tuple(ref)) for k,ref in refs.items()}
+                            if any(row["id"]!=k for k,row in rows.items()):return None
+                            b=rows[key]
+                            if not (b["name"]==name and b["role"] in roles and ENABLED in b["states"] and "click" in b.get("actions",[])
+                                    and rows["active-path"]["name"]==str(package)
+                                    and 20 in rows["shell-mode-gm"]["states"] and 20 not in rows["shell-mode-presenter"]["states"]
+                                    and rows["presenter-elapsed"]["name"]==f"Checkpoint elapsed: {beat[1]//1000} s"):
+                                return None
+                            return rows
+                        first=sample();second=sample() if first is not None else None
+                        if second is None:return None
+                        def identity(rows):
+                            return {k:(tuple(row["ref"]),row["id"],row["name"],row["role"],tuple(row.get("actions",[]))) for k,row in rows.items()}
+                        if identity(first)!=identity(second) or idle()!=beat:return None
+                        return beat,first,second
+                    beat,first,second=wait(admitted,"stable exact "+scope+" after fresh heartbeat",25)
+                    assert idle()==beat
+                    b=second[key]
+                    receipt=dict(scope=scope,heartbeatPair=beat[0],elapsedMs=beat[1],wireFloor=wire_floor,first=first,second=second,
+                                 workspaceActionsBefore=n("workspace.apply","sent"),revealActionsBefore=n("record.publicCard.reveal","sent"))
+                    try:
+                        assert call(access,tuple(b["ref"]),ACTION,"DoAction",GLib.Variant("(i)",(b["actions"].index("click"),)))[0]
+                    finally:
+                        (OUT/(case+"-qualified-"+scope+".json")).write_text(jsonable(receipt)+"\n")
+                focus_before=n("workspace.apply","sent")
+                qualified_gm_click(f"t-tab-{item_tab}",item["name"],(BUTTON,37,62),"item-tab")
+                focused=ack(access,gmref,wire,"workspace.apply",focus_before)
+                assert n("workspace.apply","sent")==n("workspace.apply","ack")==focus_before+1
+                focus_request=[r for r in wwire() if r["phase"]=="sent" and r["method"]=="workspace.apply"][-1]
+                assert focus_request["params"]["action"]==dict(kind="focus",tabId=item_tab)
+                workspace=focused["result"]["state"]["working"];pane=workspace["tree"]
+                assert pane["kind"]=="pane" and pane["id"]==workspace["focusedPane"] and pane["activeTab"]==item_tab
+                assert next(t["destination"] for t in pane["tabs"] if t["id"]==item_tab)==dict(kind="record",recordKind="item",recordId=item["id"])
+                qualified_gm_click("public-card-open","Separate public card…",(BUTTON,),"card-open")
+                assert n("workspace.apply","sent")==focus_before+1 and n("record.publicCard.reveal","sent")==0
+                reveal_before=n("record.publicCard.reveal","sent")
+                qualified_gm_click("public-card-permission","Hide card",(BUTTON,),"card-hide")
+                reveal_ack=ack(access,gmref,wire,"record.publicCard.reveal",reveal_before)
+                assert n("record.publicCard.reveal","sent")==n("record.publicCard.reveal","ack")==reveal_before+1
+                # The acknowledgement precedes native adoption of the full
+                # owner readback. Saving immediately can race heartbeat or
+                # recovery work; an AT-SPI DoAction success alone is not a
+                # host admission. Qualify the exact adopted owner and a
+                # newly observed idle heartbeat before one Save action.
+                target={"kind":"item","id":item["id"]}
+                card={"title":ITEM_TITLE,"description":ITEM_DESC,"revealed":False}
+                assert reveal_ack["result"]==dict(target=target,publicCard=card,revision=2)
+                def complete_pairs():
+                    rows=wwire()
+                    if len(rows)%2:return None
+                    pairs=list(zip(rows[::2],rows[1::2],strict=True))
+                    assert all(q["phase"]=="sent" and a["phase"]=="ack" and q["method"]==a["method"] and a["ok"] for q,a in pairs)
+                    return pairs
+                def exact_dirty_owner():
+                    pairs=complete_pairs()
+                    if pairs is None:return None
+                    matches=[i for i,(q,a) in enumerate(pairs,1) if q["method"]=="record.publicCard.reveal"]
+                    assert len(matches)==1
+                    i=matches[0]
+                    focus_matches=[(j,q,a) for j,(q,a) in enumerate(pairs[:i-1],1) if q["method"]=="workspace.apply"]
+                    assert focus_matches
+                    focus_i,*focus=focus_matches[-1]
+                    assert focus[0]["params"]["action"]==dict(kind="focus",tabId=item_tab)
+                    assert not any(q["method"]=="workspace.apply" for q,a in pairs[i:])
+                    workspace=focus[1]["result"]["state"]["working"]
+                    pane=workspace["tree"]
+                    assert pane["kind"]=="pane" and pane["id"]==workspace["focusedPane"] and pane["activeTab"]==item_tab
+                    assert next(t["destination"] for t in pane["tabs"] if t["id"]==item_tab)==dict(kind="record",recordKind="item",recordId=item["id"])
+                    reads={q["method"]:(j,q,a) for j,(q,a) in enumerate(pairs,1) if j>i and q["method"] in
+                           ("campaign.inspect","item.get","record.publicCard.get","item.list","record.lifecycle.get")}
+                    if len(reads)!=5:return None
+                    overview=reads["campaign.inspect"][2]["result"]
+                    assert overview["revision"]==2 and overview["dirty"] and overview["path"]==str(package)
+                    assert focus[0]["params"]["campaignId"]==focus[1]["result"]["campaignId"]==overview["campaign"]["id"]
+                    accepted_item=reads["item.get"][2]["result"]
+                    assert accepted_item["revision"]==2 and accepted_item["item"]==dict(item,publicCard=card)
+                    item_list=reads["item.list"][2]["result"]
+                    assert item_list["revision"]==2 and [x for x in item_list["items"] if x["id"]==item["id"]]==[accepted_item["item"]]
+                    q,a=reads["record.publicCard.get"][1:]
+                    assert q["params"]==dict(target=target) and a["result"]==reveal_ack["result"]
+                    life=reads["record.lifecycle.get"][2]["result"]
+                    assert life["revision"]==2 and life["record"]["target"]==target and life["record"]["status"]=="active"
+                    return dict(reveal=i,focus=focus_i,readbacks={k:v[0] for k,v in reads.items()},campaignId=overview["campaign"]["id"])
+                owner=wait(exact_dirty_owner,"exact dirty hidden-card owner readback")
+                def recovery_receipt():
+                    pairs=complete_pairs()
+                    if pairs is None:return None
+                    for i,(q,a) in enumerate(pairs,1):
+                        if i<=max(owner["readbacks"].values()) or q["method"]!="recovery.autoCheckpoint":continue
+                        if q["params"]==dict(draftFields=[],expectedRevision=2):
+                            r=a["result"]
+                            assert r["campaignId"]==owner["campaignId"] and r["capturedRevision"]==2 and r["source"]["packagePath"]==str(package)
+                            return i
+                    return None
+                recovery=wait(recovery_receipt,"exact dirty accepted-owner automatic recovery checkpoint",25)
+                tab_key=f"t-tab-{item_tab}"
+                keys=("save-campaign","active-path","dirty-indicator","public-card-permission","presenter-elapsed",tab_key)
+                def heartbeat_idle(after):
+                    pairs=complete_pairs()
+                    if pairs is None or len(pairs)<=after:return None
+                    q,a=pairs[-1]
+                    if q["method"]!="presentation.heartbeat":return None
+                    r=a["result"]
+                    assert q["params"]==dict(campaignId=owner["campaignId"],expectedPresentationRevision=pause_ack["result"]["presentationRevision"])
+                    assert r["campaignId"]==owner["campaignId"] and r["presentationRevision"]==pause_ack["result"]["presentationRevision"] and r["checkpointed"]
+                    return len(pairs),r["elapsedMs"]
+                baseline=max(recovery,len(wwire())//2)
+                before=n("campaign.save","sent")
+                assert before==0
+                def qualified():
+                    beat=heartbeat_idle(baseline)
+                    if beat is None:return None
+                    def sample():
+                        # Take a fresh unique current mounted-tree snapshot on
+                        # each observation; never pin a pre-heartbeat ref.
+                        tree=walk(access,gmref)
+                        matches={k:[r for r in tree if r["id"]==k] for k in keys}
+                        if not all(len(v)==1 for v in matches.values()):return None
+                        rows={k:v[0] for k,v in matches.items()}
+                        if rows[tab_key]["name"]!=item["name"] or 23 not in rows[tab_key]["states"] or sum(r["id"].startswith("t-tab-") and 23 in r["states"] for r in tree)!=1:return None
+                        save=rows["save-campaign"];permission=rows["public-card-permission"]
+                        if not (save["name"]=="Save" and save["role"]==BUTTON and ENABLED in save["states"]
+                                and "click" in save.get("actions",[]) and rows["active-path"]["name"]==str(package)
+                                and rows["dirty-indicator"]["name"]=="UNSAVED CHANGES"
+                                and permission["name"]=="Reveal card" and permission["role"]==BUTTON
+                                and ENABLED in permission["states"] and "click" in permission.get("actions",[])
+                                and rows["presenter-elapsed"]["name"]==f"Checkpoint elapsed: {beat[1]//1000} s"):
+                            return None
+                        return rows
+                    first=sample();second=sample() if first is not None else None
+                    if second is None:return None
+                    def identity(rows):
+                        return {k:(tuple(r["ref"]),r["id"],r["name"],r["role"],tuple(r.get("actions",[]))) for k,r in rows.items()}
+                    if identity(first)!=identity(second) or heartbeat_idle(baseline)!=beat:return None
+                    return beat,first,second
+                beat,first,second=wait(qualified,"two exact adopted-owner Save observations after a fresh heartbeat",25)
+                assert heartbeat_idle(baseline)==beat and n("campaign.save","sent")==before
+                save=second["save-campaign"]
+                current=node(access,tuple(save["ref"]))
+                assert current["id"]==save["id"] and current["name"]==save["name"] and current["role"]==save["role"] and current.get("actions")==save.get("actions") and ENABLED in current["states"]
+                assert heartbeat_idle(baseline)==beat
+                receipt=dict(owner=owner,recoveryPair=recovery,heartbeatPair=beat[0],elapsedMs=beat[1],beforeSaveCount=before,first=first,second=second)
+                try:
+                    assert call(access,tuple(save["ref"]),ACTION,"DoAction",GLib.Variant("(i)",(save["actions"].index("click"),)))[0]
+                finally:
+                    (OUT/(case+"-qualified-save.json")).write_text(jsonable(receipt)+"\n")
+                saved=ack(access,gmref,wire,"campaign.save",before)
+                assert n("campaign.save","sent")==before+1 and n("campaign.save","ack")==before+1
+                assert [r["params"] for r in wwire() if r["phase"]=="sent" and r["method"]=="campaign.save"]==[dict(responseView="overview",expectedRevision=2)]
+                assert saved["result"]["revision"]==3 and saved["result"]["path"]==str(package) and not saved["result"]["dirty"]
                 # Thread has already an explicitly saved/revealed card.
                 b=n("presentation.stage","sent");click(access,gmref,f"t-tab-{thread_tab}");click(access,gmref,"stage-thread-card");ack(access,gmref,wire,"presentation.stage",b)
                 click(access,gmref,"shell-mode-presenter");wait_mode(access,gmref,"presenter")
