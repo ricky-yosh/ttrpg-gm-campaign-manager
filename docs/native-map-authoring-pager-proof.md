@@ -133,6 +133,34 @@ python3 scripts/verify-native-regressions.py --host /path/to/campaign \
   --evidence /new/disposable/evidence
 ```
 
+## Registered repeat and legacy capture geometry disposition
+
+The separate clean registered selection at `dea4cb2` is **not** a whole pass.
+Its existing `map-authoring` case failed at the fixed 1700-pixel window: the
+new selected-pin/review rows placed the party-arm control at y=1703.75,
+physically outside the capture. The one-line verifier correction uses a common
+1440×2000 geometry-probe and journey viewport; it recomputes the exact artwork
+rectangle and retains every interaction and normalized-coordinate assertion.
+The fresh exact same binary pair completed this corrected existing journey with
+exit 0, including actual prepare/create, explicit cancel/confirm, undo/redo,
+save, content-hash artwork and archived read-only reopen. Independent review
+confirmed the old failure and the correction; method-only proxy wire pairs
+were 68/68 for authoring and 34/34 for reopen, with no IDs/parameters recorded
+by that historical proxy (do not represent these as exact payload receipts).
+Corrected verifier SHA-256
+`b38f62ee389f609c38c9e09766c673a46c324ed99db2de1247591b57981c79cb`;
+immutable evidence `/tmp/native-parity-dea4cb2-map-authoring-geometry-v2/`.
+
+The registered pager repeat failed later at its post-confirmation observation:
+its one map.update was acknowledged and the footer showed working revision 2,
+but the clipped viewport did not expose the Confirm/Cancel controls needed to
+prove the ghost cleared. It did not proceed to Save. This is distinct from the
+original page-9 dangling-reference regression and is not rewritten as a pass.
+The first final exact pager journey above remains an actual passing receipt;
+a strict bounded geometry-aware read/scroll correction is being investigated
+for the separate registered repeat (no action replay or relaxed negative
+assertions).
+
 This is a focused synthetic Linux/X11 acceptance proof; complete map destructive
 lifecycle, populated artwork replacement when dimensions differ (owner decision),
 physical projector acceptance and representative campaign compatibility remain

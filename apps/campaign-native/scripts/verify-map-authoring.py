@@ -111,7 +111,7 @@ def capture(name,at,tree_at=None,rect=None):
         tap(40.,"map-undo");tap(46.,"map-redo")
         tap(52.,"save-campaign")
     script=work/"journey.json";script.write_text(json.dumps(dict(events=events)))
-    args=[binary,"--realtime","--window","gm","--size","1440x1700","--scale","1","--fps","30",
+    args=[binary,"--realtime","--window","gm","--size","1440x2000","--scale","1","--fps","30",
           "--script",script,"--at",str(at),"--tree",out/f"{name}.json","--snap",out/f"{name}.png"]
     if tree_at:args+=["--tree-at",tree_at]
     with (out/f"{name}.log").open("w") as log:subprocess.run(args,env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
