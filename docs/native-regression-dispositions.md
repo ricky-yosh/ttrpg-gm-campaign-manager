@@ -586,3 +586,48 @@ Evidence: `/tmp/native-parity-81298de-private-art-diagnostic-v3-actual/evidence`
 This is synthetic private Linux X11 UI input/rendering and independent CLI
 readback, not an ID-correlated host-wire or physical projector proof.
 No product binary or original aggregate result changed.
+
+### Frozen `7387368` dirty named-layout switch — bounded direct journey
+
+The historical static development workspace fixture remains exit 1. A
+separate strict actual X11 journey on its exact development fixture binary
+`8432b5784d88e5b95d677a3309826d1ec0e39e6268911dee7b9d570e1340d14f`
+and host `977b478bf384890e525e85e6e6b988d14294c3346a9e6c54c95180d33e876edf`
+completed the GUI portion with verifier
+`8926e9aad196ffe06ea06547f05a14935d14c882bb23437c4fff144b63889072`.
+Its final readback subprocess used the wrong CLI framing and exited 1;
+it is not a whole-verifier PASS. Fresh independent read-only `run` and
+ID-correlated `serve` readbacks against that same closed synthetic package
+then matched and established the held result.
+
+Independent audit found 49 ordered unique paired requests/ACKs and exactly
+two expected unsaved-layout switch rejections (31,34). The nine authoritative
+workspace actions are Open Mira, Save Default, Save As Session Run, Open Ivo,
+rejected switch, Keep editing, rejected switch, Save and switch, and reselect.
+Keep editing's full successful ACK equals the preceding dirty state; the
+saved Session Run retains Ivo and is clean when reselected. Stop ID46 and
+Close ID49 succeeded; no authoring mutation occurred. Fresh raw campaign is
+identical to baseline, workspace is clean on Session Run, and Presenter is
+stopped with null live output.
+
+Both held Player PNGs match SHA-256
+`3fd3a2b001699688bde9c22f7b2d9acd40feac74df804e577d25e2838dab8e1c`.
+The exact Player root (name, role, ref and process ID) changed only its
+window-manager ACTIVE and FOCUSED bits; all other tree rows and state bits
+are exact and private markers absent. Raw trees are retained; this is not
+unqualified byte-identical accessibility-tree evidence.
+
+Wire `47a415177798fce222d5c9070ea654fb5e7d49b64306d1b2a95358371561b5a7`;
+fresh serve readback
+`edeff331d90bf959dfb5e09d6146715aa4469a42905c092838a03cf1ef1868e9`;
+journey receipt
+`370aadb77f862a7cc21537b745fa3ca6fe0989228bae1f357d921761102a4a82`.
+Evidence: `/tmp/native-parity-7387368-workspace-dirty-switch-v16-exact-fixture/evidence`.
+
+The subsequent fresh verifier with corrected CLI mode exited earlier:
+the historical layout-name field received only the literal prefix
+`Sessio` during heartbeat activity, and the verifier correctly did not
+dispatch Save As. This is retained separately rather than replaying input
+or claiming the historical aggregate passed. The current candidate still
+requires its own workspace regression qualification; this historical
+synthetic proof does not establish current input behavior.
