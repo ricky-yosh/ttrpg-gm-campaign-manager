@@ -56,3 +56,36 @@ ordinary wire `2752bf8ad536dd3be24a8a8aebb09fbad9c1a140840e2a7f18a9eb5277acf409`
 reorder wire `a9930fe31dd77934438d32930c87e45005433672927292b443bafb90af3fb2fe`;
 verifier `0e845d0851aaab234fce63c52d16a356cbf6282b1ce057bb692c935e83f56dde`.
 The original frozen 119-case aggregate remains nonpassing.
+
+## Exact 7d31314 current-registry workspace retest
+
+Frozen case 2 stopped after the clean named layout Save as. Its one background
+NPC-tab focus (`t-tab-3`, Mira in pane 2) was locally acknowledged
+by AT-SPI immediately before a heartbeat, but no `workspace.apply` request
+was emitted. The exact prior clean layout, focused Ivo in pane 7 and held
+Player were retained. The separate verifier qualifies the current exact
+named layout owner, current background tab, newly acknowledged/adopted
+heartbeat, stable current refs/geometry fully inside the tab strip, GM mode
+and window focus. It positions the pointer, revalidates ownership and wire,
+then performs exactly one physical click and checks the exact focus ACK.
+No action is retried, and all original earlier and later assertions remain.
+
+The separate exact fixture pair from [the 7d31314 stage](native-7d31314-optimized-stage-proof.md)
+passed the complete journey. Independent review checked all 230 exact ordered
+RPC pairs (horizontal 43, main 143, ordinary 16, reorder 28), two expected
+rejected dirty-switch attempts, original both slow held drags and exact
+release-only resize, draft Cancel/Discard, tab close/reopen, named-layout
+save/Save as/switch/Keep editing, persisted raw workspace, reorder and fresh
+ordinary readback. The new focus receipt used adopted heartbeat 100 and one
+physical tab click producing focus 101 at revision 14→15; exact tab bounds
+were inside the current strip. Fresh main and ordinary raw workspace were
+byte-identical, baseline campaign content remained exact and held Player
+raster was unchanged with no private canaries. No captured key identity
+warning or repeated focus. The original frozen case remains nonpassing.
+
+Evidence `/tmp/native-parity-workspace-focus-admission/evidence`:
+- verifier `f33848b3da739e8bfc674a1627eb213db37642eed4713a7596a585cf71e81854`
+- report `f721ecb2e13464a461ae131e77be11c74a760bdb1ec217b2a45ebb9da76d6284`
+- new focus admission `c05e1d974f6e24d4126538ca2bcb4184b0bc0dc68f9aa94081af6ad770e46772`
+- main wire `3329d71a3977121e49bd5b6248603810cf4e40a741d071c4400f4555417db221`
+- main and ordinary raw workspace readback `30e4d6041f9e9fc82278dd08e062494edb6104b45ab3943ef8e55b7671b09e6b`.

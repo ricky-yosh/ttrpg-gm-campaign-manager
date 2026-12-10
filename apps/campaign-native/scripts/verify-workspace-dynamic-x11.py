@@ -606,6 +606,119 @@ class Journey:
         evidence['request']=sent;evidence['ack']=ack;store()
         return ack['result']
 
+    def focus_named_layout_background_tab(self,run,mira_id,ivo_id):
+        # Save as replaces the clean layout identity and remounts the tab
+        # strip. The previous DoAction was accepted locally immediately
+        # before a heartbeat, but emitted no Focus RPC. Qualify a newly
+        # adopted heartbeat and exact current background tab; dispatch once.
+        assert active_name(run)=='Session Run' and run['state']['activeLayout']==9 and not run['layoutDirty']
+        assert pane_ids(layout_tree(run))=={2,7} and layout_tree(run)['axis']=='vertical'
+        focused(run,7,4);tab_in(run,2,3,mira_id);tab_in(run,7,4,ivo_id)
+        assert get_layout(run,'Session Run')['saved']==run['state']['working']
+        self.activate_gm()
+        prefix=wait(self.pairs,'closed exact wire before named-layout Focus')
+        before=sum(q['method']=='workspace.apply' for q,r in prefix)
+        floor={q['id'] for q,r in prefix if q['method']=='presentation.heartbeat'}
+        evidence=dict(beforeWorkspaceRevision=run['workspaceRevision'],heartbeatAttempts=[],dispatched=False)
+        path=self.directory/'named-layout-focus-admission.json'
+        def store():
+            path.write_text(json.dumps(evidence,indent=2,ensure_ascii=False)+'\n')
+        store()
+        qualified=None;deadline=time.monotonic()+45
+        for attempt in range(4):
+            def current_heartbeat():
+                pairs=self.pairs()
+                if not pairs:return None
+                assert pairs[:len(prefix)]==prefix
+                q,r=pairs[-1]
+                return (q,r) if q['method']=='presentation.heartbeat' and q['id'] not in floor else None
+            remaining=deadline-time.monotonic()
+            if remaining<=0:break
+            heartbeat,ack=wait(current_heartbeat,'fresh elapsed-only heartbeat before named-layout Focus',min(12,remaining))
+            observed_at=time.monotonic()
+            floor.update(q['id'] for q in self.records('presentation.heartbeat','sent'))
+            result=ack['result']
+            assert ack['ok'] and result['campaignId']==run['campaignId']==heartbeat['params']['campaignId']
+            assert result['presentationRevision']==heartbeat['params']['expectedPresentationRevision']
+            assert set(result)=={'campaignId','presentationRevision','checkpointed','elapsedMs'} and result['checkpointed']
+            expected_elapsed=f"Checkpoint elapsed: {result['elapsedMs']//1000} s"
+            observation=dict(id=heartbeat['id'],ack=ack,expectedElapsed=expected_elapsed)
+            evidence['heartbeatAttempts'].append(observation);store()
+            limit=min(deadline,observed_at+2.5)
+            while time.monotonic()<limit:
+                try:
+                    pairs=self.pairs()
+                    if not pairs or pairs[-1][0]['id']!=heartbeat['id']:break
+                    assert self.workspace()==run
+                    assert sum(q['method']=='workspace.apply' for q,r in pairs)==before
+                    rows=self.rows()
+                    if rows is None:continue
+                    required=('t-tab-3','t-tab-4','pane-2-tabs','pane-2-focus-state','pane-7-focus-state',
+                              'presenter-elapsed','presenter-status','shell-mode-gm','dirty-indicator','draft-status',
+                              'selected-npc','npc-edit','layout-9','layout-switcher-open','active-path')
+                    if not set(required)<={r['id'] for r in rows}:continue
+                    by_key={k:one(rows,k) for k in required}
+                    if any(r['id'] in ('description-field','draft-navigation-confirmation','workspace-confirmation') for r in rows):continue
+                    b=by_key['t-tab-3'];other=by_key['t-tab-4'];elapsed=by_key['presenter-elapsed'];strip=by_key['pane-2-tabs']
+                    if (b['name']!=MIRA or b['role']!=37 or ENABLED not in b['states'] or SELECTED in b['states'] or b.get('actions')!=['click']
+                        or other['name']!=IVO or SELECTED not in other['states']
+                        or by_key['pane-2-focus-state']['name']!='Background pane' or by_key['pane-7-focus-state']['name']!='Focused pane'
+                        or elapsed['name']!=expected_elapsed or by_key['presenter-status']['name']!='Live'
+                        or PRESSED not in by_key['shell-mode-gm']['states'] or by_key['dirty-indicator']['name']!='NATIVE RUNE'
+                        or by_key['draft-status']['name']!='Read-only NPC dossier' or by_key['selected-npc']['name']!=IVO
+                        or ENABLED not in by_key['npc-edit']['states'] or by_key['layout-9']['name']!='Session Run'
+                        or not by_key['layout-switcher-open']['name'].startswith('Session Run')
+                        or by_key['active-path']['name']!=str(self.package)):continue
+                    ref=tuple(b['ref']);stripref=tuple(strip['ref'])
+                    def extents(r):
+                        return rpc(self.access,r,'org.a11y.atspi.Component','GetExtents',GLib.Variant('(u)',(0,)))[0]
+                    box=extents(ref);stripbox=extents(stripref)
+                    x,y,w,h=box;sx,sy,sw,sh=stripbox
+                    assert w>0 and h>0 and sw>0 and sh>0
+                    window=dict(line.split('=',1) for line in self.xdo('getwindowgeometry','--shell',self.gm).splitlines() if '=' in line)
+                    gx,gy,gw,gh=(int(window[k]) for k in ('X','Y','WIDTH','HEIGHT'))
+                    if not (sx<=x and x+w<=sx+sw and sy<=y and y+h<=sy+sh
+                            and gx<=x and x+w<=gx+gw and gy<=y and y+h<=gy+gh):continue
+                    if self.pairs()!=pairs or self.focused_window()!=int(self.gm,0) or time.monotonic()>=limit:continue
+                    self.xdo('mousemove',round(x+w*.5),round(y+h*.5))
+                    # Re-read exact current tab, owner/focus witnesses and
+                    # geometry after positioning, never re-use a remounted ref.
+                    direct_keys=('t-tab-3','t-tab-4','pane-2-focus-state','pane-7-focus-state','presenter-elapsed','shell-mode-gm','selected-npc','npc-edit')
+                    again={k:node(self.access,tuple(by_key[k]['ref'])) for k in direct_keys}
+                    def identity(r):return (tuple(r['ref']),r['id'],r['name'],r['role'],tuple(r.get('actions',())))
+                    if any(identity(by_key[k])!=identity(again[k]) for k in direct_keys):continue
+                    if (ENABLED not in again['t-tab-3']['states'] or SELECTED in again['t-tab-3']['states']
+                        or SELECTED not in again['t-tab-4']['states'] or PRESSED not in again['shell-mode-gm']['states']
+                        or ENABLED not in again['npc-edit']['states'] or extents(ref)!=box or extents(stripref)!=stripbox
+                        or self.pairs()!=pairs or self.focused_window()!=int(self.gm,0) or time.monotonic()>=limit):continue
+                    observation.update(admitted=True,ageSeconds=time.monotonic()-observed_at,box=list(box),stripBox=list(stripbox),
+                                       first=by_key,second=again,wirePairs=len(pairs))
+                    qualified=(again['t-tab-3'],pairs)
+                    store();break
+                except GLib.Error as error:
+                    if not transient_tree_error(error):raise
+                time.sleep(.05)
+            if qualified:break
+            observation['admitted']=False;store()
+        assert qualified is not None,'no sufficiently fresh adopted heartbeat interval; no Focus dispatched'
+        r,pairs=qualified
+        assert self.pairs()==pairs and self.focused_window()==int(self.gm,0)
+        assert time.monotonic()<limit,'named-layout Focus admission expired before dispatch'
+        evidence['dispatched']=True;store()
+        self.dispatches.append(dict(kind='physical-click',key='t-tab-3',row=r,beforeWire=2*len(pairs)))
+        (self.directory/'dispatches.json').write_text(json.dumps(self.dispatches,indent=2,ensure_ascii=False)+'\n')
+        self.xdo('click',1)
+        try:
+            sent,ack=self.next_receipt('workspace.apply',before,dict(kind='focus',tabId=3))
+        except Exception:
+            try:self.snapshot('named-layout-focus-failed')
+            except Exception:pass
+            evidence['failureWire']=self.wire();store();raise
+        assert sent['params']['campaignId']==run['campaignId'] and sent['params']['expectedWorkspaceRevision']==run['workspaceRevision']
+        assert ack['result']['workspaceRevision']==run['workspaceRevision']+1
+        evidence['request']=sent;evidence['ack']=ack;store()
+        return ack['result']
+
     def presentation(self,key,name,method):
         before=self.count(method);self.click(key,name)
         sent,ack=self.next_receipt(method,before)
@@ -976,7 +1089,7 @@ def proof_main():
         assert {l['name'] for l in run['state']['layouts']}=={'Default','Session Run'}
         g.assert_selected(IVO,7);g.snapshot('layout-confirmation.0')
         assert g.row('layout-9')['name']=='Session Run' and g.row('layout-switcher-open')['name'].startswith('Session Run')
-        dirty=g.action('t-tab-3',MIRA,dict(kind='focus',tabId=3));assert dirty['layoutDirty'];focused(dirty,2,3)
+        dirty=g.focus_named_layout_background_tab(run,ids[MIRA],ids[IVO]);assert dirty['layoutDirty'];focused(dirty,2,3)
         def rejected_switch():
             before=g.count('workspace.apply');g.click('layout-1','Default')
             sent,ack=g.next_receipt('workspace.apply',before,dict(kind='switchLayout',layoutId=1,disposition=None),rejected=True)
