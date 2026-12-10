@@ -97,3 +97,34 @@ Independent source and direct actual/retrospective evidence reviews approved.
 No new story dossier authoring, full-text note search, dedicated
 session-side relationship cards, new public content or puzzle policy,
 physical hardware or release claim is included.
+
+## Stable editor identity candidate: separate story replay retest
+
+The first focused replay after the semantic Rune root-key changes at
+`0969955` stopped before the dirty NPC navigation Cancel: the fixed 0.5 s
+navigation-to-Cancel interval found no prompt, and the worker trace recorded
+no navigation disposition or NPC mutation. The cause is not established as a
+product regression. The corrected offscreen verifier retains exactly one
+navigation and Cancel, allows a longer idle before each, and shifts the
+complete later event suffix while preserving its action intervals and all
+original assertions. It never repeats a semantic action.
+
+The separate retest passed on the same exact nonshipping debug pair (host
+`586b3fa090f6dd42223746cca044489c352e64c72564b99a73259d3a4b2b5e24`, native
+`a565fe4c8e34c6ae766ce8ce66db4f33969ac5c8a3a10ddbec8d6a4659e7ba89`).
+Independent review checked 14 dirty and 125 complete ordered method/ACK
+pairs, no dirty mutation, exactly one NPC/Session/Thread update, one of each
+story creation, five explicit saves, original full fresh raw readback
+assertions, exact reopened Session and Thread content, and the Player tree
+without private canaries. All four rendered tree/raster pairs were captured
+and the target identity warnings were absent. The older pass-through trace
+records method/ACK order, not JSON-RPC IDs or full payloads; whole-record
+readback was checked in-process. This is timing-only offscreen synthetic
+proof, not physical X11 or a clean current aggregate.
+
+Evidence `/tmp/native-parity-stable-root-keys-check/story-editors-timing-only/evidence`;
+verifier `92843bf774f8075ead5414c55485ee830221ef402dd57f345ede4f86436c82b8`;
+dirty wire `53f0f29c8a0a925154accae347a03210fcd91aa7441407b7c0223f0c011286b7`;
+full wire `69ea54c13d8a6b77bd3eb08ff119869a73c4d457a4efce4fcdaa1705a3f947f7`;
+retained exit log `dbefc2204d1238171e8d460446126587393b7a31d7085c96221cde64b837392a`.
+The original focused failure remains recorded separately.
