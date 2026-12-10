@@ -104,6 +104,26 @@ map readbacks, null Live, and source DB/asset bytes. The deterministic
 read-count regression is the stable performance constraint; the timing is
 not a portable release budget.
 
+The later [frozen optimized benchmark](native-81298de-optimized-stage-proof.md)
+measured one independent compact Open response of 2,142 bytes at 522.29 ms
+wire / 0.34 ms parse; warm compact Inspect measured a median 0.07 ms wire
+across three observations. An independent source trace confirms a remaining
+host-side cost: `campaign_open` still calls `Storage::load` regardless of
+response view, validates and hydrates full managed image references through a
+JSON-value round trip, and clones the hydrated campaign for the separate
+saved Presenter snapshot before projecting the compact overview. The repeated
+asset cache avoids repeated reads/base64 encoding, not each full image string
+allocation or the saved-snapshot clone. No stage-level profiler established
+which operation dominates the single Open observation.
+
+A further change to immutable shared/content-addressed image representation
+would need to preserve exact full reads, GM edit/Save and independent saved
+Presenter state, verify package asset hashes, and hydrate only the authorized
+selected output. That is a core/storage-representation change, not a safe
+response-only optimization. It remains a separate measured architecture
+follow-up; do not drop full image data or broaden Player projection to shorten
+Open.
+
 ## Narrow private map thumbnail reads
 
 The additive `map.thumbnail` method requires the exact campaign ID, map ID and
