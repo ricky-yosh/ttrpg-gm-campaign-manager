@@ -1,6 +1,7 @@
 # Native macOS engineering build
 
-Linux remains the first release platform. This prepares an unsigned Apple
+Linux remains the existing release qualification baseline; macOS is the
+intended primary local-use platform. This prepares an unsigned Apple
 Silicon candidate for local qualification, not a distribution artifact or a
 claim that macOS has already passed. Native macOS access is required to run
 the build and OS-dependent checks; the current cloud host is Linux.
@@ -9,10 +10,13 @@ the build and OS-dependent checks; the current cloud host is Linux.
 
 Use a clean committed checkout with the pinned Rust 1.100.1 toolchain, Xcode
 command line tools and Python 3.11 or newer. The separate
-[manual GitHub Actions job](../.github/workflows/native-macos.yml) performs
-the locked tests/Clippy and clean release builds on a native macOS runner.
-It must be dispatched on the desired published revision; its creation is
-not a completed hosted build.
+[GitHub Actions workflow](../.github/workflows/native-macos.yml) performs
+locked default/all-feature tests, strict Clippy, fresh release builds, exact
+staged-host RPC schemas and archive verification on a native Apple Silicon
+runner. It supports manual dispatch and relevant pull requests; the
+`run_gui_replays` manual input is optional and does not qualify physical
+Mac behavior. The desired revision must first be authorized for publication;
+the workflow has not been executed on the port branch.
 
 For local engineering use, from the repository root, ensure no previous
 release outputs for this checkout can be reused (a separate clean checkout
@@ -20,12 +24,18 @@ is recommended):
 
 ```sh
 scratch=$(mktemp -d)
-cargo build -p campaign-cli --bin campaign --release --locked --no-default-features \
+revision=$(git rev-parse HEAD)
+# Example provisional engineering floor, not a tested support promise.
+export MACOSX_DEPLOYMENT_TARGET=15.0
+test -z "$(git status --porcelain)"
+CARGO_TARGET_DIR="$scratch/headless" cargo build -p campaign-cli --bin campaign --release --locked --no-default-features \
   --message-format=json > "$scratch/host.jsonl"
-cargo build --manifest-path apps/campaign-native/Cargo.toml --bin campaign-native \
+CARGO_TARGET_DIR="$scratch/native" cargo build --manifest-path apps/campaign-native/Cargo.toml --bin campaign-native \
   --release --locked --no-default-features --message-format=json > "$scratch/native.jsonl"
 python3 scripts/stage-macos-native.py --host-log "$scratch/host.jsonl" \
-  --native-log "$scratch/native.jsonl" --output "$scratch/manager"
+  --native-log "$scratch/native.jsonl" --source-revision "$revision" \
+  --expected-deployment-target "$MACOSX_DEPLOYMENT_TARGET" --output "$scratch/manager"
+python3 scripts/stage-macos-native.py --verify-stage "$scratch/manager"
 ```
 
 The stage tool requires terminal successful fresh optimized Cargo artifacts
@@ -34,8 +44,15 @@ The stage contains `Campaign GM.app/Contents/MacOS/{campaign,campaign-native}`,
 a minimal app Info.plist, project Apache-2.0 LICENSE, README, file hashes and
 build metadata. It verifies all hashes and exact payload paths and performs
 a private synthetic CLI create/save/close/fresh-open journey. The GUI binary
-uses the same sibling-host lookup as Linux. The staging tool does not launch
-the GUI, sign, notarize, install, register associations, or modify user data.
+uses only its own regular sibling inside the macOS bundle; ambient overrides
+and checkout-debug fallback are refused. The stager verifies exact thin
+Mach-O architecture, OS minimum, SDK and linked-library evidence; this is not
+proof of actual minimum OS support. The tool does not launch the GUI, sign,
+notarize, install, register associations, or modify user data. The optional
+`--experimental-document-ingress` flag adds document-type declarations to a
+separate owner-approved local test stage only. Finder/LaunchServices exposure
+may influence associations even with Alternate rank, so default stages and
+CI do not use it.
 
 On the actual macOS host, verify the stage hashes, launch the app manually
 with no development flags, and follow the

@@ -13899,15 +13899,25 @@ fn presenter_sidebar_is_private_independent_workspace_checkpoint_and_v26_compati
     fresh.close();
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn automatic_recovery_retains_accepted_draft_after_abrupt_host_exit_without_saving_source() {
     let folder = tempfile::tempdir().unwrap();
+    #[cfg(target_os = "linux")]
     let state = folder.path().join("isolated-state");
+    #[cfg(target_os = "macos")]
+    let home = folder.path().join("isolated-home");
+    #[cfg(target_os = "macos")]
+    let state = home.join("Library/Application Support");
     let source = folder.path().join("source.campaign");
     let fresh = || {
         let mut command = Command::new(env!("CARGO_BIN_EXE_campaign"));
+        #[cfg(target_os = "linux")]
         command.env("XDG_STATE_HOME", &state);
+        // Keep macOS automatic recovery in the disposable test profile, never
+        // the tester's actual Library/Application Support directory.
+        #[cfg(target_os = "macos")]
+        command.env("HOME", &home);
         Client::with_command(command)
     };
     let mut host = fresh();
@@ -13963,7 +13973,13 @@ fn automatic_recovery_retains_accepted_draft_after_abrupt_host_exit_without_savi
     assert_eq!(host.ok("campaign.inspect", json!({})), accepted);
     assert!(!accepted.to_string().contains("Private C not applied"));
     let path = newest["path"].as_str().unwrap();
-    assert!(std::path::Path::new(path).starts_with(&state));
+    // Recovery receipts resolve paths canonically; macOS TMPDIR may contain
+    // a filesystem alias such as /var -> /private/var.
+    let store = state
+        .join("ttrpg-gm-campaign-manager-recovery-v1")
+        .canonicalize()
+        .unwrap();
+    assert_eq!(std::path::Path::new(path).parent(), Some(store.as_path()));
     let forbidden_explicit = std::path::Path::new(path)
         .parent()
         .unwrap()

@@ -245,6 +245,19 @@ historical receipt detail and earlier references.
   image-bearing campaigns beyond the former 128 MiB response limit. None
   of these checks establishes all parity or release gates complete.
 
+The dedicated `rust/macos-port` branch implements the cloud-verifiable Mac
+platform boundaries without changing the campaign data format or legacy app:
+strict bundle sibling resolution, guarded document ingress, Primary Save and
+Mac Close routing, mixed-scale topology/placement and observed system power
+invalidation, native build/staging and CI configuration. Linux source and
+rendered boundary verification is distinct from the historical complete
+133-case candidate registry and is not native Mac qualification. See the
+[macOS engineering build](native-macos-preparation.md) for the build and
+remaining physical/owner-copy gates. Full working Mac build, actual AX/IME,
+Finder sheet/document delivery, Retina/projector/mirror/Spaces/hotplug and
+independently backed-up owner package acceptance remain open; no Tauri
+retirement or distribution authorization follows.
+
 Do not retire the reference app, alter original campaign data, or claim release
 readiness from a focused test or virtual display. Update the detailed domain
 audit when an implementation slice changes a status.
