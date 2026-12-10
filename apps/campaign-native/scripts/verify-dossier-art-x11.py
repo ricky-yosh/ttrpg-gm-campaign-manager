@@ -395,17 +395,97 @@ def proof():
                     time.sleep(.1)
                     assert enabled(key)
                     xdo("click",1)
-                def begin():
+                def begin(expected_revision):
+                    # A completed history mutation/record readback is not yet
+                    # proof that the exact Edit action has been adopted by the
+                    # live GM page. Observe a fresh elapsed checkpoint and the
+                    # current owner/action twice on the same closed wire, then
+                    # issue the original local AT-SPI click once, never retry.
                     go_top()
-                    click("npc-edit");wait(lambda:enabled("npc-reference-stat-armorClass"))
+                    floor=wire_count("presentation.heartbeat")
+                    npc=BASELINE["npcs"][0]; npc_id=npc["id"]; tab=TABS["npc"]
+                    previous=None
+                    def closed_wire():
+                        raw=WIRE.read_text()
+                        if not raw or not raw.endswith("\n"):return None
+                        trace=[json.loads(line) for line in raw.splitlines()]
+                        if len(trace)%2:return None
+                        if not all(a["phase"]=="sent" and b["phase"]=="ack"
+                                   and a["id"]==b["id"]==b["requestId"]
+                                   and a["method"]==b["method"] and b["ok"] and "error" not in b
+                                   for a,b in zip(trace[::2],trace[1::2])):return None
+                        return trace
+                    def admitted():
+                        nonlocal previous
+                        try:
+                            trace=closed_wire()
+                            if trace is None:previous=None;return None
+                            acks=trace[1::2]
+                            heartbeats=[r for r in acks if r["method"]=="presentation.heartbeat"]
+                            if len(heartbeats)<=floor:previous=None;return None
+                            heartbeat=heartbeats[-1]; hb=heartbeat["result"]
+                            caption=f'Checkpoint elapsed: {hb["elapsedMs"]//1000} s'
+                            status=next(r["result"] for r in reversed(acks) if r["method"] in ("presentation.status","presentation.play","presentation.pause","presentation.stop"))
+                            ws=next(r["result"] for r in reversed(acks) if r["method"]=="workspace.status")
+                            get=next(r["result"] for r in reversed(acks) if r["method"]=="npc.get")
+                            lifecycle=next(r["result"] for r in reversed(acks) if r["method"]=="record.lifecycle.get")
+                            owner=ws["state"]["working"]; pane=owner["tree"]
+                            target=next(t for t in pane["tabs"] if t["id"]==tab)
+                            if (ws["campaignId"]!=CID or hb["campaignId"]!=CID or hb.get("checkpointed") is not True
+                                or status["campaignId"]!=CID or status["status"]!="paused"
+                                or hb["presentationRevision"]!=status["presentationRevision"]
+                                or pane["kind"]!="pane" or owner["focusedPane"]!=pane["id"]
+                                or pane["activeTab"]!=tab or target["destination"]!=dict(kind="record",recordKind="npc",recordId=npc_id)
+                                or get["revision"]!=expected_revision or get["npc"]["id"]!=npc_id or get["npc"]["name"]!=npc["name"]
+                                or lifecycle["revision"]!=expected_revision or lifecycle["record"]["target"]!=dict(id=npc_id,kind="npc")
+                                or lifecycle["record"]["status"]!="active"):
+                                previous=None;return None
+                            # A new heartbeat following the exact latest owner
+                            # readback also waits beyond any in-flight history
+                            # adoption, rather than clicking the stale frame.
+                            if heartbeat["id"]<=max(r["id"] for r in acks if r["method"] in ("workspace.status","npc.get","record.lifecycle.get")):
+                                previous=None;return None
+                            tree=light_rows()
+                            if any(r["id"] in ("apply","discard","npc-reference-stat-armorClass") for r in tree):previous=None;return None
+                            def detail(key):return node(access,tuple(pick(tree,key)["ref"]))
+                            row=detail("npc-edit"); tab_row=detail(f"t-tab-{tab}"); action_row=detail("npc-page-actions")
+                            if (row["name"]!="Edit NPC" or row["role"]!=BUTTON
+                                or not {ENABLED,SENSITIVE}.issubset(row["states"]) or row.get("actions",[]).count("click")!=1
+                                or tuple(row["ref"]) not in children(access,tuple(action_row["ref"]))
+                                or tab_row["name"]!=npc["name"] or 23 not in tab_row["states"]
+                                or pick(tree,"selected-npc")["name"]!=npc["name"]
+                                or pick(tree,f'pane-{pane["id"]}-focus-state')["name"]!="Focused pane"
+                                or pick(tree,"presenter-status")["name"]!="Paused • Live held"
+                                or pick(tree,"presenter-elapsed")["name"]!=caption
+                                or 20 not in detail("shell-mode-gm")["states"]):
+                                previous=None;return None
+                            fresh=node(access,tuple(row["ref"]))
+                            if fresh!=row or trace!=closed_wire():previous=None;return None
+                            token=(fresh,tab_row,action_row,heartbeat["id"],len(trace))
+                            stable=token==previous;previous=token
+                            if not stable:return None
+                            return fresh,dict(expectedRevision=expected_revision,campaignId=CID,npcId=npc_id,
+                                tab=tab,pane=pane["id"],workspaceRevision=ws["workspaceRevision"],
+                                heartbeatId=heartbeat["id"],elapsedCaption=caption,wireRows=len(trace),
+                                ref=fresh["ref"],dispatchAttempted=True,dispatchAcknowledged=False)
+                        except (GLib.Error,AssertionError,KeyError,IndexError,StopIteration,json.JSONDecodeError):
+                            previous=None;return None
+                    row,admission=wait(admitted,seconds=30)
+                    try:
+                        do_click(access,row)
+                        admission["dispatchAcknowledged"]=True
+                    finally:
+                        with (OUT/"metadata-edit-admissions.jsonl").open("a") as log:
+                            log.write(json.dumps(admission)+"\n")
+                    wait(lambda:enabled("npc-reference-stat-armorClass"))
                 prefix="npc-reference-stat-"
-                begin()
+                begin(1)
                 replace(prefix+"armorClass","99")
                 replace(prefix+"abilityScores-strength","PRIVATE_CANCELLED")
                 capture(gm_wid,"metadata-cancel")
                 assert wire_count("npc.update",sent=True)==0
                 owner_button("discard");wait(lambda:enabled("npc-edit") and not exists(prefix+"armorClass"))
-                begin()
+                begin(1)
                 assert keyed(prefix+"armorClass")["text"]=="10"
                 assert keyed(prefix+"abilityScores-strength")["text"]=="PRIVATE_ORIGINAL_TEXT"
                 assert not exists(prefix+"challenge")
@@ -421,7 +501,7 @@ def proof():
                 owner_button("apply");wait(lambda:wire_count("npc.update")==1 and enabled("npc-edit"))
                 assert wire_count("campaign.save",sent=True)==0
                 owner_button("npc-history-undo");wait(lambda:wire_count("history.undo")==1 and enabled("npc-edit"))
-                begin()
+                begin(3)
                 assert keyed(prefix+"armorClass")["text"]=="10"
                 assert keyed(prefix+"abilityScores-intelligence")["text"]=="12"
                 assert keyed(prefix+"abilityScores-strength")["text"]=="PRIVATE_ORIGINAL_TEXT"
@@ -433,7 +513,7 @@ def proof():
                 wait(lambda:enabled("npc-edit"))
                 measure(player_wid,"held-after-save",["portrait"],set(DECODED)-{"portrait"})
                 assert ImageChops.difference(Image.open(OUT/"held-before.png").convert("RGB"),Image.open(OUT/"held-after-save.png").convert("RGB")).getbbox() is None
-                begin()
+                begin(5)
                 assert keyed(prefix+"armorClass")["text"]=="11"
                 assert keyed(prefix+"abilityScores-intelligence")["text"]=="13.5"
                 assert keyed(prefix+"abilityScores-strength")["text"]=="PRIVATE_LITERAL_STRING"

@@ -185,6 +185,16 @@ def main():
                     s=[x for x in sent() if x.get('method')==method]; acks_m=[x for x in acks() if x.get('method')==method]
                     return len(s)==before+1 and len(acks_m)==before+1 and acks_m[-1].get('id')==s[-1].get('id') and acks_m[-1].get('ok')
                 wait(done,method+' exactly one acknowledged request')
+            def complete_pairs():
+                raw=wire.read_text()
+                if not raw or not raw.endswith('\n'):return None
+                trace=[json.loads(line) for line in raw.splitlines()]
+                if len(trace)%2:return None
+                pairs=list(zip(trace[::2],trace[1::2],strict=True))
+                assert all(q['phase']=='sent' and a['phase']=='ack' and
+                           q['request']['id']==a['id'] and q['request']['method']==a['method'] and a['ok']
+                           for q,a in pairs)
+                return [(q['request'],a['response']['result']) for q,a in pairs]
             def click_review(summary,note_text=None):
                 wait(lambda:ref('session-places-review-panel') and (summary in json.dumps(rows(True))) and (note_text is None or txt('session-places-review-note')==note_text),'exact reviewed draft and summary')
                 click('session-places-confirm',lambda:ref('session-places-review-panel') is not None)
@@ -246,8 +256,114 @@ def main():
             # Note-only historical correction; it must preserve place/source.
             click('session-places-visit-0-edit'); wait(lambda:ref('session-places-note') is not None,'edit historical visit form')
             type_text('session-places-note',CORRECTED,True); click('session-places-review')
-            wait(lambda:ref('session-places-review-panel') and txt('session-places-review-note')==CORRECTED and f'Edit visit [{first_visit["id"]}]: retain recorded place/provenance; update literal note' in json.dumps(rows(True)),'review exact note-only correction')
-            n=len([x for x in sent() if x.get('method')=='session.visit.update']); click('session-places-confirm'); mutation('session.visit.update',n)
+            note_target=f'Edit visit [{first_visit["id"]}]: retain recorded place/provenance; update literal note'
+            wait(lambda:ref('session-places-review-panel') and txt('session-places-review-note')==CORRECTED and note_target in json.dumps(rows(True)),'review exact note-only correction')
+            # Confirm is authoritative; an AT-SPI DoAction accepted between a
+            # tree walk and the start of an automatic checkpoint/heartbeat
+            # may be intentionally ignored by the current busy/owner guard.
+            # Qualify this exact pending note-only review after the previous
+            # accepted record and readbacks, automatic recovery and a fresh
+            # paused heartbeat have settled. Repeat read-only observations,
+            # never repeat the input, and require the exact one sent request.
+            def accepted_note_owner():
+                pairs=complete_pairs()
+                if pairs is None:return None
+                records=[(q,r) for q,r in pairs if q['method']=='session.visit.record']
+                assert len(records)==1 and not any(q['method']=='session.visit.update' for q,r in pairs)
+                q,r=records[0]; rev=r['revision']; session=r['session']
+                assert q['params']==dict(expectedRevision=rev-1,sessionId=sid,place=pin(b['id']),note=LITERAL)
+                assert session['id']==sid and session['visits'][0]==first_visit and session['visits'][-1]==created
+                reads={q2['method']:(q2,r2) for q2,r2 in pairs if q2['id']>q['id'] and q2['method'] in
+                       ('campaign.inspect','session.get','session.places','record.lifecycle.get')}
+                if len(reads)!=4:return None
+                inspect=reads['campaign.inspect'][1]; loaded=reads['session.get'][1]; places=reads['session.places'][1]; life=reads['record.lifecycle.get'][1]
+                assert inspect['revision']==loaded['revision']==places['revision']==life['revision']==rev
+                assert inspect['path']==str(package) and inspect['dirty'] and loaded['session']==session
+                assert places['sessionId']==sid and places['visits'][0]['visit']==first_visit and not places['visits'][0]['pin']['matchesRecordedLocation']
+                assert life['record']['target']==dict(kind='session',id=sid) and life['record']['status']=='active'
+                focus=[(t,u) for t,u in pairs if t['method']=='workspace.apply']
+                t,u=focus[-1]; w=u['state']['working']; pane=w['tree']
+                assert t['params']['action']==dict(kind='focus',tabId=session_tab) and pane['kind']=='pane' and pane['id']==w['focusedPane'] and pane['activeTab']==session_tab
+                assert next(x['destination'] for x in pane['tabs'] if x['id']==session_tab)==dict(kind='record',recordKind='session',recordId=sid)
+                cid=inspect['campaign']['id']; assert t['params']['campaignId']==u['campaignId']==cid
+                paused=[result for req,result in pairs if req['method']=='presentation.pause']
+                assert len(paused)==1 and paused[0]['campaignId']==cid and paused[0]['status']=='paused' and paused[0]['checkpointPaused']
+                readback_ids={method:pair[0]['id'] for method,pair in reads.items()}
+                recovery=[(t,u) for t,u in pairs if t['id']>max(readback_ids.values()) and t['method']=='recovery.autoCheckpoint' and t['params']['expectedRevision']==rev]
+                if not recovery:return None
+                t,u=recovery[-1]
+                assert u['campaignId']==cid and u['capturedRevision']==rev and u['source']['packagePath']==str(package)
+                return dict(revision=rev,campaignId=cid,recordId=q['id'],readbackIds=readback_ids,
+                            recoveryId=t['id'],presentationRevision=paused[0]['presentationRevision'],
+                            heartbeatFloor=pairs[-1][0]['id'])
+            note_owner=wait(accepted_note_owner,'exact accepted note-only correction owner and recovery checkpoint')
+            def idle_note_wire():
+                pairs=complete_pairs()
+                if pairs is None:return None
+                assert not any(q['id']>max(note_owner['readbackIds'].values()) and q['method'] not in ('recovery.autoCheckpoint','presentation.heartbeat') for q,r in pairs)
+                q,r=pairs[-1]
+                if q['id']<=note_owner['heartbeatFloor'] or q['method']!='presentation.heartbeat':return None
+                assert q['params']==dict(campaignId=note_owner['campaignId'],expectedPresentationRevision=note_owner['presentationRevision'])
+                assert r['campaignId']==note_owner['campaignId'] and r['presentationRevision']==note_owner['presentationRevision'] and r['checkpointed']
+                return (q['id'],r['elapsedMs'],pairs)
+            def sample_note_confirm(beat):
+                current=rows(True); tab_key=f't-tab-{session_tab}'
+                keys=('session-places-panel','session-places-review-panel','session-places-review-note','session-places-confirm',
+                      'session-places-visit-note-0','presenter-status','presenter-elapsed','active-path','dirty-indicator',tab_key)
+                matches={k:[r for r in current if r['id']==k] for k in keys}
+                if not all(len(v)==1 for v in matches.values()):return None
+                found={k:v[0] for k,v in matches.items()}
+                summaries=[r for r in current if r['name']==note_target]
+                if len(summaries)!=1 or any(r['id'] in ('session-places-form','draft-navigation-confirmation') for r in current):return None
+                found['summary']=summaries[0]
+                if not (found[tab_key]['name']=='Market day' and 23 in found[tab_key]['states'] and
+                        sum(r['id'].startswith('t-tab-') and 23 in r['states'] for r in current)==1 and
+                        found['active-path']['name']==str(package) and found['dirty-indicator']['name']=='UNSAVED CHANGES' and
+                        found['presenter-status']['name']=='Paused • Live held' and
+                        found['presenter-elapsed']['name']==f'Checkpoint elapsed: {beat[1]//1000} s' and
+                        found['session-places-visit-note-0'].get('text')==first_visit['note'] and
+                        found['session-places-review-note'].get('text')==CORRECTED and
+                        EDITABLE not in found['session-places-review-note']['states']):return None
+                panel=tuple(found['session-places-review-panel']['ref']); confirm=found['session-places-confirm']; r=tuple(confirm['ref'])
+                # Verify the review is mounted under this Session Places
+                # panel and owns the exact summary, note and Confirm.
+                if panel not in children(access,tuple(found['session-places-panel']['ref'])):return None
+                descendants=set(); frontier=[panel]
+                while frontier:
+                    parent=frontier.pop()
+                    direct=children(access,parent)
+                    if any(c in descendants for c in direct) or len(descendants)+len(direct)>24:return None
+                    descendants.update(direct); frontier.extend(direct)
+                if not {r,tuple(found['summary']['ref']),tuple(found['session-places-review-note']['ref'])}.issubset(descendants):return None
+                if (confirm['name']!='Confirm one edit' or not {ENABLED,24}.issubset(confirm['states']) or
+                        ACTION not in confirm['interfaces'] or call(access,r,A,'GetRole')[0]!=43):return None
+                actions=[call(access,r,ACTION,'GetName',GLib.Variant('(i)',(i,)))[0] for i in range(props(access,r,ACTION)['NActions'])]
+                if actions.count('click')!=1:return None
+                return found,(r,actions.index('click'))
+            def qualified_note_confirm():
+                beat=idle_note_wire()
+                if beat is None:return None
+                first=sample_note_confirm(beat); second=sample_note_confirm(beat) if first else None
+                if second is None or first!=second or idle_note_wire()!=beat:return None
+                return beat,first,second
+            beat,first,second=wait(qualified_note_confirm,'two exact current note-only Confirm observations after fresh paused heartbeat')
+            r,i=second[1]
+            receipt=dict(owner=note_owner,heartbeatId=beat[0],elapsedMs=beat[1],first=first,second=second,
+                         wireRows=2*len(beat[2]),dispatchAttempted=True,dispatchAcknowledged=False)
+            try:
+                assert call(access,r,ACTION,'DoAction',GLib.Variant('(i)',(i,)))[0]
+                receipt['dispatchAcknowledged']=True
+                report.setdefault('actions',[]).append(dict(key='session-places-confirm',ref=list(r),actionIndex=i,singleDispatch=True))
+            finally:
+                (out/'note-only-qualified-confirm.json').write_text(json.dumps(receipt,indent=2,ensure_ascii=False)+'\n')
+            mutation('session.visit.update',0)
+            admitted_pairs=wait(complete_pairs,'closed wire after exact note-only Confirm')
+            assert admitted_pairs[:len(beat[2])]==beat[2]
+            updates=[(q,r) for q,r in admitted_pairs if q['method']=='session.visit.update']
+            assert len(updates)==1
+            q,r=updates[0]; expected_visit=copy.deepcopy(first_visit); expected_visit['note']=CORRECTED
+            assert q['params']==dict(expectedRevision=note_owner['revision'],sessionId=sid,visitId=first_visit['id'],note=CORRECTED)
+            assert r['revision']==note_owner['revision']+1 and r['session']['id']==sid and r['session']['visits'][0]==expected_visit
             expect_text(CORRECTED,'Source unavailable or relinked; historical location retained.')
             # Correct the exact map source to Map A; accept only after UI shows it resolved to the recorded current location.
             # Admit the newly opened historical visit form before choosing
@@ -306,14 +422,6 @@ def main():
             # Clear has one local action. Admit Review only after the exact
             # accepted Session owner, clear draft, auto-checkpoint and fresh
             # paused heartbeat have all settled; never replay Clear or Review.
-            def complete_pairs():
-                trace=wire_rows()
-                if len(trace)%2:return None
-                pairs=list(zip(trace[::2],trace[1::2],strict=True))
-                assert all(q['phase']=='sent' and a['phase']=='ack' and
-                           q['request']['id']==a['id'] and q['request']['method']==a['method'] and a['ok']
-                           for q,a in pairs)
-                return [(q['request'],a['response']['result']) for q,a in pairs]
             def accepted_clear_owner():
                 pairs=complete_pairs()
                 if pairs is None:return None

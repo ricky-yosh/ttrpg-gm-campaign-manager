@@ -337,6 +337,12 @@ def proof():
             def wire():
                 if not WIRE.exists():return []
                 return [json.loads(l) for l in WIRE.read_text().splitlines() if l.endswith("}")]
+            def complete_wire():
+                if not WIRE.exists():return []
+                raw=WIRE.read_text()
+                if not raw or not raw.endswith("\n"):return []
+                try:return [json.loads(line) for line in raw.splitlines()]
+                except json.JSONDecodeError:return []
             def closed(trace):
                 if not trace or len(trace)%2:return False
                 ids=[r.get("id") for r in trace[::2]]
@@ -351,7 +357,7 @@ def proof():
                 previous=[None]
                 def admitted():
                     last=previous[0];previous[0]=None
-                    trace=wire()
+                    trace=complete_wire()
                     if not closed(trace):return None
                     snap=rows(); target=pick(snap,key)
                     row=node(access,tuple(target["ref"]))
@@ -374,9 +380,11 @@ def proof():
                     if geometry is not None:
                         x,y,w,h=geometry
                         if not(w>0 and h>0 and 0<x<1600 and 400<y<1500):return None
-                    end=wire()
+                    end=complete_wire()
                     if not closed(end) or end!=trace:return None
                     token=(tuple(row["ref"]),row["name"],row["role"],tuple(row["actions"]),geometry)
+                    if require_heartbeat_after is not None:
+                        token+=(hb["id"],len(trace))
                     previous[0]=token
                     if token!=last:return None
                     return dict(row=row,geometry=geometry,heartbeat=hb,wirePairs=len(trace)//2,
@@ -420,15 +428,70 @@ def proof():
                 wait(transition)
                 assert wire_count("workspace.apply",sent=True)==before
             def screenshot(name):capture(gm_wid,name)
-            def pointer(key):
-                admission=stable_action(key,rect=True)
+            def pointer(key, name, expected_destination, expected_scroll, expected_count):
+                # A previously enabled row and its rectangle are not enough:
+                # the physical cursor move itself changes hover, and a paused
+                # Presenter heartbeat can remount the interactive surface.
+                # Admit the exact visible row again after moving and after a
+                # newly accepted elapsed checkpoint; never retry the click.
+                def bounds(ref):
+                    return tuple(call(access,tuple(ref),COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0])
+                def hit_inside(point,ref):
+                    hit=call(access,gm_ref,COMPONENT,"GetAccessibleAtPoint",GLib.Variant("(iiu)",(*point,0)))[0]
+                    if not isinstance(hit,(tuple,list)) or len(hit)!=2 or not all(hit):return None
+                    current=tuple(hit)
+                    for _ in range(24):
+                        if current==tuple(ref):return tuple(hit)
+                        parent=properties(access,current,A).get("Parent")
+                        if not isinstance(parent,(tuple,list)) or len(parent)!=2 or not all(parent):return None
+                        current=tuple(parent)
+                    return None
+                def owner_still_current(snap,trace):
+                    target=pick(snap,key)
+                    return (target["name"]==name and
+                            active()["destination"]==expected_destination and
+                            active()["id"]==TABS["locations"] and
+                            active()["position"]["scrollY"]==expected_scroll and
+                            sum(r["method"]=="workspace.apply" for r in trace[::2])==expected_count and
+                            not any(r["id"]=="draft-navigation-confirmation" for r in snap))
+                initial=stable_action(key,guard=owner_still_current,rect=True)
+                x,y,w,h=initial["geometry"]
+                assert 477<y and y+h<1455
+                point=(int(x+w/2),int(y+h/2))
+                xdo("mousemove","--sync",*point)
+                floor=last_heartbeat(wire())["id"]
+                epoch=[None,None]
+                def post_move(snap,trace):
+                    if not owner_still_current(snap,trace):return False
+                    hb=last_heartbeat(trace)
+                    if hb is None or hb["id"]<=floor:return False
+                    if epoch[0]!=hb["id"]:
+                        epoch[:]=[hb["id"],time.monotonic()]
+                    # Stay in the short post-adoption window rather than
+                    # selecting just before the next periodic checkpoint.
+                    if time.monotonic()-epoch[1]>2.5:return False
+                    ref=tuple(pick(snap,key)["ref"])
+                    rect=bounds(ref);window_bounds=bounds(gm_ref)
+                    gx,gy,gw,gh=window_bounds
+                    if rect!=(x,y,w,h) or not(gx<=x and gy<=y and x+w<=gx+gw and y+h<=gy+gh):return False
+                    if int(xdo("getwindowfocus"),0)!=int(gm_wid,0):return False
+                    return bool(hit_inside(point,ref))
+                admission=stable_action(key,guard=post_move,rect=True,require_heartbeat_after=floor)
                 row=admission["row"];ref=tuple(row["ref"])
-                assert ENABLED in state(access,ref)
-                assert call(access,ref,COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0]==admission["geometry"]
-                x,y,w,h=admission["geometry"]
-                px,py=int(x+w/2),int(y+h/2)
-                xdo("mousemove",px,py);xdo("click",1)
-                DISPATCHES.append(dict(kind="physical",key=key,rect=[x,y,w,h],point=[px,py],dispatches=1))
+                assert ENABLED in state(access,ref) and bounds(ref)==(x,y,w,h)
+                hit=hit_inside(point,ref);assert hit
+                final_trace=complete_wire()
+                assert closed(final_trace) and len(final_trace)//2==admission["wirePairs"]
+                assert last_heartbeat(final_trace)==admission["heartbeat"] and post_move(admission["tree"],final_trace)
+                assert complete_wire()==final_trace
+                witness=dict(kind="physical",key=key,name=name,ref=row["ref"],rect=[x,y,w,h],
+                             point=list(point),hit=list(hit),heartbeat=admission["heartbeat"],
+                             wirePairs=admission["wirePairs"],workspace=admission["workspace"],dispatches=0)
+                (OUT/"lower-row-physical-admission.json").write_text(json.dumps(witness,indent=2))
+                xdo("click",1)
+                witness["dispatches"]=1
+                DISPATCHES.append(witness)
+                (OUT/"lower-row-physical-admission.json").write_text(json.dumps(witness,indent=2))
             wait(lambda:enabled("open-campaign"));click("open-campaign")
             wait(lambda:wire_count("campaign.open")==1 and enabled("stage-npc"))
             click("stage-npc");wait(lambda:wire_count("presentation.stage")==1)
@@ -542,7 +605,7 @@ def proof():
             r=keyed(lower);x,y,w,h=call(access,tuple(r["ref"]),COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0]
             assert 477<y and y+h<1455,(lower,x,y,w,h)
             count=wire_count("workspace.apply",sent=True)
-            pointer(lower)
+            pointer(lower,"South village 35",local_dir,bottom,count)
             wait(lambda:active()["destination"]==destination("location","filler-35"))
             assert wire_count("workspace.apply",sent=True)==count+1
             navigate("workspace-back",local_dir)
