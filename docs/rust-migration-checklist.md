@@ -187,8 +187,11 @@ historical receipt detail and earlier references.
   These are independently verified isolated product slices; on combined
   source `a568047` both format checks pass, and a [new clean optimized
   stage](native-a568047-optimized-stage-proof.md) completed with packaged
-  synthetic startup and schema qualification. Complete combined-source
-  acceptance remains a separate gate.
+  synthetic startup and schema qualification. Exact combined-source
+  locked checks passed 639 native tests (two ignored), 332 headless tests,
+  both format/strict Clippy checks and a separate pinned development-only
+  fixture build. The full actual combined GUI registry remains a separate
+  gate.
   The unchanged optimized host validated 397 actual successful CLI results
   against all 142 advertised schemas in a fresh run.
   The current registry has 127 cases, not a whole-current pass. Earlier frozen

@@ -162,3 +162,11 @@ wire `112318bd511121c6ae09264b59d6e46f281d190b3018111a65843381f2f5a173`;
 verifier `770f92ba65d822101fe1d81efe00cca9304279129bdaf0eafc9ec6cedc39eb8a`.
 The registered case now uses this dynamic exact-sibling verifier; the
 older original aggregate remains nonpassing.
+
+The registered case also passed on the exact new
+[combined optimized stage](native-a568047-optimized-stage-proof.md)
+(34.00 seconds; clean verifier source `63f1a84`). Wrapper report
+`aeb1a85be2e5f6098ef3a3a40ed76eb6cbe9509e5a28d8c10cd3386b0e01b886`;
+inner report `099ce3f5e2857ef49334971b7723e5fa36ea06cf710cd7d4b64a69cfeb897503`;
+wire `938a10843a161b3d77189b9db27d021fe70895669b1c8a8e5470c718a4771409`.
+Evidence `/tmp/native-parity-63f1a84-creature-markers-optimized-registry/evidence`.

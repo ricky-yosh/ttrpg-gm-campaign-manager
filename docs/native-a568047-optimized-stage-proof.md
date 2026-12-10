@@ -45,3 +45,19 @@ at this stage. The existing external owner-copy, physical display,
 platform, installer/notices/distribution and puzzle-runtime gates remain.
 The compiled-input inventory and ELF metadata are not a complete
 redistribution-component inventory or legal clearance.
+
+## Combined-source locked checks
+
+The exact product archive also passed the complete combined source checks
+in `/tmp/native-parity-a568047-combined-check`: 639 native all-feature
+tests (zero failures, two ignored), 332 headless all-feature tests
+(including 70 actual CLI journeys), both format and strict all-target
+all-feature Clippy checks. All corresponding exit markers and the
+aggregate `combined.exit` are zero. The independently built, pinned
+development-only synthetic fixture pair has native SHA-256
+`43103397482ae93b3871e9032670eb8f664366e711cb817a86d76aca598307a3`
+and the exact same staged host hash above. The default-off packaged
+native remains distinct; the fixture executable is not in the stage.
+Both generated Cargo target directories were cleaned after the checks.
+This still does not substitute for the full actual GUI registry or
+physical/owner-copy acceptance.

@@ -104,7 +104,7 @@ The individually tested final toolbar slice passed 635 native tests
 locked default-off native build, and the real held-heartbeat journey.
 The faction outline passed its own exact-pair registered run. Both
 combined-source format checks pass. These are not a full combined
-candidate verification; the [new clean optimized stage](native-a568047-optimized-stage-proof.md) passed packaged synthetic startup/sibling checks and 398 CLI results across all 142 advertised schemas. Broader actual acceptance is still in progress.
+candidate verification; the [new clean optimized stage](native-a568047-optimized-stage-proof.md) passed packaged synthetic startup/sibling checks and 398 CLI results across all 142 advertised schemas. The subsequent exact combined-source locked checks passed 639 native (two ignored) and 332 headless tests, both format/strict Clippy checks, and a separate development-only fixture build. Broader actual acceptance is still in progress.
 
 
 ## Owner decisions and implementation gates
