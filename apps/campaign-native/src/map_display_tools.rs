@@ -274,6 +274,7 @@ pub enum Tool {
     FogReveal,
     FogConceal,
     Ruler,
+    PublicTitle,
 }
 impl Tool {
     fn fog(self) -> Option<FogMode> {
@@ -315,11 +316,34 @@ pub struct FogParams {
     pub rects: Vec<FogRect>,
     pub expected_revision: u64,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TitleOwner {
+    pub host_generation: u64,
+    pub mode_generation: u64,
+    pub path: Option<std::path::PathBuf>,
+    pub campaign_id: String,
+    pub revision: u64,
+    pub map_id: String,
+    pub mount: (u32, u32, u32),
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TitleGuard {
+    pub owner: TitleOwner,
+    pub epoch: u64,
+}
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TitleParams {
+    pub map_id: String,
+    pub public_title: Option<String>,
+    pub expected_revision: u64,
+}
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     Configure(ConfigureParams),
     Calibrate(CalibrateParams),
     Fog(FogParams),
+    Title(TitleParams),
 }
 impl Command {
     pub fn method(&self) -> &'static str {
@@ -327,6 +351,7 @@ impl Command {
             Self::Configure(_) => "map.configure",
             Self::Calibrate(_) => "map.calibrate",
             Self::Fog(_) => "map.fog.paint",
+            Self::Title(_) => "map.visibility.setTitle",
         }
     }
     pub fn params(&self) -> Value {
@@ -334,6 +359,7 @@ impl Command {
             Self::Configure(p) => json!(p),
             Self::Calibrate(p) => json!(p),
             Self::Fog(p) => json!(p),
+            Self::Title(p) => json!(p),
         }
     }
 }
@@ -343,8 +369,12 @@ pub struct Submission {
     pub command: Command,
     before: Value,
     expected: Value,
+    pub title_owner: Option<TitleOwner>,
 }
 impl Submission {
+    pub fn original_map(&self) -> &Value {
+        &self.before
+    }
     pub fn matches_ack(&self, campaign_id: &str, revision: u64, map: &Value) -> bool {
         let expected_revision = if self.before == self.expected {
             Some(self.identity.revision)
@@ -658,7 +688,6 @@ impl SettingsDraft {
     }
 }
 
-#[derive(Default)]
 pub struct MapDisplayTools {
     accepted: Option<Accepted>,
     tool: Tool,
@@ -674,8 +703,35 @@ pub struct MapDisplayTools {
     stroke_invalid: bool,
     measure: Option<MeasureResult>,
     stale_input: TextEdit,
+    title: Option<(TitleOwner, TextEdit)>,
+    detached_title: TextEdit,
+}
+impl Default for MapDisplayTools {
+    fn default() -> Self {
+        Self {
+            accepted: None,
+            tool: Tool::default(),
+            settings: None,
+            points: Vec::new(),
+            ruler_metric: RulerMetric::default(),
+            ruler_snap: false,
+            distance: TextEdit::default(),
+            units: None,
+            stroke: Vec::new(),
+            stroke_scope: None,
+            stroke_finished: false,
+            stroke_invalid: false,
+            measure: None,
+            stale_input: TextEdit::default(),
+            title: None,
+            detached_title: Self::empty_detached_title(),
+        }
+    }
 }
 impl MapDisplayTools {
+    fn empty_detached_title() -> TextEdit {
+        TextEdit::new("").with_input_budget(InputBudget::chars(512))
+    }
     pub fn identity(&self) -> Option<&Identity> {
         self.accepted.as_ref().map(|a| &a.identity)
     }
@@ -709,8 +765,12 @@ impl MapDisplayTools {
     pub fn is_dirty(&self) -> bool {
         matches!(
             self.tool,
-            Tool::Configure | Tool::Calibrate | Tool::FogReveal | Tool::FogConceal
-        )
+            Tool::Configure
+                | Tool::Calibrate
+                | Tool::FogReveal
+                | Tool::FogConceal
+                | Tool::PublicTitle
+        ) || self.detached_title_dirty()
     }
     pub fn open(&mut self, campaign_id: &str, revision: u64, raw: Value) -> Result<(), String> {
         if self.is_dirty() {
@@ -747,6 +807,8 @@ impl MapDisplayTools {
     fn reset_local(&mut self) {
         self.tool = Tool::Idle;
         self.settings = None;
+        self.title = None;
+        self.detached_title = Self::empty_detached_title();
         self.points.clear();
         self.ruler_metric = RulerMetric::Straight;
         self.ruler_snap = false;
@@ -765,6 +827,9 @@ impl MapDisplayTools {
         }
     }
     pub fn begin(&mut self, tool: Tool) -> Result<(), String> {
+        if tool == Tool::PublicTitle {
+            return Err("Public title requires the exact owner mount.".into());
+        }
         if self.is_dirty() {
             return Err("Confirm or discard the existing display draft.".into());
         }
@@ -779,6 +844,64 @@ impl MapDisplayTools {
             self.units = Some(a.calibration.as_ref().map_or(Units::Metres, |c| c.units));
         }
         Ok(())
+    }
+    pub fn begin_title(&mut self, guard: &TitleGuard) -> Result<(), String> {
+        let a = self.accepted.as_ref().ok_or("No accepted map.")?;
+        if self.is_dirty()
+            || guard.epoch != a.identity.epoch
+            || guard.owner.campaign_id != a.identity.campaign_id
+            || guard.owner.map_id != a.identity.map_id
+            || guard.owner.revision != a.identity.revision
+        {
+            return Err("Public map title owner or draft changed.".into());
+        }
+        let title = a.raw["visibility"]["publicTitle"]
+            .as_str()
+            .unwrap_or("")
+            .to_owned();
+        self.begin(Tool::Idle)?;
+        self.tool = Tool::PublicTitle;
+        self.title = Some((
+            guard.owner.clone(),
+            TextEdit::new(title).with_input_budget(InputBudget::chars(512)),
+        ));
+        Ok(())
+    }
+    pub fn title_guard(&self) -> Option<TitleGuard> {
+        Some(TitleGuard {
+            owner: self.title.as_ref()?.0.clone(),
+            epoch: self.identity()?.epoch,
+        })
+    }
+    pub fn title_text(&self) -> Option<&TextEdit> {
+        self.title.as_ref().map(|(_, edit)| edit)
+    }
+    pub fn detached_title_dirty(&self) -> bool {
+        !self.detached_title.text.is_empty() || self.detached_title.is_composing()
+    }
+    pub fn detached_title_text(&self) -> &TextEdit {
+        &self.detached_title
+    }
+    pub fn title_input(&mut self, guard: &TitleGuard, admitted: bool) -> &mut TextEdit {
+        if admitted && self.title_guard().as_ref() == Some(guard) {
+            return &mut self.title.as_mut().expect("guarded title").1;
+        }
+        &mut self.detached_title
+    }
+    fn canonical_title(&self) -> Result<Option<String>, String> {
+        let (_, edit) = self.title.as_ref().ok_or("No public title draft.")?;
+        if edit.is_composing() || self.detached_title_dirty() {
+            return Err("Finish or review detached public title input before applying.".into());
+        }
+        let trimmed = edit.text.trim();
+        if trimmed.chars().count() > 120
+            || trimmed
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        {
+            return Err("Public title must be single-line text of at most 120 characters.".into());
+        }
+        Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()))
     }
     pub fn scope(&self, viewport: Viewport, camera: Camera) -> Result<GestureScope, String> {
         let id = self.identity().ok_or("No accepted map.")?;
@@ -983,6 +1106,7 @@ impl MapDisplayTools {
     }
     pub fn can_confirm(&self) -> bool {
         match self.tool {
+            Tool::PublicTitle => self.canonical_title().is_ok(),
             Tool::Configure => self.settings.as_ref().is_some_and(|d| d.grid().is_ok()),
             Tool::Calibrate => {
                 self.points.len() == 2
@@ -1006,6 +1130,9 @@ impl MapDisplayTools {
         }
     }
     pub fn candidate(&self, campaign_id: &str, revision: u64) -> Result<Submission, String> {
+        if self.detached_title_dirty() {
+            return Err("Review or discard detached public title input before applying.".into());
+        }
         let a = self.accepted.as_ref().ok_or("No accepted map.")?;
         if a.identity.campaign_id != campaign_id || a.identity.revision != revision {
             return Err("Display draft is stale.".into());
@@ -1013,6 +1140,15 @@ impl MapDisplayTools {
         let mut expected = a.raw.clone();
         let map_id = a.identity.map_id.clone();
         let command = match self.tool {
+            Tool::PublicTitle => {
+                let public_title = self.canonical_title()?;
+                expected["visibility"]["publicTitle"] = json!(public_title);
+                Command::Title(TitleParams {
+                    map_id,
+                    public_title,
+                    expected_revision: revision,
+                })
+            }
             Tool::Configure => {
                 let d = self.settings.as_ref().ok_or("No configuration draft.")?;
                 let grid = d.grid()?;
@@ -1106,6 +1242,7 @@ impl MapDisplayTools {
             command,
             before: a.raw.clone(),
             expected,
+            title_owner: self.title.as_ref().map(|(owner, _)| owner.clone()),
         })
     }
     pub fn accept(
@@ -1693,9 +1830,9 @@ pub fn display_tools_view<S: 'static>(
                 }
             }
         }
-        Tool::Idle => {}
+        Tool::Idle | Tool::PublicTitle => {}
     }
-    if tools.tool != Tool::Idle {
+    if !matches!(tools.tool, Tool::Idle | Tool::PublicTitle) {
         let confirm = actions.confirm;
         let measure = actions.measure;
         let discard = actions.discard;
@@ -1783,6 +1920,68 @@ mod tests {
         let mut t = MapDisplayTools::default();
         t.open("synthetic", 7, wire()).unwrap();
         t
+    }
+    fn title_owner(t: &MapDisplayTools) -> TitleGuard {
+        TitleGuard {
+            owner: TitleOwner {
+                host_generation: 1,
+                mode_generation: 2,
+                path: None,
+                campaign_id: "synthetic".into(),
+                revision: 7,
+                map_id: "fictional-map".into(),
+                mount: (1, 2, 3),
+            },
+            epoch: t.identity().unwrap().epoch,
+        }
+    }
+    #[test]
+    fn explicit_public_title_preserves_map_and_supports_clear_and_noop() {
+        let mut t = tools();
+        let start = title_owner(&t);
+        t.begin_title(&start).unwrap();
+        let guard = t.title_guard().unwrap();
+        assert_eq!(t.title_text().unwrap().text, "Fictional garden");
+        let noop = t.candidate("synthetic", 7).unwrap();
+        assert!(noop.matches_ack("synthetic", 7, &wire()));
+        t.title_input(&guard, true).text = "  New gallery  ".into();
+        let submission = t.candidate("synthetic", 7).unwrap();
+        assert_eq!(submission.command.method(), "map.visibility.setTitle");
+        assert_eq!(
+            submission.command.params(),
+            json!({"mapId":"fictional-map","publicTitle":"New gallery","expectedRevision":7})
+        );
+        let mut expected = wire();
+        expected["visibility"]["publicTitle"] = json!("New gallery");
+        assert!(submission.matches_ack("synthetic", 8, &expected));
+        let mut bad = expected.clone();
+        bad["name"] = json!("Changed private name");
+        assert!(!submission.matches_ack("synthetic", 8, &bad));
+        t.title_input(&guard, true).text = "  ".into();
+        let clear = t.candidate("synthetic", 7).unwrap();
+        assert_eq!(clear.command.params()["publicTitle"], Value::Null);
+        expected["visibility"]["publicTitle"] = Value::Null;
+        assert!(clear.matches_ack("synthetic", 8, &expected));
+        t.accept(&clear, "synthetic", 8, expected).unwrap();
+        assert!(!t.is_dirty());
+    }
+    #[test]
+    fn public_title_rejects_invalid_text_and_detached_callbacks() {
+        let mut t = tools();
+        let start = title_owner(&t);
+        t.begin_title(&start).unwrap();
+        let guard = t.title_guard().unwrap();
+        for invalid in ["x".repeat(121), "a\nb".into(), "a\u{2028}b".into()] {
+            t.title_input(&guard, true).text = invalid;
+            assert!(t.candidate("synthetic", 7).is_err());
+        }
+        t.title_input(&guard, true).text = "Valid".into();
+        t.title_input(&start, false).text = "Late input".into();
+        assert!(t.detached_title_dirty());
+        assert!(t.candidate("synthetic", 7).is_err());
+        t.discard();
+        assert!(!t.is_dirty());
+        assert!(t.begin_title(&start).is_err());
     }
     fn view_scope(t: &MapDisplayTools) -> GestureScope {
         t.scope(Viewport::new(400., 300.), Camera::default())

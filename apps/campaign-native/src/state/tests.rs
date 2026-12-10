@@ -9948,3 +9948,155 @@ fn map_image_prepare_scope_rejects_exact_owner_ticket_and_revision_changes() {
     ui.generation += 1;
     assert_ne!(ui.current_image_scope().as_ref(), Some(&exact));
 }
+
+fn map_title_owner_fixture() -> State {
+    use base64::Engine as _;
+    use serde_json::json;
+    let mut ui = State::new();
+    ui.starting = false;
+    ui.shell_mode = shell::Mode::Gm;
+    ui.model.revision = 3;
+    ui.model.active_path = Some("/tmp/fictional-map.campaign".into());
+    ui.model.campaign = Some(
+        serde_json::from_value(json!({
+            "id":"synthetic-display","name":"Display fixture","npcs":[],
+            "maps":[{"id":"map","name":"PRIVATE garden"}]
+        }))
+        .unwrap(),
+    );
+    ui.model.workspace = Some(serde_json::from_value(json!({
+        "campaignId":"synthetic-display","workspaceRevision":1,"persisted":true,"layoutDirty":false,
+        "canGoBack":false,"canGoForward":false,
+        "state":{"activeLayout":1,"layouts":[{"id":1,"name":"Default"}],
+            "working":{"focusedPane":2,"sidebar":{"open":true,"width":240},
+                "tree":{"kind":"pane","id":2,"activeTab":3,"tabs":[{"id":3,
+                    "destination":{"kind":"record","recordKind":"map","recordId":"map"},"position":{}}]}}}
+    })).unwrap());
+    let raw = json!({"id":"map","name":"PRIVATE garden","kind":"Region","image":{"type":"img","url":"invalid-test-image"},"width":400,"height":300,
+      "locationIds":[],"pins":[],"party":null,"calibration":null,
+      "grid":{"mode":"none","visible":false,"size":64.0,"offsetX":0.0,"offsetY":0.0,"orientation":"pointy"},"snap":false,"tokens":[],"templates":[],
+      "visibility":{"fog":{"revealed":base64::engine::general_purpose::STANDARD.encode([0u8;8192])},"pins":{},"tokens":{},"partyVisible":false,"publicTitle":"Accepted title"}});
+    let response: MapResponse =
+        serde_json::from_value(json!({"revision":3,"map":raw.clone()})).unwrap();
+    let tokens: crate::maps::TokenList =
+        serde_json::from_value(json!({"revision":3,"mapId":"map","tokens":[]})).unwrap();
+    ui.model.active_map = Some(ActiveMap::new(3, 1, response, tokens, None, None).unwrap());
+    ui.model.editor_record = Some(AcceptedEditor {
+        campaign_id: "synthetic-display".into(),
+        revision: 3,
+        target: EditorTarget::Map { id: "map".into() },
+        record: raw.clone(),
+        item_fields: None,
+        origin_inspection: None,
+        places_inspection: None,
+        public_card_inspection: None,
+    });
+    ui.loaded_editor = ui.model.editor_record.clone();
+    ui.map_tools
+        .open("synthetic-display", 3, raw.clone())
+        .unwrap();
+    ui.map_editor.open("synthetic-display", 3, raw).unwrap();
+    ui.show_map_tools = true;
+    ui
+}
+
+#[test]
+fn map_title_draft_navigation_and_recovery_are_private_and_explicit() {
+    let mut ui = map_title_owner_fixture();
+    let accepted = ui.loaded_editor.clone().unwrap();
+    let start = ui.map_title_start_guard().unwrap();
+    ui.begin_map_title(&start);
+    let guard = ui.map_tools.title_guard().unwrap();
+    ui.map_title_input(&guard).replace_text("Draft title");
+    ui.map_title_input(&guard)
+        .ime(&rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+    assert!(ui.draft_dirty());
+    assert!(ui.candidate_editor().is_err());
+    let fields = ui.recovery_buffer_fields();
+    assert!(fields.iter().any(|(label, value)| {
+        label.contains("Public map title (GM-only review; map map; revision 3)")
+            && value == "Draft title"
+    }));
+    assert!(fields.iter().any(|(label, value)| {
+        label.contains("Public map title") && label.contains("composition") && value == "未確定"
+    }));
+    assert_eq!(ui.model.editor_record.as_ref(), Some(&accepted));
+    ui.save_with_draft();
+    assert!(ui.worker.is_none());
+    assert!(ui.draft_dirty());
+    assert!(ui.draft_navigation_prompt_available());
+    let epoch = ui
+        .begin_draft_transition(crate::draft_navigation::Intent::Mode(
+            shell::Mode::Presenter,
+        ))
+        .unwrap();
+    ui.confirm_draft_transition(epoch, Decision::Save);
+    assert!(ui.draft_transition.is_some());
+    assert!(ui.worker.is_none());
+    ui.confirm_draft_transition(epoch, Decision::Cancel);
+    assert!(ui.draft_transition.is_none());
+    assert!(ui.draft_dirty());
+    assert_eq!(ui.model.editor_record.as_ref(), Some(&accepted));
+    ui.discard_map_title(&guard);
+    assert!(!ui.draft_dirty());
+    assert!(ui.recovery_buffer_fields().is_empty());
+    assert_eq!(ui.model.editor_record.as_ref(), Some(&accepted));
+}
+
+#[test]
+fn map_title_stale_owner_late_input_and_ack_retain_without_retry() {
+    let mut ui = map_title_owner_fixture();
+    let accepted = ui.loaded_editor.clone().unwrap();
+    let start = ui.map_title_start_guard().unwrap();
+    ui.begin_map_title(&start);
+    let guard = ui.map_tools.title_guard().unwrap();
+    ui.map_title_input(&guard).replace_text("Proposed title");
+    let submission = ui.candidate_editor().unwrap().unwrap();
+    let mut response = accepted.clone();
+    response.revision = 4;
+    response.record["visibility"]["publicTitle"] = serde_json::json!("Proposed title");
+    // Changing mode generation retires the title mount without deleting
+    // the local draft. An already queued callback must not target any map.
+    ui.mode_generation = ui.mode_generation.wrapping_add(1);
+    ui.map_title_input(&guard)
+        .replace_text("Detached late title");
+    ui.map_title_input(&guard)
+        .ime(&rune::Ime::Preedit("遅延".into(), None, Vec::new()));
+    assert_eq!(ui.map_tools.title_text().unwrap().text, "Proposed title");
+    assert!(ui.map_tools.detached_title_dirty());
+    assert!(ui.candidate_editor().is_err());
+    let fields = ui.recovery_buffer_fields();
+    assert!(fields.iter().any(|(label, value)| {
+        label.contains("Detached public map title") && value == "Detached late title"
+    }));
+    assert!(fields.iter().any(|(label, value)| {
+        label.contains("Detached public map title")
+            && label.contains("composition")
+            && value == "遅延"
+    }));
+    assert!(
+        ui.retained_atlas_draft()
+            .iter()
+            .any(|v| v.contains("Proposed title"))
+    );
+    let path = ui.model.active_path.clone();
+    let ack = EditorAck {
+        first_saved_path: None,
+        submission,
+        accepted: response,
+    };
+    assert!(ui.accept_editor_ack(ack, "", path.as_ref(), None).is_err());
+    assert_eq!(ui.model.editor_record.as_ref(), Some(&accepted));
+    assert!(ui.draft_dirty());
+    assert!(ui.worker.is_none());
+    ui.discard_detached_map_title(Some(guard.epoch));
+    assert!(!ui.draft_dirty());
+    assert_eq!(ui.model.editor_record.as_ref(), Some(&accepted));
+    // Even after explicit old-draft discard, a late callback is detached
+    // and cannot re-open the previous title form.
+    ui.map_title_input(&guard).replace_text("Later still");
+    assert!(ui.map_tools.title_guard().is_none());
+    assert!(ui.map_tools.detached_title_dirty());
+    assert!(ui.candidate_editor().is_err());
+    assert_eq!(ui.model.editor_record.as_ref(), Some(&accepted));
+}

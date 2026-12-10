@@ -393,19 +393,43 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
     }
     let mut details = col().w_full().gap(6.);
     if state.show_map_tools {
-        details = details
-            .child(action_button(
-                kit,
-                "map-toggle-gm-fog",
-                if state.show_gm_fog {
-                    "Hide accepted fog overlay"
-                } else {
-                    "Show accepted fog overlay"
-                },
-                false,
-                State::toggle_gm_fog_overlay,
-            ))
-            .child(map_display_tools::display_tools_view(
+        details = details.child(action_button(
+            kit,
+            "map-toggle-gm-fog",
+            if state.show_gm_fog {
+                "Hide accepted fog overlay"
+            } else {
+                "Show accepted fog overlay"
+            },
+            false,
+            State::toggle_gm_fog_overlay,
+        ));
+        if let Some(guard) = state.map_tools.title_guard() {
+            let edit = state.map_tools.title_text().expect("guarded title");
+            let input_guard = guard.clone();
+            let apply_guard = guard.clone();
+            details = details
+                .child(heading("Public map title"))
+                .child(muted("This exact title may appear to players after explicit Save and normal presentation actions. Leave blank to clear; the private map name is never used."))
+                .child(input(edit, "map-public-title", "Public map title", move |s| s.map_title_input(&input_guard)))
+                .child(action_button(kit, "map-public-title-apply", "Apply title", true, move |s| s.confirm_map_title(&apply_guard))
+                    .disabled(state.blocked() || !state.map_tools.can_confirm()))
+                .child(action_button(kit, "map-public-title-cancel", "Cancel title draft", false, move |s| s.discard_map_title(&guard))
+                    .disabled(state.blocked()));
+        } else if !state.map_tools.detached_title_dirty() {
+            if let Some(guard) = state.map_title_start_guard() {
+                details = details.child(
+                    action_button(
+                        kit,
+                        "map-tools-public-title",
+                        "Edit public map title",
+                        false,
+                        move |s| s.begin_map_title(&guard),
+                    )
+                    .disabled(state.blocked() || state.draft_dirty()),
+                );
+            }
+            details = details.child(map_display_tools::display_tools_view(
                 &state.map_tools,
                 kit,
                 "map-tools",
@@ -416,6 +440,29 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                     discard: State::discard_map_tools,
                 },
             ));
+        }
+        if state.map_tools.detached_title_dirty() {
+            let edit = state.map_tools.detached_title_text();
+            let epoch = state.map_tools.identity().map(|i| i.epoch);
+            details = details.child(muted(format!(
+                "Detached public title input (GM only): {}",
+                edit.text
+            )));
+            if let Some((composition, _)) = edit.preedit() {
+                details =
+                    details.child(muted(format!("Detached title composition: {composition}")));
+            }
+            details = details.child(
+                action_button(
+                    kit,
+                    "map-public-title-discard-detached",
+                    "Discard detached title input and draft",
+                    false,
+                    move |s| s.discard_detached_map_title(epoch),
+                )
+                .disabled(state.blocked()),
+            );
+        }
         return pane.child(if camera_only {
             details.inert()
         } else {

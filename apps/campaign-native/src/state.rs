@@ -5667,11 +5667,111 @@ impl Model {
                 if self.map_label_dirty() {
                     return Err("Apply or discard public marker label before map editing.".into());
                 }
-                let result = self.host()?.map_display_edit(s)?;
-                EditorRecord {
-                    revision: result.revision,
-                    record: result.raw_map,
-                    item_fields: None,
+                if let Some(owner) = &s.title_owner {
+                    if owner.path != self.active_path
+                        || owner.campaign_id != campaign_id
+                        || owner.revision != self.revision
+                        || owner.map_id != s.identity.map_id
+                        || self.workspace.as_ref().and_then(|w| {
+                            Some((
+                                w.state.active_layout,
+                                w.state.working.focused_pane,
+                                w.focused_tab()?.id,
+                            ))
+                        }) != Some(owner.mount)
+                        || self.editor_record.as_ref().is_none_or(|r| {
+                            r.target != target
+                                || r.campaign_id != campaign_id
+                                || r.revision != self.revision
+                                || &r.record != s.original_map()
+                        })
+                        || self
+                            .campaign
+                            .as_ref()
+                            .is_none_or(|c| c.is_archived("map", &owner.map_id))
+                    {
+                        return Err("Public title requires exact accepted map owner.".into());
+                    }
+                    let before: serde_json::Value = self
+                        .host()?
+                        .call("campaign.inspect", serde_json::json!({}))?;
+                    let snap: CampaignState =
+                        serde_json::from_value(before.clone()).map_err(|e| e.to_string())?;
+                    let exact = before["campaign"]["maps"].as_array().is_some_and(|maps| {
+                        maps.iter()
+                            .filter(|m| m["id"].as_str() == Some(owner.map_id.as_str()))
+                            .eq(std::iter::once(s.original_map()))
+                    });
+                    let map = self.host()?.map(&owner.map_id)?;
+                    if snap.revision != self.revision
+                        || snap.path != self.active_path
+                        || snap.dirty != self.campaign_dirty
+                        || !exact
+                        || snap.campaign.as_ref().is_none_or(|c| {
+                            c.id != campaign_id || c.is_archived("map", &owner.map_id)
+                        })
+                        || map.revision != self.revision
+                        || &map.raw_map != s.original_map()
+                    {
+                        return Err("Public title source readback differs.".into());
+                    }
+                    let result = self.host()?.map_display_edit(s)?;
+                    let proof = (|| -> Result<CampaignState, String> {
+                        if !s.matches_ack(&campaign_id, result.revision, &result.raw_map) {
+                            return Err("Unexpected public title acknowledgement.".into());
+                        }
+                        let map = self.host()?.map(&owner.map_id)?;
+                        if map.revision != result.revision || map.raw_map != result.raw_map {
+                            return Err("Independent map title readback differs.".into());
+                        }
+                        let after: serde_json::Value = self
+                            .host()?
+                            .call("campaign.inspect", serde_json::json!({}))?;
+                        let post: CampaignState =
+                            serde_json::from_value(after.clone()).map_err(|e| e.to_string())?;
+                        let mut expected = before["campaign"].clone();
+                        *expected["maps"]
+                            .as_array_mut()
+                            .ok_or("Missing maps.")?
+                            .iter_mut()
+                            .find(|m| m["id"].as_str() == Some(owner.map_id.as_str()))
+                            .ok_or("Missing map owner.")? = result.raw_map.clone();
+                        if result.revision != self.revision && expected.get("updatedAt").is_some() {
+                            expected["updatedAt"] = after["campaign"]["updatedAt"].clone();
+                        }
+                        if post.revision != result.revision
+                            || post.path != self.active_path
+                            || post.dirty
+                                != (self.campaign_dirty || result.revision != self.revision)
+                            || expected != after["campaign"]
+                        {
+                            return Err(
+                                "Whole campaign readback differs after map title edit.".into()
+                            );
+                        }
+                        Ok(post)
+                    })();
+                    match proof {
+                        Ok(post) => verified_owner_snapshot = Some(post),
+                        Err(error) => {
+                            self.host()?.require_reconcile("map.visibility.setTitle");
+                            return Err(format!(
+                                "Public title acknowledged; {error} Reconcile without retry."
+                            ));
+                        }
+                    }
+                    EditorRecord {
+                        revision: result.revision,
+                        record: result.raw_map,
+                        item_fields: None,
+                    }
+                } else {
+                    let result = self.host()?.map_display_edit(s)?;
+                    EditorRecord {
+                        revision: result.revision,
+                        record: result.raw_map,
+                        item_fields: None,
+                    }
                 }
             }
             EditorSubmission::Map(s) => {
@@ -10650,6 +10750,29 @@ impl State {
     }
     pub(crate) fn retained_atlas_draft(&self) -> Vec<String> {
         let mut values = vec![];
+        if let Some(guard) = self.map_tools.title_guard()
+            && let Some(edit) = self.map_tools.title_text()
+            && (self.map_title_owner().as_ref() != Some(&guard.owner)
+                || self.editor_conflict.is_some())
+        {
+            values.push(format!(
+                "Retained public title (GM only) · map {} · revision {}: {}",
+                guard.owner.map_id, guard.owner.revision, edit.text
+            ));
+            if let Some((c, _)) = edit.preedit() {
+                values.push(format!("Uncommitted title composition: {c}"));
+            }
+        }
+        if self.map_tools.detached_title_dirty() {
+            let edit = self.map_tools.detached_title_text();
+            values.push(format!(
+                "Detached public title input (GM only): {}",
+                edit.text
+            ));
+            if let Some((c, _)) = edit.preedit() {
+                values.push(format!("Detached title composition: {c}"));
+            }
+        }
         if let Some(d) = self.decoration_draft.as_ref().filter(|d| {
             d.is_dirty()
                 && (d.in_flight() || self.decoration_view_data().is_none() || d.detached_dirty())
@@ -17496,6 +17619,91 @@ impl State {
                 .collect(),
         }
     }
+    pub(crate) fn map_title_start_guard(&self) -> Option<crate::map_display_tools::TitleGuard> {
+        let owner = self.map_title_owner()?;
+        Some(crate::map_display_tools::TitleGuard {
+            owner,
+            epoch: self.map_tools.identity()?.epoch,
+        })
+    }
+    fn map_title_owner(&self) -> Option<crate::map_display_tools::TitleOwner> {
+        let id = self.map_tools.identity()?;
+        let target = EditorTarget::Map {
+            id: id.map_id.clone(),
+        };
+        let record = self.loaded_editor.as_ref()?;
+        let w = self.workspace.as_ref()?;
+        let tab = w.focused_tab()?;
+        if self.shell_mode != shell::Mode::Gm
+            || !self.show_map_tools
+            || self.revision != id.revision
+            || self.model.revision != id.revision
+            || self.active_path != self.model.active_path
+            || self.model.focused_editor_target().as_ref() != Some(&target)
+            || self.loaded_editor != self.model.editor_record
+            || record.target != target
+            || record.campaign_id != id.campaign_id
+            || record.revision != id.revision
+            || self
+                .campaign
+                .as_ref()
+                .is_none_or(|c| c.id != id.campaign_id || c.is_archived("map", &id.map_id))
+            || self.active_map.as_ref().is_none_or(|m| {
+                m.record.id != id.map_id
+                    || m.canvas.scene().revision() != id.revision
+                    || m.raw_record != record.record
+            })
+        {
+            return None;
+        }
+        Some(crate::map_display_tools::TitleOwner {
+            host_generation: self.generation,
+            mode_generation: self.mode_generation,
+            path: self.active_path.clone(),
+            campaign_id: id.campaign_id.clone(),
+            revision: id.revision,
+            map_id: id.map_id.clone(),
+            mount: (w.state.active_layout, w.state.working.focused_pane, tab.id),
+        })
+    }
+    pub(crate) fn begin_map_title(&mut self, guard: &crate::map_display_tools::TitleGuard) {
+        if self.blocked()
+            || self.draft_dirty()
+            || self.map_title_start_guard().as_ref() != Some(guard)
+        {
+            return;
+        }
+        if let Err(error) = self.map_tools_lens().begin_title(guard) {
+            self.model.status = error;
+        }
+    }
+    pub(crate) fn map_title_input(
+        &mut self,
+        guard: &crate::map_display_tools::TitleGuard,
+    ) -> &mut TextEdit {
+        let admitted = !self.workspace_input_blocked()
+            && self.map_title_owner().as_ref() == Some(&guard.owner);
+        self.map_tools_lens().title_input(guard, admitted)
+    }
+    pub(crate) fn confirm_map_title(&mut self, guard: &crate::map_display_tools::TitleGuard) {
+        if self.map_tools.title_guard().as_ref() == Some(guard)
+            && self.map_title_owner().as_ref() == Some(&guard.owner)
+        {
+            self.confirm_map_tools();
+        }
+    }
+    pub(crate) fn discard_detached_map_title(&mut self, epoch: Option<u64>) {
+        if self.map_tools.detached_title_dirty()
+            && self.map_tools.identity().map(|i| i.epoch) == epoch
+        {
+            self.discard_map_tools();
+        }
+    }
+    pub(crate) fn discard_map_title(&mut self, guard: &crate::map_display_tools::TitleGuard) {
+        if self.map_tools.title_guard().as_ref() == Some(guard) {
+            self.discard_map_tools();
+        }
+    }
     pub fn map_tools_lens(&mut self) -> &mut MapDisplayTools {
         self.cancel_display_pointer();
         self.editor_generation = self.editor_generation.wrapping_add(1);
@@ -18447,9 +18655,15 @@ impl State {
             })));
         }
         if self.map_tools.is_dirty() {
-            Ok(Some(EditorSubmission::MapDisplay(Box::new(
-                self.map_tools.candidate(campaign_id, self.revision)?,
-            ))))
+            let candidate = self.map_tools.candidate(campaign_id, self.revision)?;
+            if let Some(owner) = &candidate.title_owner
+                && self.map_title_owner().as_ref() != Some(owner)
+            {
+                return Err(
+                    "Public map title owner changed; retain or discard the local draft.".into(),
+                );
+            }
+            Ok(Some(EditorSubmission::MapDisplay(Box::new(candidate))))
         } else if self.map_editor.is_dirty() {
             Ok(Some(EditorSubmission::Map(Box::new(
                 self.map_editor
@@ -18719,6 +18933,22 @@ impl State {
         } = ack.accepted.clone();
         match &ack.submission {
             EditorSubmission::MapDisplay(s) => {
+                if let Some(owner) = &s.title_owner
+                    && (self.generation != owner.host_generation
+                        || self.mode_generation != owner.mode_generation
+                        || owner.path.as_ref() != prior_path
+                        || self.model.active_path != owner.path
+                        || owner.campaign_id != campaign_id
+                        || self.model.workspace.as_ref().and_then(|w| {
+                            Some((
+                                w.state.active_layout,
+                                w.state.working.focused_pane,
+                                w.focused_tab()?.id,
+                            ))
+                        }) != Some(owner.mount))
+                {
+                    return Err("Accepted map title owner changed; retain draft for reconciliation, no retry.".into());
+                }
                 self.map_tools
                     .accept(s, &campaign_id, revision, record.clone())?;
                 self.map_editor
@@ -19018,6 +19248,13 @@ impl State {
             );
         }
         if self.draft_dirty() {
+            if self
+                .map_tools
+                .title_guard()
+                .is_some_and(|g| self.map_title_owner().as_ref() != Some(&g.owner))
+            {
+                return Err("Public title owner changed; preserve or discard explicitly.".into());
+            }
             if self.thread_editor.is_dirty()
                 && (self.thread_edit_scope.is_none()
                     || accepted
@@ -25950,6 +26187,28 @@ impl State {
                 "Session quick capture",
                 self.session_editor.retained_capture(),
                 self.session_editor.retained_capture_preedit(),
+            );
+        }
+        // Public-on-Apply title input is private review text until an
+        // explicitly confirmed mutation. Recovery must never submit it.
+        if let Some(guard) = self.map_tools.title_guard()
+            && let Some(edit) = self.map_tools.title_text()
+        {
+            add(
+                &format!(
+                    "Public map title (GM-only review; map {}; revision {})",
+                    guard.owner.map_id, guard.owner.revision
+                ),
+                &edit.text,
+                edit.preedit().map(|(s, _)| s),
+            );
+        }
+        if self.map_tools.detached_title_dirty() {
+            let edit = self.map_tools.detached_title_text();
+            add(
+                "Detached public map title (GM-only review; no replay)",
+                &edit.text,
+                edit.preedit().map(|(s, _)| s),
             );
         }
         if let Some(map) = self
