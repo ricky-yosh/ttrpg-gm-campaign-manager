@@ -19,6 +19,8 @@ const SESSION_CAPTURE_LABEL: &str = "Native session Quick Capture draft recovery
 const SESSION_BEAT_TITLE_LABEL: &str = "Native session beat title draft recovery v1";
 const SESSION_BEAT_NOTE_LABEL: &str = "Native Session beat private note leaf draft recovery v1";
 const SESSION_NOTE_LABEL: &str = "Native Session note leaf draft recovery v1";
+const SESSION_PLACE_NOTE_LABEL: &str =
+    "Native Session Places existing visit note draft recovery v1";
 const THREAD_REMINDER_LABEL: &str = "Native Thread player reminder draft recovery v1";
 const THREAD_NOTE_LABEL: &str = "Native Thread private note leaf draft recovery v1";
 // Existing NameDraft admits a 4096-byte accepted name, then limits raw
@@ -315,6 +317,64 @@ impl SessionNoteLeafDraft {
         }
         let (label, envelope) = fields.last()?;
         if label != SESSION_NOTE_LABEL || envelope.len() > MAX_PRIVATE_BYTES {
+            return None;
+        }
+        let parsed: Self = serde_json::from_str(envelope).ok()?;
+        (parsed.complete_fields()?.as_slice() == fields).then_some(parsed)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SessionPlaceNoteDraft {
+    version: u8,
+    campaign_id: String,
+    session_id: String,
+    visit_id: String,
+    captured_revision: u64,
+    baseline_record_sha256: String,
+    baseline: String,
+    text: String,
+}
+
+impl SessionPlaceNoteDraft {
+    fn valid(&self) -> bool {
+        let valid_id = |value: &str| {
+            !value.is_empty() && value.len() <= 1024 && !value.chars().any(char::is_control)
+        };
+        self.version == 1
+            && valid_id(&self.campaign_id)
+            && valid_id(&self.session_id)
+            && valid_id(&self.visit_id)
+            && self.captured_revision > 0
+            && self.baseline_record_sha256.len() == 64
+            && self
+                .baseline_record_sha256
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit())
+            && self.baseline.len() <= 4096
+            && self.text.len() <= 4096
+            && self.baseline != self.text
+    }
+    fn complete_fields(&self) -> Option<Vec<(String, String)>> {
+        if !self.valid() {
+            return None;
+        }
+        let owner = format!("Session {{ id: {:?} }}", self.session_id);
+        bounded_private_fields(vec![
+            (format!("{owner}: Existing visit note"), self.text.clone()),
+            (
+                SESSION_PLACE_NOTE_LABEL.into(),
+                serde_json::to_string(self).ok()?,
+            ),
+        ])
+    }
+    fn parse_complete(fields: &[(String, String)]) -> Option<Self> {
+        if fields.len() != 2 {
+            return None;
+        }
+        let (label, envelope) = fields.last()?;
+        if label != SESSION_PLACE_NOTE_LABEL || envelope.len() > MAX_PRIVATE_BYTES {
             return None;
         }
         let parsed: Self = serde_json::from_str(envelope).ok()?;
@@ -651,6 +711,16 @@ pub(crate) struct SessionNoteLeafRecoveryOffer {
     campaign_id: String,
     session_id: String,
     revision: u64,
+    generation: u64,
+    fields_digest: [u8; 32],
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SessionPlaceNoteRecoveryOffer {
+    campaign_id: String,
+    session_id: String,
+    visit_id: String,
+    revision: u64,
+    places_epoch: u64,
     generation: u64,
     fields_digest: [u8; 32],
 }
@@ -1042,6 +1112,72 @@ impl State {
         .complete_fields()
     }
 
+    pub(super) fn capture_session_place_note_recovery(&self) -> Option<Vec<(String, String)>> {
+        if !self.show_session_places
+            || self.other_session_place_draft_dirty()
+            || self.model.npc_draft_dirty()
+            || self.model.map_label_dirty()
+            || self.session_editor.capture_dirty()
+            || self.session_editor.detached_input_dirty()
+            || self.stale_description.is_composing()
+            || !self.stale_description.text.is_empty()
+            || self.stale_place_input.is_composing()
+            || !self.stale_place_input.text.is_empty()
+            || !self.retired_host_texts.is_empty()
+            || self.recovery_draft.is_some()
+            || self.editor_conflict.is_some()
+            || self.recovered_review_campaign.is_some()
+            || self.artwork_editor.guard().is_some()
+            || self.show_relationships
+            || self.show_recovery
+            || self.model.active()
+            || self.busy()
+            || self.stop_requested
+        {
+            return None;
+        }
+        let composer = self.session_places.as_ref()?;
+        let dirty = composer.single_dirty_existing_visit_note()?;
+        let accepted = self.loaded_editor.as_ref()?;
+        let campaign = self.campaign.as_ref()?;
+        let EditorTarget::Session { id } = &accepted.target else {
+            return None;
+        };
+        let scope = composer.accepted().scope();
+        if campaign.id != accepted.campaign_id
+            || campaign.id != scope.campaign_id
+            || id != &scope.session_id
+            || accepted.revision != self.revision
+            || self.model.editor_record.as_ref() != Some(accepted)
+            || scope.revision != self.revision
+            || self.model.focused_editor_target().as_ref() != Some(&accepted.target)
+            || composer.accepted().raw() != &accepted.record
+            || campaign.is_archived("session", id)
+            || !self.session_editor.matches_clean_capture_owner(
+                &campaign.id,
+                self.revision,
+                id,
+                &accepted.record,
+            )
+        {
+            return None;
+        }
+        SessionPlaceNoteDraft {
+            version: 1,
+            campaign_id: campaign.id.clone(),
+            session_id: id.clone(),
+            visit_id: dirty.visit_id,
+            captured_revision: self.revision,
+            baseline_record_sha256: format!(
+                "{:x}",
+                Sha256::digest(serde_json::to_vec(&accepted.record).ok()?)
+            ),
+            baseline: dirty.baseline,
+            text: dirty.text,
+        }
+        .complete_fields()
+    }
+
     // The name and public description are ordinary app-owned text fields.
     // All other editor state, composing text, previous-host text and late
     // callbacks are excluded, falling back to the generic review collector.
@@ -1350,6 +1486,7 @@ impl State {
             || scope.revision != self.revision
             || accepted.campaign_id != campaign.id
             || accepted.revision != self.revision
+            || self.model.editor_record.as_ref() != Some(accepted)
             || accepted.target
                 != (EditorTarget::Npc {
                     id: recovery.npc_id.clone(),
@@ -1411,6 +1548,7 @@ impl State {
         }
         let retained = std::mem::take(&mut self.retired_host_texts);
         let campaign = self.recovered_review_campaign.take();
+        let source_campaign = self.recovered_review_source_campaign_id.take();
         let captured_revision = self.recovered_review_revision.take();
         self.begin_npc_edit(&offer.scope);
         if !self.npc_editing()
@@ -1421,6 +1559,7 @@ impl State {
             self.npc_edit_scope = None;
             self.retired_host_texts = retained;
             self.recovered_review_campaign = campaign;
+            self.recovered_review_source_campaign_id = source_campaign;
             self.recovered_review_revision = captured_revision;
             return;
         }
@@ -1484,6 +1623,7 @@ impl State {
         let index = self.dossier_recovery_index(&recovery);
         let retained = std::mem::take(&mut self.retired_host_texts);
         let campaign = self.recovered_review_campaign.take();
+        let source_campaign = self.recovered_review_source_campaign_id.take();
         let captured_revision = self.recovered_review_revision.take();
         // Ordinary Edit creates a new scoped draft incarnation. Revalidate
         // all local fields and parent against that newly mounted clean draft.
@@ -1497,6 +1637,7 @@ impl State {
             self.dossier_edit_scope = None;
             self.retired_host_texts = retained;
             self.recovered_review_campaign = campaign;
+            self.recovered_review_source_campaign_id = source_campaign;
             self.recovered_review_revision = captured_revision;
             return;
         }
@@ -1641,6 +1782,7 @@ impl State {
         // temporarily, and it is restored byte-for-byte on any failure.
         let retained = std::mem::take(&mut self.retired_host_texts);
         let campaign = self.recovered_review_campaign.take();
+        let source_campaign = self.recovered_review_source_campaign_id.take();
         let captured_revision = self.recovered_review_revision.take();
         self.edit_session_mode();
         if !self.session_editor.editing()
@@ -1655,6 +1797,7 @@ impl State {
             self.read_session_mode();
             self.retired_host_texts = retained;
             self.recovered_review_campaign = campaign;
+            self.recovered_review_source_campaign_id = source_campaign;
             self.recovered_review_revision = captured_revision;
             return;
         }
@@ -1762,6 +1905,7 @@ impl State {
         };
         let retained = std::mem::take(&mut self.retired_host_texts);
         let campaign = self.recovered_review_campaign.take();
+        let source_campaign = self.recovered_review_source_campaign_id.take();
         let source_revision = self.recovered_review_revision.take();
         self.edit_session_mode();
         let path = RecoveryNotePath {
@@ -1778,6 +1922,7 @@ impl State {
             self.read_session_mode();
             self.retired_host_texts = retained;
             self.recovered_review_campaign = campaign;
+            self.recovered_review_source_campaign_id = source_campaign;
             self.recovered_review_revision = source_revision;
             return;
         }
@@ -1864,6 +2009,138 @@ impl State {
         self.eligible_session_note_leaf_recovery()
             .map(|(offer, _)| offer)
     }
+
+    fn eligible_session_place_note_recovery(
+        &self,
+    ) -> Option<(SessionPlaceNoteRecoveryOffer, SessionPlaceNoteDraft)> {
+        if !self.recovered_text_context_eligible()
+            || self.show_session_places
+            || self.session_places_dirty()
+            || self.stale_place_input.is_composing()
+            || !self.stale_place_input.text.is_empty()
+            || self.other_session_place_draft_dirty()
+        {
+            return None;
+        }
+        let recovery = SessionPlaceNoteDraft::parse_complete(&self.retired_host_texts)?;
+        let campaign = self.campaign.as_ref()?;
+        let accepted = self.loaded_editor.as_ref()?;
+        let target = EditorTarget::Session {
+            id: recovery.session_id.clone(),
+        };
+        let composer = self.session_places.as_ref()?;
+        let scope = composer.accepted().scope();
+        let mut visits = composer
+            .accepted()
+            .visits()
+            .iter()
+            .filter(|visit| visit.id == recovery.visit_id);
+        if visits
+            .next()
+            .is_none_or(|visit| visit.note != recovery.baseline)
+            || visits.next().is_some()
+            || self.recovered_review_revision != Some(recovery.captured_revision)
+            || self.recovered_review_source_campaign_id.as_deref()
+                != Some(recovery.campaign_id.as_str())
+            || accepted.campaign_id != campaign.id
+            || accepted.revision != self.revision
+            || accepted.target != target
+            || recovery.baseline_record_sha256
+                != format!(
+                    "{:x}",
+                    Sha256::digest(serde_json::to_vec(&accepted.record).ok()?)
+                )
+            || self.model.focused_editor_target().as_ref() != Some(&target)
+            || campaign.is_archived("session", &recovery.session_id)
+            || composer.accepted().raw() != &accepted.record
+            || scope.campaign_id != campaign.id
+            || scope.session_id != recovery.session_id
+            || scope.revision != self.revision
+            || self.session_editor.editing()
+            || self.session_editor.detached_input_dirty()
+            || !self.session_editor.matches_clean_capture_owner(
+                &campaign.id,
+                self.revision,
+                &recovery.session_id,
+                &accepted.record,
+            )
+        {
+            return None;
+        }
+        let fields_digest =
+            Sha256::digest(serde_json::to_vec(&self.retired_host_texts).ok()?).into();
+        Some((
+            SessionPlaceNoteRecoveryOffer {
+                campaign_id: campaign.id.clone(),
+                session_id: recovery.session_id.clone(),
+                visit_id: recovery.visit_id.clone(),
+                revision: self.revision,
+                places_epoch: scope.epoch,
+                generation: self.editor_generation,
+                fields_digest,
+            },
+            recovery,
+        ))
+    }
+
+    pub(crate) fn session_place_note_recovery_offer(
+        &self,
+    ) -> Option<SessionPlaceNoteRecoveryOffer> {
+        self.eligible_session_place_note_recovery()
+            .map(|(offer, _)| offer)
+    }
+    #[cfg(test)]
+    pub(crate) fn stale_session_place_note_offer_for_test(
+        &self,
+    ) -> Option<SessionPlaceNoteRecoveryOffer> {
+        self.session_place_note_recovery_offer()
+            .map(|offer| SessionPlaceNoteRecoveryOffer {
+                generation: offer.generation.wrapping_add(1),
+                ..offer
+            })
+    }
+    pub(crate) fn is_session_place_note_recovery_metadata(label: &str) -> bool {
+        label == SESSION_PLACE_NOTE_LABEL
+    }
+    pub(crate) fn restore_session_place_note_draft(
+        &mut self,
+        expected: &SessionPlaceNoteRecoveryOffer,
+    ) {
+        let Some((offer, recovery)) = self.eligible_session_place_note_recovery() else {
+            return;
+        };
+        if &offer != expected {
+            return;
+        }
+        let retained = std::mem::take(&mut self.retired_host_texts);
+        let campaign = self.recovered_review_campaign.take();
+        let source_campaign = self.recovered_review_source_campaign_id.take();
+        let source_revision = self.recovered_review_revision.take();
+        self.toggle_session_places();
+        let restored = self.session_places.as_mut().is_some_and(|composer| {
+            let guard = composer.guard();
+            composer.restore_existing_visit_note(
+                &guard,
+                &recovery.visit_id,
+                &recovery.baseline,
+                &recovery.text,
+            )
+        });
+        if !self.show_session_places || !restored {
+            self.show_session_places = false;
+            self.session_places = None;
+            self.session_places_catalog = None;
+            self.retired_host_texts = retained;
+            self.recovered_review_campaign = campaign;
+            self.recovered_review_source_campaign_id = source_campaign;
+            self.recovered_review_revision = source_revision;
+            return;
+        }
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        self.model.external_draft_dirty = self.external_dirty();
+        self.model.status =
+            "Session place note restored locally. Review or cancel; nothing submitted.".into();
+    }
     #[cfg(test)]
     pub(crate) fn stale_session_note_leaf_offer_for_test(
         &self,
@@ -1892,6 +2169,7 @@ impl State {
         };
         let retained = std::mem::take(&mut self.retired_host_texts);
         let campaign = self.recovered_review_campaign.take();
+        let source_campaign = self.recovered_review_source_campaign_id.take();
         let source_revision = self.recovered_review_revision.take();
         self.edit_session_mode();
         let path = RecoveryNotePath {
@@ -1908,6 +2186,7 @@ impl State {
             self.read_session_mode();
             self.retired_host_texts = retained;
             self.recovered_review_campaign = campaign;
+            self.recovered_review_source_campaign_id = source_campaign;
             self.recovered_review_revision = source_revision;
             return;
         }
@@ -1995,6 +2274,7 @@ impl State {
         };
         let retained = std::mem::take(&mut self.retired_host_texts);
         let campaign = self.recovered_review_campaign.take();
+        let source_campaign = self.recovered_review_source_campaign_id.take();
         let source_revision = self.recovered_review_revision.take();
         self.begin_thread_edit(&offer.scope);
         let restored = self.thread_editing()
@@ -2011,6 +2291,7 @@ impl State {
             self.thread_editor.discard();
             self.retired_host_texts = retained;
             self.recovered_review_campaign = campaign;
+            self.recovered_review_source_campaign_id = source_campaign;
             self.recovered_review_revision = source_revision;
             return;
         }
@@ -2109,6 +2390,7 @@ impl State {
         };
         let retained = std::mem::take(&mut self.retired_host_texts);
         let campaign = self.recovered_review_campaign.take();
+        let source_campaign = self.recovered_review_source_campaign_id.take();
         let source_revision = self.recovered_review_revision.take();
         self.begin_thread_edit(&offer.scope);
         let restored = self.thread_editing()
@@ -2124,6 +2406,7 @@ impl State {
             self.thread_editor.discard();
             self.retired_host_texts = retained;
             self.recovered_review_campaign = campaign;
+            self.recovered_review_source_campaign_id = source_campaign;
             self.recovered_review_revision = source_revision;
             return;
         }
@@ -2222,6 +2505,7 @@ impl State {
         // it only after the local capture buffer confirms the restored text.
         self.retired_host_texts.clear();
         self.recovered_review_campaign = None;
+        self.recovered_review_source_campaign_id = None;
         self.recovered_review_revision = None;
         self.editor_generation = self.editor_generation.wrapping_add(1);
         self.model.external_draft_dirty = self.external_dirty();
@@ -2242,6 +2526,7 @@ impl State {
         }
         let retained = std::mem::take(&mut self.retired_host_texts);
         let campaign = self.recovered_review_campaign.take();
+        let source_campaign = self.recovered_review_source_campaign_id.take();
         let captured_revision = self.recovered_review_revision.take();
         self.begin_item_edit(&offer.scope);
         let restored = self.item_editing()
@@ -2258,6 +2543,7 @@ impl State {
             self.item_edit_scope = None;
             self.retired_host_texts = retained;
             self.recovered_review_campaign = campaign;
+            self.recovered_review_source_campaign_id = source_campaign;
             self.recovered_review_revision = captured_revision;
             return;
         }
@@ -2280,11 +2566,13 @@ impl State {
         // review bytes and leave the owner unchanged.
         let retained = std::mem::take(&mut self.retired_host_texts);
         let campaign = self.recovered_review_campaign.take();
+        let source_campaign = self.recovered_review_source_campaign_id.take();
         let captured_revision = self.recovered_review_revision.take();
         self.begin_npc_edit(&offer.scope);
         if !self.npc_editing() {
             self.retired_host_texts = retained;
             self.recovered_review_campaign = campaign;
+            self.recovered_review_source_campaign_id = source_campaign;
             self.recovered_review_revision = captured_revision;
             return;
         }
@@ -2295,6 +2583,7 @@ impl State {
                 self.npc_edit_scope = None;
                 self.retired_host_texts = retained;
                 self.recovered_review_campaign = campaign;
+                self.recovered_review_source_campaign_id = source_campaign;
                 self.recovered_review_revision = captured_revision;
                 return;
             };
@@ -2616,6 +2905,62 @@ mod tests {
             ..recovery
         };
         assert!(changed_baseline.complete_fields().is_none());
+    }
+
+    #[test]
+    fn session_place_note_recovery_is_exact_bounded_and_presence_strict() {
+        let recovery = SessionPlaceNoteDraft {
+            version: 1,
+            campaign_id: "campaign-3".into(),
+            session_id: "session-7".into(),
+            visit_id: "visit-9".into(),
+            captured_revision: 42,
+            baseline_record_sha256: "cd".repeat(32),
+            baseline: "Accepted visit note".into(),
+            text: "Recovered private visit note 🐉".into(),
+        };
+        let fields = recovery.complete_fields().unwrap();
+        assert_eq!(
+            SessionPlaceNoteDraft::parse_complete(&fields),
+            Some(recovery.clone())
+        );
+        assert_eq!(
+            fields[0].0,
+            "Session { id: \"session-7\" }: Existing visit note"
+        );
+        let mut mixed = fields.clone();
+        mixed.insert(
+            0,
+            (
+                "Session { id: \"session-7\" }: Other field".into(),
+                "x".into(),
+            ),
+        );
+        assert!(SessionPlaceNoteDraft::parse_complete(&mixed).is_none());
+        let mut changed = fields.clone();
+        changed[0].1.push('!');
+        assert!(SessionPlaceNoteDraft::parse_complete(&changed).is_none());
+        let mut unknown = fields.clone();
+        let mut envelope: serde_json::Value = serde_json::from_str(&unknown[1].1).unwrap();
+        envelope["unknown"] = serde_json::json!(true);
+        unknown[1].1 = envelope.to_string();
+        assert!(SessionPlaceNoteDraft::parse_complete(&unknown).is_none());
+        assert!(
+            SessionPlaceNoteDraft {
+                text: "x".repeat(4097),
+                ..recovery.clone()
+            }
+            .complete_fields()
+            .is_none()
+        );
+        assert!(
+            SessionPlaceNoteDraft {
+                text: recovery.baseline.clone(),
+                ..recovery
+            }
+            .complete_fields()
+            .is_none()
+        );
     }
 
     #[test]

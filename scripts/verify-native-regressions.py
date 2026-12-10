@@ -158,6 +158,7 @@ CASES = {
     "session-beat-title-recovery": Case("verify-session-beat-title-recovery-x11.py", "system-python", timeout=900, group="recovery", exact_sibling=True),
     "session-beat-note-leaf-recovery": Case("verify-session-beat-note-leaf-recovery-x11.py", "system-python", timeout=900, group="recovery", exact_sibling=True),
     "session-note-leaf-recovery": Case("verify-session-note-leaf-recovery-x11.py", "system-python", timeout=900, group="recovery", exact_sibling=True),
+    "session-places-note-recovery": Case("verify-session-places-note-recovery-x11.py", "system-python", timeout=900, group="recovery", exact_sibling=True),
     "thread-current-note-leaf-recovery": Case("verify-thread-note-leaf-recovery-x11.py", "system-python", args=("--section", "currentSituation"), timeout=900, group="recovery", exact_sibling=True),
     "thread-possibilities-note-leaf-recovery": Case("verify-thread-note-leaf-recovery-x11.py", "system-python", args=("--section", "gmPossibilities"), timeout=900, group="recovery", exact_sibling=True),
     "thread-player-reminder-recovery": Case("verify-thread-player-reminder-recovery-x11.py", "system-python", timeout=900, group="recovery", exact_sibling=True),

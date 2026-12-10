@@ -4959,17 +4959,19 @@ fn recovered_npc_text_fixture(fields: Vec<(String, String)>) -> State {
 }
 
 fn mark_recovered_text_review(ui: &mut State, fields: Vec<(String, String)>) {
+    let campaign_id = ui.campaign.as_ref().unwrap().id.clone();
     ui.model.campaign_dirty = true;
     ui.model.workspace.as_mut().unwrap().persisted = false;
     ui.model.presenter = Some(
         serde_json::from_value(serde_json::json!({
-            "campaignId":"campaign","presentationRevision":7,"status":"stopped",
+            "campaignId":campaign_id,"presentationRevision":7,"status":"stopped",
             "checkpointPaused":false,"elapsedMs":0,"liveSelection":{"kind":"blank"},
             "nextSelection":{"kind":"blank"},"live":{"kind":"blank"},"next":{"kind":"blank"}
         }))
         .unwrap(),
     );
-    ui.recovered_review_campaign = Some("campaign".into());
+    ui.recovered_review_campaign = Some(campaign_id.clone());
+    ui.recovered_review_source_campaign_id = Some(campaign_id);
     ui.recovered_review_revision = Some(7);
     ui.retired_host_texts = fields;
 }
@@ -8071,6 +8073,200 @@ fn session_note_leaf_recovery_fixture(text: &str) -> State {
     ui.edit_session_mode();
     ui.session_editor.test_set_where_left_off_text(text);
     ui
+}
+
+fn session_place_note_recovery_fixture(text: &str) -> State {
+    session_place_note_recovery_fixture_for_campaign(text, "campaign")
+}
+
+fn session_place_note_recovery_fixture_for_campaign(text: &str, campaign_id: &str) -> State {
+    use serde_json::json;
+    let mut ui = session_place_fixture();
+    ui.toggle_session_places();
+    if campaign_id != "campaign" {
+        ui.model.campaign.as_mut().unwrap().id = campaign_id.into();
+        ui.model.workspace.as_mut().unwrap().campaign_id = campaign_id.into();
+        ui.model.editor_record.as_mut().unwrap().campaign_id = campaign_id.into();
+    }
+    let mut accepted = ui.model.editor_record.clone().unwrap();
+    accepted.record["visits"] = json!([{
+        "id":"visit-one","locationId":"loc","pin":null,"note":"Accepted private visit"
+    }]);
+    accepted.record["futureOpaque"] = json!({"keep":[false,0,null,"PRIVATE_OPAQUE"]});
+    accepted.places_inspection = Some(serde_json::from_value(json!({
+        "revision":7,"sessionId":"session","planned":[],"visits":[{
+            "visit":{"id":"visit-one","locationId":"loc","pin":null,"note":"Accepted private visit"},
+            "locationAvailable":true,"locationName":"Quay","pin":null
+        }]
+    })).unwrap());
+    ui.model.editor_record = Some(accepted.clone());
+    ui.session_editor.clear().unwrap();
+    ui.loaded_editor = None;
+    ui.sync_editors(false).unwrap();
+    ui.toggle_session_places();
+    assert!(ui.show_session_places);
+    let catalog = ui.session_places_catalog.clone().unwrap();
+    let guard = ui.session_places.as_ref().unwrap().guard();
+    ui.session_places_event(
+        &guard,
+        &catalog,
+        crate::session_places_view::ComposerEvent::Begin(
+            crate::session_places_view::FormKind::EditVisit {
+                visit_id: "visit-one".into(),
+            },
+        ),
+    );
+    let guard = ui.session_places.as_ref().unwrap().guard();
+    ui.session_places_input(&guard, crate::session_places_view::FormInput::Note)
+        .text = text.into();
+    let fields = ui
+        .capture_session_place_note_recovery()
+        .expect("one exact existing visit note");
+    ui.session_places_event(
+        &guard,
+        &catalog,
+        crate::session_places_view::ComposerEvent::Cancel,
+    );
+    assert!(!ui.session_places_dirty());
+    ui.toggle_session_places();
+    assert!(!ui.show_session_places);
+    mark_recovered_text_review(&mut ui, fields);
+    ui.recovered_review_revision = Some(7);
+    ui
+}
+
+fn detached_session_place_note_recovery_fixture(source_campaign_id: &str, text: &str) -> State {
+    let detached_id = "detached-B";
+    let mut ui = session_place_note_recovery_fixture_for_campaign(text, detached_id);
+    let original_envelope = ui.retired_host_texts[1].1.clone();
+    assert!(original_envelope.contains("\"campaignId\":\"detached-B\""));
+    ui.retired_host_texts[1].1 = original_envelope.replace(
+        "\"campaignId\":\"detached-B\"",
+        &format!("\"campaignId\":\"{source_campaign_id}\""),
+    );
+    assert!(
+        ui.retired_host_texts[1]
+            .1
+            .contains(&format!("\"campaignId\":\"{source_campaign_id}\""))
+    );
+    ui.recovered_review_campaign = Some(detached_id.into());
+    ui.recovered_review_source_campaign_id = Some(source_campaign_id.into());
+    ui
+}
+
+#[test]
+fn session_place_note_recovery_is_exact_and_restores_only_a_local_existing_visit_form() {
+    let mut ui = session_place_note_recovery_fixture("Recovered private visit note");
+    let offer = ui.session_place_note_recovery_offer().unwrap();
+    let accepted = ui.loaded_editor.as_ref().unwrap().record.clone();
+    ui.restore_session_place_note_draft(&offer);
+    assert!(ui.show_session_places && ui.session_places_dirty());
+    assert!(ui.retired_host_texts.is_empty());
+    assert!(ui.worker.is_none() && ui.places_pending.is_none());
+    assert_eq!(ui.loaded_editor.as_ref().unwrap().record, accepted);
+    assert_eq!(
+        ui.session_places.as_ref().unwrap().accepted().raw(),
+        &accepted
+    );
+    assert_eq!(
+        ui.session_places.as_ref().unwrap().retained_note(),
+        Some("Recovered private visit note")
+    );
+    assert!(matches!(
+        ui.session_places.as_ref().unwrap().single_dirty_existing_visit_note(),
+        Some(ref note) if note.visit_id == "visit-one"
+            && note.baseline == "Accepted private visit"
+            && note.text == "Recovered private visit note"
+    ));
+    let guard = ui.session_places.as_ref().unwrap().guard();
+    let catalog = ui.session_places_catalog.clone().unwrap();
+    ui.session_places_event(
+        &guard,
+        &catalog,
+        crate::session_places_view::ComposerEvent::Cancel,
+    );
+    assert!(!ui.session_places_dirty());
+    assert_eq!(
+        ui.session_places.as_ref().unwrap().accepted().raw(),
+        &accepted
+    );
+    assert!(ui.worker.is_none() && ui.places_pending.is_none());
+}
+
+#[test]
+fn session_place_note_recovery_rejects_wrong_hash_owner_and_stale_offer() {
+    let mut wrong_hash = session_place_note_recovery_fixture("Recovered private visit note");
+    let mut changed = wrong_hash.loaded_editor.clone().unwrap();
+    changed.record["futureOpaque"]["keep"][0] = serde_json::json!(true);
+    wrong_hash.model.editor_record = Some(changed.clone());
+    wrong_hash.loaded_editor = Some(changed);
+    assert!(wrong_hash.session_place_note_recovery_offer().is_none());
+
+    let mut wrong_visit = session_place_note_recovery_fixture("Recovered private visit note");
+    wrong_visit.retired_host_texts[0].1 = "Different visit note".into();
+    assert!(wrong_visit.session_place_note_recovery_offer().is_none());
+
+    let mut wrong_owner = session_place_note_recovery_fixture("Recovered private visit note");
+    let mut envelope: serde_json::Value =
+        serde_json::from_str(&wrong_owner.retired_host_texts[1].1).unwrap();
+    envelope["campaignId"] = serde_json::json!("other-campaign");
+    wrong_owner.retired_host_texts[1].1 = envelope.to_string();
+    assert!(wrong_owner.session_place_note_recovery_offer().is_none());
+
+    let mut stale = session_place_note_recovery_fixture("Recovered private visit note");
+    let old = stale.stale_session_place_note_offer_for_test().unwrap();
+    stale.restore_session_place_note_draft(&old);
+    assert!(!stale.show_session_places && !stale.session_places_dirty());
+    assert!(!stale.retired_host_texts.is_empty());
+}
+
+#[test]
+fn session_place_note_recovery_keeps_source_identity_across_fresh_restore_and_recaptures_detached()
+{
+    let mut ui =
+        detached_session_place_note_recovery_fixture("source-A", "Recovered private visit note");
+    let offer = ui
+        .session_place_note_recovery_offer()
+        .expect("verified source A provenance for detached B");
+    let accepted = ui.loaded_editor.as_ref().unwrap().record.clone();
+    ui.restore_session_place_note_draft(&offer);
+    assert!(ui.show_session_places && ui.session_places_dirty());
+    assert!(ui.retired_host_texts.is_empty());
+    assert!(ui.recovered_review_source_campaign_id.is_none());
+    assert_eq!(ui.loaded_editor.as_ref().unwrap().record, accepted);
+    assert_eq!(
+        ui.session_places.as_ref().unwrap().accepted().raw(),
+        &accepted
+    );
+    assert!(ui.worker.is_none() && ui.places_pending.is_none());
+
+    let recaptured = ui
+        .capture_session_place_note_recovery()
+        .expect("later local C checkpoint belongs to detached B");
+    assert_eq!(recaptured.len(), 2);
+    assert_eq!(recaptured[0].1, "Recovered private visit note");
+    let parsed: serde_json::Value = serde_json::from_str(&recaptured[1].1).unwrap();
+    assert_eq!(parsed["campaignId"], "detached-B");
+    assert_eq!(parsed["sessionId"], "session");
+    assert_eq!(parsed["visitId"], "visit-one");
+    assert_eq!(parsed["baseline"], "Accepted private visit");
+    assert_eq!(parsed["text"], "Recovered private visit note");
+    assert_eq!(
+        ui.session_places.as_ref().unwrap().accepted().raw(),
+        &accepted
+    );
+    assert!(ui.worker.is_none() && ui.places_pending.is_none());
+}
+
+#[test]
+fn session_place_note_recovery_rejects_unverified_source_identity() {
+    let mut ui =
+        detached_session_place_note_recovery_fixture("source-A", "Recovered private visit note");
+    ui.recovered_review_source_campaign_id = Some("wrong-source".into());
+    let retained = ui.retired_host_texts.clone();
+    assert!(ui.session_place_note_recovery_offer().is_none());
+    assert_eq!(ui.retired_host_texts, retained);
+    assert!(!ui.show_session_places && !ui.session_places_dirty());
 }
 
 #[test]

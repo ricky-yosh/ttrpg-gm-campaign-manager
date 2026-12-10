@@ -2738,6 +2738,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         let session_beat_title_recovery = state.session_beat_title_recovery_offer();
         let session_beat_note_leaf_recovery = state.session_beat_note_leaf_recovery_offer();
         let session_note_leaf_recovery = state.session_note_leaf_recovery_offer();
+        let session_place_note_recovery = state.session_place_note_recovery_offer();
         let thread_reminder_recovery = state.thread_reminder_recovery_offer();
         let thread_note_leaf_recovery = state.thread_note_leaf_recovery_offer();
         let mut drafts = col()
@@ -2757,6 +2758,8 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                     && State::is_session_beat_note_leaf_recovery_metadata(label))
                 || (session_note_leaf_recovery.is_some()
                     && State::is_session_note_leaf_recovery_metadata(label))
+                || (session_place_note_recovery.is_some()
+                    && State::is_session_place_note_recovery_metadata(label))
                 || (thread_reminder_recovery.is_some()
                     && State::is_thread_reminder_recovery_metadata(label))
                 || (thread_note_leaf_recovery.is_some()
@@ -2872,6 +2875,15 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                 "Restore Session Where we left off note",
                 true,
                 move |s| s.restore_session_note_leaf_draft(&offer),
+            ));
+        }
+        if let Some(offer) = session_place_note_recovery {
+            review = review.child(action_button(
+                &kit,
+                "restore-session-place-note-draft",
+                "Restore Session place note",
+                true,
+                move |s| s.restore_session_place_note_draft(&offer),
             ));
         }
         if let Some(offer) = thread_reminder_recovery {
