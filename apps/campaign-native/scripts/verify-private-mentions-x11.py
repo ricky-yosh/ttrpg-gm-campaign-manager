@@ -299,7 +299,101 @@ def main():
             p,gm_wid,gm,native_ref=start("reopen",True)
             click("open-campaign");wait(read_mode,"fresh note read")
             wait(lambda:enabled(marker_key),"fresh inline clickable mention")
-            capture(gm_wid,"fresh-inline-mention");close(p,gm_wid)
+            capture(gm_wid,"fresh-inline-mention")
+
+            # Stage this already-saved public NPC once and pause it before any
+            # private-note edit. The current-action helper admits exactly one
+            # click per action and rechecks the same live AT-SPI ref/name.
+            click("stage-npc")
+            click("play")
+            player_wid=wait(lambda:window("Player preview"),"staged Player window")
+            player_ref=wait(lambda:native_ref("Player preview"),"exact Player accessibility window")
+            xdo("windowsize",player_wid,1450,1050)
+            xdo("windowmove",player_wid,1730,80)
+            xdo("windowactivate","--sync",gm_wid)
+            click("pause")
+            wait(lambda:value("presenter-status")=="Paused • Live held","Player output paused and held")
+            capture(player_wid,"held-before-private-note-edit")
+            held_before=(out/"held-before-private-note-edit.png").read_bytes()
+            held_tree=tree(access,player_ref,True)
+            held_json=json.dumps(held_tree,ensure_ascii=False)
+            assert "PRIVATE" not in held_json and npc["id"] not in held_json and faction["id"] not in held_json
+            assert any(r["name"]==npc["name"] for r in held_tree),"held Player shows staged public NPC"
+            def assert_player_held(label):
+                capture(player_wid,label)
+                assert (out/(label+".png")).read_bytes()==held_before,(label,"held Player pixels changed")
+                current=tree(access,player_ref,True)
+                assert current==held_tree,(label,"held Player accessibility tree changed")
+                raw=json.dumps(current,ensure_ascii=False)
+                assert "PRIVATE" not in raw and npc["id"] not in raw and faction["id"] not in raw
+                report.setdefault("heldPlayerChecks",[]).append(dict(label=label,pixelsSha256=hashlib.sha256((out/(label+".png")).read_bytes()).hexdigest(),treeSha256=hashlib.sha256(json.dumps(current,sort_keys=True,ensure_ascii=False).encode()).hexdigest(),sameAsPausedBaseline=True))
+
+            # Reopen restores the saved Presenter workspace. Return to the GM
+            # workspace explicitly while the paused Player remains held; do
+            # not retry an unavailable edit control from Presenter mode.
+            click("shell-mode-gm")
+            wait(lambda:enabled("npc-edit"),"GM workspace exposes NPC dossier edit")
+            assert_player_held("held-after-return-to-gm")
+
+            # Existing accepted canonical mention is the only editable shape
+            # admitted here. Verify explicit confirmation, cancellation,
+            # session-only Undo, then a second explicit removal through the
+            # normal owner Apply and campaign Save boundaries.
+            click("npc-edit")
+            click("npc-notes-structure-toggle")
+            mention_block_key="npc-notes-select-block-2"
+            wait(lambda:enabled(mention_block_key),"exact accepted mention block control")
+            click(mention_block_key)
+            click("npc-notes-arm-remove-2")
+            wait(lambda:enabled("npc-notes-confirm-remove-2"),"explicit accepted-block confirmation")
+            reselect=wait(lambda:current_action(mention_block_key,"Reselect block"),"current exact reselect action")
+            capture(gm_wid,"mention-removal-confirmation")
+            click(mention_block_key)
+            wait(lambda:enabled("npc-notes-arm-remove-2") and not enabled("npc-notes-confirm-remove-2"),"reselection cancels armed removal")
+            assert value("dirty-indicator")=="NATIVE RUNE","Reselect must not mutate owner draft"
+            assert enabled(mention_block_key),"Reselect must retain exact mention block"
+            report["mentionRemovalCancel"]={"confirmedActionOffered":True,"cancelledByReselect":True,"reselectAction":reselect[1],"mentionBlockRetained":True}
+
+            click("npc-notes-arm-remove-2")
+            click("npc-notes-confirm-remove-2")
+            wait(lambda:value("dirty-indicator")=="UNSAVED CHANGES","confirmed removal staged locally")
+            wait(lambda:not enabled(mention_block_key),"confirmed mention block removal")
+            assert_player_held("held-after-local-removal")
+            click("npc-notes-structure-undo")
+            wait(lambda:enabled(mention_block_key),"session Undo restores exact mention block")
+            report["mentionRemovalUndo"]={"removedOnce":True,"undoRestoredExactBlock":True,"scope":"session-only"}
+
+            click(mention_block_key)
+            click("npc-notes-arm-remove-2")
+            click("npc-notes-confirm-remove-2")
+            wait(lambda:value("dirty-indicator")=="UNSAVED CHANGES","final removal staged locally")
+            wait(lambda:not enabled(mention_block_key),"final exact mention block removal")
+            capture(gm_wid,"mention-removed-local")
+            applied=wait(lambda:current_action("apply","Apply to campaign"),"Apply after mention removal")
+            time.sleep(.18)
+            assert current_action("apply","Apply to campaign")==applied,"Apply action remains current"
+            assert call(access,applied[0],ACTION,"DoAction",GLib.Variant("(i)",(applied[2].index("click"),)))[0],"apply removal"
+            wait(read_mode,"owner Apply after mention removal")
+            assert_player_held("held-after-owner-apply")
+            click("save-campaign")
+            wait(lambda:value("dirty-indicator")=="NATIVE RUNE","explicit campaign Save after mention removal")
+            assert_player_held("held-after-campaign-save")
+            xdo("windowactivate","--sync",gm_wid)
+            click("stop")
+            wait(lambda:not window("Player preview"),"explicit Stop closes held Player")
+            report["heldPlayerStop"]={"oneStopDispatch":True,"windowClosed":True,"previouslyPaused":True}
+            close(p,gm_wid)
+            final,public,removed_backlinks,_=rpc(host,env,[
+                ("campaign.open",dict(path=str(package),expectedRevision=0)),
+                ("presentation.npc",dict(npcId=npc["id"])),
+                ("record.backlinks",dict(kind="faction",targetId=faction["id"],noteMentionsOnly=True)),
+                ("record.backlinks",dict(kind="faction",targetId=other["id"],noteMentionsOnly=True))])
+            final_notes=final["campaign"]["npcs"][0]["notes"]
+            assert final_notes==npc["notes"],"Save persists exact base note and opaque/private generic-link siblings"
+            assert removed_backlinks["total"]==0,"computed private backlink disappears after explicit removal and Save"
+            assert "PRIVATE" not in json.dumps(public) and faction["id"] not in json.dumps(public),"private mention remains absent from player projection"
+            store("post-removal-readback",dict(campaign=final,public=public,backlinks=removed_backlinks))
+            report["mentionRemovalSaved"]={"notesEqualOriginalIncludingOpaqueSibling":True,"backlinksTotal":0,"playerProjectionPrivate":True}
             report["passed"] = True
         except Exception as error:
             report["passed"] = False
