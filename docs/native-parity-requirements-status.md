@@ -49,9 +49,14 @@ pinned synthetic verification, not unqualified owner packages.
   native build passed. The first missing accepted lifecycle fixture was fixed
   and reverified. [Focused rendered identity evidence](native-0969955-identity-focused-audit.md)
   records seven passing cases and two separate corrected passing retests,
-  with no falsely upgraded aggregate. A clean optimized and full-registry
-  build from `7d31314963375aef26d3535471b6b148a8608882` is in progress;
-  its exact evidence is separate rather than inheriting prior binaries.
+  with no falsely upgraded aggregate. The [clean optimized stage at 7d31314](native-7d31314-optimized-stage-proof.md)
+  passed all ten stage/build/qualification markers, including new release,
+  debug and fixture binaries, packaged synthetic startup, exact sibling
+  host and 397 actual validated results across all 142 schemas. New synthetic
+  benchmark: open/inspect 142,757,382 vs 2,135 bytes, map list 142,756,134 vs
+  1,341 bytes; open 944.92 vs 72.87 ms, warm inspect 501.52 vs 0.06 ms, warm
+  map list 504.67 vs 0.04 ms. The fresh frozen full-registry run from this
+  exact source is in progress; no combined pass or physical qualification.
 
 ## A — Core, CLI and package continuity
 
@@ -61,8 +66,8 @@ pinned synthetic verification, not unqualified owner packages.
 | A2 | Verified bounded | Synthetic create/open/inspect/Save/Close/switch, exact revisions, rejected changes, one writer and busy lock, atomic first Save. Owner-package copies still external. [Core audit](audit-core-storage.md), [combined first Save](native-combined-first-save-proof.md). |
 | A3 | Verified bounded | Portable SQLite and managed asset packages, synthetic readable v1–30, future rejection, explicit-write migrations, verified copy. Representative owner copy/readback including assets and workspace not established. [Core audit](audit-core-storage.md). |
 | A4 | Partial | Verified detached copy and accepted-vs-unapplied crash snapshots, explicit discovery, restoration and no replay. Narrow UI rehydration: NPC text/one note leaf, dossier, typed Item, Session Quick Capture/metadata/beat title/beat leaf/all four note sections/one existing visit note, Thread reminder/leaf. Other structural/mixed/staged/image local drafts, broad abandoned-stage/asset cleanup and power-loss durability remain. [Recovery](native-unapplied-recovery-proof.md), [metadata](native-session-metadata-recovery-proof.md), [beat note](native-session-beat-note-leaf-recovery-proof.md), [all four sections](native-session-note-leaf-recovery-proof.md), [places](native-session-places-note-recovery-proof.md), [core audit](audit-core-storage.md). |
-| A5 | Verified bounded | Strict 142-method input/output schemas and 398 actual successful CLI replies on exact 22671de optimized host, errors/revisions/stdio/locked ownership and private compact response views. Ordered local state journal, explicit owned host restart/cursor reconciliation, pure image operation status/cancel; no automatic mutation replay. Later product qualification remains distinct. [RPC audit](audit-rpc-packaging.md), [compact loading](native-compact-loading-proof.md), [restart](native-host-restart-proof.md). |
-| A6 | Partial | General CLI exposes core capabilities; dev diagnostics/fixture default-off and excluded from optimized engineering stage. Whole product parity and final distribution/installation/current artifact remain open. [RPC audit](audit-rpc-packaging.md), [22671de stage](native-22671de-optimized-stage-proof.md). |
+| A5 | Verified bounded | Strict 142-method input/output schemas and 397 actual successful CLI replies on exact 7d31314 optimized host, errors/revisions/stdio/locked ownership and private compact response views. Ordered local state journal, explicit owned host restart/cursor reconciliation, pure image operation status/cancel; no automatic mutation replay. Exact aggregate qualification remains distinct. [RPC audit](audit-rpc-packaging.md), [compact loading](native-compact-loading-proof.md), [restart](native-host-restart-proof.md). |
+| A6 | Partial | General CLI exposes core capabilities; dev diagnostics/fixture default-off and excluded from optimized engineering stage. Whole product parity and final distribution/installation/current artifact remain open. [RPC audit](audit-rpc-packaging.md), [7d31314 stage](native-7d31314-optimized-stage-proof.md). |
 | A7 | Verified bounded | Semantic campaign history, no-op/rejection and independent workspace/Presenter histories. Owner selected session-only Undo/Redo; full interaction grouping across arbitrary mixed edits remains partial. [Core audit](audit-core-storage.md). |
 
 ## B — Record authoring and GM session workflows
@@ -93,7 +98,7 @@ pinned synthetic verification, not unqualified owner packages.
 | M7 | Partial | Multiple maps, compound location/pin, exact linked navigation, bounded dynamic chooser paging, map archive/restore/confirmed deletion with reference cleanup and Undo. Full resizable selected dossier pane remains. Replacing populated artwork with different dimensions/aspect is an unresolved owner policy, not implicit coordinate migration. [Map pager](native-map-authoring-pager-proof.md), [lifecycle](native-map-record-lifecycle-proof.md), [selected location](native-map-selected-location-proof.md). |
 | M8 | Partial | Explicit visits and plans, historical fixed location/composite pin/beat provenance, exact separate Locate, no implicit knowledge or movement, existing visit-note recovery. Broader UI coverage remains. [Session places](native-session-navigation-proof.md), [Locate](native-session-locate-proof.md), [visit recovery](native-session-places-note-recovery-proof.md). |
 | M9 | Verified bounded | Synthetic package movement/copy/migration, independent asset/record identity and failed-open atomicity. Representative backed-up owner package still external. [Atlas audit](audit-atlas.md), [core audit](audit-core-storage.md). |
-| M10 | Partial | Large synthetic atlas and virtual-X11 measurements, compact registry responses and immutable shared URL storage reduce overhead; no sustained representative hardware latency/FPS/memory budget; exact 22671de synthetic compact/full benchmark is verified, but not representative hardware qualification. [Large atlas](native-large-atlas-x11-proof.md), [compact loading](native-compact-loading-proof.md), [shared image URL](native-shared-image-url-proof.md). |
+| M10 | Partial | Large synthetic atlas and virtual-X11 measurements, compact registry responses and immutable shared URL storage reduce overhead; no sustained representative hardware latency/FPS/memory budget; exact 7d31314 synthetic compact/full benchmark is verified, but not representative hardware qualification. [Large atlas](native-large-atlas-x11-proof.md), [compact loading](native-compact-loading-proof.md), [shared image URL](native-shared-image-url-proof.md). |
 
 ## D — Player-safe Presenter
 
