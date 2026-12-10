@@ -524,6 +524,10 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
             "map-edit",
             State::map_editor_lens,
             crate::map_authoring::EditActions::<State> {
+                browse: State::map_editor_browse_lens,
+                choice_owner: State::map_edit_choice_owner,
+                choice_catalog_current: State::map_choice_catalog_current,
+                rendered_owner: state.map_edit_choice_owner(),
                 confirm: State::apply_external_draft,
                 discard: State::discard_external_draft,
                 cancel_placement: State::cancel_map_placement,
@@ -729,6 +733,10 @@ pub fn create_map_panel(state: &State, kit: &Kit) -> El {
             "new-map",
             State::map_create_lens,
             map_authoring::CreateActions {
+                browse: State::map_create_browse_lens,
+                choice_owner: State::map_create_choice_owner,
+                choice_catalog_current: State::map_choice_catalog_current,
+                rendered_owner: state.map_create_choice_owner(),
                 choose_image: State::prepare_map_image,
                 cancel_image: State::cancel_image_job,
                 image_ticket: state.image_job_ticket(),

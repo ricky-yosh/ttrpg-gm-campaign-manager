@@ -19,5 +19,13 @@ registration of existing descendants whose clipping inclusion changes when
 an included clipping viewport's transform/bounds/clip flags change; a focused
 callback-ledger regression is included. Rustfmt also normalized formatting in node.rs
 without a semantic change. No other platform adapter is replaced.
-This fix is deliberately limited to the demonstrated clipping-transform transition,
-not all possible accessibility focus or geometry filtering behavior.
+A follow-up reconciles affected filtered subtrees on bounds/transform/clip,
+child-order and filter-membership changes, including transparent non-clipping
+ancestors and adjacent visible-sibling changes; it deduplicates reconciliation
+roots within each tree update and reuses the same cache/interface transitions.
+A nested-root follow-up orders only actual membership transitions by cached
+raw depth (removal child-first, addition parent-first), with an independent
+callback-order regression. Focused callback-ledger regressions cover all three
+reported transition cases.
+This remains scoped to the demonstrated dynamic filtering transitions, not all
+possible accessibility focus or geometry behavior.

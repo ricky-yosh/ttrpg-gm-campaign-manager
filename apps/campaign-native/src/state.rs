@@ -17369,11 +17369,14 @@ impl State {
         let Some(c) = self.campaign.as_ref() else {
             return map_authoring::Catalog::default();
         };
+        // The archive index is built once, rather than scanning it for every
+        // choice during render or exact admission.
+        let archived = c.archived_ids(usize::MAX).unwrap_or_default();
         map_authoring::Catalog {
             locations: c
                 .locations
                 .iter()
-                .filter(|l| !c.is_archived("location", &l.id))
+                .filter(|l| !archived.contains(&("location", l.id.as_str())))
                 .map(|l| map_authoring::NamedChoice {
                     id: l.id.clone(),
                     name: l.name.clone(),
@@ -17382,7 +17385,7 @@ impl State {
             maps: c
                 .maps
                 .iter()
-                .filter(|m| !c.is_archived("map", &m.id))
+                .filter(|m| !archived.contains(&("map", m.id.as_str())))
                 .map(|m| map_authoring::NamedChoice {
                     id: m.id.clone(),
                     name: m.name.clone(),
@@ -17600,6 +17603,83 @@ impl State {
         }
     }
 
+    fn map_choice_owner(&self, editing: bool) -> Option<map_authoring::ChoiceOwner> {
+        if self.shell_mode != shell::Mode::Gm
+            || self.show_recovery
+            || self.show_keyboard_help
+            || self.palette.is_some()
+            || self.settings.is_some()
+            || self.workspace_input_blocked()
+            || self.pending.is_some()
+            || self.pending_workspace.is_some()
+            || self.starting
+            || self.failed
+            || self.stop_requested
+            || self.editor_conflict.is_some()
+            || self.recovery_draft.is_some()
+            || self.draft_transition.is_some()
+            || self.reconciling
+            || self.reconcile_required.is_some()
+        {
+            return None;
+        }
+        let c = self.campaign.as_ref()?;
+        let w = self.workspace.as_ref()?;
+        let tab = w.focused_tab()?;
+        if w.campaign_id != c.id {
+            return None;
+        }
+        let map_mount_epoch = if editing {
+            if !self.show_map_authoring
+                || !self.editor_ready(&tab.destination)
+                || self.marker_view_data().is_some()
+                || self.compound_view_data().is_some()
+                || self.decoration_directory().is_some()
+            {
+                return None;
+            }
+            Some(self.camera_scope()?.mount_epoch)
+        } else {
+            let guard = self.map_create.guard()?;
+            if !self.model.maps_focused()
+                || guard.campaign_id != c.id
+                || guard.expected_revision != self.revision
+            {
+                return None;
+            }
+            None
+        };
+        Some(map_authoring::ChoiceOwner {
+            host_generation: self.generation,
+            mode_generation: self.mode_generation,
+            path: self.active_path.clone(),
+            campaign_id: c.id.clone(),
+            revision: self.revision,
+            workspace_revision: w.workspace_revision,
+            layout_id: w.state.active_layout,
+            pane_id: w.state.working.focused_pane,
+            tab_id: tab.id,
+            map_mount_epoch,
+            directory_pane_epoch: (!editing)
+                .then(|| self.directory_epoch_for(w.state.working.focused_pane)),
+        })
+    }
+    pub(crate) fn map_edit_choice_owner(&self) -> Option<map_authoring::ChoiceOwner> {
+        self.map_choice_owner(true)
+    }
+    pub(crate) fn map_create_choice_owner(&self) -> Option<map_authoring::ChoiceOwner> {
+        self.map_choice_owner(false)
+    }
+    pub(crate) fn map_choice_catalog_current(&self, expected: &map_authoring::Catalog) -> bool {
+        &self.map_catalog() == expected
+    }
+
+    pub(crate) fn map_editor_browse_lens(&mut self) -> &mut MapEditor {
+        &mut self.map_editor
+    }
+    pub(crate) fn map_create_browse_lens(&mut self) -> &mut MapCreateEditor {
+        &mut self.map_create
+    }
     pub fn map_editor_lens(&mut self) -> &mut MapEditor {
         if let Some(map) = self.model.active_map.as_mut() {
             map.canvas.cancel();

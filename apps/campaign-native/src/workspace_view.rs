@@ -757,6 +757,10 @@ pub fn recovery_editor(state: &State, kit: &Kit) -> El {
             "retained-map",
             State::map_editor_lens,
             crate::map_authoring::EditActions::<State> {
+                browse: State::map_editor_browse_lens,
+                choice_owner: State::map_edit_choice_owner,
+                choice_catalog_current: State::map_choice_catalog_current,
+                rendered_owner: None,
                 confirm: State::apply_external_draft,
                 discard: State::discard_external_draft,
                 cancel_placement: State::cancel_map_placement,
