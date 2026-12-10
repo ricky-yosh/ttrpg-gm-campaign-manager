@@ -210,3 +210,35 @@ held wire
 The root locked all-feature workspace (332 tests including 70 actual
 CLI journeys), format and strict all-target/all-feature Clippy also
 passed. Both generated Cargo targets were cleaned after verification.
+
+## Actual optimized image-job subset
+
+On the exact [10787c1 optimized stage](native-10787c1-optimized-stage-proof.md),
+the two actual X11 modes of the hybrid image-jobs verifier
+(`scene-cancel-start` and `stop-start`) separately passed, exit zero.
+Independent audit verified the pinned five verifier files against that
+product revision, both staged binaries, 31 unique matching successful
+Stop-mode RPC pairs, and 14 ordered successful Scene-mode request/ACK
+pairs (the older Scene wire shape lacks IDs).
+
+The Stop mode held Start 23 unacknowledged, cleared the actual Player
+window immediately, and sent no Stop or Cancel before release. After
+the same Start ACK, one Stop 26 accepted, then the same image job
+reached status/takeResult with no operation Cancel; the exact retained
+name/path and prepared 53×37 image remained until explicit local
+Discard. The Scene mode accepted one explicit Cancel for the held
+Start identity, no result take or unrelated authoring. Fresh hosts
+opened both packages and asserted one NPC, empty maps/scenes and null
+Live with no asset files. The full raw fresh response bodies are
+source assertions, not retained raw snapshots; the immediate Stop
+window closure is not a separate full Player pixel/tree comparison.
+
+Evidence `/tmp/native-parity-10787c1-optimized-image-actual-modes/evidence`;
+Stop final wire `fe7079ca98124f0e3b0889c29ac56733266de20627ef147cb1cabc236feedeaf`;
+Stop held wire `33d30008fffcb7de763f98b119455b4828a3c4c87cfac5f8106df027b9697fcb`;
+Scene wire `ddbc0cc14c389bb56b1a27467efdf5b779178b3aa8997f024a7863ed86c20d81`.
+The whole seven-mode registered case includes development replay
+arguments, which the optimized public executable correctly refuses.
+Its initial optimized invocation remains nonpassing; the five replay
+modes belong to the separate debug-regression profile. No shipping
+tooling flag was enabled.
