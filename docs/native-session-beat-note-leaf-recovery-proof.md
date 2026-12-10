@@ -20,3 +20,5 @@ Exact source-wire 13 successful matching-ID pairs and detached-wire 28 matching-
 - Native check logs `/tmp/native-parity-session-beat-note-leaf`, root checks `/tmp/native-parity-session-beat-note-leaf-root-check`.
 
 This scoped proof does not establish arbitrary beat/Session rich-note recovery, all specialized/staged drafts, full registry parity, actual owner campaign compatibility, physical screens, release qualification or legacy retirement.
+
+The registered exact-sibling selection separately passed all three cases on the clean `81c0525` source and the same pinned pair: Session beat-title recovery (41.09 s), private Session beat note-leaf recovery (46.12 s), and private Session note-leaf recovery (36.59 s); wrapper aggregate exit 0, report SHA-256 `4e94013abb4dcce29750dd1c2bc2c4d251bdff3173472ce21faf50f828ec41de`. Evidence `/tmp/native-parity-session-beat-note-registered-v2/evidence`. The initial wrapper attempt on a Git archive stopped before any GUI action because the runner requires Git provenance; the fresh detached worktree corrected that setup issue, with no product or verifier change. This confirms registered invocation, not a full current registry.
