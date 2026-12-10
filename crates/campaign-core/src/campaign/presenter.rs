@@ -2297,6 +2297,33 @@ mod tests {
     }
 
     #[test]
+    fn map_projection_reads_shared_typed_image_url_as_plain_image_data() {
+        const SOURCE_URL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAEUlEQVR4nGP4z1D/H4YZkDkAwLMO74j5T2kAAAAASUVORK5CYII=";
+        let mut campaign = campaign();
+        campaign.maps.push(
+            serde_json::from_value(json!({
+                "id":"map-image","name":"Private map","kind":"Region",
+                "image":{"type":"img","url":SOURCE_URL},
+                "width":3,"height":2,"locationIds":[],"pins":[],"party":null
+            }))
+            .unwrap(),
+        );
+        let frame = Frame::project(
+            &Selection::Map {
+                map_id: "map-image".into(),
+            },
+            &campaign,
+            Path::new("."),
+        )
+        .unwrap();
+        let Frame::Map { image, .. } = frame else {
+            panic!("expected projected map frame");
+        };
+        assert!(image.url.starts_with("data:image/webp;base64,"));
+        image.validate().unwrap();
+    }
+
+    #[test]
     fn faction_directory_projects_only_explicit_eligible_relationship_summaries() {
         use super::super::player_links::{Link, Relation};
 
@@ -2942,7 +2969,7 @@ mod tests {
             })).unwrap();
             npc.presentation.portrait = Some(super::super::NpcImage {
                 kind: "img".into(),
-                url: data.clone(),
+                url: data.clone().into(),
             });
             campaign.npcs.push(npc);
         }

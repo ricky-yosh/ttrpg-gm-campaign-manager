@@ -116,13 +116,15 @@ asset cache avoids repeated reads/base64 encoding, not each full image string
 allocation or the saved-snapshot clone. No stage-level profiler established
 which operation dominates the single Open observation.
 
-A further change to immutable shared/content-addressed image representation
-would need to preserve exact full reads, GM edit/Save and independent saved
-Presenter state, verify package asset hashes, and hydrate only the authorized
-selected output. That is a core/storage-representation change, not a safe
-response-only optimization. It remains a separate measured architecture
-follow-up; do not drop full image data or broaden Player projection to shorten
-Open.
+The subsequent [bounded immutable typed URL sharing](native-shared-image-url-proof.md)
+removes the second large String allocation across the accepted/saved Campaign
+clone without changing JSON, storage or Player output. Three alternating clean
+optimized synthetic Open pairs measured median host RSS/HWM 299,376 → 160,908
+KiB (46.25% lower); exact full map reads and all 142 schemas matched. Full initial
+hydration, duplicate URLs within one freshly loaded graph, arbitrary note Value
+image strings, lazy selected media and general performance budgets remain
+separate architecture work. Do not drop full image data or broaden Player
+projection to shorten Open.
 
 ## Narrow private map thumbnail reads
 

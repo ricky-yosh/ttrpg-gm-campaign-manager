@@ -5690,7 +5690,7 @@ impl Session {
             .iter()
             .position(|scene| scene.id == input.scene_id)
             .ok_or_else(|| CoreError::new("not_found", "Scene not found."))?;
-        let folder = if input.image_url == current.scenes[index].image.url {
+        let folder = if input.image_url == current.scenes[index].image.url.as_str() {
             self.storage
                 .as_ref()
                 .map(|storage| storage.folder.as_path())

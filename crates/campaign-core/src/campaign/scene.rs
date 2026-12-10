@@ -73,7 +73,7 @@ impl SceneCue {
             public_title,
             image: NpcImage {
                 kind: "img".into(),
-                url: prepared.data_url,
+                url: prepared.data_url.into(),
             },
             width: prepared.width,
             height: prepared.height,
@@ -217,7 +217,7 @@ pub(super) fn hydrate_library(scenes: &mut [SceneCue], folder: &Path) -> Result<
         remaining = remaining
             .checked_sub(prepared.data_url.len())
             .ok_or("Scene image library exceeds the 64 MiB encoded byte limit.")?;
-        scene.image.url = prepared.data_url;
+        scene.image.url = prepared.data_url.into();
     }
     Ok(())
 }
@@ -295,7 +295,7 @@ mod tests {
         let cue =
             SceneCue::prepare("one".into(), "Scene".into(), None, &valid.data_url, None).unwrap();
         let mut missing = cue.clone();
-        missing.image.url = format!("assets/{}.webp", "0".repeat(64));
+        missing.image.url = format!("assets/{}.webp", "0".repeat(64)).into();
         let mut inline = cue.clone();
         inline.id = "two".into();
         let mut scenes = vec![missing, inline];
@@ -304,7 +304,8 @@ mod tests {
             .contains("Stored scene"));
         // Metadata budget rejects aggregate before any raster decode.
         let mut oversized = cue.clone();
-        oversized.image.url = format!("{HEADER}{}", "A".repeat(MAX_SCENE_URL_BYTES - HEADER.len()));
+        oversized.image.url =
+            format!("{HEADER}{}", "A".repeat(MAX_SCENE_URL_BYTES - HEADER.len())).into();
         let mut many = Vec::new();
         for index in 0..5 {
             let mut item = oversized.clone();

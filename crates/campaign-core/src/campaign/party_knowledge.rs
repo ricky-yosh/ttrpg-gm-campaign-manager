@@ -681,7 +681,10 @@ mod tests {
                 ("second", "Namesake", "Second public description"),
             ]
         );
-        assert_eq!(entries[0].image.unwrap().url, "Public portrait candidate");
+        assert_eq!(
+            entries[0].image.unwrap().url.as_str(),
+            "Public portrait candidate"
+        );
         assert!(entries[1].image.is_none());
         let factions = knowledge
             .known_entries(&campaign, DirectoryKind::Factions)
