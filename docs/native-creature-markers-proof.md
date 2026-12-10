@@ -116,3 +116,10 @@ wire `5b75c96f0de767eababecf5a1ab9fbea328780d8edb15bcab22af573da39d36e`;
 history probes `8cc372829cb8151a5b87c962d949d3746190b0851c7e17d52ec1831979e6578e`;
 verifier `ec3d5d982b78573d0a29fc5dfdf34fe047b9ed29da2cd7a8bd0c2bb495a8bb8c`.
 The registry still includes the private marker lifecycle as a separate case.
+
+The registered selected-case wrapper from clean `8594bb8` passed on
+the same frozen exact pair, 13.41 seconds. Wrapper report
+`f533581372004c3fa3638a2d2f1dafa834aa7037106684a456da240a368437c1`;
+inner report `5c6bd8185b60abf12e218cfec8547857d110f26098e72c232de1931eeb2ca6ec`;
+wire `5d28d815d17d20b36adbeef1acac94784bf2d6b1a5f1f8843d2d37c292cfdab1`.
+Evidence `/tmp/native-parity-8594bb8-creature-recovery-registry/evidence`.
