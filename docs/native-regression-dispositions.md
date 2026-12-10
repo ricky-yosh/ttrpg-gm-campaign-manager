@@ -685,7 +685,7 @@ by any later isolated retest.
 | image-jobs | Original six non-Stop modes passed (including the separate Scene helper proof) then failed before the held Stop/Start setup reached New map. Dynamic admission subsequently identified an unrelated image-preparation cancellation after authoritative Stop. The [exact logical map-image scope correction](native-image-jobs-proof.md#sticky-stop-and-the-exact-unrelated-map-image-owner) passed focused and full Rust checks and all seven actual image-job modes on the corrected product; original frozen failure retained. |
 | map-display | Fixed-time original calibration stopped at one local point, no calibration/measure RPC, and later ruler control absent. A dynamic actual Stage/Play/Pause/calibration/ruler/fog/Save/Resume verifier is in progress. |
 | lifecycle (development fixture) | Actual Apply accepted but fixed-time Save was missed in paused GM capture; committed WAL/GUI evidence retains old saved description, correct old Next, while separate resumed/other captures saved revised description. Dynamic exact disposition in progress. |
-| workspace (development fixture) | Original script exited with missing `split-down-2` before that semantic step; independent diagnosis pending. |
+| workspace (development fixture) | Original script exited with missing `split-down-2` before that semantic step; [complete dynamic actual development-fixture workspace lifecycle](native-workspace-fixture-dynamic-proof.md) separately passed all four scoped journeys. Original failure retained. |
 
 No whole-current or physical/owner-copy release pass follows. The newer
 combined [optimized stage](native-a568047-optimized-stage-proof.md)

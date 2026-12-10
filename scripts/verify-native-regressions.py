@@ -42,7 +42,7 @@ CASES = {
     # Software-rendered X11 exhausted 600 seconds before lifecycle finished.
     # Keep a bounded per-case deadline and never retry or hide a timeout.
     "lifecycle": Case("verify-headless.sh", "bash", timeout=1800, group="shell", development_fixture=True),
-    "workspace": Case("verify-workspace.sh", "bash", timeout=1800, group="shell", development_fixture=True),
+    "workspace": Case("verify-workspace-dynamic-x11.py", "system-python", timeout=1800, group="shell", development_fixture=True),
     "shell-modes": Case("verify-shell-modes-x11.py", "system-python", group="shell"),
     "presenter-auto-mode": Case("verify-presenter-auto-mode-x11.py", "system-python", group="shell", exact_sibling=True),
     "exact-sibling-lifecycle": Case("verify-optimized-candidate-x11.py", "system-python", group="shell", exact_sibling=True),
