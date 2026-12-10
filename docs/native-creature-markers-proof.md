@@ -73,3 +73,46 @@ The proof confirms fictional identity/provenance and generic artwork marker
 metadata only. It does not claim cross-map transfer, full artwork composition,
 external catalog import, actual physical monitor behavior, any tactical
 adjudication, or final distribution/platform parity.
+
+## Dynamic actual-X11 uncertain acknowledgement regression
+
+The separately frozen `81298de` aggregate's older fixed-clock recovery
+journey failed before `creature-catalog-confirm` mounted; no definition
+mutation or malformed acknowledgement was exercised. Its original failed
+result is retained. The registered recovery case now uses the exact
+sibling actual-X11 verifier, with passive fresh-object/settled-wire
+admission before one semantic click per action.
+
+On the frozen exact native `a61d50aeb706931fa33ba78d3236fd90e20f4e247a933d0bb561dc76c7e81075`
+and host `977b478bf384890e525e85e6e6b988d14294c3346a9e6c54c95180d33e876edf`,
+the final dynamic verifier passed on a fresh fictional package. It
+observes one successful definition creation at revision 1, deliberately
+corrupts only its acknowledgement, preserves the private input, requires
+explicit Refresh without retry, and explicit retained-draft Discard
+before the single Save at revision 2. The same-session read-only
+history probes and actual reconciliation response show exactly one
+undo step; Save advances to revision 3 without changing history.
+Fresh raw readback exactly equals the synthetic campaign baseline plus
+the returned definition, and fresh session history is empty. No Player
+window is admitted and `presentation.live` is null; no held physical
+display claim is made.
+
+Independent review verified 31 matching successful app request/ACK
+pairs, four separate read-only probes with disjoint unique IDs, exact
+create parameters (including default reference metadata), one
+reconciliation history ACK and one Save; no retry or instance,
+token or publication mutation. Both exact binary hashes remain unchanged.
+The preceding dynamic v3 reached GUI/close/fresh readback but its final
+probe expected an unrequested creature-list query rather than the actual
+reconciliation `history.status`; v4 corrected that assertion and the
+Save revision boundary, then failed before Review at a remounted object.
+The final v5 waits for the same exact enabled reference/action and
+closed wire in two read-only observations. No semantic action replay or
+unverified aggregate pass is claimed.
+
+Evidence `/tmp/native-parity-creature-recovery-dynamic-v5-actual/evidence`;
+report `2dea241e6078985f2aba1736f6573015c119113725be76b8938d616d86bfd0a3`;
+wire `5b75c96f0de767eababecf5a1ab9fbea328780d8edb15bcab22af573da39d36e`;
+history probes `8cc372829cb8151a5b87c962d949d3746190b0851c7e17d52ec1831979e6578e`;
+verifier `ec3d5d982b78573d0a29fc5dfdf34fe047b9ed29da2cd7a8bd0c2bb495a8bb8c`.
+The registry still includes the private marker lifecycle as a separate case.

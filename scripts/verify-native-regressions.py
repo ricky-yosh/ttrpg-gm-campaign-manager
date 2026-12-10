@@ -131,7 +131,7 @@ CASES = {
     "note-column-range": Case("verify-note-column-range-x11.py", "system-python", timeout=900),
     "note-nested-column-range": Case("verify-note-nested-column-range-x11.py", "system-python", timeout=900),
     "creature-markers": Case("verify-creature-markers.py", group="atlas"),
-    "creature-recovery": Case("verify-creature-recovery.py", group="atlas"),
+    "creature-recovery": Case("verify-creature-recovery-x11.py", "system-python", group="atlas", exact_sibling=True),
     "compound-pin": Case("verify-compound-pin.py", group="atlas"),
     "decorative-outlines": Case("verify-decorative-outlines-x11.py", "system-python", timeout=900, group="atlas"),
     "compound-pin-recovery": Case("verify-compound-pin.py", args=("--recovery",), group="atlas"),
