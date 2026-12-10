@@ -202,9 +202,11 @@ historical receipt detail and earlier references.
   [113 cases: 104 pass](native-regression-dispositions.md#separately-frozen-7387368-113-case-registry--in-progress-targeted-dispositions);
   [119 original cases: 109 pass](native-regression-dispositions.md#separately-frozen-81298de-119-case-registry--completed-original-run)).
   Targeted corrected witnesses do not change those original outcomes.
-  The latest completed clean optimized stage is combined product
-  [a568047](native-a568047-optimized-stage-proof.md), with packaged CLI/GUI
-  startup and 398 actual schema-validated results. The previous immutable
+  The latest completed clean optimized stage is product
+  [10787c1](native-10787c1-optimized-stage-proof.md), with packaged CLI/GUI
+  startup and 398 actual schema-validated results. The earlier combined
+  [a568047 stage](native-a568047-optimized-stage-proof.md) retains its
+  separate evidence. The previous immutable
   product [81298de passed all 29 focused cases](native-81298de-optimized-stage-proof.md).
   A first stage stopped at its disk reserve safeguard; the separate clean retry
   built successfully, validated 400 actual CLI outputs against all 142 schemas,
