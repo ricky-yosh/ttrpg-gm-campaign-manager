@@ -155,8 +155,9 @@ The registry distinguishes three build profiles:
 - `[mode=debug-replay]`: older controlled developer playback/screenshot tests
   that require the debug Rune replay flags; never ship this executable.
 - `[mode=development-fixture]` or `[mode=development-fixture,replay]`:
-  synthetic fixture-enabled builds. The latter also needs debug replay
-  (lifecycle). Never ship these executables.
+  synthetic fixture-enabled builds. The latter is supported for historical
+  fixture journeys that also needed debug replay. The current lifecycle
+  and workspace cases use actual input. Never ship these executables.
 
 Build from one frozen clean checkout and pin the general optimized host plus
 three separate native executables before any journey. One way to make exact

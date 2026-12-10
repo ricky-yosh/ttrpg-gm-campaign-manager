@@ -41,3 +41,43 @@ verifier `cf333e98eb76c86f8797ce4fc06e866adcd2cd3e5c4dc4a42062ecd768d58431`.
 The historical aggregate remains nonpassing. This is historical synthetic
 Linux X11 evidence, not qualification of a current release or physical
 projector. The development fixture remains excluded from shipping builds.
+
+## Ordinary startup, draft and Save journeys on actual input
+
+The later exact 10787c1 development-fixture registered lifecycle
+passed once, then a strict profile rerun failed during its ordinary
+fixed-clock section before the description field was admitted. The
+unchanged actual tail was not reached. The replacement now drives the
+ordinary startup, first Save, pending draft and reopen through settled
+real X11 input too, retaining the existing actual fixture tail unchanged.
+
+The exact combined v2 passed with optimized host
+`a5e6dc61e44f3137d15c2e8b2532f61586dbbeba3e8d245ce3033dacd6375ea4`
+and feature-enabled debug native
+`397e91f2bcbe37218c1e257dd7aff5ea5c4366fe4170947b8b46bc8eceead9fc`.
+Independent audit counted six closed unique successful request/ACK
+streams: 29, 30 and 55 for the ordinary first Save, pending and full
+journeys; 84, 55 and 22 for the unchanged fixture tail (275 total).
+The ordinary journeys separately create new synthetic packages,
+select exact Rook owner, enter the public description, explicitly Save,
+verify the actual pending draft modal and Cancel with no write, and
+either explicitly Close/Discard (durable first description unchanged)
+or explicitly retain/Save, New/Open/Discard and reopen the exact
+retained description. Each independent fresh full raw readback equals
+its accepted Save result. Actual AT-SPI owner and modal witnesses
+replace Rune-only fixed-clock capture keys, without fabricated keys.
+
+The fixture tail again verified private GM edits, held Live and green
+Next, Discard, Resume, OS close, stopped checkpoint, reset blank and
+ordinary paused checkpoint restoration; five held/restore Player
+PNGs were identical. Fresh stopped/paused state and null endpoint
+matched exact accepted data. This does not qualify physical output.
+
+Evidence `/tmp/native-parity-ordinary-lifecycle-v2-actual/evidence`;
+ordinary report `15b340b55c0e2733724a0cf2645cdff92162fc9fe4aae08f7f522787fc75c30a`;
+fixture report `20c0b4ea5b025389bc4d5144f512a244b5643b66fcb0e779a92ef7fc1039cdc6`;
+ordinary verifier `9fc0e046564c0cf8c61bf350b0ac9295839a6997637f38bf31938a3f6fe523b2`;
+shell `fb30e17a1d344049d337356eb59fcbe8de5422d620bd7d5c4d2af787404d0da6`;
+unchanged fixture verifier `cf333e98eb76c86f8797ce4fc06e866adcd2cd3e5c4dc4a42062ecd768d58431`.
+The lifecycle case remains development-fixture-only and no longer
+requires Rune replay tooling. The earlier nonpassing runs are retained.

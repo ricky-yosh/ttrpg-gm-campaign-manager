@@ -68,8 +68,8 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(runner.CASES[key].timeout, 1800)
         self.assertEqual(runner.CASES["records"].timeout, 600)
 
-    def test_explicit_registry_partitions_and_lifecycle_both_capabilities(self):
-        replay = set("lifecycle records search dossiers-inventory item-catalog story-editors rich-structure "
+    def test_explicit_registry_partitions_and_fixture_only_lifecycle(self):
+        replay = set("records search dossiers-inventory item-catalog story-editors rich-structure "
                      "note-images npc-reference capture-origin session-beats session-beats-recovery "
                      "beat-images beat-images-recovery relationships faction-membership compound-pin "
                      "compound-pin-recovery map-authoring image-jobs map-fog public-cards presenter-layers "
@@ -77,7 +77,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual({name for name, case in runner.CASES.items() if case.replay}, replay)
         self.assertEqual({name for name, case in runner.CASES.items() if case.development_fixture},
                          {"lifecycle", "workspace"})
-        self.assertEqual(runner.CASES["lifecycle"].mode_marker, "[mode=development-fixture,replay]")
+        self.assertEqual(runner.CASES["lifecycle"].mode_marker, "[mode=development-fixture]")
         self.assertEqual(runner.CASES["workspace"].mode_marker, "[mode=development-fixture]")
         self.assertEqual(runner.CASES["image-jobs"].mode_marker, "[mode=debug-replay]")
         self.assertEqual(runner.CASES["map-display"].mode_marker, "[mode=release]")
