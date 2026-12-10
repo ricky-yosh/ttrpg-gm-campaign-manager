@@ -6368,6 +6368,140 @@ fn docking_adapter_rejects_stale_geometry_and_hidden_mode_without_host_action() 
     assert!(!ui.dock_allowed());
 }
 #[test]
+fn gm_directory_controls_move_once_between_sidebar_and_toolbar_without_changing_dirty_admission() {
+    use crate::{draft_navigation::Intent, workspace::DirectoryKind};
+    let directory_keys = [
+        "workspace-search",
+        "workspace-archive",
+        "workspace-characters",
+        "workspace-maps",
+        "workspace-locations",
+        "workspace-factions",
+        "workspace-items",
+        "workspace-inventory",
+        "workspace-sessions",
+        "workspace-threads",
+        "workspace-scenes",
+    ];
+    for open in [true, false] {
+        let mut ui = npc_editor_fixture();
+        ui.model
+            .workspace
+            .as_mut()
+            .unwrap()
+            .state
+            .working
+            .sidebar
+            .open = open;
+        // A click must still invoke the existing dirty navigation transition,
+        // not dispatch an immediate host workspace action.
+        ui.model
+            .description
+            .replace_text("Private unresolved local draft");
+        assert!(ui.draft_dirty() && ui.workspace_action_controls_enabled());
+        let mut rt = rune::Runtime::new(ui, crate::view, (1500., 1000.), rune::Env::new(true, 1.));
+        settle_inventory(&mut rt);
+        let elements = rt.elements();
+        for key in directory_keys {
+            assert_eq!(
+                elements
+                    .iter()
+                    .filter(|e| e.key.as_deref() == Some(key) && !e.exiting)
+                    .count(),
+                1,
+                "unique directory action {key}, sidebar open={open}"
+            );
+        }
+        assert_eq!(rt.find("gm-sidebar-directories").is_some(), open);
+        assert_eq!(rt.find("npc-name").is_some(), open);
+        for key in [
+            "workspace-reopen",
+            "workspace-status",
+            "layout-name",
+            "new-layout",
+        ] {
+            assert!(
+                rt.find(key).is_some(),
+                "existing non-directory toolbar action {key}"
+            );
+        }
+
+        let (x, y) = rt
+            .find("workspace-characters")
+            .expect("reachable directory navigation");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle_inventory(&mut rt);
+        let transition = rt
+            .state
+            .draft_transition
+            .as_ref()
+            .expect("explicit dirty decision");
+        assert!(matches!(
+            &transition.intent,
+            Intent::Workspace(WorkspaceAction::Open {
+                destination: Destination::Directory {
+                    directory: DirectoryKind::Characters
+                },
+                pane_id: None,
+            })
+        ));
+        assert!(!transition.waiting());
+        let epoch = transition.epoch;
+        rt.state.confirm_draft_transition(epoch, Decision::Cancel);
+        settle_inventory(&mut rt);
+        assert!(rt.state.draft_transition.is_none());
+        assert_eq!(rt.state.model.revision, 7);
+        assert_eq!(rt.state.description.text, "Private unresolved local draft");
+        assert_eq!(
+            rt.state
+                .model
+                .workspace
+                .as_ref()
+                .unwrap()
+                .workspace_revision,
+            1
+        );
+    }
+}
+
+#[test]
+fn gm_sidebar_directory_actions_stay_mounted_but_reject_during_passive_checkpoint() {
+    let mut ui = npc_editor_fixture();
+    held_edit_test_setup(&mut ui);
+    let release = hold_test_worker(&mut ui);
+    let ticket = mark_test_elapsed(&mut ui);
+    assert!(!ui.workspace_action_controls_enabled());
+    let mut rt = rune::Runtime::new(ui, crate::view, (1500., 1000.), rune::Env::new(true, 1.));
+    settle_inventory(&mut rt);
+    assert!(rt.find("gm-sidebar-directories").is_some());
+    let (x, y) = rt
+        .find("workspace-characters")
+        .expect("mounted disabled sidebar action");
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle_inventory(&mut rt);
+    assert!(rt.state.draft_transition.is_none());
+    assert_eq!(
+        rt.state
+            .model
+            .workspace
+            .as_ref()
+            .unwrap()
+            .workspace_revision,
+        1
+    );
+    assert_eq!(
+        rt.state.worker.as_ref().unwrap().outstanding(),
+        Some(&ticket)
+    );
+    rt.state.heartbeat_pending = None;
+    release_test_worker(&mut rt.state, release);
+}
+
+#[test]
 fn sidebar_scope_rejects_stale_mode_and_dirty_text_and_uses_independent_default() {
     let mut ui = npc_editor_fixture();
     assert_eq!(ui.sidebar_preference().width, 240.);

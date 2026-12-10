@@ -608,6 +608,7 @@ fn lifecycle(state: &State, kit: &Kit) -> El {
     if state.active_path.is_some() {
         toolbar = toolbar.child(
             row()
+                .key("campaign-save-copy-toggle-row")
                 .gap(8.)
                 .center_y()
                 .child(
@@ -631,6 +632,7 @@ fn lifecycle(state: &State, kit: &Kit) -> El {
         if state.show_copy_controls {
             toolbar = toolbar.child(
                 row()
+                    .key("campaign-save-copy-form-row")
                     .gap(8.)
                     .center_y()
                     .child(
@@ -731,17 +733,23 @@ fn roster(state: &State, kit: &Kit) -> El {
             ));
         }
     }
-    col()
-        .key("roster")
-        .w(state.sidebar_width())
-        .h_full()
-        .min_h(0.0)
-        .padding(16.0)
-        .gap(12.0)
-        .fill(tint("#172128"))
-        .child(sidebar_width_buttons(state, kit))
+    // Directory actions keep the same true disabled state as their toolbar
+    // fallback. Do not inert the whole sidebar: the authoritative navigation
+    // button guard owns dirty draft prompts and checkpoint rejection.
+    let guard_legacy = |element: El| {
+        if state.blocked() {
+            element.inert()
+        } else {
+            element
+        }
+    };
+    let mut content = col().key("gm-sidebar-content").w_full().gap(12.);
+    if let Some(directories) = workspace_view::sidebar_directories(state, kit) {
+        content = content.child(directories);
+    }
+    content = content
         .child(heading("Characters"))
-        .child(
+        .child(guard_legacy(
             col()
                 .gap(6.0)
                 .w_full()
@@ -751,16 +759,20 @@ fn roster(state: &State, kit: &Kit) -> El {
                 .child(action_button(kit, "create-npc", "Create NPC", true, |s| {
                     s.report(Model::create_npc)
                 })),
-        )
-        .child(
-            col()
-                .key("character-list")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .child(list),
-        )
+        ))
+        .child(guard_legacy(
+            col().key("character-list").w_full().child(list),
+        ));
+    col()
+        .key("roster")
+        .w(state.sidebar_width())
+        .h_full()
+        .min_h(0.0)
+        .padding(16.0)
+        .gap(12.0)
+        .fill(tint("#172128"))
+        .child(guard_legacy(sidebar_width_buttons(state, kit)))
+        .child(content.grow(1.0).min_h(0.0).scroll(ScrollSpec::default()))
 }
 
 fn npc_private_reference_panel(
@@ -3086,13 +3098,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
     let mut body = row().key("workspace").w_full().grow(1.).min_h(0.);
     if gm {
         if state.sidebar_preference().open {
-            body = body
-                .child(if state.blocked() {
-                    roster(state, &kit).inert()
-                } else {
-                    roster(state, &kit)
-                })
-                .child(sidebar_handle(state));
+            body = body.child(roster(state, &kit)).child(sidebar_handle(state));
         }
         body = body.child(if state.editor_conflict.is_some() {
             state.invalidate_directory_scroll_mount();

@@ -44,6 +44,103 @@ fn button(
         .key(key)
 }
 
+/// Keep the same typed destinations, keys, and dispatch admission in both
+/// placements. The sidebar is the primary GM directory surface; hiding it
+/// retains the compact horizontal fallback without duplicating controls.
+fn directory_actions() -> [(&'static str, &'static str, Destination); 11] {
+    let directory = |directory| Destination::Directory { directory };
+    [
+        (
+            "workspace-search",
+            "Search",
+            directory(DirectoryKind::Search),
+        ),
+        (
+            "workspace-archive",
+            "Archive",
+            directory(DirectoryKind::Archive),
+        ),
+        (
+            "workspace-characters",
+            "Characters",
+            directory(DirectoryKind::Characters),
+        ),
+        ("workspace-maps", "Maps", directory(DirectoryKind::Maps)),
+        (
+            "workspace-locations",
+            "Locations",
+            directory(DirectoryKind::Locations),
+        ),
+        (
+            "workspace-factions",
+            "Factions",
+            directory(DirectoryKind::Factions),
+        ),
+        (
+            "workspace-items",
+            "Item catalog",
+            directory(DirectoryKind::Items),
+        ),
+        (
+            "workspace-inventory",
+            "Inventory",
+            Destination::Inventory {},
+        ),
+        (
+            "workspace-sessions",
+            "Sessions",
+            directory(DirectoryKind::Sessions),
+        ),
+        (
+            "workspace-threads",
+            "Story threads",
+            directory(DirectoryKind::Threads),
+        ),
+        (
+            "workspace-scenes",
+            "Scenes",
+            directory(DirectoryKind::Scenes),
+        ),
+    ]
+}
+
+fn append_directory_actions(mut container: El, state: &State, kit: &Kit) -> El {
+    for (key, label, destination) in directory_actions() {
+        container = container.child(button(
+            state,
+            kit,
+            key,
+            label,
+            false,
+            true,
+            Action::Open {
+                destination,
+                pane_id: None,
+            },
+        ));
+    }
+    container
+}
+
+pub fn sidebar_directories(state: &State, kit: &Kit) -> Option<El> {
+    if state.workspace.is_none() || !state.sidebar_preference().open {
+        return None;
+    }
+    Some(
+        col()
+            .key("gm-sidebar-directories")
+            .w_full()
+            .min_w(0.)
+            .gap(4.)
+            .child(muted("Campaign directories"))
+            .child(append_directory_actions(
+                row().w_full().min_w(0.).gap(2.).flex_wrap(),
+                state,
+                kit,
+            )),
+    )
+}
+
 pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
     let status = state.workspace.as_ref()?;
     let active = status.state.active_layout;
@@ -78,6 +175,24 @@ pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
         }
     }
 
+    let mut navigation = row()
+        .key("workspace-toolbar-navigation")
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .scroll_x()
+        .child(button(
+            state,
+            kit,
+            "workspace-reopen",
+            "Reopen closed tab",
+            false,
+            true,
+            Action::Reopen { disposition: None },
+        ));
+    if !state.sidebar_preference().open {
+        navigation = append_directory_actions(navigation, state, kit);
+    }
     let mut panel = col()
         .key("workspace-toolbar")
         .w_full()
@@ -85,172 +200,7 @@ pub fn toolbar(state: &State, kit: &Kit) -> Option<El> {
         .padding(10.0)
         .fill(tint("#202c33"))
         .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .scroll_x()
-                .child(button(
-                    state,
-                    kit,
-                    "workspace-reopen",
-                    "Reopen closed tab",
-                    false,
-                    true,
-                    Action::Reopen { disposition: None },
-                ))
-                .child(button(
-                    state,
-                    kit,
-                    "workspace-search",
-                    "Search",
-                    false,
-                    true,
-                    Action::Open {
-                        destination: Destination::Directory {
-                            directory: DirectoryKind::Search,
-                        },
-                        pane_id: None,
-                    },
-                ))
-                .child(button(
-                    state,
-                    kit,
-                    "workspace-archive",
-                    "Archive",
-                    false,
-                    true,
-                    Action::Open {
-                        destination: Destination::Directory {
-                            directory: DirectoryKind::Archive,
-                        },
-                        pane_id: None,
-                    },
-                ))
-                .child(button(
-                    state,
-                    kit,
-                    "workspace-characters",
-                    "Characters",
-                    false,
-                    true,
-                    Action::Open {
-                        destination: Destination::Directory {
-                            directory: DirectoryKind::Characters,
-                        },
-                        pane_id: None,
-                    },
-                ))
-                .child(button(
-                    state,
-                    kit,
-                    "workspace-maps",
-                    "Maps",
-                    false,
-                    true,
-                    Action::Open {
-                        destination: Destination::Directory {
-                            directory: DirectoryKind::Maps,
-                        },
-                        pane_id: None,
-                    },
-                ))
-                .child(button(
-                    state,
-                    kit,
-                    "workspace-locations",
-                    "Locations",
-                    false,
-                    true,
-                    Action::Open {
-                        destination: Destination::Directory {
-                            directory: DirectoryKind::Locations,
-                        },
-                        pane_id: None,
-                    },
-                ))
-                .child(button(
-                    state,
-                    kit,
-                    "workspace-factions",
-                    "Factions",
-                    false,
-                    true,
-                    Action::Open {
-                        destination: Destination::Directory {
-                            directory: DirectoryKind::Factions,
-                        },
-                        pane_id: None,
-                    },
-                ))
-                .child(button(
-                    state,
-                    kit,
-                    "workspace-items",
-                    "Item catalog",
-                    false,
-                    true,
-                    Action::Open {
-                        destination: Destination::Directory {
-                            directory: DirectoryKind::Items,
-                        },
-                        pane_id: None,
-                    },
-                ))
-                .child(button(
-                    state,
-                    kit,
-                    "workspace-inventory",
-                    "Inventory",
-                    false,
-                    true,
-                    Action::Open {
-                        destination: Destination::Inventory {},
-                        pane_id: None,
-                    },
-                ))
-                .child(button(
-                    state,
-                    kit,
-                    "workspace-sessions",
-                    "Sessions",
-                    false,
-                    true,
-                    Action::Open {
-                        destination: Destination::Directory {
-                            directory: DirectoryKind::Sessions,
-                        },
-                        pane_id: None,
-                    },
-                ))
-                .child(button(
-                    state,
-                    kit,
-                    "workspace-threads",
-                    "Story threads",
-                    false,
-                    true,
-                    Action::Open {
-                        destination: Destination::Directory {
-                            directory: DirectoryKind::Threads,
-                        },
-                        pane_id: None,
-                    },
-                ))
-                .child(button(
-                    state,
-                    kit,
-                    "workspace-scenes",
-                    "Scenes",
-                    false,
-                    true,
-                    Action::Open {
-                        destination: Destination::Directory {
-                            directory: DirectoryKind::Scenes,
-                        },
-                        pane_id: None,
-                    },
-                ))
+            navigation
                 .child(
                     muted(format!(
                         "Workspace {} · {} · revision {}",
