@@ -154,6 +154,7 @@ CASES = {
     "item-typed-recovery": Case("verify-local-draft-recovery-x11.py", "system-python", args=("--item-rehydrate",), timeout=900, group="recovery", exact_sibling=True),
     "session-quick-capture-recovery": Case("verify-session-quick-capture-recovery-x11.py", "system-python", timeout=900, group="recovery", exact_sibling=True),
     "session-beat-title-recovery": Case("verify-session-beat-title-recovery-x11.py", "system-python", timeout=900, group="recovery", exact_sibling=True),
+    "session-beat-note-leaf-recovery": Case("verify-session-beat-note-leaf-recovery-x11.py", "system-python", timeout=900, group="recovery", exact_sibling=True),
     "session-note-leaf-recovery": Case("verify-session-note-leaf-recovery-x11.py", "system-python", timeout=900, group="recovery", exact_sibling=True),
     "thread-current-note-leaf-recovery": Case("verify-thread-note-leaf-recovery-x11.py", "system-python", args=("--section", "currentSituation"), timeout=900, group="recovery", exact_sibling=True),
     "thread-possibilities-note-leaf-recovery": Case("verify-thread-note-leaf-recovery-x11.py", "system-python", args=("--section", "gmPossibilities"), timeout=900, group="recovery", exact_sibling=True),

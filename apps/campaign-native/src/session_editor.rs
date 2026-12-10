@@ -609,6 +609,81 @@ impl SessionEditor {
         Some((id.to_owned(), baseline.to_owned(), text.to_owned()))
     }
 
+    pub(crate) fn single_dirty_beat_note_leaf(
+        &self,
+    ) -> Option<(String, RecoveryNotePath, String, String)> {
+        if !self.editing
+            || self.capture_dirty()
+            || self.detached_input_dirty()
+            || self.stale_beat_title_dirty()
+            || self.stale_notes.detached_dirty()
+        {
+            return None;
+        }
+        let draft = self.draft.as_ref()?;
+        if draft.title.dirty()
+            || draft.number.dirty()
+            || draft.date.dirty()
+            || draft.previous != draft.original_previous
+            || draft.notes.iter().any(RichNotesEditor::is_dirty)
+        {
+            return None;
+        }
+        let (id, path, baseline, text) = draft.beats.as_ref()?.single_dirty_note_leaf()?;
+        let children = path
+            .steps
+            .into_iter()
+            .map(|step| match step {
+                PathStep::Child(index) => Some(index),
+                PathStep::Caption(_) => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some((
+            id.to_owned(),
+            RecoveryNotePath {
+                root: path.root,
+                children,
+            },
+            baseline,
+            text,
+        ))
+    }
+    pub(crate) fn restore_beat_note_leaf(
+        &mut self,
+        campaign_id: &str,
+        revision: u64,
+        session_id: &str,
+        accepted: &Value,
+        (beat_id, path, baseline, text): (&str, &RecoveryNotePath, &str, &str),
+    ) -> bool {
+        if !self.editing
+            || self.is_dirty()
+            || self.capture_dirty()
+            || self.detached_input_dirty()
+            || !self.matches_owner(campaign_id, revision, session_id, accepted)
+        {
+            return false;
+        }
+        let path = NotePath {
+            root: path.root,
+            steps: path.children.iter().copied().map(PathStep::Child).collect(),
+        };
+        self.draft
+            .as_mut()
+            .and_then(|d| d.beats.as_mut())
+            .is_some_and(|beats| beats.restore_note_leaf(beat_id, &path, baseline, text))
+    }
+    #[cfg(test)]
+    pub(crate) fn test_set_beat_note_leaf(&mut self, id: &str, text: &str) {
+        self.draft
+            .as_mut()
+            .expect("session draft")
+            .beats
+            .as_mut()
+            .expect("beat editor")
+            .test_set_note_leaf(id, text);
+    }
+
     pub(crate) fn detached_input_dirty(&self) -> bool {
         !self.stale_input.text.is_empty() || self.stale_input.is_composing()
     }
@@ -714,6 +789,17 @@ impl SessionEditor {
             .as_mut()
             .expect("beat editor")
             .test_set_title(id, text);
+    }
+    // Recovery capture must bind to the complete exact mounted accepted
+    // Session, not just its ID or an equal leaf on a stale sibling snapshot.
+    pub(crate) fn matches_beat_note_recovery_owner(
+        &self,
+        campaign_id: &str,
+        revision: u64,
+        session_id: &str,
+        accepted: &Value,
+    ) -> bool {
+        self.editing && self.matches_owner(campaign_id, revision, session_id, accepted)
     }
     fn matches_owner(
         &self,

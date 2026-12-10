@@ -2736,6 +2736,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         let item_recovery = state.item_recovery_offer();
         let session_capture_recovery = state.session_capture_recovery_offer();
         let session_beat_title_recovery = state.session_beat_title_recovery_offer();
+        let session_beat_note_leaf_recovery = state.session_beat_note_leaf_recovery_offer();
         let session_note_leaf_recovery = state.session_note_leaf_recovery_offer();
         let thread_reminder_recovery = state.thread_reminder_recovery_offer();
         let thread_note_leaf_recovery = state.thread_note_leaf_recovery_offer();
@@ -2752,6 +2753,8 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                     && State::is_session_capture_recovery_metadata(label))
                 || (session_beat_title_recovery.is_some()
                     && State::is_session_beat_title_recovery_metadata(label))
+                || (session_beat_note_leaf_recovery.is_some()
+                    && State::is_session_beat_note_leaf_recovery_metadata(label))
                 || (session_note_leaf_recovery.is_some()
                     && State::is_session_note_leaf_recovery_metadata(label))
                 || (thread_reminder_recovery.is_some()
@@ -2851,6 +2854,15 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                 "Restore Session beat title",
                 true,
                 move |s| s.restore_session_beat_title_draft(&offer),
+            ));
+        }
+        if let Some(offer) = session_beat_note_leaf_recovery {
+            review = review.child(action_button(
+                &kit,
+                "restore-session-beat-note-leaf-draft",
+                "Restore Session beat private note leaf",
+                true,
+                move |s| s.restore_session_beat_note_leaf_draft(&offer),
             ));
         }
         if let Some(offer) = session_note_leaf_recovery {

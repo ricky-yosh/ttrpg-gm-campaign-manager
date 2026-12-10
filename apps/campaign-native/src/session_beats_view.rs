@@ -5,7 +5,7 @@
 
 use crate::{
     note_image_authoring as media,
-    rich_notes::RichNoteDocument,
+    rich_notes::{NotePath, RichNoteDocument},
     rich_notes_view::{RichNotesEditor, retained_note_view, rich_notes_view_guarded_image},
     thread_origin_view::OriginRef,
 };
@@ -472,6 +472,100 @@ impl Editor {
             beat.title.text.as_str(),
         ))
     }
+    /// One existing literal beat leaf only, with unchanged beat identities,
+    /// ordering, metadata and other note editors. Unsupported structural/media
+    /// drafts remain generic private recovery review, never rehydrated.
+    pub(crate) fn single_dirty_note_leaf(&self) -> Option<(&str, NotePath, String, String)> {
+        if self.removal.is_some()
+            || self.detached_dirty()
+            || self.composing()
+            || self.image_edit_pending()
+            || self.range_edit_pending()
+            || self.beats.len() != self.original["beats"].as_array()?.len()
+            || self.beats.iter().enumerate().any(|(i, b)| {
+                b.original_index != Some(i) || b.title_dirty() || b.status != b.original_status
+            })
+        {
+            return None;
+        }
+        let mut dirty = self
+            .beats
+            .iter()
+            .filter(|b| b.notes.as_ref().is_some_and(RichNotesEditor::is_dirty));
+        let beat = dirty.next()?;
+        if dirty.next().is_some() {
+            return None;
+        }
+        let (path, baseline, text) = beat.notes.as_ref()?.single_dirty_literal_leaf()?;
+        Some((&beat.id, path, baseline, text))
+    }
+    /// Prepare a new clean editor from the exact accepted raw beat note,
+    /// prove the literal path and baseline, then adopt only that local buffer.
+    /// No other mounted beat or source record is changed.
+    pub(crate) fn restore_note_leaf(
+        &mut self,
+        id: &str,
+        path: &NotePath,
+        baseline: &str,
+        text: &str,
+    ) -> bool {
+        if self.is_dirty()
+            || self.composing()
+            || self.removal.is_some()
+            || self.image_edit_pending()
+            || self.range_edit_pending()
+        {
+            return false;
+        }
+        let Ok(index) = self.index(id) else {
+            return false;
+        };
+        let Some(original_index) = self.beats[index].original_index else {
+            return false;
+        };
+        if self.beats[index].notes.is_none()
+            && self.beats.iter().filter(|b| b.notes.is_some()).count() >= MAX_MOUNTED
+        {
+            return false;
+        }
+        let Ok(document) =
+            RichNoteDocument::from_value(self.original["beats"][original_index]["notes"].clone())
+        else {
+            return false;
+        };
+        let mut candidate = RichNotesEditor::new(document);
+        if !candidate.restore_literal_leaf(path, baseline, text) {
+            return false;
+        }
+        let Ok(notes) = candidate.candidate() else {
+            return false;
+        };
+        // Preview the entire accepted Session with exactly this one local
+        // note replacement before adopting any buffer or selection.
+        let Ok(whole) =
+            self.merge_override(&self.scope, &self.original, Some((id, notes.as_value())))
+        else {
+            return false;
+        };
+        if check_session_budget(&whole).is_err() || self.bump().is_err() {
+            return false;
+        }
+        self.selected = Some(id.to_owned());
+        self.page = index / PAGE;
+        self.beats[index].notes = Some(candidate);
+        true
+    }
+    #[cfg(test)]
+    pub(crate) fn test_set_note_leaf(&mut self, id: &str, text: &str) {
+        self.select(id).unwrap();
+        let i = self.index(id).unwrap();
+        self.beats[i]
+            .notes
+            .as_mut()
+            .unwrap()
+            .test_set_first_leaf_text(text);
+    }
+
     /// Restore a reviewed title into an exact clean accepted beat. The baseline
     /// may be nonempty, but must still equal both accepted and mounted values.
     pub(crate) fn restore_title_draft(&mut self, id: &str, baseline: &str, text: &str) -> bool {
@@ -1556,6 +1650,34 @@ mod tests {
         let scope = scope();
         Editor::new(scope.clone(), fixture(), origins(scope), HashSet::new()).unwrap()
     }
+    #[test]
+    fn restored_literal_beat_note_checks_whole_session_budget_before_adopting() {
+        let s = scope();
+        let mut raw = fixture();
+        raw["future"] = json!("");
+        let overhead = serde_json::to_vec(&raw).unwrap().len();
+        raw["future"] = json!("x".repeat(MAX_SESSION_JSON_BYTES - overhead - 4));
+        assert!(check_session_budget(&raw).is_ok());
+        let mut e =
+            Editor::new(s.clone(), raw.clone(), origins(s.clone()), HashSet::new()).unwrap();
+        let guard = e.guard();
+        let path = NotePath::root(0).child(0);
+        assert!(!e.restore_note_leaf(
+            " remove ",
+            &path,
+            "",
+            "recovered text too long for whole session"
+        ));
+        assert_eq!(e.guard(), guard);
+        assert!(e.selected.is_none() && !e.is_dirty());
+        assert_eq!(e.merge(&s, &raw).unwrap(), raw);
+        // A replacement within the residual aggregate budget succeeds.
+        assert!(e.restore_note_leaf(" remove ", &path, "", "ok"));
+        let mut expected = raw.clone();
+        expected["beats"][1]["notes"][0]["children"][0]["text"] = json!("ok");
+        assert_eq!(e.merge(&s, &raw).unwrap(), expected);
+    }
+
     #[test]
     fn read_beats_keep_exact_accepted_notes_and_bound_clean_mounts_across_pages() {
         let s = scope();

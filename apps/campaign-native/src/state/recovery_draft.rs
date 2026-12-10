@@ -17,6 +17,7 @@ const DOSSIER_LABEL: &str = "Native dossier text draft recovery v1";
 const ITEM_LABEL: &str = "Native item typed draft recovery v1";
 const SESSION_CAPTURE_LABEL: &str = "Native session Quick Capture draft recovery v1";
 const SESSION_BEAT_TITLE_LABEL: &str = "Native session beat title draft recovery v1";
+const SESSION_BEAT_NOTE_LABEL: &str = "Native Session beat private note leaf draft recovery v1";
 const SESSION_NOTE_LABEL: &str = "Native Session note leaf draft recovery v1";
 const THREAD_REMINDER_LABEL: &str = "Native Thread player reminder draft recovery v1";
 const THREAD_NOTE_LABEL: &str = "Native Thread private note leaf draft recovery v1";
@@ -185,6 +186,74 @@ impl SessionBeatTitleDraft {
         }
         let (label, envelope) = fields.last()?;
         if label != SESSION_BEAT_TITLE_LABEL || envelope.len() > MAX_PRIVATE_BYTES {
+            return None;
+        }
+        let parsed: Self = serde_json::from_str(envelope).ok()?;
+        (parsed.complete_fields()?.as_slice() == fields).then_some(parsed)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SessionBeatNoteLeafDraft {
+    version: u8,
+    session_id: String,
+    beat_id: String,
+    captured_revision: u64,
+    baseline_record_sha256: String,
+    root: usize,
+    children: Vec<usize>,
+    baseline: String,
+    text: String,
+}
+
+impl SessionBeatNoteLeafDraft {
+    fn valid(&self) -> bool {
+        let valid_id = !self.session_id.is_empty()
+            && self.session_id.len() <= 128
+            && !self.session_id.chars().any(char::is_control);
+        self.version == 1
+            && valid_id
+            && !self.beat_id.is_empty()
+            && self.beat_id.len() <= 128
+            && !self.beat_id.chars().any(char::is_control)
+            && self.captured_revision > 0
+            && self.baseline_record_sha256.len() == 64
+            && self
+                .baseline_record_sha256
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit())
+            && self.root < 4096
+            && self.children.len() <= 64
+            && self.children.iter().all(|index| *index < 4096)
+            && self.baseline.chars().count() <= MAX_SESSION_NOTE_CHARS
+            && self.text.chars().count() <= MAX_SESSION_NOTE_CHARS
+            && self.baseline != self.text
+            && !self.baseline.chars().any(char::is_control)
+            && !self.text.chars().any(char::is_control)
+    }
+    fn complete_fields(&self) -> Option<Vec<(String, String)>> {
+        if !self.valid() {
+            return None;
+        }
+        let owner = format!("Session {{ id: {:?} }}", self.session_id);
+        bounded_private_fields(vec![
+            (
+                format!("{owner}: Beat {} private note leaf", self.beat_id),
+                self.text.clone(),
+            ),
+            (
+                SESSION_BEAT_NOTE_LABEL.into(),
+                serde_json::to_string(self).ok()?,
+            ),
+        ])
+    }
+    fn parse_complete(fields: &[(String, String)]) -> Option<Self> {
+        if fields.len() != 2 {
+            return None;
+        }
+        let (label, envelope) = fields.last()?;
+        if label != SESSION_BEAT_NOTE_LABEL || envelope.len() > MAX_PRIVATE_BYTES {
             return None;
         }
         let parsed: Self = serde_json::from_str(envelope).ok()?;
@@ -569,12 +638,53 @@ pub(crate) struct SessionBeatTitleRecoveryOffer {
     fields_digest: [u8; 32],
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SessionBeatNoteLeafRecoveryOffer {
+    campaign_id: String,
+    session_id: String,
+    beat_id: String,
+    revision: u64,
+    generation: u64,
+    fields_digest: [u8; 32],
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SessionNoteLeafRecoveryOffer {
     campaign_id: String,
     session_id: String,
     revision: u64,
     generation: u64,
     fields_digest: [u8; 32],
+}
+
+fn exact_beat_note_baseline(
+    record: &serde_json::Value,
+    id: &str,
+    path: &RecoveryNotePath,
+    baseline: &str,
+) -> bool {
+    let Some(beats) = record["beats"].as_array() else {
+        return false;
+    };
+    let mut exact = beats.iter().filter(|beat| beat["id"].as_str() == Some(id));
+    let Some(beat) = exact.next() else {
+        return false;
+    };
+    if exact.next().is_some() {
+        return false;
+    }
+    let Ok(doc) = crate::rich_notes::RichNoteDocument::from_value(beat["notes"].clone()) else {
+        return false;
+    };
+    let mut typed = crate::rich_notes::NotePath::root(path.root);
+    for child in &path.children {
+        typed = typed.child(*child);
+    }
+    let mut leaves = doc
+        .text_leaves()
+        .into_iter()
+        .filter(|leaf| leaf.path == typed);
+    leaves.next().is_some_and(|leaf| {
+        leaf.text == baseline && !leaf.caption && leaf.marks == Default::default()
+    }) && leaves.next().is_none()
 }
 
 impl State {
@@ -815,6 +925,67 @@ impl State {
                 Sha256::digest(serde_json::to_vec(&accepted.record).ok()?)
             ),
             baseline_title,
+            text,
+        }
+        .complete_fields()
+    }
+
+    pub(super) fn capture_session_beat_note_leaf_recovery(&self) -> Option<Vec<(String, String)>> {
+        if !self.session_editor.editing()
+            || self
+                .record_editor_dirty_excluding(Some(RecoveryEditorExclusion::SessionBeatNoteLeaf))
+            || self.model.npc_draft_dirty()
+            || self.model.map_label_dirty()
+            || self.stale_description.is_composing()
+            || !self.stale_description.text.is_empty()
+            || !self.retired_host_texts.is_empty()
+            || self.recovery_draft.is_some()
+            || self.editor_conflict.is_some()
+            || self.recovered_review_campaign.is_some()
+            || self.artwork_editor.guard().is_some()
+            || self.model.active()
+            || self.busy()
+            || self.stop_requested
+            || self.show_relationships
+            || self.show_session_places
+            || self.session_places_dirty()
+        {
+            return None;
+        }
+        let (beat_id, path, baseline, text) = self.session_editor.single_dirty_beat_note_leaf()?;
+        let campaign = self.campaign.as_ref()?;
+        let accepted = self.loaded_editor.as_ref()?;
+        let EditorTarget::Session { id } = &accepted.target else {
+            return None;
+        };
+        if campaign.id != accepted.campaign_id
+            || campaign.id != self.session_editor.identity()?.0
+            || id != self.session_editor.identity()?.1
+            || accepted.revision != self.revision
+            || !self.session_editor.matches_beat_note_recovery_owner(
+                &campaign.id,
+                self.revision,
+                id,
+                &accepted.record,
+            )
+            || !exact_beat_note_baseline(&accepted.record, &beat_id, &path, &baseline)
+            || self.model.focused_editor_target().as_ref() != Some(&accepted.target)
+            || campaign.is_archived("session", id)
+        {
+            return None;
+        }
+        SessionBeatNoteLeafDraft {
+            version: 1,
+            session_id: id.clone(),
+            beat_id,
+            captured_revision: self.revision,
+            baseline_record_sha256: format!(
+                "{:x}",
+                Sha256::digest(serde_json::to_vec(&accepted.record).ok()?)
+            ),
+            root: path.root,
+            children: path.children,
+            baseline,
             text,
         }
         .complete_fields()
@@ -1493,6 +1664,129 @@ impl State {
             "Session beat title restored locally. Review or cancel; nothing submitted.".into();
     }
 
+    fn eligible_session_beat_note_leaf_recovery(
+        &self,
+    ) -> Option<(SessionBeatNoteLeafRecoveryOffer, SessionBeatNoteLeafDraft)> {
+        if !self.recovered_text_context_eligible() {
+            return None;
+        }
+        let recovery = SessionBeatNoteLeafDraft::parse_complete(&self.retired_host_texts)?;
+        let campaign = self.campaign.as_ref()?;
+        let accepted = self.loaded_editor.as_ref()?;
+        let target = EditorTarget::Session {
+            id: recovery.session_id.clone(),
+        };
+        let path = RecoveryNotePath {
+            root: recovery.root,
+            children: recovery.children.clone(),
+        };
+        if !exact_beat_note_baseline(
+            &accepted.record,
+            &recovery.beat_id,
+            &path,
+            &recovery.baseline,
+        ) {
+            return None;
+        }
+        if self.recovered_review_revision != Some(recovery.captured_revision)
+            || accepted.campaign_id != campaign.id
+            || accepted.revision != self.revision
+            || accepted.target != target
+            || recovery.baseline_record_sha256
+                != format!(
+                    "{:x}",
+                    Sha256::digest(serde_json::to_vec(&accepted.record).ok()?)
+                )
+            || self.model.focused_editor_target().as_ref() != Some(&target)
+            || campaign.is_archived("session", &recovery.session_id)
+            || self.artwork_editor.guard().is_some()
+            || self.show_relationships
+            || self.show_session_places
+            || self.session_places_dirty()
+            || self.session_editor.detached_input_dirty()
+            || !self.session_editor.matches_clean_capture_owner(
+                &campaign.id,
+                self.revision,
+                &recovery.session_id,
+                &accepted.record,
+            )
+        {
+            return None;
+        }
+        let fields_digest =
+            Sha256::digest(serde_json::to_vec(&self.retired_host_texts).ok()?).into();
+        Some((
+            SessionBeatNoteLeafRecoveryOffer {
+                campaign_id: campaign.id.clone(),
+                session_id: recovery.session_id.clone(),
+                beat_id: recovery.beat_id.clone(),
+                revision: self.revision,
+                generation: self.editor_generation,
+                fields_digest,
+            },
+            recovery,
+        ))
+    }
+
+    pub(crate) fn session_beat_note_leaf_recovery_offer(
+        &self,
+    ) -> Option<SessionBeatNoteLeafRecoveryOffer> {
+        self.eligible_session_beat_note_leaf_recovery()
+            .map(|(offer, _)| offer)
+    }
+    #[cfg(test)]
+    pub(crate) fn stale_session_beat_note_leaf_offer_for_test(
+        &self,
+    ) -> Option<SessionBeatNoteLeafRecoveryOffer> {
+        self.session_beat_note_leaf_recovery_offer()
+            .map(|offer| SessionBeatNoteLeafRecoveryOffer {
+                generation: offer.generation.wrapping_add(1),
+                ..offer
+            })
+    }
+    pub(crate) fn is_session_beat_note_leaf_recovery_metadata(label: &str) -> bool {
+        label == SESSION_BEAT_NOTE_LABEL
+    }
+    pub(crate) fn restore_session_beat_note_leaf_draft(
+        &mut self,
+        expected: &SessionBeatNoteLeafRecoveryOffer,
+    ) {
+        let Some((offer, recovery)) = self.eligible_session_beat_note_leaf_recovery() else {
+            return;
+        };
+        if &offer != expected {
+            return;
+        }
+        let Some(accepted) = self.loaded_editor.as_ref().map(|a| a.record.clone()) else {
+            return;
+        };
+        let retained = std::mem::take(&mut self.retired_host_texts);
+        let campaign = self.recovered_review_campaign.take();
+        let source_revision = self.recovered_review_revision.take();
+        self.edit_session_mode();
+        let path = RecoveryNotePath {
+            root: recovery.root,
+            children: recovery.children,
+        };
+        if !self.session_editor.restore_beat_note_leaf(
+            &offer.campaign_id,
+            offer.revision,
+            &offer.session_id,
+            &accepted,
+            (&offer.beat_id, &path, &recovery.baseline, &recovery.text),
+        ) {
+            self.read_session_mode();
+            self.retired_host_texts = retained;
+            self.recovered_review_campaign = campaign;
+            self.recovered_review_revision = source_revision;
+            return;
+        }
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        self.model.external_draft_dirty = self.external_dirty();
+        self.model.status =
+            "Session beat note text restored locally. Review or cancel; nothing submitted.".into();
+    }
+
     fn eligible_session_note_leaf_recovery(
         &self,
     ) -> Option<(SessionNoteLeafRecoveryOffer, SessionNoteLeafDraft)> {
@@ -2125,6 +2419,84 @@ mod tests {
             .complete_fields()
             .is_none()
         );
+    }
+
+    #[test]
+    fn session_beat_note_leaf_envelope_is_exact_and_bounded() {
+        let draft = SessionBeatNoteLeafDraft {
+            version: 1,
+            session_id: " exact Session ".into(),
+            beat_id: " exact beat ".into(),
+            captured_revision: 7,
+            baseline_record_sha256: "a".repeat(64),
+            root: 0,
+            children: vec![0],
+            baseline: "Accepted private".into(),
+            text: "Recovered private".into(),
+        };
+        let fields = draft.complete_fields().unwrap();
+        assert_eq!(
+            SessionBeatNoteLeafDraft::parse_complete(&fields),
+            Some(draft.clone())
+        );
+        for wrong in [
+            SessionBeatNoteLeafDraft {
+                beat_id: "".into(),
+                ..draft.clone()
+            },
+            SessionBeatNoteLeafDraft {
+                children: vec![4096],
+                ..draft.clone()
+            },
+            SessionBeatNoteLeafDraft {
+                text: "not\na literal".into(),
+                ..draft.clone()
+            },
+            SessionBeatNoteLeafDraft {
+                text: "x".repeat(MAX_SESSION_NOTE_CHARS + 1),
+                ..draft.clone()
+            },
+        ] {
+            assert!(wrong.complete_fields().is_none());
+        }
+        let mut mixed = fields.clone();
+        mixed.push(("extra".into(), "text".into()));
+        assert!(SessionBeatNoteLeafDraft::parse_complete(&mixed).is_none());
+        let mut wrong = fields.clone();
+        wrong[0].1 = "other".into();
+        assert!(SessionBeatNoteLeafDraft::parse_complete(&wrong).is_none());
+        let mut record = serde_json::json!({"beats":[{"id":draft.beat_id,"notes":[{"type":"p","children":[{"text":"Accepted private"}]}]}]});
+        let path = RecoveryNotePath {
+            root: 0,
+            children: vec![0],
+        };
+        assert!(exact_beat_note_baseline(
+            &record,
+            " exact beat ",
+            &path,
+            "Accepted private"
+        ));
+        assert!(!exact_beat_note_baseline(
+            &record,
+            "exact beat",
+            &path,
+            "Accepted private"
+        ));
+        record["beats"][0]["notes"][0]["children"][0]["bold"] = serde_json::json!(true);
+        assert!(!exact_beat_note_baseline(
+            &record,
+            " exact beat ",
+            &path,
+            "Accepted private"
+        ));
+        let duplicate = record["beats"][0].clone();
+        record["beats"].as_array_mut().unwrap().push(duplicate);
+        assert!(!exact_beat_note_baseline(
+            &record,
+            " exact beat ",
+            &path,
+            "Accepted private"
+        ));
     }
 
     #[test]

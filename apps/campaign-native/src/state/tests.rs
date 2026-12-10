@@ -7835,6 +7835,229 @@ fn session_beat_title_recovery_fixture(text: &str) -> State {
     ui
 }
 
+fn session_beat_note_leaf_fixture() -> State {
+    let mut ui = session_place_fixture();
+    ui.toggle_session_places();
+    let mut accepted = ui.model.editor_record.clone().unwrap();
+    accepted.record["beats"] = serde_json::json!([
+        {"id":"beat-1","title":"Existing beat","status":"planned","notes":[{"type":"p","children":[{"text":"Accepted private"}]},{"type":"future","children":[{"text":"KEEP OPAQUE"}],"extra":{"exact":[false,0,null]}}],"place":null},
+        {"id":"beat-2","title":"Twin beat","status":"happened","notes":[{"type":"p","children":[{"text":"Other private","bold":true}]}],"place":null}
+    ]);
+    ui.model.editor_record = Some(accepted);
+    ui.session_editor.clear().unwrap();
+    ui.loaded_editor = None;
+    ui.sync_editors(false).unwrap();
+    ui.edit_session_mode();
+    assert!(ui.session_editor.editing());
+    ui
+}
+fn recovered_session_beat_note_leaf_fixture() -> State {
+    let mut ui = session_beat_note_leaf_fixture();
+    ui.session_editor
+        .test_set_beat_note_leaf("beat-1", "Recovered private");
+    let fields = ui
+        .capture_session_beat_note_leaf_recovery()
+        .expect("sole private beat leaf");
+    ui.session_editor.discard();
+    ui.read_session_mode();
+    mark_recovered_text_review(&mut ui, fields);
+    ui.recovered_review_revision = Some(7);
+    ui
+}
+#[test]
+fn state_session_beat_note_leaf_recovery_only_one_literal_and_exact_local_restore() {
+    let mut ui = recovered_session_beat_note_leaf_fixture();
+    let accepted = ui.loaded_editor.as_ref().unwrap().record.clone();
+    let fields = ui.retired_host_texts.clone();
+    let stale = ui.stale_session_beat_note_leaf_offer_for_test().unwrap();
+    ui.restore_session_beat_note_leaf_draft(&stale);
+    assert_eq!(ui.retired_host_texts, fields);
+    assert!(!ui.session_editor.editing());
+    let offer = ui.session_beat_note_leaf_recovery_offer().unwrap();
+    ui.restore_session_beat_note_leaf_draft(&offer);
+    assert!(ui.session_editor.editing() && ui.retired_host_texts.is_empty());
+    let mut expected = accepted.clone();
+    expected["beats"][0]["notes"][0]["children"][0]["text"] =
+        serde_json::json!("Recovered private");
+    let candidate = ui
+        .session_editor
+        .candidate("campaign", ui.revision)
+        .unwrap();
+    assert_eq!(candidate.session(), &expected);
+    assert_eq!(ui.loaded_editor.as_ref().unwrap().record, accepted);
+    assert!(ui.worker.is_none() && ui.model.host.is_none());
+    let recaptured = ui.capture_session_beat_note_leaf_recovery().unwrap();
+    assert_eq!(recaptured[0].1, "Recovered private");
+}
+#[test]
+fn state_session_beat_note_leaf_recovery_rejects_mixed() {
+    let mut mixed = session_beat_note_leaf_fixture();
+    mixed
+        .session_editor
+        .test_set_beat_note_leaf("beat-1", "Recovered private");
+    mixed
+        .session_editor
+        .test_set_beat_title("beat-1", "Changed title");
+    assert!(mixed.capture_session_beat_note_leaf_recovery().is_none());
+}
+#[test]
+fn state_session_beat_note_leaf_recovery_rejects_stale_mount() {
+    // Capture may not combine a stale mounted accepted owner with a fresh
+    // State raw record even when the exact target leaf itself is unchanged.
+    let mut stale_mount = session_beat_note_leaf_fixture();
+    stale_mount
+        .session_editor
+        .test_set_beat_note_leaf("beat-1", "Recovered private");
+    stale_mount.loaded_editor.as_mut().unwrap().record["beats"][1]["title"] =
+        serde_json::json!("Changed accepted sibling");
+    assert!(
+        stale_mount
+            .capture_session_beat_note_leaf_recovery()
+            .is_none()
+    );
+}
+#[test]
+fn state_session_beat_note_leaf_recovery_rejects_marked() {
+    let mut marked = session_beat_note_leaf_fixture();
+    marked
+        .session_editor
+        .test_set_beat_note_leaf("beat-2", "Changed marked leaf");
+    assert!(marked.capture_session_beat_note_leaf_recovery().is_none());
+}
+#[test]
+fn state_session_beat_note_leaf_recovery_rejects_changed_source() {
+    let mut wrong = recovered_session_beat_note_leaf_fixture();
+    let old = wrong.session_beat_note_leaf_recovery_offer().unwrap();
+    wrong.loaded_editor.as_mut().unwrap().record["beats"][1]["title"] =
+        serde_json::json!("Changed sibling");
+    assert!(wrong.session_beat_note_leaf_recovery_offer().is_none());
+    let retained = wrong.retired_host_texts.clone();
+    wrong.restore_session_beat_note_leaf_draft(&old);
+    assert_eq!(wrong.retired_host_texts, retained);
+    assert!(!wrong.session_editor.editing());
+}
+#[test]
+fn state_session_beat_note_leaf_recovery_rejects_wrong_revision() {
+    let mut bad = recovered_session_beat_note_leaf_fixture();
+    bad.recovered_review_revision = Some(6);
+    assert!(bad.session_beat_note_leaf_recovery_offer().is_none());
+}
+#[test]
+fn state_session_beat_note_leaf_recovery_actual_rune_input_and_ime_guard() {
+    let ui = session_beat_note_leaf_fixture();
+    let mut runtime = rune::Runtime::new(
+        ui,
+        session_beat_edit_recovery_view,
+        (1200., 2200.),
+        rune::Env::new(true, 1.),
+    );
+    settle_inventory(&mut runtime);
+    for key in ["session-beats-row-0", "session-beats-notes-leaf-0-c0"] {
+        let (x, y) = runtime.find(key).unwrap();
+        runtime.pointer_move(x, y);
+        runtime.pointer_down(x, y);
+        runtime.pointer_up(x, y);
+        settle_inventory(&mut runtime);
+    }
+    runtime.paste(" recovered");
+    settle_inventory(&mut runtime);
+    assert!(
+        runtime
+            .state
+            .capture_session_beat_note_leaf_recovery()
+            .is_some()
+    );
+    runtime.ime(rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+    settle_inventory(&mut runtime);
+    assert!(
+        runtime
+            .state
+            .capture_session_beat_note_leaf_recovery()
+            .is_none()
+    );
+}
+
+#[test]
+fn state_session_beat_note_leaf_recovery_actual_review_restore_click() {
+    let ui = recovered_session_beat_note_leaf_fixture();
+    let accepted = ui.loaded_editor.as_ref().unwrap().record.clone();
+    let mut runtime = rune::Runtime::new(ui, crate::view, (1500., 2200.), rune::Env::new(true, 1.));
+    settle_inventory(&mut runtime);
+    assert!(
+        runtime
+            .find("restore-session-beat-note-leaf-draft")
+            .is_some()
+    );
+    assert!(runtime.accessibility_action(
+        "restore-session-beat-note-leaf-draft",
+        rune::accesskit::Action::Click,
+        None
+    ));
+    settle_inventory(&mut runtime);
+    assert!(runtime.state.session_editor.editing());
+    assert!(runtime.state.retired_host_texts.is_empty());
+    assert!(
+        runtime
+            .find("restore-session-beat-note-leaf-draft")
+            .is_none()
+    );
+    let mut expected = accepted.clone();
+    expected["beats"][0]["notes"][0]["children"][0]["text"] =
+        serde_json::json!("Recovered private");
+    assert_eq!(
+        runtime
+            .state
+            .session_editor
+            .candidate("campaign", runtime.state.revision)
+            .unwrap()
+            .session(),
+        &expected
+    );
+    assert_eq!(
+        runtime.state.loaded_editor.as_ref().unwrap().record,
+        accepted
+    );
+    assert!(runtime.state.worker.is_none() && runtime.state.model.host.is_none());
+}
+
+#[test]
+fn state_session_beat_note_leaf_recovery_aggregate_refusal_retains_review_exactly() {
+    let mut ui = session_beat_note_leaf_fixture();
+    ui.session_editor.discard();
+    ui.read_session_mode();
+    let mut accepted = ui.model.editor_record.clone().unwrap();
+    accepted.record["future"] = serde_json::json!("");
+    let overhead = serde_json::to_vec(&accepted.record).unwrap().len();
+    // Match the existing whole-session envelope limit without exporting
+    // unrelated editor constants. Leave only four extra encoded bytes.
+    let limit = 16 * 1024 * 1024 - 1024;
+    accepted.record["future"] = serde_json::json!("x".repeat(limit - overhead - 4));
+    ui.model.editor_record = Some(accepted.clone());
+    ui.session_editor.clear().unwrap();
+    ui.loaded_editor = None;
+    ui.sync_editors(false).unwrap();
+    ui.edit_session_mode();
+    ui.session_editor
+        .test_set_beat_note_leaf("beat-1", "Recovered private text too long");
+    // Capture preserves even an intermediate local value which ordinary
+    // Apply would reject, but this specialized restore must not adopt it.
+    let fields = ui
+        .capture_session_beat_note_leaf_recovery()
+        .expect("exact private recovery envelope");
+    ui.session_editor.discard();
+    ui.read_session_mode();
+    mark_recovered_text_review(&mut ui, fields.clone());
+    ui.recovered_review_revision = Some(7);
+    let offer = ui
+        .session_beat_note_leaf_recovery_offer()
+        .expect("validated review before aggregate preflight");
+    ui.restore_session_beat_note_leaf_draft(&offer);
+    assert_eq!(ui.retired_host_texts, fields);
+    assert!(!ui.session_editor.editing());
+    assert_eq!(ui.loaded_editor.as_ref().unwrap().record, accepted.record);
+    assert!(ui.worker.is_none() && ui.model.host.is_none());
+}
+
 fn session_note_leaf_recovery_fixture(text: &str) -> State {
     use serde_json::json;
     let mut ui = session_place_fixture();
