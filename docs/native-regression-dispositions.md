@@ -525,3 +525,32 @@ and trees contained no private canaries. Wire SHA-256
 `2021e5303869afedd81853427900c843c30c396fa57a59ebd5814858c78b477e`.
 No product binary changed. Evidence:
 `/tmp/native-parity-81298de-continuous-save-v2-actual/evidence`.
+
+### Frozen `dea4cb2` map pager registered-repeat geometry
+
+The initial exact selected proof passed, but the clean registered repeat
+failed because mounted accessibility keys did not track actual visible list
+geometry and the top/bottom controls could not all be visible simultaneously.
+Subsequent diagnostic attempts remain separately recorded as failures; they
+are not a replacement aggregate. The corrected verifier collects the complete
+union of fully contained page rows with exact captions, detects real geometry
+movement and bounds repeated stalls, uses visible list wheel anchors outside
+every mounted map canvas, and separately witnesses the top toggle and bottom
+disabled confirmation controls for the same selected tab. A read-only relay
+readiness check accepts an empty procps child list only while the native
+process is alive. No semantic action is replayed.
+
+The exact executable-pair repeat passed (host `977b478b`, native `5ab9d58b`,
+verifier `c07acfe56644d7bb15a9d02558a9278eccd4e4116de05907e92a48e7051a4eb6`,
+report `9e5334543dd7d56477443fe483a8ef0c3e7a5bd005c4df7c698981c1c3644eb5`).
+Independent audit confirmed 53 admitted actions, 179 uniquely paired
+successful requests, one map.update ID 134 (revision 1 to 2), one explicit
+Save, exact late duplicate location and destination IDs, retained witness
+pin and 264 maps in raw readback. The three pending negative witnesses
+prove discard, cancel and applied absence on the same source tab.
+All four Player trees contain no private canaries and four PNGs are
+byte-identical. Wire SHA-256
+`0f74c97d19fc0e84428bb07df1ee88b95fca549763d456a9813e083291d7d7fd`.
+Evidence: `/tmp/native-parity-dea4cb2-map-pager-v8-exec-actual/evidence`.
+This is a focused regression correction; no product binary changed and no
+full registered-suite pass is claimed.

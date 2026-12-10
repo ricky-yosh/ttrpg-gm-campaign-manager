@@ -71,7 +71,7 @@ PROPERTIES = "org.freedesktop.DBus.Properties"
 DBUS = "org.freedesktop.DBus"
 DBUS_PATH = "/org/freedesktop/DBus"
 REGISTRY = ("org.a11y.atspi.Registry", "/org/a11y/atspi/accessible/root")
-ENABLED, FOCUSED = 8, 12
+ENABLED, FOCUSED, SELECTED = 8, 12, 23
 PROCESSES, LOGS = [], []
 
 
@@ -245,7 +245,21 @@ def main():
                          stdout=log("native.log"),stderr=subprocess.STDOUT)
             assert os.path.samefile(f"/proc/{native.pid}/exe",NATIVE)
             def exact_relay_child():
-                for pid in subprocess.check_output(["ps","-o","pid=","--ppid",str(native.pid)],text=True).split():
+                if native.poll() is not None:
+                    raise RuntimeError(f"native exited before its exact relay child appeared: {native.returncode}")
+                parent_rows=subprocess.run(["ps","-o","pid=","--ppid",str(native.pid)],
+                                           text=True,capture_output=True,check=False)
+                # procps returns status 1 when the live native process has no
+                # children yet. That is a pending readiness observation.
+                if not parent_rows.stdout.strip():
+                    if native.poll() is not None:
+                        raise RuntimeError(f"native exited before its exact relay child appeared: {native.returncode}")
+                    if parent_rows.returncode not in (0,1):
+                        raise RuntimeError(f"could not inspect native child readiness: {parent_rows.stderr.strip()}")
+                    return None
+                if parent_rows.returncode != 0:
+                    raise RuntimeError(f"could not inspect native children: {parent_rows.stderr.strip()}")
+                for pid in parent_rows.stdout.split():
                     try:
                         relay_argv=Path(f"/proc/{pid}/cmdline").read_bytes().rstrip(b"\0").split(b"\0")
                         if relay_argv[1:]!=[os.fsencode(Path(__file__).resolve()),b"serve"]:continue
@@ -309,6 +323,25 @@ def main():
                     matches=light_rows().get(key,[])
                     return node(access,matches[0][0]) if len(matches)==1 else None
                 return wait(unique,"unique current ref: "+key)
+            def component_rect(ref):
+                assert COMPONENT in call(access,ref,A,"GetInterfaces")[0],ref
+                x,y,w,h=call(access,ref,COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0]
+                rect=tuple(float(v) for v in (x,y,w,h))
+                assert all(v>=0 for v in rect) and rect[2]>0 and rect[3]>0,(ref,rect)
+                return rect
+            def intersection_area(rect,viewport):
+                x,y,w,h=rect;vx,vy,vw,vh=viewport
+                return max(0.,min(x+w,vx+vw)-max(x,vx))*max(0.,min(y+h,vy+vh)-max(y,vy))
+            def fully_inside(rect,viewport):
+                x,y,w,h=rect;vx,vy,vw,vh=viewport
+                return (w>0 and h>0 and x>=vx and y>=vy
+                        and x+w<=vx+vw and y+h<=vy+vh)
+            def observed_rect(ref):
+                try:
+                    x,y,w,h=call(access,ref,COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0]
+                    rect=tuple(float(v) for v in (x,y,w,h))
+                    return rect if rect[2]>0 and rect[3]>0 else None
+                except GLib.Error:return None
             dispatches=[]
             def click(key,expected_name=None):
                 if key.startswith("map-edit-"):
@@ -408,28 +441,168 @@ def main():
             pane_state=next(x["saved"] for x in accepted_workspace["state"]["layouts"] if x["id"]==active_layout)
             focused_pane=pane_state["focusedPane"]
             viewport_key=f"pane-{focused_pane}-viewport"
+            scroll_observations=[]
+            scroll_context={"sourceMapId":ids["map"]}
+            def save_scroll_observations():
+                (OUT/"scroll-observations.json").write_text(
+                    json.dumps(dict(context=scroll_context,observations=scroll_observations),
+                               indent=2,ensure_ascii=False)+"\n")
+            def workspace_nodes(value):
+                if isinstance(value,dict):
+                    yield value
+                    for child in value.values():
+                        yield from workspace_nodes(child)
+                elif isinstance(value,list):
+                    for child in value:
+                        yield from workspace_nodes(child)
+            focused_nodes=[n for n in workspace_nodes(pane_state["tree"])
+                           if n.get("kind")=="pane" and n.get("id")==focused_pane]
+            assert len(focused_nodes)==1,focused_nodes
+            focused_node=focused_nodes[0]
+            active_tab_id=focused_node["activeTab"]
+            active_tabs=[t for t in focused_node["tabs"] if t["id"]==active_tab_id]
+            assert len(active_tabs)==1 and active_tabs[0]["destination"]==dict(
+                kind="record",recordKind="map",recordId=ids["map"]),active_tabs
+            source_tab_key=f"t-tab-{active_tab_id}"
+            scroll_context["sourceTabKey"]=source_tab_key
             click("toggle-map-authoring")
             wait(lambda:keyed("map-edit-attach-page-next"),"paged authoring ready")
             checkpoints={}
+            pending_witnesses=[]
+            def save_pending_witnesses():
+                (OUT/"placement-negative-witnesses.json").write_text(
+                    json.dumps(dict(context=scroll_context,witnesses=pending_witnesses),
+                               indent=2,ensure_ascii=False)+"\n")
             def checkpoint(label):
                 rows=wait(settled_wire,"closed successful native wire prefix")
                 checkpoints[label]=len(rows)
                 (OUT/"wire-checkpoints.json").write_text(json.dumps(checkpoints,indent=2)+"\n")
                 return rows
-            def pending_absent():
+            def visible_exact(key,current=None):
+                if current is None:current=gm_rows()
+                rows=[r for r in current if r["id"]==key]
+                if len(rows)!=1:return None
+                row=rows[0]
+                rect=component_rect(row["ref"])
+                view_rows=[r for r in current if r["id"]==viewport_key]
+                if len(view_rows)!=1:return None
+                viewport=component_rect(view_rows[0]["ref"])
+                if not fully_inside(rect,viewport):return None
+                return row
+            def pending_absent(expected_status=None):
+                # The toggle is at the top of the pane while placement
+                # controls are at the bottom. Capture separate fresh,
+                # geometry-backed observations with only local pane scrolling
+                # between them; no semantic control dispatch may intervene.
                 scroll_control_into_view("toggle-map-authoring")
-                toggle=keyed("toggle-map-authoring")
-                if toggle["name"]!="Close map editing": return False
+                top=gm_rows()
+                tabs=[r for r in top if r["id"]==source_tab_key]
+                toggles=[r for r in top if r["id"]=="toggle-map-authoring"]
+                toggle=visible_exact("toggle-map-authoring",top)
+                if (len(tabs)!=1 or tabs[0]["name"]!=source["name"]
+                        or SELECTED not in tabs[0]["states"] or len(toggles)!=1
+                        or toggles[0]["name"]!="Close map editing" or toggle is None):
+                    return False
+                # Capture the top-snapshot extents before scrolling. AT-SPI
+                # references can be remounted or become unavailable when the
+                # pane moves to its bottom controls.
+                top_viewport=[r for r in top if r["id"]==viewport_key]
+                assert len(top_viewport)==1
+                top_geometry=dict(
+                    viewportRect=component_rect(top_viewport[0]["ref"]),
+                    sourceTabRect=component_rect(tabs[0]["ref"]),
+                    toggleRect=component_rect(toggle["ref"]))
+                top_dispatch_count=len(dispatches)
                 scroll_control_into_view("map-edit-confirm-placement")
-                confirm=keyed("map-edit-confirm-placement")
-                cancel=keyed("map-edit-cancel-placement")
+                scroll_control_into_view("map-edit-cancel-placement")
+                bottom=gm_rows()
+                tabs2=[r for r in bottom if r["id"]==source_tab_key]
+                confirm=visible_exact("map-edit-confirm-placement",bottom)
+                cancel=visible_exact("map-edit-cancel-placement",bottom)
+                status=next((r for r in bottom if r["id"]=="status"),None)
+                exact_tab=(len(tabs2)==1 and tabs2[0]["name"]==source["name"]
+                           and SELECTED in tabs2[0]["states"])
+                # The exact selected source tab and open-editor toggle are
+                # witnessed at the top; exact same tab plus disabled,
+                # viewport-visible controls and no ghost are witnessed at
+                # the bottom. Never infer absence from clipping.
+                valid=(exact_tab and confirm is not None and cancel is not None
+                       and status is not None
+                       and (expected_status is None or status["name"].startswith(expected_status))
+                       and ENABLED not in confirm["states"] and ENABLED not in cancel["states"]
+                       and not any(r["id"]=="map-edit-ghost" for r in bottom)
+                       and len(dispatches)==top_dispatch_count)
+                if valid:
+                    bottom_viewport=[r for r in bottom if r["id"]==viewport_key]
+                    assert len(bottom_viewport)==1
+                    pending_witnesses.append(dict(
+                        status=status["name"],
+                        top=dict(sourceTab=tabs[0],toggle=toggle,**top_geometry),
+                        bottom=dict(sourceTab=tabs2[0],confirm=confirm,cancel=cancel,
+                                    viewportRect=component_rect(bottom_viewport[0]["ref"]),
+                                    sourceTabRect=component_rect(tabs2[0]["ref"]),
+                                    confirmRect=component_rect(confirm["ref"]),
+                                    cancelRect=component_rect(cancel["ref"]),
+                                    ghostPresent=False),
+                        semanticDispatchCount=top_dispatch_count))
+                    save_pending_witnesses()
+                return valid
+            def require_exact_editor_after_ack():
+                def exact_selected_source(rows):
+                    matches=[r for r in rows if r["id"]==source_tab_key]
+                    return (len(matches)==1 and matches[0]["name"]==source["name"]
+                            and SELECTED in matches[0]["states"])
                 current=gm_rows()
-                # Confirm and Cancel are the editor's stable mode indicators:
-                # both are disabled only after the ghost and placement mode
-                # have cleared. The authoring toggle proves the editor remains
-                # open, so clipping cannot make a missing ghost count as clear.
-                return (ENABLED not in confirm["states"] and ENABLED not in cancel["states"]
-                        and not any(r["id"]=="map-edit-ghost" for r in current))
+                if not exact_selected_source(current):
+                    scroll_observations.append(dict(target="post-ack-editor-view",
+                        result="exact-source-tab-unavailable",
+                        visibleIds=[r["id"] for r in current if r.get("id") and
+                                    (r["id"].startswith("t-tab-") or r["id"] in ("status",viewport_key))],
+                        status=next((r["name"] for r in current if r["id"]=="status"),None)))
+                    save_scroll_observations()
+                    raise AssertionError("acknowledged map update lost the exact selected source-map tab")
+                for key in ("toggle-map-authoring","map-edit-confirm-placement","map-edit-cancel-placement"):
+                    try:scroll_control_into_view(key)
+                    except AssertionError as error:
+                        raise AssertionError(
+                            "acknowledged map update left the exact source-map editor controls unavailable: "+key
+                        ) from error
+                    current=gm_rows()
+                    if not exact_selected_source(current):
+                        raise AssertionError("source-map tab changed during bounded control visibility search")
+                    if visible_exact(key,current) is None:
+                        raise AssertionError("source-map editor control did not have a visible exact extent: "+key)
+            def wait_confirmed_absent():
+                try:wait(lambda:pending_absent("Record applied"),"confirmed ghost gone")
+                except AssertionError as error:
+                    scroll_control_into_view("toggle-map-authoring")
+                    top=gm_rows()
+                    top_tab=any(r["id"]==source_tab_key and r["name"]==source["name"]
+                                and SELECTED in r["states"] for r in top)
+                    toggle_rows=[r for r in top if r["id"]=="toggle-map-authoring"]
+                    toggle_visible=visible_exact("toggle-map-authoring",top) is not None
+                    scroll_control_into_view("map-edit-confirm-placement")
+                    scroll_control_into_view("map-edit-cancel-placement")
+                    current=gm_rows()
+                    exact_tab=any(r["id"]==source_tab_key and r["name"]==source["name"]
+                                  and SELECTED in r["states"] for r in current)
+                    controls={key:visible_exact(key,current) is not None for key in
+                              ("map-edit-confirm-placement","map-edit-cancel-placement")}
+                    status=next((r["name"] for r in current if r["id"]=="status"),None)
+                    if (not top_tab or not exact_tab or len(toggle_rows)!=1
+                            or toggle_rows[0]["name"]!="Close map editing" or not toggle_visible
+                            or not all(controls.values())):
+                        raise AssertionError(
+                            "exact selected source-map editor view unavailable after acknowledged map.update; "
+                            f"topTab={top_tab}, bottomTab={exact_tab}, toggleCount={len(toggle_rows)}, "
+                            f"toggleVisible={toggle_visible}, controls={controls}, status={status}"
+                        ) from error
+                    raise AssertionError(
+                        "source-map editor remained visible after acknowledged update but ghost/mode did not clear; "
+                        f"confirmEnabled={ENABLED in next(r for r in current if r['id']=='map-edit-confirm-placement')['states']}, "
+                        f"cancelEnabled={ENABLED in next(r for r in current if r['id']=='map-edit-cancel-placement')['states']}, "
+                        f"ghostPresent={any(r['id']=='map-edit-ghost' for r in current)}, status={status}"
+                    ) from error
             def state_caption(key,expected):
                 if key.startswith("map-edit-") or key=="toggle-map-authoring":
                     scroll_control_into_view(key)
@@ -439,37 +612,80 @@ def main():
                 # state. The bottom inset stays below the map canvas, avoiding
                 # map wheel zoom while scrolling the pane's outer content.
                 row=keyed(viewport_key)
-                x,y,w,h=call(access,row["ref"],COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0]
-                assert w>64 and h>64 and x>=0 and y>=0,(viewport_key,x,y,w,h)
-                point=(x+w-32,y+h-32)
+                x,y,w,h=component_rect(row["ref"])
+                assert w>64 and h>64,(viewport_key,x,y,w,h)
+                point=(round(x+w-32),round(y+h-32))
                 canvas=light_rows().get("gm-map-canvas",[])
                 if canvas:
                     cx,cy,cw,ch=call(access,canvas[0][0],COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0]
                     assert not (cx<=point[0]<cx+cw and cy<=point[1]<cy+ch),("scroll anchor overlaps map canvas",point,(cx,cy,cw,ch))
                 subprocess.run([xdotool,"mousemove",str(point[0]),str(point[1]),"click", "4" if direction=="up" else "5"],env=env,check=True)
                 time.sleep(.15)
+            def scroll_geometry_signature(target_key):
+                rows=light_rows()
+                view_matches=rows.get(viewport_key,[])
+                assert len(view_matches)==1,("exact scroll viewport",viewport_key,len(view_matches))
+                viewport=component_rect(view_matches[0][0])
+                assert viewport[2]>64 and viewport[3]>64,(viewport_key,viewport)
+                all_keys=sorted(rows)
+                stride=max(1,(len(all_keys)+47)//48)
+                sample_keys=all_keys[::stride]
+                if all_keys and sample_keys[-1]!=all_keys[-1]:sample_keys.append(all_keys[-1])
+                if target_key in rows and target_key not in sample_keys:sample_keys.append(target_key)
+                visible=[]
+                for key in sample_keys:
+                    for ref,_name in rows[key]:
+                        rect=observed_rect(ref)
+                        if rect is not None and intersection_area(rect,viewport)>0:
+                            visible.append((key,tuple(round(v,2) for v in rect)))
+                            break
+                target_matches=rows.get(target_key,[])
+                try:target_rect=component_rect(target_matches[0][0]) if len(target_matches)==1 else None
+                except (GLib.Error,AssertionError):target_rect=None
+                packed=json.dumps(visible,separators=(",",":"),ensure_ascii=False).encode()
+                return dict(viewport=tuple(round(v,2) for v in viewport),
+                            sampleCount=len(sample_keys),visibleSampleCount=len(visible),
+                            sampledVisibleGeometrySha256=hashlib.sha256(packed).hexdigest(),
+                            visibleGeometrySample=visible[:12],
+                            targetRect=(tuple(round(v,2) for v in target_rect) if target_rect else None),
+                            targetMatches=len(target_matches))
             def scroll_control_into_view(key):
-                if key in light_rows(): return
-                # Bounded sweep to the top, then downward through the current
-                # focused map pane. Wheel input is anchored to its viewport;
-                # no semantic action is retried or dispatched during discovery.
-                previous=None
-                for _ in range(80):
-                    rows=light_rows()
-                    if key in rows: return
-                    signature=frozenset(rows)
-                    if signature==previous: break
-                    previous=signature
-                    workspace_scroll_once("up")
-                previous=None
-                for _ in range(80):
-                    rows=light_rows()
-                    if key in rows: return
-                    signature=frozenset(rows)
-                    if signature==previous: break
-                    previous=signature
-                    workspace_scroll_once("down")
-                raise AssertionError(("map-authoring control did not enter viewport",key))
+                # A stable set of accessibility keys is not proof the viewport
+                # stopped moving: mounted children can retain their keys while
+                # their actual extents shift. Require the exact target's full
+                # rect inside the exact pane viewport, and stop only after
+                # repeated unchanged geometry or this bounded sweep's cap.
+                initial=scroll_geometry_signature(key)
+                matches=light_rows().get(key,[])
+                if len(matches)==1 and initial["targetRect"] and fully_inside(initial["targetRect"],initial["viewport"]):
+                    scroll_observations.append(dict(target=key,result="already-visible",**initial))
+                    save_scroll_observations();return
+                trace=[]
+                for direction in ("up","down"):
+                    previous=scroll_geometry_signature(key);stalled=0
+                    for step in range(80):
+                        before=previous
+                        workspace_scroll_once(direction)
+                        current=scroll_geometry_signature(key)
+                        if current["viewport"]!=before["viewport"]:
+                            raise AssertionError(("pane viewport changed during bounded scroll",key,before["viewport"],current["viewport"]))
+                        matches=light_rows().get(key,[])
+                        visible=(len(matches)==1 and current["targetRect"] is not None
+                                 and fully_inside(current["targetRect"],current["viewport"]))
+                        moved=(current["sampledVisibleGeometrySha256"]!=before["sampledVisibleGeometrySha256"]
+                               or current["visibleSampleCount"]!=before["visibleSampleCount"])
+                        trace.append(dict(direction=direction,step=step+1,moved=moved,visible=visible,
+                                          before=before,after=current))
+                        if visible:
+                            scroll_observations.append(dict(target=key,result="visible",steps=trace))
+                            save_scroll_observations();return
+                        stalled=0 if moved else stalled+1
+                        previous=current
+                        if stalled>=3:break
+                scroll_observations.append(dict(target=key,result="not-visible-after-bounded-search",steps=trace))
+                save_scroll_observations()
+                raise AssertionError(("exact control not visible after bounded geometric scroll",key,
+                                      "inspect scroll-observations.json"))
             def status(page_prefix,page,total):
                 key=page_prefix+"-page-status"
                 scroll_control_into_view(key)
@@ -489,69 +705,129 @@ def main():
                     suffix="detach-unavailable" if record_id in unavailable_ids else "attach-selected"
                     return base+"-"+suffix+"-"+record_id
                 return prefix+"-"+str(index)
-            def mounted_indices(prefix,page,total,ordered_ids,unavailable_ids=()):
+            def list_geometry(prefix,total,ordered_ids,unavailable_ids=()):
                 rows=light_rows()
-                if prefix.endswith("-selected"):
-                    index_by_key={item_key(prefix,index,ordered_ids,unavailable_ids):index
-                                  for index in range(len(ordered_ids))}
-                    return {index_by_key[key] for key in rows if key in index_by_key}
-                return {int(k[len(prefix)+1:]) for k in rows if k.startswith(prefix+"-")
-                        and k[len(prefix)+1:].isdigit()}
+                view_matches=rows.get(viewport_key,[])
+                assert len(view_matches)==1,("exact pane viewport",viewport_key,len(view_matches))
+                viewport=component_rect(view_matches[0][0])
+                key_to_index={item_key(prefix,index,ordered_ids,unavailable_ids):index
+                              for index in range(total)}
+                observed=[]
+                for key,index in key_to_index.items():
+                    matches=rows.get(key,[])
+                    if len(matches)!=1:continue
+                    rect=observed_rect(matches[0][0])
+                    if rect is None or intersection_area(rect,viewport)<=0:continue
+                    observed.append((index,tuple(rect),fully_inside(rect,viewport)))
+                observed.sort()
+                visible={index for index,_rect,fully in observed if fully}
+                packed=json.dumps(dict(viewport=viewport,rows=observed),separators=(",",":"))
+                return dict(viewport=viewport,rows=observed,visible=visible,
+                            signature=hashlib.sha256(packed.encode()).hexdigest())
+            def mounted_indices(prefix,page,total,ordered_ids,unavailable_ids=()):
+                first=(page-1)*32
+                last=min(page*32,total)
+                expected=set(range(first,last))
+                visible=list_geometry(prefix,total,ordered_ids,unavailable_ids)["visible"]
+                return visible & expected
             def scroll_list_view(prefix,direction,total,page,ordered_ids,unavailable_ids=()):
-                # Scroll the real map-authoring choice list at a currently
-                # exposed row's AT-SPI Component bounds. This local viewport
-                # input does not invoke a choice or replay an authoring action.
-                visible=mounted_indices(prefix,page,total,ordered_ids,unavailable_ids)
-                if not visible:
-                    workspace_scroll_once(direction)
-                    return
-                key=item_key(prefix,min(visible),ordered_ids,unavailable_ids)
-                row=keyed(key)
-                x,y,w,h=call(access,row["ref"],COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0]
-                assert w>0 and h>0,(key,x,y,w,h)
-                subprocess.run([xdotool,"mousemove",str(x+w//2),str(y+h//2),"click", "4" if direction=="up" else "5"],env=env,check=True)
+                # Wheel over the center of an actually fully visible exact
+                # list row, inside the exact pane viewport and outside the
+                # map canvas. This is local list navigation, not a semantic
+                # choice action and is never retried as a button dispatch.
+                geometry=list_geometry(prefix,total,ordered_ids,unavailable_ids)
+                first=(page-1)*32
+                last=min(page*32,total)
+                candidates=[(index,rect) for index,rect,fully in geometry["rows"]
+                            if fully and first<=index<last]
+                assert candidates,(prefix,page,"no fully visible exact list row for wheel anchor",geometry)
+                index,rect=candidates[len(candidates)//2]
+                x,y,w,h=rect
+                point=(round(x+w/2),round(y+h/2))
+                vx,vy,vw,vh=geometry["viewport"]
+                assert vx<=point[0]<vx+vw and vy<=point[1]<vy+vh,(point,geometry["viewport"])
+                canvases=light_rows().get("gm-map-canvas",[])
+                for canvas_ref,_canvas_name in canvases:
+                    cx,cy,cw,ch=call(access,canvas_ref,COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0]
+                    assert not (cx<=point[0]<cx+cw and cy<=point[1]<cy+ch),("list scroll anchor overlaps map canvas",point,(cx,cy,cw,ch))
+                subprocess.run([xdotool,"mousemove",str(point[0]),str(point[1]),"click", "4" if direction=="up" else "5"],env=env,check=True)
                 time.sleep(.15)
+            def verify_visible_captions(prefix,page,ordered_ids,display_names,unavailable_ids,visible):
+                for index in visible:
+                    key=item_key(prefix,index,ordered_ids,unavailable_ids)
+                    row=keyed(key)
+                    identity=ordered_ids[index]
+                    caption=display_names[index] if display_names is not None else identity
+                    assert caption in row["name"],(prefix,page,index,row["name"],identity,caption)
             def assert_page_rows(prefix,page,total,ordered_ids,display_names=None,unavailable_ids=()):
-                # AT-SPI exposes only physical rows intersecting the clipped
-                # app viewport. Collect the complete logical page union by
-                # scrolling over this exact list; verify its page label before
-                # and after, then restore the view to the top.
+                # Form the page union from rows whose exact extents are fully
+                # inside the pane viewport. Mounted keys alone do not prove
+                # that wheel scrolling exposed new rows.
                 status(prefix,page,total)
-                expected=set(range((page-1)*32,min(page*32,total)))
+                first=(page-1)*32
+                expected=set(range(first,min(page*32,total)))
                 collected=set()
-                previous_visible=None
-                for _ in range(40):
-                    got=mounted_indices(prefix,page,total,ordered_ids,unavailable_ids)
+                geometry=list_geometry(prefix,total,ordered_ids,unavailable_ids)
+                stalls=0
+                for _ in range(80):
+                    got=geometry["visible"]
                     assert got <= expected,(prefix,page,got,expected)
-                    for index in got:
-                        row=keyed(item_key(prefix,index,ordered_ids,unavailable_ids))
-                        identity=ordered_ids[index]
-                        caption=display_names[index] if display_names is not None else identity
-                        assert caption in row["name"],(prefix,page,index,row["name"],identity,caption)
+                    verify_visible_captions(prefix,page,ordered_ids,display_names,unavailable_ids,got)
                     collected |= got
-                    if collected==expected: break
-                    if got==previous_visible: break
-                    previous_visible=got
+                    if collected==expected:break
+                    before=geometry["signature"]
                     scroll_list_view(prefix,"down",total,page,ordered_ids,unavailable_ids)
+                    geometry=list_geometry(prefix,total,ordered_ids,unavailable_ids)
+                    stalls=stalls+1 if geometry["signature"]==before else 0
+                    if stalls>=3:
+                        raise AssertionError((prefix,page,"list geometry stalled before complete page union",collected,expected,geometry))
                 assert collected==expected,(prefix,page,collected,expected)
-                for _ in range(40):
-                    visible=mounted_indices(prefix,page,total,ordered_ids,unavailable_ids)
-                    if min(visible,default=999)==min(expected): break
+                # Restore until the first logical row is fully visible, using
+                # geometry progress and a bounded repeated-stall limit.
+                stalls=0
+                for _ in range(80):
+                    geometry=list_geometry(prefix,total,ordered_ids,unavailable_ids)
+                    if first in geometry["visible"]:break
+                    before=geometry["signature"]
                     scroll_list_view(prefix,"up",total,page,ordered_ids,unavailable_ids)
+                    after=list_geometry(prefix,total,ordered_ids,unavailable_ids)
+                    stalls=stalls+1 if after["signature"]==before else 0
+                    if stalls>=3:
+                        raise AssertionError((prefix,page,"list geometry stalled restoring first row",first,after))
+                else:
+                    raise AssertionError((prefix,page,"bounded restore did not fully expose first row",first))
                 status(prefix,page,total)
-                assert min(mounted_indices(prefix,page,total,ordered_ids,unavailable_ids),default=999)==min(expected), (prefix,page,"did not restore top")
+                assert first in list_geometry(prefix,total,ordered_ids,unavailable_ids)["visible"],(prefix,page,"first row not fully visible after restore")
                 return collected
             def scroll_to_item(prefix,page,total,ordered_ids,index,unavailable_ids=()):
                 key=item_key(prefix,index,ordered_ids,unavailable_ids)
-                for _ in range(40):
-                    if key in light_rows(): return key
+                expected=set(range((page-1)*32,min(page*32,total)))
+                stalls=0
+                for _ in range(80):
+                    geometry=list_geometry(prefix,total,ordered_ids,unavailable_ids)
+                    assert geometry["visible"] <= expected,(prefix,page,geometry["visible"],expected)
+                    if index in geometry["visible"]:return key
+                    before=geometry["signature"]
                     scroll_list_view(prefix,"down",total,page,ordered_ids,unavailable_ids)
-                raise AssertionError(("exact page item never entered viewport",prefix,page,index,key))
+                    after=list_geometry(prefix,total,ordered_ids,unavailable_ids)
+                    stalls=stalls+1 if after["signature"]==before else 0
+                    if stalls>=3:
+                        raise AssertionError(("list geometry stalled before exact row became fully visible",prefix,page,index,key,after))
+                raise AssertionError(("exact page item never became fully visible",prefix,page,index,key))
             def restore_list_top(prefix,page,total,ordered_ids,unavailable_ids=()):
-                for _ in range(40):
-                    visible=mounted_indices(prefix,page,total,ordered_ids,unavailable_ids)
-                    if min(visible,default=999)==(page-1)*32: break
+                first=(page-1)*32
+                stalls=0
+                for _ in range(80):
+                    geometry=list_geometry(prefix,total,ordered_ids,unavailable_ids)
+                    if first in geometry["visible"]:break
+                    before=geometry["signature"]
                     scroll_list_view(prefix,"up",total,page,ordered_ids,unavailable_ids)
+                    after=list_geometry(prefix,total,ordered_ids,unavailable_ids)
+                    stalls=stalls+1 if after["signature"]==before else 0
+                    if stalls>=3:
+                        raise AssertionError((prefix,page,"list geometry stalled restoring first row",first,after))
+                else:
+                    raise AssertionError((prefix,page,"bounded restore did not fully expose first row",first))
                 status(prefix,page,total)
             passive={"presentation.heartbeat","presentation.status","presentation.live","recovery.autoCheckpoint"}
             clean_passive=passive-{"recovery.autoCheckpoint"}
@@ -626,10 +902,12 @@ def main():
                 scroll_control_into_view("map-edit-ghost")
                 wait(lambda:keyed("map-edit-ghost")["name"].startswith("Change pin links"),"staged ghost")
                 capture_gm(attempt+"-ghost")
+            scroll_control_into_view("map-edit-confirm-placement")
+            scroll_control_into_view("map-edit-cancel-placement")
             assert pending_absent()
             stage_edit("first",1,1)
             click("map-edit-cancel-placement","Cancel placement")
-            wait(pending_absent,"explicit canceled ghost gone")
+            wait(lambda:pending_absent("Placement canceled"),"explicit canceled ghost gone")
             checkpoint("cancel_end")
             assert_local("attachment_discard_end","cancel_end",passive)
             capture_player("held-after-cancel")
@@ -643,7 +921,10 @@ def main():
             click("map-edit-confirm-placement","Confirm placement")
             update_ack=wait(lambda:next((r for r in wire_rows() if r["phase"]=="ack" and r["method"]=="map.update"),None),"one map.update acknowledged")
             assert update_ack["ok"]
-            wait(pending_absent,"confirmed ghost gone")
+            scroll_context.update(mapUpdateRequestId=update_ack["requestId"],
+                                  acceptedRevision=update_ack["result"]["revision"])
+            require_exact_editor_after_ack()
+            wait_confirmed_absent()
             expected_source=json.loads(json.dumps(source))
             expected_source["pins"][0]["locationId"]=ids["locLate"]
             expected_source["pins"][0]["destinationMapId"]=ids["destLate"]
