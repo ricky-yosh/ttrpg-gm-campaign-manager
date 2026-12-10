@@ -55,8 +55,12 @@ pinned synthetic verification, not unqualified owner packages.
   host and 397 actual validated results across all 142 schemas. New synthetic
   benchmark: open/inspect 142,757,382 vs 2,135 bytes, map list 142,756,134 vs
   1,341 bytes; open 944.92 vs 72.87 ms, warm inspect 501.52 vs 0.06 ms, warm
-  map list 504.67 vs 0.04 ms. The fresh frozen full-registry run from this
-  exact source is in progress; no combined pass or physical qualification.
+  map list 504.67 vs 0.04 ms. The [complete exact 133-case registry](native-7d31314-final-aggregate-audit.md)
+  recorded 129 direct passes, four failed originals and four separately
+  passing corrected retests on the same binary profiles. All seven prior
+  failures passed directly; all 889 captured logs had no targeted identity
+  diagnostics (some subprocess stderr is not retained). The strict original
+  aggregate is nonpassing; no physical qualification is implied.
 
 ## A — Core, CLI and package continuity
 
@@ -162,6 +166,9 @@ pinned synthetic verification, not unqualified owner packages.
   and [candidate notice review](linux-final-candidate-notice-review.md)
   are evidence of review, not legal or distribution approval.
 
-The latest optimized and aggregate qualification must be appended as separate
-exact-source evidence when completed; earlier negative reports and narrow
-successful follow-ups remain distinguishable.
+The exact local Linux engineering candidate and separate full-registry
+reports above are complete. These establish bounded technical evidence,
+not full functional equivalence, a strict all-pass run, owner-package
+compatibility or release authorization. Earlier negative reports and narrow
+successful follow-ups remain distinguishable. See [cutover readiness](native-cutover-readiness.md)
+for the local engineering artifact and release boundaries.

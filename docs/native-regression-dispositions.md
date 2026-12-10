@@ -776,3 +776,9 @@ qualification.
   wire `95724955ba774424a55b4df3d0535e79ca514ecf3e4c195b49b5a9436edbca53`,
   measurements `cd852ce8b5d13c142c3043ca30e03618ba48a46400dea3646f0a206f18c5b9d7`.
   The frozen original remains nonpassing.
+
+The [complete independent 7d31314 aggregate audit](native-7d31314-final-aggregate-audit.md)
+records all 133 original reports (129 pass, four fail), all four separate
+passing exact-pair corrected retests, all seven previous frozen failures now
+directly passing, and no targeted identity diagnostics in 889 captured logs.
+The original aggregate remains complete and nonpassing.
