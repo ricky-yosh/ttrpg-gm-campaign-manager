@@ -554,3 +554,35 @@ byte-identical. Wire SHA-256
 Evidence: `/tmp/native-parity-dea4cb2-map-pager-v8-exec-actual/evidence`.
 This is a focused regression correction; no product binary changed and no
 full registered-suite pass is claimed.
+
+### Frozen `81298de` private artwork repeat
+
+The original registered repeat timed out on prepared faction banner Apply.
+An intermediate diagnostic repeat instead timed out on the 30-to-20 percent
+focal crop transition. Neither failure captured enough action/completion
+evidence to establish a product worker or input failure; neither is
+reclassified as passed. The corrected verifier scopes exact Default/numeric
+focal labels to the NPC banner panel, records one input and post-action
+receipt per step, and verifies exact current banner path/slot and one Prepare
+dispatch followed by the accepted local preparation. The 30-to-20 percent
+step uses a physical pointer click only after exact control geometry,
+GM window focus, and lack of overlap have been established; uncertain
+dispatch is never replayed.
+
+A fresh selected run passed on the exact frozen native `a61d50ae`, host
+`977b478b` pair, verifier
+`c6319f226663fc4bddbd1cbf95fcb7f51520b5bb97ea9f8073d0bbbd174fb334`,
+report `5d1c277718f5982945df8f018211894e943c3bfa0ad7518891a20fa5d89fe460`.
+Independent review confirmed six single-dispatch focal transitions with exact
+receipts (including one physical 30-to-20 percent click), one Prepare input
+and resulting 150 by 70 pixel draft, all thirteen screenshot hashes, held
+Player equality, saved crop `{x:0.5,y:0}`, unchanged public artwork and
+distinct persisted private faction banner, and fresh GUI render/readback.
+Focal timeline SHA-256
+`35e5e45a7525fd0fa223b4cd7511b7dded61816330da0c13e99e1d46850acf42`;
+Prepare observations SHA-256
+`5be13a0d3652fd43bde9d27b57842b3e01e83f0b3290a4ac0e9cd539afeb6daa`.
+Evidence: `/tmp/native-parity-81298de-private-art-diagnostic-v3-actual/evidence`.
+This is synthetic private Linux X11 UI input/rendering and independent CLI
+readback, not an ID-correlated host-wire or physical projector proof.
+No product binary or original aggregate result changed.
