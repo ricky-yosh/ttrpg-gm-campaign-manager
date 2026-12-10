@@ -209,3 +209,43 @@ SHA-256 `ad52d8c596b82beba25787b452efcf03a01cfe379b59920420bf09968bb4de07`.
 [Inventory focused promotion](../apps/campaign-native/evidence/visible-summary-kinds-inventory-promoted.png) ·
 [All four comparisons restored with Live held](../apps/campaign-native/evidence/visible-summary-kinds-held-comparisons.png) ·
 [Unchanged held player](../apps/campaign-native/evidence/visible-summary-kinds-held-player.png).
+
+## Exact 22671de optimized release retest
+
+The frozen 133-case run's original visible-records case exited 1 waiting
+for the dirty-navigation Cancel prompt. It had already admitted the exact
+focused Session Quick Capture during the deliberately delayed pure
+comparison read; its older action helper did not bind the attempted click
+to the settled current checkpoint or retain an action witness. Thus the
+specific lost action/product cause was not established. The original
+nonpassing result remains immutable.
+
+A separate direct v2 exact-pair retest added exact wire IDs, current
+owner/draft, newly adopted heartbeat and two settled action/geometry
+observations, replacing semantic retries with one dispatch. All five
+dirty navigation/Cancel pairs and physical dirty tear-out passed. It
+then stopped before dispatching Discard Capture because the actual
+1600×1500 stacked Session pane clipped that control. V3 retains those
+original short-pane checks, then physically grows only GM window height
+to 2000 in the private display, verifies the unchanged disjoint Player
+window, exact workspace/draft and fully contained actual Discard control,
+and issues one ordinary Discard. All original subsequent comparison,
+navigation, layout Save, raw fresh and held-player assertions pass.
+
+Independent exact optimized v3 review confirmed 120 unique matching
+successful RPC pairs; ten exact workspace requests with revisions 1–11;
+eight exact adjacent private comparison read batches; only exact draft
+recovery and elapsed heartbeat receipts during the five guarded
+local Cancel paths and tear-out; one height-only GM resize with unchanged
+Player geometry and one Discard; no unintended authoring or Save; exact
+fresh raw campaign and saved workspace, stopped/null Live. Held Player
+PNG files are byte-identical and private canaries are absent.
+
+- Release host `586b3fa090f6dd42223746cca044489c352e64c72564b99a73259d3a4b2b5e24`; native `682b63b9d2f2dfbb7849d196203a08bb46b6e82301b440f297383b625a7608a4`.
+- Exact corrected verifier SHA-256 `37cee478dfcdbc52839e989a62d280fbea6eed6fbdeb29f1b27c7b3c0d9c1035`; evidence `/tmp/native-parity-visible-records-final-retest-v3/evidence`.
+- Report `81c25df8bdee9d08dafddd7846a982d65c573a1f553d87d493076d9f4caf453b`; wire `5d4b15972b6c91131cf45ba3203eacf69221530813ac2bf72c8f86a03f745215`; action `5a3d42c9edaa40901e341c327f7116f3eed1e54e3a8e84560d2403321ddcb068`.
+- Resize witness `939e47a21560884ddfbfb4bd546e5dc9c9b0fe1a2f1cfbc2bc29cda9c0b1e1b3`; held PNG `29d1ad0c944f0bfb0a12ea730905c63d775ef9b8a559a09d580ec3a8d6d80e2c`; fresh raw `6ebc96949d24c21ac697dc654b3da8d1622f179aba55dfe7fad5b4560046304e`.
+
+This is a separate synthetic actual X11 corrected retest via a private
+one-to-one relay; not a retroactive aggregate pass, no-proxy launch
+claim, or physical projector qualification.
