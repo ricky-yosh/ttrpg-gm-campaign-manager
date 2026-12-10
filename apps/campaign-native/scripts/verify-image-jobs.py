@@ -12,32 +12,56 @@ from PIL import Image
 
 def proxy():
     mode = os.environ["IMAGE_JOB_PROXY_MODE"]
+
+    def workspace_witness(result):
+        state = result.get("state", {})
+        working = state.get("working", {})
+        return {"campaignId": result.get("campaignId"),
+                "workspaceRevision": result.get("workspaceRevision"),
+                "state": {"working": {"focusedPane": working.get("focusedPane"),
+                                       "tree": working.get("tree")}}}
     child = subprocess.Popen([os.environ["CAMPAIGN_REAL_HOST"], "serve"],
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     delayed = False
+    sequence = 0
     try:
         with open(os.environ["IMAGE_JOB_WIRE"], "w", buffering=1) as log:
             for line in sys.stdin:
                 req = json.loads(line)
                 method = req["method"]
+                sequence += 1
+                wire_id = f"image-job-{sequence:06d}"
                 # Do not log image data or local source text.
-                log.write(json.dumps({"method": method, "phase": "sent",
-                                      "identity": req["params"] if method in ("operation.status", "operation.cancel", "operation.takeResult") else None})+"\n")
+                sent = {"method": method, "phase": "sent",
+                        "identity": req["params"] if method in ("operation.status", "operation.cancel", "operation.takeResult") else None}
+                if mode == "stop-start-dynamic":
+                    assert req.get("id") is not None, ("JSON-RPC request lacks an ID", req)
+                    sent.update(wireId=wire_id, jsonRpcId=req["id"])
+                    if method in ("workspace.status", "workspace.apply", "presentation.stage", "presentation.play", "presentation.stop", "presentation.status"):
+                        sent["params"] = req.get("params", {})
+                log.write(json.dumps(sent)+"\n")
                 child.stdin.write(line)
                 child.stdin.flush()
                 response = child.stdout.readline()
                 if not response:
                     break
                 row = json.loads(response)
+                if mode == "stop-start-dynamic":
+                    assert row.get("id") == req.get("id"), ("JSON-RPC reply ID mismatch", req.get("id"), row.get("id"))
                 if not delayed and "result" in row and (
                     (mode in ("cancel-start", "scene-cancel-start", "stale-path", "stop-start") and method == "operation.start")
+                    or (mode == "stop-start-dynamic" and method == "operation.start")
                     or (mode == "cancel-take" and method == "operation.takeResult")
                 ):
                     delayed = True
-                    log.write(json.dumps({"method": method, "phase": "delayed"})+"\n")
-                    if mode=="stop-start":
+                    delayed_row={"method":method,"phase":"delayed"}
+                    if mode == "stop-start-dynamic":
+                        delayed_row.update(wireId=wire_id, jsonRpcId=row.get("id"),
+                                           identity=row.get("result",{}).get("operation"))
+                    log.write(json.dumps(delayed_row)+"\n")
+                    if mode in ("stop-start", "stop-start-dynamic"):
                         release=Path(os.environ["IMAGE_JOB_RELEASE"])
-                        deadline=time.monotonic()+22
+                        deadline=time.monotonic()+(45 if mode=="stop-start-dynamic" else 22)
                         while not release.exists():
                             if time.monotonic()>=deadline:
                                 raise AssertionError("Held synthetic image Start exceeded verifier budget")
@@ -59,8 +83,18 @@ def proxy():
                     break
                 sys.stdout.write(response)
                 sys.stdout.flush()
-                log.write(json.dumps({"method": method, "phase": "ack", "ok": "result" in row,
-                                      "identity": row.get("result",{}).get("operation") if method in ("operation.start","operation.status","operation.cancel","operation.takeResult") else None})+"\n")
+                ack={"method": method, "phase": "ack", "ok": "result" in row,
+                     "identity": row.get("result",{}).get("operation") if method in ("operation.start","operation.status","operation.cancel","operation.takeResult") else None}
+                if mode == "stop-start-dynamic":
+                    ack.update(wireId=wire_id, jsonRpcId=row.get("id"))
+                    if "result" in row and method in ("workspace.status", "workspace.apply"):
+                        ack["result"] = workspace_witness(row["result"])
+                    if "result" in row and method in ("presentation.stage", "presentation.play", "presentation.stop", "presentation.status"):
+                        status = row["result"]
+                        ack["result"] = {k:status.get(k) for k in ("campaignId", "presentationRevision", "status", "nextSelection")}
+                    if "error" in row:
+                        ack["error"] = row["error"]
+                log.write(json.dumps(ack)+"\n")
     except BrokenPipeError:
         pass
     finally:
@@ -111,6 +145,26 @@ def capture(mode):
         assert maps["maps"]==[] and live is None,(maps,live)
         assert len(opened["campaign"]["npcs"])==1 and not opened["campaign"].get("scenes",[])
         return trace,final
+    if mode=="stop-start":
+        helper=Path(__file__).with_name("verify-image-jobs-stop-start-x11.py")
+        env=dict(os.environ,CAMPAIGN_REAL_HOST=str(host),CAMPAIGN_NATIVE_BIN=str(binary),
+                 IMAGE_JOB_PROXY_SCRIPT=str(Path(__file__).resolve()))
+        subprocess.run([sys.executable,str(helper),str(work),str(package),str(artwork),str(wire)],
+                       env=env,check=True,timeout=300)
+        # Preserve the helper's exact held-state artifacts at the same outer
+        # evidence paths consumed by the original end-to-end assertions.
+        for name in ("stop-start.0.json", "stop-start.0.png", "stop-start-held-wire.jsonl",
+                     "stop-start.json", "stop-start.png", "stop-start-diagnostic.json"):
+            source = work / name
+            if source.exists():
+                (out / name).write_bytes(source.read_bytes())
+        trace=[json.loads(line) for line in wire.read_text().splitlines()]
+        final=json.loads((work/"stop-start.json").read_text())
+        opened,maps,live=rpc([("campaign.open",{"path":str(package),"expectedRevision":0}),
+                             ("map.list",{}),("presentation.live",{})])
+        assert maps["maps"]==[] and live is None,(maps,live)
+        assert len(opened["campaign"]["npcs"])==1 and not opened["campaign"].get("scenes",[])
+        return trace,final
     events = []
     def tap(t,key):
         events.append(dict(t=t,type="tap",key=key,hold=.04,window="gm"))
@@ -118,10 +172,6 @@ def capture(mode):
         events.append(dict(t=t,type="file-dialog",path=str(path),window="gm"))
     tap(.5,"browse-open");answer(.9,package);tap(1.4,"open-campaign")
     t=0
-    if mode=="stop-start":
-        tap(2.8,"npc-0");tap(4.1,"stage-npc");tap(5.4,"play")
-        tap(7.2,"shell-mode-gm")
-        t=6
     if mode!="scene-cancel-start":
         tap(t+2.9,"workspace-maps");tap(t+3.8,"new-map")
         tap(t+4.5,"browse-map-image");answer(t+5,artwork)

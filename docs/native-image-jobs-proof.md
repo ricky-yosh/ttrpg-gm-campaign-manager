@@ -122,3 +122,91 @@ one status poll, with zero synchronous Prepare RPCs on the native path.
 No active physical player-monitor qualification, cancellation of persisted
 writes, automatic retry, native consumption for other art/note categories,
 or release qualification is claimed.
+
+## Sticky Stop and the exact unrelated map-image owner
+
+The newer frozen 119-case run's timed Stop/Start setup did not reach
+New map. A dynamic actual-X11 continuation made the genuine successful
+image Start reply wait on an explicit release file. It exposed a
+distinct real product regression: Stop immediately cleared Player and
+the authoritative Stop was correctly next (after its read-only
+status preflight), but the unrelated map image preparation then
+canceled despite the exact literal path, map draft, campaign revision
+and focused GM Maps owner remaining unchanged.
+
+Independent source review found the focus-only invalidation:
+Sticky Stop makes the GM workspace inert. Rune's focus synchronization
+invokes the mutable input lens even without a text change. That lens
+increments the broad editor-generation guard; the MapDraft image scope
+previously used that broad generation, so the legitimate focus loss
+invalidated the unrelated pending image request. Earlier exact
+historical Stop/Start traces correctly completed Status and TakeResult
+with no Cancel.
+
+The fix retains the existing broad editor-generation guards for other
+authoring operations and Scene preparation. A map image job instead
+binds the exact logical owner (GM mode generation and focused
+layout/pane/tab), exact current Prepare ticket, literal path and a
+dedicated map-path content generation, plus the existing host epoch,
+host generation, campaign identity/revision/package and composition
+checks. Actual path changes (including IME commit, accessibility
+replacement, and an admitted programmatic file selection) invalidate
+the original preparation, even if the literal is restored. Focus/caret
+synchronization and a position-only workspace checkpoint do not.
+No automatic job or persisted mutation replay is introduced.
+
+Two new focused tests passed using real Rune input: actual inert-focus
+synchronization advances the broad generation but preserves exact
+pending map image scope; actual text replacement/change-and-restore
+invalidates it. The separate test verifies stale epoch callbacks,
+layout/pane/tab/mode/campaign/revision/prepare request/composition/
+package/host guards. The complete native all-feature suite passed
+641 tests (zero failures, two ignored), native format, strict Clippy
+and locked default-off build passed.
+
+The exact new product debug pair passed the **same** dynamic v6
+held-Start/Stop verifier that exposed the old product cancellation.
+Native SHA-256
+`123e11353192ff0fe536f6b52f95ec26b1e2d6d9265c7e8f2020779fa1241e9e`;
+host `da2b656c4e6c87d5f8d78c5e3534daa406bd9d1dfe395f12d6c326b202c2e44e`.
+Independent actual review confirms the genuine Start request ID24
+unacknowledged while the single Stop immediately clears Player, zero
+Stop/Cancel before release; after release, same-ID Start ACK followed
+only by the read-only status preflight and Stop ID27 (presentation
+revision 3→4, stopped). The same exact operation identity then
+completes Status ID30 and TakeResult ID31, no Cancel. The exact local
+name/path and 53×37 prepared candidate remain; one explicit local
+Discard leaves no asset/map/Save mutation. All 32 native request/ACK
+pairs are closed, unique and successful. Independent fresh package
+open sees no maps/scenes, the original one NPC and null Live; no
+whole-campaign byte-equality artifact is claimed by this verifier.
+
+Evidence `/tmp/native-parity-map-image-stop-scope-v1/gui-evidence`;
+final wire `e5732b5119a3ea23c97a3d03e63c439b61a8856440bd5f85782df601d3d19041`;
+held wire `02000ab94ce8095e154901aa69a2d1d550fb979b152523ddedf09f0cdaaa2256`;
+held tree `f720efd518a04dfa5b12d671ccdd5da58c49ab37831e5ce0b5e26bbf71640d00`;
+diagnostic `4d242a9f3fa091d353ec71400802c6f0a812ed47968e8d5ecf91e16fb9bf604a`;
+final tree `074a0ba1bfc0fcdca37a662982b074727c564a79cefd1d8594aaa788f9e40ccd`.
+Parent verifier
+`951b8ed6fd150e47703c53d5588f3fa3c94ed3587c7ffe1777046fe31471b282`,
+actual Stop helper
+`d57800dfd03470bf1279f03726bdd3a99b992f22f35b4e2d28d36e7473aa3eaf`.
+This is synthetic actual Linux X11 proof, not physical projector
+or final release qualification.
+
+All seven original image-job modes then passed together in a fresh
+exact-pair run, including the actual Scene helper, stale changed path,
+delayed Take discard, deliberately malformed/dropped Start, and a
+second actual held-Start/Stop journey. Independent audit confirms one
+Start and no unintended asset/map/scene/Save write in every mode; the
+six original modes retain method/phase/exact operation-identity
+correlation (not JSON-RPC ID logs; dropped Start is deliberately
+incomplete). The dynamic Stop case has 32 closed unique-ID pairs.
+Evidence `/tmp/native-parity-map-image-stop-scope-v1/gui-all-modes/evidence`;
+repeat Stop final wire
+`b06652cc7b1b04ceb4de070f13ceb5d25e4ab706062558af2e13122538f3cf1c`,
+held wire
+`e78684ec27392218d6d14b02a4493315b7bacc5092820c1251e86c25aef7aaf5`.
+The root locked all-feature workspace (332 tests including 70 actual
+CLI journeys), format and strict all-target/all-feature Clippy also
+passed. Both generated Cargo targets were cleaned after verification.

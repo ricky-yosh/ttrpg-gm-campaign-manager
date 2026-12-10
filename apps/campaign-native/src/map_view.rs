@@ -712,6 +712,7 @@ pub fn create_map_panel(state: &State, kit: &Kit) -> El {
                         "Artwork file path",
                         move |s| s.map_image_path_lens(epoch),
                     )
+                    .on_input_change(move |s: &mut State, _| s.map_image_path_changed(epoch))
                     .grow(1.)
                     .min_w(0.),
                 )

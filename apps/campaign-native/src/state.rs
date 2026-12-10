@@ -8955,6 +8955,22 @@ struct DockRead {
     panes: Vec<docking::Pane>,
     missing: bool,
 }
+/// Exact logical owner of an explicitly prepared map image. A passive
+/// focus change or a directory position checkpoint does not change it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MapImageOwner {
+    mode_generation: u64,
+    layout_id: Id,
+    pane_id: Id,
+    tab_id: Id,
+}
+
+struct PendingMapPrepare {
+    ticket: PrepareTicket,
+    path: String,
+    owner: MapImageOwner,
+}
+
 pub struct State {
     model: Model,
     dock_gesture: Option<docking::Gesture>,
@@ -9027,7 +9043,8 @@ pub struct State {
     pub map_create: MapCreateEditor,
     pub map_image_path: TextEdit,
     stale_image_path: TextEdit,
-    pending_map_prepare: Option<(PrepareTicket, String)>,
+    pending_map_prepare: Option<PendingMapPrepare>,
+    map_image_content_generation: u64,
     image_jobs: Option<crate::image_jobs::Controller>,
     image_job_ticket: Option<crate::image_jobs::Ticket>,
     image_job_request: Option<(crate::host_worker::Ticket, crate::image_jobs::Request)>,
@@ -9694,6 +9711,7 @@ impl State {
             map_image_path: TextEdit::new(""),
             stale_image_path: TextEdit::new(""),
             pending_map_prepare: None,
+            map_image_content_generation: 0,
             image_jobs: None,
             image_job_ticket: None,
             image_job_request: None,
@@ -12128,8 +12146,8 @@ impl State {
         self.artwork_picker = None;
         self.note_image_picker = None;
         self.cancel_note_media();
-        if let Some((ticket, _)) = self.pending_map_prepare.take() {
-            self.map_create.cancel_prepare(&ticket);
+        if let Some(pending) = self.pending_map_prepare.take() {
+            self.map_create.cancel_prepare(&pending.ticket);
         }
         if let Some(ticket) = self.pending_artwork_prepare.take() {
             self.artwork_editor.cancel_prepare(&ticket);
@@ -15074,24 +15092,43 @@ impl State {
             _ => "",
         }
     }
+    fn map_image_owner(&self) -> Option<MapImageOwner> {
+        if self.shell_mode != shell::Mode::Gm || !self.model.maps_focused() {
+            return None;
+        }
+        let campaign = self.model.campaign.as_ref()?;
+        let workspace = self.model.workspace.as_ref()?;
+        let tab = workspace.focused_tab()?;
+        if workspace.campaign_id != campaign.id {
+            return None;
+        }
+        Some(MapImageOwner {
+            mode_generation: self.mode_generation,
+            layout_id: workspace.state.active_layout,
+            pane_id: workspace.state.working.focused_pane,
+            tab_id: tab.id,
+        })
+    }
     fn current_image_scope(&self) -> Option<crate::image_jobs::Scope> {
         use crate::image_jobs::Target;
         if self.shell_mode != shell::Mode::Gm {
             return None;
         }
-        let (target, draft_generation, source_path, campaign, revision) =
-            if let Some((ticket, path)) = &self.pending_map_prepare {
-                if !self.model.maps_focused()
+        let (target, editor_generation, draft_generation, source_path, campaign, revision) =
+            if let Some(pending) = &self.pending_map_prepare {
+                let ticket = &pending.ticket;
+                if self.map_image_owner() != Some(pending.owner)
                     || !self.map_create.prepare_current(ticket)
-                    || self.map_image_path.text != *path
+                    || self.map_image_path.text != pending.path
                     || self.map_image_path.is_composing()
                 {
                     return None;
                 }
                 (
                     Target::MapDraft,
+                    self.map_image_content_generation,
                     ticket.guard.draft_epoch,
-                    path.clone(),
+                    pending.path.clone(),
                     ticket.guard.campaign_id.clone(),
                     ticket.guard.expected_revision,
                 )
@@ -15111,6 +15148,7 @@ impl State {
                     Target::SceneDraft {
                         scene_id: ticket.guard.scene_id.clone(),
                     },
+                    self.editor_generation,
                     ticket.guard.draft_epoch,
                     ticket.path.clone(),
                     ticket.guard.campaign_id.clone(),
@@ -15136,14 +15174,14 @@ impl State {
                 .as_ref()
                 .map(|p| p.as_os_str().to_os_string()),
             target,
-            editor_generation: self.editor_generation,
+            editor_generation,
             draft_generation,
             source_path: source_path.into(),
         })
     }
     fn clear_image_local(&mut self) {
-        if let Some((ticket, _)) = self.pending_map_prepare.take() {
-            self.map_create.cancel_prepare(&ticket)
+        if let Some(pending) = self.pending_map_prepare.take() {
+            self.map_create.cancel_prepare(&pending.ticket)
         }
         if let Some(ticket) = self.pending_scene_prepare.take() {
             self.scene_editor.cancel_prepare(&ticket)
@@ -15218,10 +15256,10 @@ impl State {
             Outcome::Prepared { ticket, image } => {
                 let current = self.current_image_scope();
                 if current.as_ref().is_some_and(|scope| ticket.matches(scope)) {
-                    if let Some((local, path)) = self.pending_map_prepare.take() {
+                    if let Some(pending) = self.pending_map_prepare.take() {
                         let (data_url, width, height) = image.into_parts();
                         match self.map_create.accept_prepared(
-                            &local,
+                            &pending.ticket,
                             PreparedImage {
                                 data_url,
                                 width,
@@ -15229,7 +15267,7 @@ impl State {
                             },
                         ) {
                             Ok(()) => {
-                                self.prepared_map_path = Some(path);
+                                self.prepared_map_path = Some(pending.path);
                                 self.model.status="Prepared artwork for this local draft. No asset or map created; Confirm Create explicitly.".into();
                             }
                             Err(e) => self.model.status = e,
@@ -17706,6 +17744,17 @@ impl State {
             &mut self.stale_image_path
         }
     }
+    /// Rune also calls the mutable lens while synchronizing focus/caret.
+    /// Only actual content changes revoke the unrelated image-job selection.
+    pub(crate) fn map_image_path_changed(&mut self, epoch: u64) {
+        if self
+            .map_create
+            .guard()
+            .is_some_and(|guard| guard.draft_epoch == epoch)
+        {
+            self.map_image_content_generation = self.map_image_content_generation.wrapping_add(1);
+        }
+    }
     pub fn map_create_lens(&mut self) -> &mut MapCreateEditor {
         self.editor_generation = self.editor_generation.wrapping_add(1);
         &mut self.map_create
@@ -17753,6 +17802,10 @@ impl State {
             self.model.status = "Choose an image file path first.".into();
             return;
         }
+        let Some(owner) = self.map_image_owner() else {
+            self.model.status = "Map image owner is no longer current.".into();
+            return;
+        };
         let ticket = match self.map_create.begin_prepare() {
             Ok(t) => t,
             Err(e) => {
@@ -17760,7 +17813,11 @@ impl State {
                 return;
             }
         };
-        self.pending_map_prepare = Some((ticket, raw));
+        self.pending_map_prepare = Some(PendingMapPrepare {
+            ticket,
+            path: raw,
+            owner,
+        });
         self.prepared_map_path = None;
         self.begin_image_job();
     }
@@ -19717,6 +19774,11 @@ impl State {
                     }
                 };
                 *field = TextEdit::new(selection.text());
+                if selection.purpose == Purpose::Image
+                    && let Some(guard) = self.map_create.guard()
+                {
+                    self.map_image_path_changed(guard.draft_epoch);
+                }
                 self.model.status = if selection.purpose==Purpose::Image {"Image path selected. Explicitly Prepare before Create."}else{"Path selected. Confirm the separate Open, Save or Create saved copy button to proceed."}.into();
             }
             file_picker::Outcome::Canceled => {
@@ -24153,8 +24215,8 @@ impl State {
         let mut submitted = ticket.guard.clone();
         submitted.draft_generation = current.draft_generation;
         if submitted != current {
-            if let Some((ticket, _)) = self.pending_map_prepare.take() {
-                self.map_create.cancel_prepare(&ticket);
+            if let Some(pending) = self.pending_map_prepare.take() {
+                self.map_create.cancel_prepare(&pending.ticket);
             }
             self.fail_closed("Stale host/campaign/revision result guard. Mutation may have been acknowledged; no automatic retry or stale publication.".into());
             return;

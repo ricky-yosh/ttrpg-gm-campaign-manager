@@ -9269,3 +9269,182 @@ fn state_resize_timer_only_restores_focus_for_current_scope_and_focus() {
             .is_none()
     );
 }
+
+fn map_image_prepare_fixture() -> State {
+    let mut ui = inventory_editor_fixture();
+    ui.model.editor_record = None;
+    ui.model.workspace = Some(
+        serde_json::from_value(serde_json::json!({
+            "campaignId":"campaign","workspaceRevision":1,"persisted":true,
+            "layoutDirty":false,"canGoBack":false,"canGoForward":false,
+            "state":{"activeLayout":1,"layouts":[{"id":1,"name":"Default"}],
+                "working":{"focusedPane":2,"sidebar":{"open":true,"width":240},
+                    "tree":{"kind":"pane","id":2,"activeTab":3,"tabs":[
+                        {"id":3,"destination":{"kind":"directory","directory":"maps"},"position":{}}]}}}
+        }))
+        .unwrap(),
+    );
+    ui.model.active_path = Some(PathBuf::from("/synthetic/exact.campaign"));
+    ui.host_baseline = Some(reconciliation::Baseline {
+        cursor: reconciliation::Cursor {
+            host_epoch: "00000000-0000-0000-0000-000000000001".into(),
+            sequence: 0,
+        },
+        state: reconciliation::Vector::default(),
+    });
+    ui.sync_editors(false).unwrap();
+    ui.begin_map_creation();
+    assert!(ui.map_create.is_dirty() && ui.model.maps_focused());
+    ui
+}
+
+fn seed_pending_map_image(ui: &mut State) {
+    let owner = ui.map_image_owner().unwrap();
+    let ticket = ui.map_create.begin_prepare().unwrap();
+    ui.pending_map_prepare = Some(PendingMapPrepare {
+        ticket,
+        path: ui.map_image_path.text.clone(),
+        owner,
+    });
+}
+
+#[test]
+fn map_image_prepare_survives_sticky_stop_focus_sync_but_not_literal_edits() {
+    fn view(ui: &State, _: &mut rune::Cx<State>) -> rune::El {
+        let panel = crate::map_view::create_map_panel(ui, &rune_kit::Kit::neutral(true));
+        if ui.workspace_input_blocked() {
+            panel.inert()
+        } else {
+            panel
+        }
+    }
+    const PATH: &str = "/synthetic/ exact artwork.png";
+    let mut rt = rune::Runtime::new(
+        map_image_prepare_fixture(),
+        view,
+        (1100., 1000.),
+        rune::Env::new(true, 1.),
+    );
+    settle_inventory(&mut rt);
+    let (x, y) = rt
+        .find("map-image-path")
+        .expect("actual artwork path input");
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle_inventory(&mut rt);
+    rt.paste(PATH);
+    settle_inventory(&mut rt);
+    assert_eq!(rt.state.map_image_path.text, PATH);
+    assert!(rt.state.map_image_path.focused);
+    assert_ne!(rt.state.map_image_content_generation, 0);
+    rt.update(|s, _| seed_pending_map_image(s));
+    settle_inventory(&mut rt);
+    let exact = rt.state.current_image_scope().unwrap();
+    let prior_editor = rt.state.editor_generation;
+    let prior_content = rt.state.map_image_content_generation;
+    assert!(rt.state.map_create.preparing());
+    // Sticky Stop intentionally makes the workspace inert until its ACK.
+    // Real Rune focus synchronization invokes the mutable input lens even
+    // when neither the artwork path nor its logical owner has changed.
+    rt.update(|s, _| s.stop_requested = true);
+    settle_inventory(&mut rt);
+    assert!(rt.state.workspace_input_blocked());
+    assert!(!rt.state.map_image_path.focused);
+    assert_ne!(rt.state.editor_generation, prior_editor);
+    assert_eq!(rt.state.map_image_content_generation, prior_content);
+    assert_eq!(rt.state.current_image_scope().as_ref(), Some(&exact));
+    assert_eq!(rt.state.map_image_path.text, PATH);
+    rt.update(|s, _| s.stop_requested = false);
+    settle_inventory(&mut rt);
+    assert_eq!(rt.state.current_image_scope().as_ref(), Some(&exact));
+    // Both native text input and accessibility replacement must still
+    // invalidate the original job even if the same literal is restored.
+    assert!(rt.accessibility_action(
+        "map-image-path",
+        rune::accesskit::Action::SetValue,
+        Some(rune::accesskit::ActionData::Value(
+            "/synthetic/changed.png".into()
+        )),
+    ));
+    settle_inventory(&mut rt);
+    assert_eq!(rt.state.map_image_path.text, "/synthetic/changed.png");
+    assert!(rt.state.current_image_scope().is_none());
+    assert!(rt.accessibility_action(
+        "map-image-path",
+        rune::accesskit::Action::SetValue,
+        Some(rune::accesskit::ActionData::Value(PATH.into())),
+    ));
+    settle_inventory(&mut rt);
+    assert_eq!(rt.state.map_image_path.text, PATH);
+    assert_ne!(rt.state.map_image_content_generation, prior_content);
+    assert_ne!(rt.state.current_image_scope().as_ref(), Some(&exact));
+}
+
+#[test]
+fn map_image_prepare_scope_rejects_exact_owner_ticket_and_revision_changes() {
+    let mut ui = map_image_prepare_fixture();
+    ui.map_image_path = TextEdit::new("/synthetic/exact.png");
+    seed_pending_map_image(&mut ui);
+    let exact = ui.current_image_scope().unwrap();
+    let epoch = ui.map_create.guard().unwrap().draft_epoch;
+    let before = ui.map_image_content_generation;
+    ui.map_image_path_changed(epoch.wrapping_add(1));
+    assert_eq!(ui.map_image_content_generation, before);
+    assert_eq!(ui.current_image_scope().as_ref(), Some(&exact));
+    // A position-only workspace checkpoint does not change the owner.
+    ui.model.workspace.as_mut().unwrap().workspace_revision += 1;
+    assert_eq!(ui.current_image_scope().as_ref(), Some(&exact));
+    ui.model.workspace.as_mut().unwrap().state.active_layout += 1;
+    assert!(ui.current_image_scope().is_none());
+    ui.model.workspace.as_mut().unwrap().state.active_layout -= 1;
+    ui.model
+        .workspace
+        .as_mut()
+        .unwrap()
+        .state
+        .working
+        .focused_pane += 1;
+    assert!(ui.current_image_scope().is_none());
+    ui.model
+        .workspace
+        .as_mut()
+        .unwrap()
+        .state
+        .working
+        .focused_pane -= 1;
+    let workspace = ui.model.workspace.as_ref().unwrap().clone();
+    let crate::workspace::Node::Pane {
+        active_tab, tabs, ..
+    } = &mut ui.model.workspace.as_mut().unwrap().state.working.tree
+    else {
+        panic!("fixture must have one exact map pane");
+    };
+    *active_tab = Some(4);
+    tabs[0].id = 4;
+    assert!(ui.current_image_scope().is_none());
+    ui.model.workspace = Some(workspace);
+    ui.mode_generation += 1;
+    assert!(ui.current_image_scope().is_none());
+    ui.mode_generation -= 1;
+    ui.model.workspace.as_mut().unwrap().campaign_id = "other".into();
+    assert!(ui.current_image_scope().is_none());
+    ui.model.workspace.as_mut().unwrap().campaign_id = "campaign".into();
+    ui.model.revision += 1;
+    assert!(ui.current_image_scope().is_none());
+    ui.model.revision -= 1;
+    ui.pending_map_prepare.as_mut().unwrap().ticket.request += 1;
+    assert!(ui.current_image_scope().is_none());
+    ui.pending_map_prepare.as_mut().unwrap().ticket.request -= 1;
+    assert_eq!(ui.current_image_scope().as_ref(), Some(&exact));
+    ui.map_image_path
+        .ime(&rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+    assert!(ui.current_image_scope().is_none());
+    ui.map_image_path.cancel_composition();
+    assert_eq!(ui.current_image_scope().as_ref(), Some(&exact));
+    ui.model.active_path = Some(PathBuf::from("/synthetic/other.campaign"));
+    assert_ne!(ui.current_image_scope().as_ref(), Some(&exact));
+    ui.model.active_path = Some(PathBuf::from("/synthetic/exact.campaign"));
+    ui.generation += 1;
+    assert_ne!(ui.current_image_scope().as_ref(), Some(&exact));
+}

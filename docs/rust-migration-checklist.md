@@ -192,6 +192,9 @@ historical receipt detail and earlier references.
   both format/strict Clippy checks and a separate pinned development-only
   fixture build. The full actual combined GUI registry remains a separate
   gate.
+  The subsequent [sticky Stop/map image scope correction](native-image-jobs-proof.md#sticky-stop-and-the-exact-unrelated-map-image-owner)
+  passed 641 native tests (two ignored), 332 root tests, both strict
+  format/Clippy checks, a locked build and all seven actual image-job modes.
   The unchanged optimized host validated 397 actual successful CLI results
   against all 142 advertised schemas in a fresh run.
   The current registry has 127 cases, not a whole-current pass. Earlier frozen
