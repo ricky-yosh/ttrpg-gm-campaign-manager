@@ -5294,6 +5294,9 @@ impl Model {
                 Ok(())
             }
             affiliations::Intent::Mutation(m) => self.apply_faction(m),
+            affiliations::Intent::OpenFaction(_) => {
+                Err("Faction navigation intent cannot be sent to the host.".into())
+            }
         }
     }
     fn apply_faction(&mut self, mutation: Box<affiliations::Mutation>) -> Result<(), String> {
@@ -15505,6 +15508,37 @@ impl State {
         };
         let result = self.faction_panel.as_mut().unwrap().activate(&event, &g, c);
         match result {
+            Ok(Some(affiliations::Intent::OpenFaction(request))) => {
+                let current = self.faction_guard();
+                let valid = current.as_ref() == Some(&request.guard)
+                    && self.show_faction_panel
+                    && !self
+                        .faction_panel
+                        .as_ref()
+                        .is_none_or(affiliations::Panel::is_dirty)
+                    && !self.draft_dirty()
+                    && self.direct_record_navigation_allowed()
+                    && self
+                        .faction_panel
+                        .as_ref()
+                        .is_some_and(|panel| panel.matches_open_faction(&request, &g))
+                    && self.faction_panel_catalog.as_ref().is_some_and(|catalog| {
+                        catalog.matches(&request.guard)
+                            && catalog
+                                .is_direct_subfaction(&request.guard.owner_id, &request.faction_id)
+                    });
+                if valid {
+                    self.request_workspace_action(WorkspaceAction::Open {
+                        destination: Destination::Record {
+                            record_kind: RecordKind::Faction,
+                            record_id: request.faction_id,
+                        },
+                        pane_id: None,
+                    });
+                } else {
+                    self.status = "Sub-faction navigation became stale; refresh explicitly.".into();
+                }
+            }
             Ok(Some(intent)) => {
                 let pending = match &intent {
                     affiliations::Intent::Mutation(m) => Some(m.clone()),

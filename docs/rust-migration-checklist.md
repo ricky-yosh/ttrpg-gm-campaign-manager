@@ -50,7 +50,7 @@ historical receipt detail and earlier references.
 | --- | --- | --- |
 | B1 | NPC identity/dossier, editable rich notes, public description and distinct banner/portrait/token art, GM reference/statblock (D&D 5.5e), stable links. [NPC design](npc-presentation-design.md), [data model](data-model.md#statblock-field-sets) | **Partial** — dossier, private/public boundaries, supported reference fields, [bounded repeatable private descriptive traits](native-npc-private-traits-proof.md), and artwork drafts have evidence; complete rich-note and broader field-set authoring remain (not derived rules). [Records audit](audit-records.md) |
 | B2 | Location hierarchy/tree, parent-cycle prevention, breadcrumbs, maps-of/appears-on, private/public dossier and contextual associations. [Locations](locations.md) | **Partial** — hierarchy, dossier and typed map navigation are verified in bounded paths; [exact contextual child creation](native-location-child-proof.md) and [bounded scoped GM map thumbnails](native-compact-loading-proof.md#narrow-private-map-thumbnail-reads) have synthetic acceptance; broader tree/context flows remain. [Records audit](audit-records.md) |
-| B3 | Faction basics and stable NPC affiliation, plus hierarchy, chart/member/ally/rival relationships and visibility. [Factions](factions.md) | **Partial** — canonical membership, directed links, private banner and bounded public summaries are verified; legacy chart/subgroups and full editor parity remain. [Records audit](audit-records.md) |
+| B3 | Faction basics and stable NPC affiliation, plus hierarchy, chart/member/ally/rival relationships and visibility. [Factions](factions.md) | **Partial** — canonical membership, directed links, private banner, [bounded GM-only direct sub-faction navigation](native-direct-subfactions-proof.md) and bounded public summaries are verified; legacy chart/subgroups and full editor parity remain. [Records audit](audit-records.md) |
 | B4 | Shared party inventory; validated quantities/gold, public notes; draft/save/cancel; player-safe live/paused view. [Inventory](inventory.md) | **Verified bounded** — native inventory authoring and saved-only/paused output have exact evidence; catalog awards, transfers, and individual inventories remain outside confirmed scope. [Records audit](audit-records.md) |
 | B5 | Item catalog with stable typed custom field definitions, choice order, unset/zero/false distinction, draft and delete semantics, search/sort/column preferences, no unintended inventory award. [Items](items.md) | **Partial** — catalog and item pages have focused evidence, including the [combined actual catalog workflow](native-item-catalog-aggregate-proof.md); broader specialized lifecycle/comparison coverage remains. [Records audit](audit-records.md) |
 | B6 | Story thread title/origin/status, public/private separation, rich notes, links and status-grouped directory. [Story threads](story-threads.md) | **Partial** — typed thread pages, private/public rules, origins and directory are verified in bounded flows; complete rich editing and integration coverage remain. [Records audit](audit-records.md) |
@@ -156,7 +156,11 @@ historical receipt detail and earlier references.
   native formatting/strict Clippy/default-off build, 327 headless tests
   with formatting/strict Clippy, and the detached local
   restore, explicit Cancel and separate Save journey on an exact pair.
-  The current registry has 122 cases, not a whole-current pass. Earlier frozen
+  The subsequent [direct sub-faction navigation](native-direct-subfactions-proof.md)
+  passed 618 native all-feature tests (two ignores), 327 headless tests,
+  both format/strict Clippy checks and the exact two-page, duplicate-name,
+  archived-read-only and held-Player physical click journey.
+  The current registry has 123 cases, not a whole-current pass. Earlier frozen
   aggregates remain nonpassing (107 cases: 101 pass; 110 cases: 103 pass;
   [113 cases: 104 pass](native-regression-dispositions.md#separately-frozen-7387368-113-case-registry--in-progress-targeted-dispositions)).
   The latest completed clean optimized stage is frozen product
