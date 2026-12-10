@@ -15,6 +15,7 @@ mod faction_members_view;
 mod file_picker;
 mod hierarchy_directory;
 mod hint_animation;
+mod host_path;
 mod host_reconciliation;
 mod host_transport;
 mod host_worker;
@@ -605,6 +606,29 @@ fn lifecycle(state: &State, kit: &Kit) -> El {
                 ),
         )
         .child(row().w_full().gap(18.0).child(name).child(open).child(save));
+    if let Some(notice) = state.document_open_notice.as_ref() {
+        toolbar = toolbar.child(
+            row()
+                .key("system-document-notice-row")
+                .gap(8.)
+                .center_y()
+                .child(
+                    muted(notice.clone())
+                        .grow(1.)
+                        .min_w(0.)
+                        .key("system-document-notice"),
+                )
+                .child(action_button(
+                    kit,
+                    "dismiss-system-document-notice",
+                    "Dismiss",
+                    false,
+                    |s| {
+                        s.document_open_notice = None;
+                    },
+                )),
+        );
+    }
     if state.active_path.is_some() {
         toolbar = toolbar.child(
             row()
@@ -3195,7 +3219,12 @@ fn main() {
             on_key: Some(State::shell_key),
             ..AppSpec::new("Campaign Manager", (1200.0, 760.0), State::new, view)
         };
-        let app = rune::App::new(spec).init(move || State::with_launch_candidate(candidate));
+        // Only the GM window receives document ingress. Player output never
+        // accepts open-file events, and the hook only selects a literal path.
+        let app = rune::App::new(spec)
+            .init(move || State::with_launch_candidate(candidate))
+            .on_open_files(|state, paths, _| state.native_open_documents(paths))
+            .on_power(|state, event, _| state.projector_power_event(event));
         let handle = app.handle();
         let app = app.on_displays(move |event, displays| {
             let choices = State::display_choices(displays);

@@ -249,6 +249,94 @@ fn launch_candidate_prefill_requires_verified_initial_empty_host_and_never_resta
 }
 
 #[test]
+fn native_document_ingress_is_cold_strict_warm_guarded_and_never_acts() {
+    fn empty_ack(sequence: u64) -> Model {
+        let mut model = Model::empty();
+        model.host_baseline_ack = Some(reconciliation::Baseline {
+            cursor: reconciliation::Cursor {
+                host_epoch: "00000000-0000-0000-0000-000000000001".into(),
+                sequence,
+            },
+            state: reconciliation::Vector::default(),
+        });
+        model
+    }
+    let first = PathBuf::from("/synthetic/ first 旅 %.campaign");
+    let second = PathBuf::from("/synthetic/second.campaign");
+    let mut cold = State::new();
+    cold.native_open_documents(&[first.clone(), second.clone()]);
+    assert!(cold.launch_candidate.is_none() && cold.open_path.text.is_empty());
+    assert!(
+        cold.document_open_notice
+            .as_ref()
+            .unwrap()
+            .contains("exactly one")
+    );
+    cold.native_open_documents(std::slice::from_ref(&first));
+    cold.native_open_documents(std::slice::from_ref(&first));
+    cold.native_open_documents(std::slice::from_ref(&second));
+    assert!(
+        cold.document_open_notice
+            .as_ref()
+            .unwrap()
+            .contains("already selected")
+    );
+    assert_eq!(cold.launch_candidate.as_ref().unwrap().path(), first);
+    assert!(cold.open_path.text.is_empty());
+    cold.adopt_fresh_snapshot(success_outcome(empty_ack(0)));
+    assert_eq!(cold.open_path.text, first.to_str().unwrap());
+    assert!(cold.launch_candidate.is_none());
+    assert!(cold.campaign.is_none() && cold.active_path.is_none() && cold.worker.is_none());
+    assert!(cold.model.pending.is_none() && cold.model.player.is_none());
+
+    let mut rejected = State::new();
+    rejected.native_open_documents(std::slice::from_ref(&first));
+    rejected.adopt_fresh_snapshot(success_outcome(empty_ack(1)));
+    assert!(rejected.failed && rejected.open_path.text.is_empty());
+    rejected.native_open_documents(std::slice::from_ref(&second));
+    assert!(rejected.open_path.text.is_empty());
+    assert_eq!(rejected.launch_candidate.as_ref().unwrap().path(), first);
+    rejected.generation = 2;
+    rejected.failed = false;
+    rejected.adopt_fresh_snapshot(success_outcome(empty_ack(0)));
+    assert!(rejected.launch_candidate.is_none() && rejected.open_path.text.is_empty());
+
+    // Warm selections update only the Open field. Keep other authoring state,
+    // and reject path editing, modal/pending switches and invalid batches.
+    cold.model.campaign_dirty = true;
+    cold.model.description = TextEdit::new("working draft");
+    cold.native_open_documents(std::slice::from_ref(&second));
+    assert_eq!(cold.open_path.text, second.to_str().unwrap());
+    assert!(cold.model.campaign_dirty && cold.model.description.text == "working draft");
+    assert!(cold.model.pending.is_none() && cold.model.host.is_none());
+    cold.model.open_path.mark_edited();
+    cold.native_open_documents(std::slice::from_ref(&second));
+    assert!(!cold.open_path.is_pristine());
+    cold.native_open_documents(std::slice::from_ref(&first));
+    assert_eq!(cold.open_path.text, second.to_str().unwrap());
+    assert!(
+        cold.document_open_notice
+            .as_ref()
+            .unwrap()
+            .contains("local editing")
+    );
+    cold.model.open_path = TextEdit::new(second.to_str().unwrap());
+    cold.model.pending = Some(PendingAction::Close);
+    cold.native_open_documents(std::slice::from_ref(&first));
+    assert!(matches!(cold.model.pending, Some(PendingAction::Close)));
+    assert_eq!(cold.open_path.text, second.to_str().unwrap());
+    cold.model.pending = None;
+    cold.stop_requested = true;
+    cold.native_open_documents(std::slice::from_ref(&first));
+    assert!(cold.stop_requested);
+    assert_eq!(cold.open_path.text, second.to_str().unwrap());
+    cold.stop_requested = false;
+    cold.native_open_documents(&[first.clone(), second.clone()]);
+    assert_eq!(cold.open_path.text, second.to_str().unwrap());
+    assert!(cold.campaign.is_none() && cold.model.host.is_none() && cold.worker.is_none());
+}
+
+#[test]
 fn verified_host_check_row_is_stable_but_blocked_during_worker_and_recovery() {
     let mut ui = State::new();
     assert!(!ui.host_check_visible() && !ui.can_check_host());
@@ -339,6 +427,7 @@ fn projector_disconnect_revokes_pending_generation_and_requires_explicit_reselec
         origin: (0, 0),
         size: (1600, 1000),
         scale: 1.0,
+        bounds: TopologyBounds::DesktopPixels,
     };
     let mut ui = State::new();
     ui.starting = false;
@@ -377,6 +466,56 @@ fn projector_disconnect_revokes_pending_generation_and_requires_explicit_reselec
     assert_eq!(ui.output_policy.output(), &Output::Unavailable);
 }
 #[test]
+fn projector_power_events_revoke_pending_output_and_never_restore_on_wake() {
+    let target = Monitor {
+        id: MonitorId::MacOs(8),
+        origin: (0, 0),
+        size: (2880, 1800),
+        scale: 2.0,
+        bounds: TopologyBounds::MacGlobalPoints([0.0, 0.0, 1440.0, 900.0]),
+    };
+    for event in [
+        rune::PowerEvent::WillSleep,
+        rune::PowerEvent::ScreenLocked,
+        rune::PowerEvent::SessionInactive,
+    ] {
+        let mut ui = State::new();
+        ui.starting = false;
+        ui.output_policy
+            .choose_projector(target.clone(), std::slice::from_ref(&target))
+            .unwrap();
+        let ticket = ui
+            .output_policy
+            .start(std::slice::from_ref(&target))
+            .unwrap();
+        ui.output_ticket = Some(ticket);
+        ui.projector_start = Some(ProjectorStart {
+            ticket,
+            guard: ui.guard(),
+            startup: Startup::new(target.clone(), Instant::now()).unwrap(),
+        });
+        ui.projector_power_event(event);
+        assert!(ui.stop_requested && ui.projector_start.is_none() && ui.output_ticket.is_none());
+        assert_eq!(ui.output_policy.publication(ticket), OutputDecision::Stale);
+        for resumed in [
+            rune::PowerEvent::DidWake { user: true },
+            rune::PowerEvent::ScreenUnlocked,
+            rune::PowerEvent::SessionActive,
+        ] {
+            ui.projector_power_event(resumed);
+            assert_eq!(ui.output_policy.output(), &Output::Unavailable);
+        }
+    }
+    let mut ui = State::new();
+    ui.output_policy
+        .choose_projector(target.clone(), &[target])
+        .unwrap();
+    ui.projector_power_event(rune::PowerEvent::WillSleep);
+    assert_eq!(ui.output_policy.output(), &Output::Unavailable);
+    assert!(!ui.stop_requested);
+}
+
+#[test]
 fn player_projector_gate_is_blank_until_both_placement_and_pixels_and_revoke_clears() {
     let valid = Arc::new(AtomicBool::new(true));
     let authorized = Arc::new(AtomicBool::new(false));
@@ -387,6 +526,7 @@ fn player_projector_gate_is_blank_until_both_placement_and_pixels_and_revoke_cle
             origin: (0, 0),
             size: (1600, 1000),
             scale: 1.0,
+            bounds: TopologyBounds::DesktopPixels,
         }),
         output_valid: Some(valid.clone()),
         output_authorized: Some(authorized.clone()),

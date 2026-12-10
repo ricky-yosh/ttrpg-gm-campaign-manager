@@ -1,5 +1,5 @@
-//! Literal Linux launch-argument candidate only. This is not an Open
-//! command, MIME association, URI resolver, file read or campaign switch.
+//! Literal launch-argument or native document-open candidate only. This is
+//! not an Open command, MIME association, URI resolver, file read or campaign switch.
 //! The native adapter may prefill its existing Open path before startup;
 //! the user's later explicit Open runs all normal worker/package/draft guards.
 use std::{
@@ -76,6 +76,22 @@ fn leading_uri_scheme(text: &str) -> bool {
             && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
     })
 }
+/// Rune has already delivered local native file paths, not URI strings.
+/// Never choose a first/last file from a multi-document request. No filesystem
+/// access or canonicalization occurs here; the normal explicit Open validates
+/// actual package identity and ownership.
+pub(crate) fn parse_document_batch(paths: &[PathBuf]) -> Result<Candidate, String> {
+    let [path] = paths else {
+        return Err("Choose exactly one .campaign folder using Open.".into());
+    };
+    valid_literal(path)?;
+    if !path.is_absolute() {
+        return Err("System document Open must supply an absolute local folder path.".into());
+    }
+    parse(&[path.as_os_str().to_owned()], None, false)?
+        .ok_or_else(|| "System document Open supplied no folder.".into())
+}
+
 /// Parse argv[1..] with exact optional single-path grammar.
 ///
 /// The development_tooling argument is set ONLY by the adapter for a recognized Rune
@@ -125,6 +141,39 @@ mod tests {
     fn args(values: &[&str]) -> Vec<OsString> {
         values.iter().map(OsString::from).collect()
     }
+    #[test]
+    fn native_document_batches_require_one_exact_absolute_literal() {
+        let literal = PathBuf::from("/tmp/exact 旅 % ' .campaign");
+        assert_eq!(
+            parse_document_batch(std::slice::from_ref(&literal))
+                .unwrap()
+                .path(),
+            literal
+        );
+        assert!(parse_document_batch(&[]).is_err());
+        // Even duplicate paths represent multiple selections; don't choose one.
+        assert!(parse_document_batch(&[literal.clone(), literal.clone()]).is_err());
+        for invalid in [
+            "relative.campaign",
+            "file:///tmp/a.campaign",
+            "https://example.com/a.campaign",
+            "/tmp/a.campaign/campaign.sqlite",
+            "/tmp/a.CAMPAIGN",
+            "/tmp/a\n.campaign",
+        ] {
+            assert!(
+                parse_document_batch(&[invalid.into()]).is_err(),
+                "{invalid:?}"
+            );
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let non_utf8 = PathBuf::from(OsString::from_vec(b"/tmp/\xff.campaign".to_vec()));
+            assert!(parse_document_batch(&[non_utf8]).is_err());
+        }
+    }
+
     #[test]
     fn optional_exact_literal_and_relative_cwd_no_normalization() {
         assert_eq!(parse(&[], None, false).unwrap(), None);

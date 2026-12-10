@@ -54,7 +54,7 @@ use crate::{
     },
     projector_policy::{
         Decision as OutputDecision, Monitor, MonitorId, Observation, Output, Placement, Policy,
-        Startup, StartupAction, Ticket as OutputTicket,
+        Startup, StartupAction, Ticket as OutputTicket, TopologyBounds,
     },
     public_card_editor::{
         self as cards, Action as CardAction, Editor as PublicCardEditor, Field as CardField,
@@ -437,7 +437,14 @@ impl PlayerWindow {
             full_screen: placement.full_screen,
             minimized: placement.minimized,
         }) && placement.display == Some((target.origin, target.size))
-            && placement.scale == target.scale;
+            && placement.scale == target.scale
+            && Policy::matches_unique(
+                target,
+                &rune::displays()
+                    .iter()
+                    .map(State::projector_monitor)
+                    .collect::<Vec<_>>(),
+            );
         if !matches && let Some(drawn) = &self.full_size_blank_drawn {
             drawn.store(false, Ordering::Release);
         }
@@ -9332,6 +9339,7 @@ pub struct State {
     startup_intent: Option<reconciliation::FreshHost>,
     startup_pending: bool,
     launch_candidate: Option<crate::launch_candidate::Candidate>,
+    pub(crate) document_open_notice: Option<String>,
     cursor_check_pending: bool,
     host_baseline: Option<reconciliation::Baseline>,
     restart_armed: bool,
@@ -9795,6 +9803,67 @@ impl State {
         state.launch_candidate = candidate;
         state
     }
+    /// A native Open Documents event selects a candidate only. It must never
+    /// perform a host request or bypass the normal explicit Open lifecycle.
+    /// Reject rather than queue a possibly stale warm request when guards are
+    /// busy; preserve typed Open text and current pending confirmations.
+    pub(crate) fn native_open_documents(&mut self, paths: &[PathBuf]) {
+        let candidate = match crate::launch_candidate::parse_document_batch(paths) {
+            Ok(candidate) => candidate,
+            Err(error) => {
+                self.document_open_notice = Some(error);
+                return;
+            }
+        };
+        if self.starting && self.generation == 1 && !self.failed {
+            match self.launch_candidate.as_ref() {
+                Some(old) if old != &candidate => {
+                    self.document_open_notice = Some(
+                        "Another startup folder is already selected. Review it after startup; use Open to select a different folder.".into(),
+                    );
+                    return;
+                }
+                Some(_) => (),
+                None => self.launch_candidate = Some(candidate),
+            }
+            self.document_open_notice = Some(
+                "System document request received during startup. After validation, review the path and choose Open; no campaign opens automatically.".into(),
+            );
+            return;
+        }
+        if self.blocked()
+            || self.model.pending.is_some()
+            || self.model.pending_workspace.is_some()
+            || self.deferred_exit.is_some()
+            || self.confirmed_exit_after_stop.is_some()
+            || self.palette.is_some()
+            || self.settings.is_some()
+        {
+            self.document_open_notice = Some(
+                "System document request not selected while another operation or confirmation is active. Resolve it, then use Open or request the folder again.".into(),
+            );
+            return;
+        }
+        let field = &mut self.model.open_path;
+        if field.is_composing()
+            || (field.text != candidate.text()
+                && ((!field.text.is_empty() && !field.is_pristine()) || field.has_history()))
+        {
+            self.document_open_notice = Some(
+                "System document request not selected; Open path contains local editing. Use the Open field or Browse to select another folder explicitly.".into(),
+            );
+            return;
+        }
+        // Repeated delivery of the same exact literal must retain selection,
+        // history and focus. A native event is not an explicit Open command.
+        if field.text != candidate.text() {
+            *field = TextEdit::new(candidate.text());
+        }
+        self.document_open_notice = Some(
+            "System document request selected an Open path. Review the field and choose Open to confirm; working changes and presentation are unchanged.".into(),
+        );
+    }
+
     pub fn new() -> Self {
         Self {
             model: Model::empty(),
@@ -10004,6 +10073,7 @@ impl State {
             startup_intent: None,
             startup_pending: false,
             launch_candidate: None,
+            document_open_notice: None,
             cursor_check_pending: false,
             host_baseline: None,
             restart_armed: false,
@@ -22557,6 +22627,7 @@ impl State {
             presenter_reopen: true,
             presenter_navigation: true,
             mode_toggle: true,
+            save: true,
             help: true,
             ..Default::default()
         }
@@ -22671,12 +22742,13 @@ impl State {
     pub(crate) fn shell_key(&mut self, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
         if let Some((epoch, _)) = self.settings_view() {
             // Modal has no underlying workspace shortcuts.
-            return self.settings_key(epoch, event, tx);
+            return self.settings_key(epoch, event, tx) || shell::reserved_close_tx(event, tx);
         }
         if self.palette.is_some() {
             // Scoped element preview owns palette arrows/Enter/Escape. Never
             // re-route a declined edit or a key focused on Stop globally.
-            return false;
+            // Mac Cmd+W still must not fall through to real-window close.
+            return shell::reserved_close_tx(event, tx);
         }
         let gm = self.shell_mode == shell::Mode::Gm;
         let passive = (self.private_read_only_worker() && !self.workspace_input_blocked())
@@ -22745,7 +22817,7 @@ impl State {
             shell::route_tx(event, tx, context)
         };
         let shell::Route::Dispatch(action) = route else {
-            return route == shell::Route::Suppressed;
+            return route == shell::Route::Suppressed || shell::reserved_close_tx(event, tx);
         };
         use shell::Action as A;
         if elapsed
@@ -22773,6 +22845,7 @@ impl State {
             return true;
         }
         match action {
+            A::Save => self.save_with_draft(),
             A::ToggleMode => {
                 let mode = if gm {
                     shell::Mode::Presenter
@@ -23401,16 +23474,32 @@ impl State {
             None => MonitorId::Unknown,
         }
     }
+    fn projector_monitor(display: &rune::Display) -> Monitor {
+        let id = Self::monitor_identity(display);
+        let bounds = match id {
+            MonitorId::MacOs(id) if crate::projector_policy::mac_display_unusable(id) => {
+                TopologyBounds::Unknown
+            }
+            MonitorId::MacOs(_) => TopologyBounds::MacGlobalPoints(display.native_bounds()),
+            // For an unidentified Mac screen native_bounds() falls back to
+            // per-screen physical coordinates, which are not comparable to
+            // the identified screens' global points. Do not guess.
+            MonitorId::Unknown if cfg!(target_os = "macos") => TopologyBounds::Unknown,
+            _ => TopologyBounds::DesktopPixels,
+        };
+        Monitor {
+            id,
+            origin: display.position,
+            size: display.size,
+            scale: display.scale,
+            bounds,
+        }
+    }
     pub(crate) fn display_choices(displays: &[rune::Display]) -> Vec<DisplayChoice> {
         displays
             .iter()
             .map(|d| DisplayChoice {
-                monitor: Monitor {
-                    id: Self::monitor_identity(d),
-                    origin: d.position,
-                    size: d.size,
-                    scale: d.scale,
-                },
+                monitor: Self::projector_monitor(d),
                 name: d.name.clone().unwrap_or_else(|| "Unnamed display".into()),
                 primary: d.primary,
             })
@@ -23494,6 +23583,26 @@ impl State {
                 Some("Selected projector is unavailable; choose output again.".into());
         }
     }
+    /// A suspended or inactive console cannot retain a verified physical
+    /// projector placement. Wake/unlock never grants a fresh output ticket.
+    pub(crate) fn projector_power_event(&mut self, event: rune::PowerEvent) {
+        if !matches!(
+            event,
+            rune::PowerEvent::WillSleep
+                | rune::PowerEvent::ScreenLocked
+                | rune::PowerEvent::SessionInactive
+        ) || !matches!(self.output_policy.output(), Output::Projector(_))
+        {
+            return;
+        }
+        let message = "Projector placement was invalidated by system sleep or session lock. Choose output again.";
+        if self.output_policy.fail_target() == OutputDecision::Stop {
+            self.projector_failure(message);
+        } else {
+            self.output_notice = Some(message.into());
+        }
+    }
+
     fn refresh_displays(&mut self) {
         self.display_event(Self::display_choices(&rune::displays()), None);
     }
@@ -24138,6 +24247,7 @@ impl State {
         let drawn_hint_alpha = Arc::new(AtomicU32::new(f32::NAN.to_bits()));
         let player_hint_alpha = drawn_hint_alpha.clone();
         let size = (target.size.0.min(720), target.size.1.min(520));
+        let logical_start = target.logical_start_position();
         let spec = AppSpec {
             on_key: Some(PlayerWindow::escape),
             poll: Some(PlayerWindow::poll_hint),
@@ -24151,7 +24261,7 @@ impl State {
         let app = App::new(spec)
             .window_options(rune::WindowOptions {
                 borderless: true,
-                position: Some(target.origin),
+                position: logical_start.is_none().then_some(target.origin),
                 physical_size: Some(size),
                 min_size: Some((0., 0.)),
                 resizable: false,
@@ -24196,6 +24306,11 @@ impl State {
             })
             .on_placement(PlayerWindow::projector_placement)
             .on_close(|p, _| p.signal_close());
+        let app = if let Some(position) = logical_start {
+            app.logical_position(position)
+        } else {
+            app
+        };
         let handle = app.handle();
         let window = rune::open_window(WindowSpec::from_app("player", app));
         self.player_window = Some(PlayerConnection {
@@ -24229,8 +24344,15 @@ impl State {
         {
             return Observation::Unavailable;
         }
+        // The global native rectangle is independently queried from the
+        // actual display handle, not inferred from requested coordinates.
+        let observed = Self::projector_monitor(&display);
+        if !matches!(self.output_policy.output(), Output::Projector(target) if &observed == target)
+        {
+            return Observation::Unavailable;
+        }
         Observation::Placed(Placement {
-            monitor: Self::monitor_identity(&display),
+            monitor: observed.id,
             content_origin: placement.content_position,
             content_size: placement.content_size,
             full_screen: placement.full_screen,

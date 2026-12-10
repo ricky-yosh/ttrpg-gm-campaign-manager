@@ -24,6 +24,7 @@ OUT = Path(sys.argv[1]).resolve() if len(sys.argv) == 2 else Path(tempfile.mkdte
 OUT.mkdir(parents=True, exist_ok=True)
 PACKAGE = Path(tempfile.mkdtemp(prefix="synthetic-", dir=OUT)) / "synthetic.campaign"
 WIRE = OUT / "wire.jsonl"
+SAVE_SHORTCUT = os.environ.get("CAMPAIGN_PORT_SAVE_SHORTCUT") == "1"
 
 PRIVATE = ["PRIVATE_CAMPAIGN_CANARY", "PRIVATE_NOTES_CANARY", "PRIVATE_REFERENCE_CANARY",
            "PRIVATE_RELATIONSHIP_CANARY", "PRIVATE_TARGET_CANARY"]
@@ -326,6 +327,23 @@ def proof():
             xdo("key","Escape")
             time.sleep(.4)
             assert not any(r["id"]=="keyboard-help-close" for r in gm_rows())
+            if SAVE_SHORTCUT:
+                # Actual Linux primary shortcut counterpart to the pure Mac
+                # chord tests. An editor keeps its key; only the explicit
+                # shell action outside focused text may dispatch Save.
+                editor = pick(gm_rows(), "open-path")
+                assert call(access, tuple(editor["ref"]), COMPONENT, "GrabFocus")[0]
+                wait(lambda: FOCUSED in state(access, tuple(editor["ref"])))
+                xdo("key", "ctrl+s")
+                time.sleep(.5)
+                assert wire_count("campaign.save", sent=True) == 0
+                button = pick(gm_rows(), "shell-mode-gm")
+                assert call(access, tuple(button["ref"]), COMPONENT, "GrabFocus")[0]
+                wait(lambda: FOCUSED in state(access, tuple(button["ref"])))
+                xdo("key", "ctrl+s")
+                wait(lambda: wire_count("campaign.save") == 1)
+                assert wire_count("campaign.save", sent=True) == 1
+                capture(gm_wid, "guarded-keyboard-save")
             # Explicit stage/play/pause remains available in GM mode.
             click("stage-npc")
             wait(lambda:wire_count("presentation.stage")==1)
@@ -426,7 +444,8 @@ def proof():
             wait(lambda:wire_count("presentation.stop")==1 and not window("Player preview"))
             wait_mode(access,gm_ref,"gm")
             capture(gm_wid,"automatic-gm-after-stop")
-            assert not wire_count("npc.update",sent=True) and not wire_count("campaign.save",sent=True)
+            assert not wire_count("npc.update",sent=True)
+            assert wire_count("campaign.save", sent=True) == int(SAVE_SHORTCUT)
         finally:
             for p in reversed(PROCESSES):
                 if p.poll() is None:

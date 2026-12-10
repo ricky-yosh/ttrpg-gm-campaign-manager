@@ -1,6 +1,7 @@
 //! Typed client for the existing, newline-delimited campaign JSON-RPC host.
 //! The backend remains the sole authority for validation and persistence.
 
+use crate::host_path::{in_macos_bundle, resolve_host_path};
 use crate::host_transport::{Limits, RpcError, Transport, TransportError};
 use crate::inventory_editor::InventorySubmission;
 use crate::location_faction::{DossierKind, DossierSubmission, LocationSummary, NamedSummary};
@@ -847,18 +848,27 @@ impl Client {
 
     fn start_with(permit: Option<crate::host_transport::SpawnPermit>) -> Result<Self, String> {
         let executable = format!("campaign{}", std::env::consts::EXE_SUFFIX);
-        let path = std::env::var_os("CAMPAIGN_HOST")
-            .map(PathBuf::from)
-            .or_else(|| {
-                // A packaged GM executable can have the general host beside it.
-                let sibling = std::env::current_exe().ok()?.with_file_name(&executable);
-                sibling.is_file().then_some(sibling)
-            })
-            .unwrap_or_else(|| {
-                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../target/debug")
-                    .join(executable)
-            });
+        let current_exe = match std::env::current_exe() {
+            Ok(path) => Some(path),
+            Err(error) if cfg!(target_os = "macos") => {
+                return Err(format!(
+                    "Could not locate the current application executable: {error}"
+                ));
+            }
+            // Retain historical unbundled Linux/Windows fallback when the
+            // OS cannot report the process path.
+            Err(_) => None,
+        };
+        let installed = current_exe.as_deref().is_some_and(in_macos_bundle);
+        let path = resolve_host_path(
+            current_exe.as_deref(),
+            std::env::var_os("CAMPAIGN_HOST"),
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/debug")
+                .join(&executable),
+            &executable,
+            |path| crate::host_path::is_host_file(path, installed),
+        )?;
         let mut command = Command::new(&path);
         command.arg("serve");
         let transport = match permit {
@@ -867,8 +877,13 @@ impl Client {
         }
         .map_err(|error| {
             format!(
-                "Could not start {}: {error:?}. Build campaign-cli or set CAMPAIGN_HOST.",
-                path.display()
+                "Could not start {}: {error:?}. {}",
+                path.display(),
+                if installed {
+                    "Restore the original app bundle or rebuild it."
+                } else {
+                    "Build campaign-cli or set CAMPAIGN_HOST."
+                }
             )
         })?;
         Ok(Self {

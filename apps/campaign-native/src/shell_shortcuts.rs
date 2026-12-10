@@ -32,6 +32,7 @@ pub(crate) enum Action {
     Search,
     LayoutSwitcher,
     ToggleMode,
+    Save,
     Undo,
     Redo,
     Help,
@@ -53,6 +54,7 @@ pub(crate) struct Capabilities {
     pub search_palette: bool,
     pub layout_switcher: bool,
     pub mode_toggle: bool,
+    pub save: bool,
     pub saved_history: bool,
     pub help: bool,
 }
@@ -197,6 +199,13 @@ fn bindings(platform: KeyPlatform, mode: Mode, features: Capabilities) -> Vec<Bi
             }
         }
     }
+    if features.save {
+        add(
+            primary('s'),
+            Action::Save,
+            "Save campaign (outside text editors; ordinary Save guards apply)",
+        );
+    }
     if features.mode_toggle {
         add(
             alt(primary('p')),
@@ -258,7 +267,7 @@ fn available(c: &Context, action: Action) -> bool {
         Action::GmForward | Action::PresenterForward => c.available.forward,
         Action::Undo => c.available.undo,
         Action::Redo => c.available.redo,
-        Action::Search | Action::LayoutSwitcher | Action::ToggleMode => true,
+        Action::Search | Action::LayoutSwitcher | Action::ToggleMode | Action::Save => true,
         _ => false,
     }
 }
@@ -266,7 +275,15 @@ fn route_with(platform: KeyPlatform, c: Context, matches: impl Fn(Chord) -> bool
     // Modal/surface-specific routing is separate. Never allow global Ctrl+W,
     // navigation or undo behind a confirmation or active input composition.
     if c.surface != Surface::None || c.text_focused || c.composing || c.alt_graph {
-        return Route::Pass;
+        // On macOS an unclaimed Cmd+W reaches Rune's standard Window > Close
+        // fallback, which closes the real GM window. Never let an editor or
+        // confirmation's declined tab-close chord escalate to window close.
+        // Text/IME handling still has first refusal before this late route.
+        return if platform == KeyPlatform::Mac && matches(primary('w')) {
+            Route::Suppressed
+        } else {
+            Route::Pass
+        };
     }
     // A drag can be canceled locally even while a pending host operation has
     // made other controls inert. No mutation or host call results.
@@ -285,16 +302,17 @@ fn route_with(platform: KeyPlatform, c: Context, matches: impl Fn(Chord) -> bool
             Route::Pass
         };
     };
-    let draft_navigation = matches!(
+    let draft_guarded_action = matches!(
         binding.action,
         Action::CloseGmTab
             | Action::ReopenGmTab
             | Action::GmBack
             | Action::GmForward
             | Action::ToggleMode
+            | Action::Save
     );
     if c.blocked
-        || c.dirty && !draft_navigation
+        || c.dirty && !draft_guarded_action
         || c.dragging
         || c.repeat
         || !available(&c, binding.action)
@@ -315,6 +333,13 @@ pub(crate) fn route_tx(event: &KeyEvent, tx: &Tx, mut c: Context) -> Route {
     c.alt_graph |= tx.key_modifier_state().alt_graph();
     let platform = KeyPlatform::current();
     route_with(platform, c, |chord| chord.matches_tx(event, tx))
+}
+/// Guard a declined key in local Settings, help or palette routes. Native
+/// Window > Close clicks and remapped equivalents arrive as the same logical
+/// Cmd+W. The GM window's title-bar close and Cmd+Q keep their own lifecycle
+/// callbacks; this only prevents the reserved tab chord's native fallback.
+pub(crate) fn reserved_close_tx(event: &KeyEvent, tx: &Tx) -> bool {
+    KeyPlatform::current() == KeyPlatform::Mac && primary('w').matches_tx(event, tx)
 }
 /// Local surface keyboard behavior; must only be called from the currently
 /// open scope's own handler, not a global capture that steals edit keys.
@@ -358,6 +383,7 @@ mod tests {
             search_palette: true,
             layout_switcher: true,
             mode_toggle: true,
+            save: true,
             saved_history: true,
             help: true,
         }
@@ -561,6 +587,141 @@ mod tests {
             )
         }
     }
+    #[test]
+    fn save_routes_only_one_explicit_guarded_action_outside_text_editors() {
+        let c = context();
+        for platform in [KeyPlatform::Linux, KeyPlatform::Mac] {
+            let event = command('s', false, false, platform == KeyPlatform::Mac);
+            assert_eq!(route(&event, platform, c), Route::Dispatch(Action::Save));
+            assert_eq!(
+                route(&event, platform, Context { dirty: true, ..c }),
+                Route::Dispatch(Action::Save)
+            );
+            for ctx in [
+                Context { blocked: true, ..c },
+                Context {
+                    dragging: true,
+                    ..c
+                },
+                Context { repeat: true, ..c },
+                Context {
+                    campaign_ready: false,
+                    ..c
+                },
+            ] {
+                assert_eq!(route(&event, platform, ctx), Route::Suppressed);
+            }
+            for ctx in [
+                Context {
+                    text_focused: true,
+                    ..c
+                },
+                Context {
+                    composing: true,
+                    ..c
+                },
+                Context {
+                    surface: Surface::OtherModal,
+                    ..c
+                },
+                Context {
+                    alt_graph: true,
+                    ..c
+                },
+                Context {
+                    features: Capabilities {
+                        save: false,
+                        ..c.features
+                    },
+                    ..c
+                },
+            ] {
+                assert_eq!(route(&event, platform, ctx), Route::Pass);
+            }
+            assert_eq!(
+                route(&command('s', true, false, false), platform, c),
+                Route::Pass
+            );
+            assert_eq!(
+                route(&command('s', false, true, false), platform, c),
+                Route::Pass
+            );
+            assert_eq!(
+                route(
+                    &event,
+                    platform,
+                    Context {
+                        mode: Mode::Presenter,
+                        ..c
+                    }
+                ),
+                Route::Dispatch(Action::Save)
+            );
+            assert!(
+                help(platform, Mode::Gm, c.features)
+                    .iter()
+                    .any(|row| { row.description.starts_with("Save campaign") })
+            );
+        }
+    }
+
+    #[test]
+    fn mac_tab_close_cannot_fall_through_to_native_window_close() {
+        let c = context();
+        let close = command('w', false, false, true);
+        for ctx in [
+            Context {
+                text_focused: true,
+                ..c
+            },
+            Context {
+                composing: true,
+                ..c
+            },
+            Context {
+                surface: Surface::OtherModal,
+                ..c
+            },
+            Context {
+                surface: Surface::Help,
+                ..c
+            },
+            Context {
+                surface: Surface::SearchPalette,
+                ..c
+            },
+            Context { repeat: true, ..c },
+            Context { blocked: true, ..c },
+            Context {
+                campaign_ready: false,
+                ..c
+            },
+        ] {
+            assert_eq!(route(&close, KeyPlatform::Mac, ctx), Route::Suppressed);
+            for key in ['q', 'm', 'z'] {
+                assert_eq!(
+                    route(
+                        &command(key, false, false, true),
+                        KeyPlatform::Mac,
+                        Context {
+                            text_focused: true,
+                            ..ctx
+                        }
+                    ),
+                    Route::Pass
+                );
+            }
+        }
+        assert_eq!(
+            route(&close, KeyPlatform::Mac, Context { dirty: true, ..c }),
+            Route::Dispatch(Action::CloseGmTab)
+        );
+        assert_eq!(
+            route(&command('q', false, false, true), KeyPlatform::Mac, c),
+            Route::Pass
+        );
+    }
+
     #[test]
     fn presenter_routes_distinct_actions_no_gm_history_and_help_matches_capability() {
         let c = Context {

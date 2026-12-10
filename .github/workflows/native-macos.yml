@@ -4,6 +4,12 @@ name: Native macOS engineering build
 # release or physical Mac/projector qualification.
 on:
   workflow_dispatch:
+    inputs:
+      run_gui_replays:
+        description: 'Run synthetic Rune debug replays (requires a usable renderer; not physical acceptance)'
+        required: false
+        default: false
+        type: boolean
   pull_request:
     paths:
       - 'Cargo.toml'
@@ -81,6 +87,7 @@ jobs:
           python3 scripts/test-stage-macos-native.py
           python3 scripts/test-verify-campaign-backup-copy.py
           python3 scripts/test-benchmark-platform-memory.py
+          python3 apps/campaign-native/scripts/test_replay_evidence.py
       - name: Build optimized default-off host
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/campaign-headless-release
@@ -147,3 +154,34 @@ jobs:
             ${{ runner.temp }}/campaign-build-inputs.txt
             ${{ runner.temp }}/campaign-schema-results.txt
           if-no-files-found: error
+      - name: Optional native synthetic Rune replays
+        timeout-minutes: 40
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_gui_replays }}
+        env:
+          CAMPAIGN_HOST: ${{ runner.temp }}/campaign-macos/Campaign GM.app/Contents/MacOS/campaign
+          CARGO_TARGET_DIR: ${{ github.workspace }}/apps/campaign-native/target
+          CAMPAIGN_NATIVE_BIN: ${{ github.workspace }}/apps/campaign-native/target/debug/campaign-native
+        run: |
+          # Debug tooling is separate from the verified release bundle. A
+          # hosted runner may lack a usable rendering adapter; preserve the
+          # failure as evidence instead of treating it as physical coverage.
+          cargo build --manifest-path apps/campaign-native/Cargo.toml --bin campaign-native --no-default-features --locked
+          export TMPDIR="$(cd "$RUNNER_TEMP" && pwd -P)"
+          status=0
+          python3 apps/campaign-native/scripts/verify-native-document-ingress.py "$RUNNER_TEMP/campaign-gui-replays/ingress" || status=1
+          python3 apps/campaign-native/scripts/verify-bundle-host-path.py "$RUNNER_TEMP/campaign-gui-replays/bundle-host" || status=1
+          python3 apps/campaign-native/scripts/verify-campaign-file-picker.py "$RUNNER_TEMP/campaign-gui-replays/picker" || status=1
+          exit "$status"
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.run_gui_replays }}
+        with:
+          name: macos-synthetic-rune-replay-evidence
+          # Only synthetic reports and rendered evidence; never upload the
+          # temporary bundle's debug binaries or any campaign package.
+          path: |
+            ${{ runner.temp }}/campaign-gui-replays/**/*.json
+            ${{ runner.temp }}/campaign-gui-replays/**/*.jsonl
+            ${{ runner.temp }}/campaign-gui-replays/**/*.png
+            ${{ runner.temp }}/campaign-gui-replays/**/*.log
+            !${{ runner.temp }}/campaign-gui-replays/**/*.campaign/**
+          if-no-files-found: warn
