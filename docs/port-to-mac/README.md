@@ -11,3 +11,7 @@
 - [Cloud verification record](linux-verification.md): exact test binary hashes, retained evidence, failures and retests.
 
 Existing [native macOS preparation](../native-macos-preparation.md), [physical qualification](../native-physical-qualification.md), [parity assessment](../native-parity-requirements-status.md) and [cutover readiness](../native-cutover-readiness.md) provide established evidence and constraints. The current exact Linux registry completed 133 cases, 129 original passes and four separate corrected passes, not an all-green original aggregate. Neither that evidence nor an unsigned bundle demonstrates macOS readiness. Porting does not fix unrelated product gaps (rich editing, puzzle runtime, other partial features) or authorize replacing React/Tauri. Never use the only original campaign for testing.
+
+## Handoff status
+
+Cloud implementation and observed regression correction are complete. The optimized Linux candidate and retained exact verification are recorded in the [cloud verification report](linux-verification.md); the frozen 138-case aggregate was nonpassing with all five failed cases separately corrected and passed. The Mac CI workflow is configured but not dispatched and the Apple Silicon target graph resolves, not a native build. An installable Apple Silicon `.app` must be built on a native Mac/authorized hosted runner and qualified on physical owner hardware. Keep Tauri, original campaigns and the existing Linux qualification separate until all appropriate gates pass. No push or merge was performed.
