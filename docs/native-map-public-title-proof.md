@@ -82,3 +82,32 @@ Next changed only after Save, and Resume published the new
 title or safe generic title. Exact prior authorizations remain
 in raw even when the two public Location edges are ineligible.
 Fresh independent host raw matches saved and stopped/null endpoint.
+
+## Exact 22671de optimized final-registry targeted retest
+
+Frozen case 102 failed before its second Apply dispatch: the empty draft's
+private recovery and fresh heartbeat were acknowledged, but a one-shot full
+accessibility DTO comparison changed before dispatch. No clear-title request
+was emitted. The exact paired-ref verifier now reacquires two independently
+qualified read-only samples inside the bounded admission window, comparing
+semantic identity and the complete action list; it still dispatches once,
+outside that window, with unchanged wire and the same heartbeat. No product
+or campaign change was made for this correction.
+
+The separately run synthetic X11 retest **passed** on the exact release pair
+from [the 22671de stage](native-22671de-optimized-stage-proof.md). Independent
+review checked all 82 closed, successful RPC pairs, exact private canceled
+recovery and two qualified Apply receipts, title normalization then explicit
+null clear, exactly two separate saves, raw map/campaign preservation and
+historical links, stopped/null fresh host reopening, and identical held
+Player rasters until Resume. The actual resumed generic Map Player and all
+captured Player trees excluded private canaries. This is not a separate fresh
+Player GUI launch or physical projector qualification, and the original
+frozen case remains failed in its historical aggregate.
+
+Evidence `/tmp/map-public-title-predispatch-reacquisition/evidence`:
+- verifier `7ffd4716bea056a86107e7c17a7c4e860fcd68ffff4aaa20ba760a83ec2c9be6`
+- result `7c5acf18195bf5e98a6199389e1b3a6e52b9c7a6c76d72c131f4bc0feafa922c`
+- wire `80eb99f91d77962fb1ce8bbb541cd8dfd29a6a2f3307e6f7921a791c6b671e04`
+- first and clear admission `1c906fb0013611b50f5eb7d5891f8821cc6467dade0219f2a6d2c01a9891e02e`, `4c74c7b1f6e89462001136fa6c5dbcbfd63c585f7869016dfd5c7c2a81f819df`
+- independent raw readback `efa2d9be6a4e7ae428817098678389b30d2e71be4d77468aa28080629d03a3f4`

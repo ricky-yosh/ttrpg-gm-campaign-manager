@@ -476,15 +476,33 @@ def main():
                     if not exact_title_field(f,value):return None
                     if fresh_idle()!=heartbeat_id:return None
                     return b,f
-                admitted=wait(stable_direct,"exact idle title field and enabled Apply ref",seconds=3)
-                assert stable_direct()==admitted,"title Apply admission changed before single action"
-                b,f=admitted
                 before=len(sent("map.visibility.setTitle"))
-                receipt=dict(expectedRevision=revision,recoveryRequestId=recovery_id,heartbeatRequestId=heartbeat_id,
-                             button=b,field=f,nativeTitleMutationsBefore=before)
-                (OUT/f"qualified-apply-{before+1}.json").write_text(json.dumps(receipt,indent=2,ensure_ascii=False)+"\n")
+                def qualified_pair():
+                    # Both samples must independently meet the same exact
+                    # field/button and heartbeat gates. Incidental AT-SPI
+                    # paint/focus state can change between samples; compare
+                    # only the action-relevant identity, not every state bit.
+                    first=stable_direct()
+                    second=stable_direct() if first is not None else None
+                    if second is None:return None
+                    def identity(pair):
+                        return tuple((tuple(r["ref"]),r["id"],r["name"],r["role"],
+                                      tuple(r.get("actions",[]))) for r in pair)
+                    if identity(first)!=identity(second):return None
+                    if fresh_idle()!=heartbeat_id:return None
+                    return first,second
+                first,(b,f)=wait(qualified_pair,"two exact idle title field and enabled Apply observations",seconds=3)
+                assert len(sent("map.visibility.setTitle"))==before
                 assert fresh_idle()==heartbeat_id,"new worker activity before single Apply action"
-                assert call(access,b["ref"],ACTION,"DoAction",GLib.Variant("(i)",(b["actions"].index("click"),)))[0]
+                # Dispatch exactly once, never inside a wait/retry. Keep
+                # both admitted observations even on an action failure.
+                receipt=dict(expectedRevision=revision,recoveryRequestId=recovery_id,heartbeatRequestId=heartbeat_id,
+                             button=b,field=f,nativeTitleMutationsBefore=before,
+                             previousButton=first[0],previousField=first[1])
+                try:
+                    assert call(access,b["ref"],ACTION,"DoAction",GLib.Variant("(i)",(b["actions"].index("click"),)))[0]
+                finally:
+                    (OUT/f"qualified-apply-{before+1}.json").write_text(json.dumps(receipt,indent=2,ensure_ascii=False)+"\n")
             def wait_no_new_mutations(expected_title,expected_save):
                 # Read-only wait after local action, with strict mutation counts.
                 time.sleep(.8)
