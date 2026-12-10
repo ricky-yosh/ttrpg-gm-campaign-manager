@@ -302,7 +302,107 @@ def main():
             n=len([x for x in sent() if x.get('method')=='session.visit.update']); click('session-places-confirm'); mutation('session.visit.update',n)
             expect_text('Source still resolves to recorded location.',CORRECTED)
             # Clear then set the planned beat, with separate one-shot reviewed actions.
-            click('session-places-beat-0'); click('session-places-clear-beat'); click('session-places-review'); wait(lambda:ref('session-places-review-panel') and 'Clear planned place for beat [beat]' in json.dumps(rows(True)),'review clear beat')
+            click('session-places-beat-0'); click('session-places-clear-beat')
+            # Clear has one local action. Admit Review only after the exact
+            # accepted Session owner, clear draft, auto-checkpoint and fresh
+            # paused heartbeat have all settled; never replay Clear or Review.
+            def complete_pairs():
+                trace=wire_rows()
+                if len(trace)%2:return None
+                pairs=list(zip(trace[::2],trace[1::2],strict=True))
+                assert all(q['phase']=='sent' and a['phase']=='ack' and
+                           q['request']['id']==a['id'] and q['request']['method']==a['method'] and a['ok']
+                           for q,a in pairs)
+                return [(q['request'],a['response']['result']) for q,a in pairs]
+            def accepted_clear_owner():
+                pairs=complete_pairs()
+                if pairs is None:return None
+                corrections=[(q,r) for q,r in pairs if q['method']=='session.visit.update']
+                assert len(corrections)==2
+                q,r=corrections[-1]; rev=r['revision']
+                assert q['params']==dict(expectedRevision=rev-1,sessionId=sid,visitId=first_visit['id'],place=pin(a['id']))
+                assert r['session']['id']==sid and r['session']['beats'][0]['place']==pin(a['id'])
+                reads={q2['method']:(q2,r2) for q2,r2 in pairs if q2['id']>q['id'] and q2['method'] in
+                       ('campaign.inspect','session.get','session.places','record.lifecycle.get')}
+                if len(reads)!=4:return None
+                inspect=reads['campaign.inspect'][1]; session=reads['session.get'][1]; places=reads['session.places'][1]; life=reads['record.lifecycle.get'][1]
+                assert inspect['revision']==session['revision']==places['revision']==life['revision']==rev
+                assert inspect['path']==str(package) and inspect['dirty'] and session['session']==r['session']
+                assert places['sessionId']==sid and len(places['planned'])==1 and places['planned'][0]['beatId']=='beat' and places['planned'][0]['place']['place']==pin(a['id'])
+                assert life['record']['target']==dict(kind='session',id=sid) and life['record']['status']=='active'
+                focus=[(t,u) for t,u in pairs if t['method']=='workspace.apply']
+                t,u=focus[-1]; w=u['state']['working']; tree=w['tree']
+                assert t['params']['action']==dict(kind='focus',tabId=session_tab) and tree['kind']=='pane' and tree['id']==w['focusedPane'] and tree['activeTab']==session_tab
+                assert next(x['destination'] for x in tree['tabs'] if x['id']==session_tab)==dict(kind='record',recordKind='session',recordId=sid)
+                cid=inspect['campaign']['id']
+                assert t['params']['campaignId']==u['campaignId']==cid
+                paused=[result for req,result in pairs if req['method']=='presentation.pause']
+                assert len(paused)==1 and paused[0]['campaignId']==cid and paused[0]['status']=='paused' and paused[0]['checkpointPaused']
+                return dict(revision=rev,campaignId=cid,focusId=t['id'],correctionId=q['id'],
+                            readbackIds={method:pair[0]['id'] for method,pair in reads.items()},
+                            presentationRevision=paused[0]['presentationRevision'])
+            owner=wait(accepted_clear_owner,'exact accepted clear-Beat Session owner')
+            def recovery_receipt():
+                pairs=complete_pairs()
+                if pairs is None:return None
+                for q,r in pairs:
+                    if q['id']<=max(owner['readbackIds'].values()) or q['method']!='recovery.autoCheckpoint':continue
+                    if q['params']['expectedRevision']==owner['revision']:
+                        assert r['campaignId']==owner['campaignId'] and r['capturedRevision']==owner['revision'] and r['source']['packagePath']==str(package)
+                        return q['id']
+                return None
+            recovery=wait(recovery_receipt,'exact dirty clear-Beat accepted-owner automatic checkpoint')
+            heartbeat_floor=max(recovery,max(q['id'] for q in sent()))
+            allowed_background={'recovery.autoCheckpoint','presentation.heartbeat'}
+            def idle_heartbeat():
+                pairs=complete_pairs()
+                if pairs is None:return None
+                assert not any(q['id']>max(owner['readbackIds'].values()) and q['method'] not in allowed_background for q,r in pairs)
+                q,r=pairs[-1]
+                if q['id']<=heartbeat_floor or q['method']!='presentation.heartbeat':return None
+                assert q['params']==dict(campaignId=owner['campaignId'],expectedPresentationRevision=owner['presentationRevision'])
+                assert r['campaignId']==owner['campaignId'] and r['presentationRevision']==owner['presentationRevision'] and r['checkpointed']
+                return (q['id'],r['elapsedMs'])
+            tab_key=f't-tab-{session_tab}'
+            keys=('session-places-panel','session-places-form','session-places-clear-beat','session-places-review',
+                  'session-places-beat-row-0','presenter-status','presenter-elapsed','active-path','dirty-indicator',tab_key)
+            def sample_clear(beat):
+                current=rows(True)
+                matches={k:[r for r in current if r['id']==k] for k in keys}
+                if not all(len(v)==1 for v in matches.values()):return None
+                found={k:v[0] for k,v in matches.items()}
+                names=[r['name'] for r in current]
+                if not ('Plan beat place' in names and 'Draft: clear planned place.' in names and
+                        'Meet the courier · [beat] · planned' in names and
+                        not any(r['id']=='session-places-review-panel' for r in current)):return None
+                if not (found[tab_key]['name']=='Market day' and 23 in found[tab_key]['states'] and
+                        sum(r['id'].startswith('t-tab-') and 23 in r['states'] for r in current)==1 and
+                        found['active-path']['name']==str(package) and found['dirty-indicator']['name']=='UNSAVED CHANGES' and
+                        found['presenter-status']['name']=='Paused • Live held' and
+                        found['presenter-elapsed']['name']==f'Checkpoint elapsed: {beat[1]//1000} s'):return None
+                for key,caption in (('session-places-clear-beat','Clear planned place'),('session-places-review','Review one edit')):
+                    row=found[key]
+                    if row['name']!=caption or ENABLED not in row['states'] or ACTION not in row['interfaces']:return None
+                review_ref=tuple(found['session-places-review']['ref'])
+                actions=[call(access,review_ref,ACTION,'GetName',GLib.Variant('(i)',(i,)))[0] for i in range(props(access,review_ref,ACTION)['NActions'])]
+                if actions.count('click')!=1:return None
+                return found,(review_ref,actions.index('click'))
+            def qualified_review():
+                beat=idle_heartbeat()
+                if beat is None:return None
+                first=sample_clear(beat); second=sample_clear(beat) if first else None
+                if second is None or first!=second or idle_heartbeat()!=beat:return None
+                return beat,first,second
+            beat,first,second=wait(qualified_review,'two exact current clear-Beat Review observations after fresh paused heartbeat')
+            r,i=second[1]
+            assert ready('session-places-review')==(r,i) and idle_heartbeat()==beat
+            receipt=dict(owner=owner,recoveryId=recovery,heartbeatId=beat[0],elapsedMs=beat[1],first=first,second=second)
+            try:
+                assert call(access,r,ACTION,'DoAction',GLib.Variant('(i)',(i,)))[0]
+                report.setdefault('actions',[]).append(dict(key='session-places-review',ref=list(r),actionIndex=i,singleDispatch=True))
+            finally:
+                (out/'clear-beat-qualified-review.json').write_text(json.dumps(receipt,indent=2,ensure_ascii=False)+'\n')
+            wait(lambda:ref('session-places-review-panel') and 'Clear planned place for beat [beat]' in json.dumps(rows(True)),'review clear beat')
             n=len([x for x in sent() if x.get('method')=='session.beat.setPlace']); click('session-places-confirm'); mutation('session.beat.setPlace',n); expect_text('No planned place')
             # Admit a fresh Beat form before its one-shot choice dispatch.
             # The cleared-form acceptance must be visible with no owner or

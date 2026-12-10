@@ -731,3 +731,28 @@ qualification.
   map `fe937b9cd22deb612b1febe6c821a471537bb8405cd96d44c6d77ebe483ec94b`,
   definition `b42ff13e968a5d7290df32fe0be112ba4b7444b93ca1a6f9c6cf1888bb90dc2c`.
   The original frozen failure remains separate.
+- **Session Places (case 59):** the original actual run had the exact
+  `Draft: clear planned place.` form and enabled Review but no review panel
+  after one local Review dispatch. No beat mutation was sent. The separate
+  strict admission checks the exact current accepted Session/visit correction,
+  selected owner, recovery, newly acknowledged paused heartbeat and two
+  current unique form/control observations before one Review. It does not
+  repeat Clear or Review. An isolated setup attempt failed before GUI with
+  a missing helper import; the v2 full journey reached raw readback but its
+  verifier heartbeat floor accidentally shadowed the raw baseline. V3 only
+  renames that variable, retaining every original assertion.
+  V3 passed exact optimized 7d31314 release, independently verified 103
+  original and 13 fresh exact ID-correlated successful pairs, one Clear and
+  one Review, exact correction/readback/recovery/heartbeat then clear-null
+  and set-Map-B beat operations, correct visit note/order/removal/Undo/Redo,
+  one separate Save, unchanged rich/private data and historical links,
+  stopped/null fresh reopening and byte-identical held Player trees/rasters
+  without private canaries. Evidence
+  `/tmp/native-parity-session-places-clear-review-admission-v3/evidence`:
+  verifier `b39e6ad7527ed7f35b8c035a03c3babad53d55d8bb00240d86fbc1cb80eaf8cb`,
+  report `3047780788fc496dcad9e009c808d4b97d674d1c6650879878185d11618ecd10`,
+  wire `2d742cce7f6f1370ee2d77ae25645fe8a5d08b62316ce197d7a00255f33d753c`,
+  fresh readback wire `b081816a08a8c9ced34dd01379a8c1e2260c1fce848d08d115a65fb0f4bade24`,
+  exact Review receipt `6be1a66409aad4ba16670bf65f340a824340f646de5fadd58eb06d79e6584498`.
+  The original and intermediate failed results remain separate from this
+  passing synthetic X11 retest, not a physical projector qualification.
