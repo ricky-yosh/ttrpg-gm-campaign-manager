@@ -64,3 +64,15 @@ checks exact current input and actual closed ID evidence rather than retries,
 and preserves every privacy, record lifecycle, history, and raw readback
 assertion. No original campaign, physical display or release qualification
 claim is made.
+
+The tracked and registered verifier also passed a fresh selected-case run
+from clean `1062a8f` source against the newer tested native product pair
+`f2c6f97829ffae5c8f60723c2a376492dbfb3b0e6f15620b064c526efa1cea0f` /
+`115cff5a0e224da6478324e3e3388ebd7b49f676d21a5cd4d4e4554dc733d770`.
+The wrapper selected only `map-record-lifecycle`, exit 0 in 47.78s, and
+the inner verifier passed all 30 semantic actions and 121 closed pairs.
+Wrapper report `e0e0fbd52391885a2e074c9509957d8d502aec1bd152b2ddd40c30d8400ab0db`;
+inner report `42f5e18012fb383e1b1e729e6fb09467033d27b4b058a7f69ca38f5e6a37b34a`;
+wire `257ad25bface4f94e1f0e369bbcb792d2252c52a53ba1f091c660574c6822513`.
+Evidence: `/tmp/native-parity-1062a8f-map-lifecycle-registry/evidence`.
+This verifies registration and the newer product, not the full registry.
