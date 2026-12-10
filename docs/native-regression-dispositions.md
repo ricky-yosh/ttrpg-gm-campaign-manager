@@ -631,3 +631,30 @@ dispatch Save As. This is retained separately rather than replaying input
 or claiming the historical aggregate passed. The current candidate still
 requires its own workspace regression qualification; this historical
 synthetic proof does not establish current input behavior.
+
+### Frozen `81298de` Location thumbnail scope transition
+
+The original registered case completed the settled first/second/next
+thumbnail image checks but timed out on switching to the other same-name
+Location. Its wire had no accepted second workspace focus or other Location
+read. The corrected verifier admits the exact current visible tab after
+settled host requests, verifies GM X focus and unobscured geometry, and
+makes one physical click (or one exact AT-SPI dispatch only if physical
+admission cannot be established before any action). It requires one
+matching successful workspace Focus request and exact subsequent Location
+read. No uncertain action is retried.
+
+Fresh exact-pair selected run passed on frozen native `a61d50ae` and host
+`977b478b`, verifier
+`6bdc57ba129e82edddb9133c84d59b5fc142e1b47c435b530931d53d6b51b285`.
+Independent audit found 58 matching successful wire pairs, ten bounded
+thumbnail requests, exact target tab and Location acknowledgement after a
+single guarded physical click, four stable paired preview image
+observations, byte-identical held Player PNGs, and exact unchanged fresh
+raw campaign. All original page, duplicate identity, privacy and Locate
+assertions remain in place. Report
+`d12fb50a2d1d9ac6cb48578ca7607d5403561dd144837d85c040457c73d6d594`;
+wire `3097afab670dacfa4a62680478cc21f7d4ed2cc6c82d6f7bd86690492e5b24b2`.
+Evidence: `/tmp/native-parity-81298de-location-thumbnails-strict-actual/evidence`.
+The original aggregate failure remains unchanged; no product binary,
+physical projector or owner package qualification claim is made.

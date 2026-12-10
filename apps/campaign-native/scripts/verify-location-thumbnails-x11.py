@@ -209,6 +209,154 @@ def main():
                     return (ref,actions.index("click")) if "click" in actions else None
                 ref,index=common.wait(ready,key+" enabled click")
                 assert common.call(access,ref,ACTION,"DoAction",GLib.Variant("(i)",(index,)))[0],key
+            def focus_other_location_once(target_tab,target_id):
+                # Start only from a fully settled host stream and the exact
+                # currently acknowledged owner record. This action is never
+                # replayed; we keep the raw dispatch and exact wire receipt.
+                def wire_settled():
+                    rows=wire()
+                    return len(rows)%2==0 and all(
+                        a.get("phase")=="sent" and b.get("phase")=="ack"
+                        and a.get("method")==b.get("method") and b.get("ok")
+                        for a,b in zip(rows[::2],rows[1::2]))
+                common.wait(wire_settled,"all current host requests acknowledged")
+                assert active() and active()["destination"].get("recordId")==owner["id"]
+                before_wire=wire()
+                last_ws=next(b["result"] for a,b in reversed(list(zip(before_wire[::2],before_wire[1::2])))
+                             if a["method"] in ("workspace.status","workspace.apply") and b["ok"])
+                expected_ws_revision=last_ws["workspaceRevision"]
+                def control():
+                    rows=common.tree(access,gm,True)
+                    matches=[r for r in rows if r["id"]==f"t-tab-{target_tab}"]
+                    assert len(matches)==1,("unique target tab",target_tab,matches)
+                    row=matches[0]
+                    ref=tuple(row["ref"])
+                    assert common.props(access,ref).get("Name")=="Twin location",row
+                    assert common.ENABLED in row["states"] and ACTION in row["interfaces"],row
+                    action_names=[common.call(access,ref,ACTION,"GetName",GLib.Variant("(i)",(i,)))[0]
+                                  for i in range(common.props(access,ref,ACTION)["NActions"])]
+                    assert action_names.count("click")==1,(row,action_names)
+                    return row,action_names
+                target_row,action_names=control()
+                ref=tuple(target_row["ref"])
+                geometry={"controlRef":list(ref),"name":target_row["name"],"states":target_row["states"],
+                          "interfaces":target_row["interfaces"],"actionNames":action_names}
+                physical_ready=False
+                try:
+                    bounds=tuple(map(int,common.call(access,ref,COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0]))
+                    x,y,w,h=bounds
+                    gm_geometry=dict((k,int(v)) for k,v in
+                        (line.split("=",1) for line in xdo("getwindowgeometry","--shell",wid).splitlines() if "=" in line))
+                    width,height=map(int,xdo("getdisplaygeometry").split())
+                    player_window=window("Player preview")
+                    player_geometry=None;overlap=False
+                    if player_window:
+                        player_geometry=dict((k,int(v)) for k,v in
+                            (line.split("=",1) for line in xdo("getwindowgeometry","--shell",player_window).splitlines() if "=" in line))
+                        overlap=(x<player_geometry.get("X",0)+player_geometry.get("WIDTH",0)
+                                 and x+w>player_geometry.get("X",0)
+                                 and y<player_geometry.get("Y",0)+player_geometry.get("HEIGHT",0)
+                                 and y+h>player_geometry.get("Y",0))
+                    visible=(w>0 and h>0 and x>=gm_geometry["X"] and y>=gm_geometry["Y"]
+                             and x+w<=gm_geometry["X"]+gm_geometry["WIDTH"]
+                             and y+h<=gm_geometry["Y"]+gm_geometry["HEIGHT"]
+                             and x>=0 and y>=0 and x+w<=width and y+h<=height)
+                    geometry.update(bounds=bounds,gmWindow=gm_geometry,display=[width,height],
+                                    playerWindow=player_window,playerGeometry=player_geometry,
+                                    overlapsPlayer=overlap,fullyVisibleInsideGm=visible)
+                    if visible and not overlap:
+                        xdo("windowactivate","--sync",wid)
+                        focus=xdo("getwindowfocus");geometry["focusedWindow"]=focus
+                        if int(focus,0)==int(wid,0):
+                            current,actions=control()
+                            assert tuple(current["ref"])==ref and current["name"]==target_row["name"]
+                            px,py=x+w//2,y+h//2
+                            xdo("mousemove","--sync",str(px),str(py))
+                            pointer=dict((k,int(v)) for k,v in
+                                (line.split("=",1) for line in xdo("getmouselocation","--shell").splitlines() if "=" in line))
+                            geometry["pointer"]=pointer
+                            assert pointer.get("X")==px and pointer.get("Y")==py
+                            assert x<=px<x+w and y<=py<y+h
+                            positioned,actions=control()
+                            assert tuple(positioned["ref"])==ref
+                            focus=xdo("getwindowfocus");geometry["focusedWindowImmediatelyBeforeDispatch"]=focus
+                            if int(focus,0)==int(wid,0):physical_ready=True
+                except (GLib.Error,OSError,KeyError,ValueError) as error:
+                    geometry["physicalGuardError"]=str(error)
+                diag={"targetTab":target_tab,"targetLocation":target_id,"ownerLocation":owner["id"],
+                      "wireOffset":len(before_wire),"beforeActive":active(),"geometry":geometry,
+                      "dispatch":"not yet dispatched","dispatchResult":None}
+                (out/"other-location-focus-diagnostic.json").write_text(json.dumps(diag,indent=2)+"\n")
+                if physical_ready:
+                    # No AT-SPI fallback after an uncertain physical click.
+                    xdo("click","1")
+                    diag["dispatch"]="single physical X click"
+                    diag["dispatchResult"]=True
+                else:
+                    # Geometry is not safe/known: retain the same fresh ref,
+                    # exact action, and use one AT-SPI DoAction only.
+                    current,actions=control()
+                    assert tuple(current["ref"])==ref
+                    result=common.call(access,ref,ACTION,"DoAction",GLib.Variant("(i)",(actions.index("click"),)))[0]
+                    diag["dispatch"]="single AT-SPI DoAction"
+                    diag["dispatchResult"]=bool(result)
+                (out/"other-location-focus-diagnostic.json").write_text(json.dumps(diag,indent=2)+"\n")
+                def exact_focus_ack():
+                    rows=wire()
+                    if not wire_settled():return None
+                    tail=rows[len(before_wire):]
+                    matches=[]
+                    for i in range(0,len(tail),2):
+                        request,reply=tail[i:i+2]
+                        if request["method"]!="workspace.apply":continue
+                        action=request["params"].get("action",{})
+                        if action==dict(kind="focus",tabId=target_tab):matches.append((request,reply))
+                    if len(matches)!=1:return None
+                    request,reply=matches[0]
+                    assert request["params"].get("campaignId")==cid
+                    assert request["params"].get("expectedWorkspaceRevision")==expected_ws_revision
+                    assert reply["ok"] is True
+                    tree=reply["result"]["state"]["working"]["tree"]
+                    assert tree["activeTab"]==target_tab
+                    focused=next(t for t in tree["tabs"] if t["id"]==target_tab)
+                    assert focused["destination"]==dict(kind="record",recordKind="location",recordId=target_id)
+                    return dict(request=request,reply=reply,active=focused)
+                try:
+                    receipt=common.wait(exact_focus_ack,"exact target workspace.apply request and acknowledgement")
+                except Exception as error:
+                    diag["focusWaitError"]=repr(error)
+                    diag["wireTail"]=wire()[-16:]
+                    diag["activeAtTimeout"]=active()
+                    try:diag["treeAtTimeout"]=[r for r in common.tree(access,gm,True)
+                        if r["id"]==f"t-tab-{target_tab}" or r["id"] in ("selected-location","location-title")]
+                    except Exception as tree_error:diag["treeAtTimeoutError"]=repr(tree_error)
+                    (out/"other-location-focus-diagnostic.json").write_text(json.dumps(diag,indent=2)+"\n")
+                    raise
+                settled_rows=wire()
+                focus_index=next(i for i,(a,b) in enumerate(zip(settled_rows[::2],settled_rows[1::2]))
+                                 if a==receipt["request"] and b==receipt["reply"])
+                def exact_detail_ack():
+                    rows=wire()
+                    if not wire_settled():return None
+                    pairs=list(zip(rows[::2],rows[1::2]))
+                    matches=[(i,a,b) for i,(a,b) in enumerate(pairs)
+                             if i>focus_index and a["method"]=="location.get"
+                             and a["params"]==dict(locationId=target_id)
+                             and b["ok"] and b["result"].get("location",{}).get("id")==target_id]
+                    assert len(matches)<=1,("unique exact Location detail read",matches)
+                    if not matches:return None
+                    i,a,b=matches[0]
+                    return dict(wirePairIndex=i,request=a,reply=b)
+                try:
+                    detail=common.wait(exact_detail_ack,"exact target location.get acknowledgement")
+                except Exception as error:
+                    diag["locationDetailWaitError"]=repr(error)
+                    diag["wireTail"]=wire()[-16:]
+                    (out/"other-location-focus-diagnostic.json").write_text(json.dumps(diag,indent=2)+"\n")
+                    raise
+                diag["focusReceipt"]=receipt;diag["locationDetailReceipt"]=detail
+                (out/"other-location-focus-diagnostic.json").write_text(json.dumps(diag,indent=2)+"\n")
+                return receipt,detail
             def image_ready(key):
                 ref=keyed(key)
                 return ref if ref and common.props(access,ref).get("Name")=="Private GM map artwork preview" else None
@@ -268,7 +416,7 @@ def main():
             common.wait(lambda:len(receipts("map.thumbnail"))==9 and image_ready("location-maps-of-8-thumbnail"),"ninth preview page")
             settled_mount(["location-maps-of-8-thumbnail"],["location-maps-of-0-thumbnail","location-maps-of-9-thumbnail"],"next page exact mount")
             samples.append(check_pixels("location-maps-of-8-thumbnail",maps[8]["color"],"next-preview"))
-            click(f"t-tab-{tabs['other']}")
+            focus_other_location_once(tabs["other"],other["id"])
             common.wait(lambda:active() and active()["destination"].get("recordId")==other["id"],"exact other Location")
             common.wait(lambda:len(receipts("map.thumbnail"))==10 and image_ready("location-maps-of-0-thumbnail"),"new scope preview")
             settled_mount(["location-maps-of-0-thumbnail"],["location-maps-of-1-thumbnail"],"other Location exact mount")
