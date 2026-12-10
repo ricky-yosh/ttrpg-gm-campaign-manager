@@ -66,6 +66,7 @@ CASES = {
     "specialized-draft-navigation": Case("verify-specialized-draft-navigation-x11.py", "system-python", group="shell", exact_sibling=True),
     "command-palette": Case("verify-command-palette-x11.py", "system-python", timeout=900, group="shell"),
     "sidebar": Case("verify-sidebar-x11.py", "system-python", timeout=900, group="shell"),
+    "sidebar-directories": Case("verify-sidebar-directories-x11.py", "system-python", args=("--toolbar-copy-toggle",), timeout=1200, group="shell", exact_sibling=True),
     "campaign-settings-known": Case("verify-campaign-settings-x11.py", "system-python", timeout=900, group="shell"),
     "campaign-settings-unknown": Case("verify-campaign-settings-x11.py", "system-python", args=("unknown",), timeout=900, group="shell"),
     "visible-records": Case("verify-visible-records-x11.py", "system-python", timeout=900, group="shell"),

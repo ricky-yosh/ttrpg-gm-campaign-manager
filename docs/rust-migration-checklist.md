@@ -217,8 +217,8 @@ historical receipt detail and earlier references.
   format/Clippy checks and a locked default-off build. Existing actual
   sidebar and first Save cases passed; the new short-window proof
   exposed all directory and roster controls and opened the last NPC
-  exactly once; the complete wider/dirty-draft verifier remains pending.
-  The current registry has 131 cases, not a whole-current pass. Earlier frozen
+  exactly once; the complete v7 narrow/wide, dirty-draft, fallback and fresh-readback journey subsequently passed independent review.
+  The current registry has 132 cases, not a whole-current pass. Earlier frozen
   aggregates remain nonpassing (107 cases: 101 pass; 110 cases: 103 pass;
   [113 cases: 104 pass](native-regression-dispositions.md#separately-frozen-7387368-113-case-registry--in-progress-targeted-dispositions);
   [119 original cases: 109 pass](native-regression-dispositions.md#separately-frozen-81298de-119-case-registry--completed-original-run)).

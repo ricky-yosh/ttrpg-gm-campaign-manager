@@ -68,3 +68,9 @@ wire `fc27cb231eeb0ce09c43a28e658e230ea2d6d97fe47a1f07e57b8192d859e75d`;
 local re-exposure `e8201bd486619425e94aaf6a4a103f50bb93402411b8a34885dbc3c4b6c75534`;
 fully exposed NPC screenshot `654486dfba34a06bffc76a06441b570a88a9bd38d7c217719b24cfbd09aaea8e`;
 exact toolbar before/closed tree `35448c7e4a14656dd321174a9d9f1591977c6ca270b20f51037468b234ab2240`.
+
+## Complete v7 actual journey
+
+The exact unchanged product pair (native `9afd9cf494c1a04c3ff4e49225e1720f93285ab399414a3ae1d50164bacf85de`, host `a5e6dc61e44f3137d15c2e8b2532f61586dbbeba3e8d245ce3033dacd6375ea4`) passed the revised actual verifier, independently reviewed. All 26 controls were visible and genuinely focused at both narrow and wide sizes; real Tab, wheel and pointer navigation opened exactly the last NPC once. Nine scoped position-only acknowledgments, dirty draft Cancel and retained text, explicit editor Cancel, Scenes navigation, physical width drag, hidden toolbar fallback and re-show passed. Both held Player PNG/tree were byte-identical and fresh reopening preserved the raw synthetic campaign and exact workspace. Save Copy's two local toggles preserved the prior controls with no copy. All 178 native request/ack pairs were checked. This is private synthetic X11 evidence, not physical projector qualification.
+
+Evidence: `/tmp/native-parity-sidebar-v7-actual/evidence`; verifier SHA256 `2929281489a27da25e2964f57a935eecb1323f6f88791c6b358b2bafd52cd4e7`; report SHA256 `9b9a4d3ba478a186ba160728891c549f32a8cdc127ec7fc7482030f2f7069865`; wire SHA256 `c1cc554efabadabbb7fe3eef5a10bdfd98ee2a2e517dd0522b971b58255413f7`. Registered as the release-profile `sidebar-directories` case. Earlier incomplete attempts above remain historical.
