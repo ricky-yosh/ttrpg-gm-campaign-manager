@@ -52,3 +52,22 @@ final wire `a6e6a5ad21af6d702de42b42d4513ef5b223f8b2d95a6e62c0843826ff00ebc1`;
 private checkpoint audit `f5ae97a81543d6b366f995b64d5f8ed07988f4e559cdfef7eeb711dca937bd70`;
 verifier `a2aa60104a9335277abcbbca185fb2fed8843c4ee0c69f13f7733fcf7d16b915`.
 The original aggregate remains nonpassing.
+
+## Registered optimized 10787c1 rerun
+
+The same registered case passed in 40.2 seconds on the exact
+[clean staged 10787c1 pair](native-10787c1-optimized-stage-proof.md).
+Independent audit matched 70 successful application request/ACKs,
+one each of the scoped configure/calibrate/measure/fog/save and
+Presenter transitions, unchanged held Player pixels and no private
+canary, resumed public marker, exact fresh saved campaign and stopped
+output, and two actual private accepted-state checkpoints. One bounded
+read-only stale accessibility object retry was observed.
+Evidence `/tmp/native-parity-10787c1-optimized-map-display/registered/map-display/evidence`;
+report `2eba4f617b88410a0fd5d7639d709c57ffcd81267654b52722a2f336460b8797`;
+wire `4e2a46a2abc811a0feb0c6e24ce1f87160acf80a1c46930cfa0923add9b68b84`;
+fresh raw `a00899460d6174c190f69393ffbcea7b0cf352cd110af606cd7c5e4dc49d3895`;
+checkpoint audit `c4ba93f4505af3628c8578805e921fbb4ed9be13479f5932bef800b3a5dbb9f2`.
+The outer registry checkout included pending unrelated Session changes;
+the actual tested binaries are pinned by their independent clean-stage
+manifest. This is one optimized case, not a clean-checkout aggregate.
