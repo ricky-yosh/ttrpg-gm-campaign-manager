@@ -123,57 +123,6 @@ print(json.dumps({"method":"campaign.inspect","params":{}}))
 PY_READBACK
 done
 
-# The feature-enabled fixture is explicitly limited to a NEW synthetic path.
-# Use separate packages so repeated captures cannot open or overwrite one another.
-capture() {
-  local name="$1" window="$2" time="$3"
-  time=$(python3 -c "print(float('$time')*2.2+1.0)")
-  local replay="$script" args=()
-  if [[ "$window" == "gm" ]]; then
-    args=(--size "$gm_size")
-  else
-    replay="$player_script"
-    if [[ "$name" == "resumed-player" ]]; then replay="$resumed_player_script"; fi
-  fi
-  CAMPAIGN_DEVELOPMENT_FIXTURE_PATH="$work/$name.campaign" \
-    "$binary" --realtime --window "$window" "${args[@]}" --scale 1 --script "$replay" --at "$time" \
-    --snap "$out/$name.png" --tree "$out/$name.json"
-}
-capture paused-private-gm gm 4.35
-capture paused-gm gm 4.80
-capture paused-player player 4.80
-capture paused-live-gm gm 5.30
-capture discarded-gm gm 6.10
-# Resume is at 7.40 source seconds. Allow a longer settled observation
-# (3.74 scaled seconds) without sending another action.
-capture resumed-player player 9.10
-capture closed-gm gm 8.45
-capture closed-checkpoint gm 9.10
-capture reset-gm gm 9.85
-capture stopped-gm gm 11.05
-capture stopped-blank-gm gm 11.6
-
-# Open the paused checkpoint as an ordinary application session and explicitly
-# Play it; no fixture seeding or private GM documents enter the player window.
-python3 - "$work" <<'PY'
-import json
-from pathlib import Path
-import sys
-work = Path(sys.argv[1])
-package = str(work / "paused-gm.campaign")
-end = len(package) * 0.01 + 1.0
-events = [
-    {"t": 0.3, "window": "gm", "type": "tap", "key": "open-path", "hold": 0.03},
-    {"t": 0.5, "window": "gm", "type": "type", "text": package, "every": 0.01},
-    {"t": end, "window": "gm", "type": "tap", "key": "open-campaign", "hold": 0.03},
-    {"t": end + 0.8, "window": "gm", "type": "tap", "key": "play", "hold": 0.03},
-]
-(work / "restore.json").write_text(json.dumps({"events": events}))
-(work / "restore-at.txt").write_text(str(end + 1.5))
-PY
-"$binary" --realtime --window player --scale 1 --script "$work/restore.json" --at "$(cat "$work/restore-at.txt")" \
-  --snap "$out/restored-player.png" --tree "$out/restored-player.json"
-
 python3 - "$out" <<'PY'
 import json
 from pathlib import Path
@@ -223,61 +172,8 @@ for name, expected in (("firstsav", "A trusted guide."), ("pendingx", "A trusted
     assert len(npcs) == 1 and npcs[0]["name"] == "Rook", npcs
     assert npcs[0]["presentation"]["playerDescription"] == expected, npcs
 
-held = "A cheerful ferryman who knows every bend of the river."
-next_ = "A ferryman carrying a green lantern."
-gm, names = tree("paused-gm")
-assert names["presenter-status"] == "Paused • Live held", names
-assert names["preview-mode"] == "NEXT • staged", names
-assert names["gm-preview-description"] == next_, names
-assert "PRIVATE_FIXTURE_IVO" not in json.dumps(gm)
-private_gm, private_names = tree("paused-private-gm")
-assert private_names["presenter-status"] == "Paused • Live held", private_names
-assert "PRIVATE_FIXTURE_IVO" in json.dumps(private_gm)
-assert "live-card" not in json.dumps(gm) and "next-card" not in json.dumps(gm)
-assert sum(el.get("key") == "gm-preview-card" for el in gm["elements"]) == 1
-
-gm_live, names = tree("paused-live-gm")
-assert names["presenter-status"] == "Paused • Live held", names
-assert names["preview-mode"] == "LIVE • checkpoint", names
-assert names["gm-preview-description"] == held, names
-assert sum(el.get("key") == "gm-preview-card" for el in gm_live["elements"]) == 1
-
-for name, expected in (
-    ("paused-player", held),
-    ("resumed-player", next_),
-    ("restored-player", held),
-):
-    doc, names = tree(name)
-    assert names["public-name"] == "Ivo Reed", names
-    assert names["public-description"] == expected, names
-    assert "PRIVATE_FIXTURE" not in json.dumps(doc)
-    assert "private-note" not in names
-    assert doc["title"] == "Player preview"
-
-discarded, names = tree("discarded-gm")
-assert names["presenter-status"] == "Paused • Live held", names
-assert names["preview-mode"] == "NEXT • staged", names
-assert names["gm-preview-description"] == held, names
-assert "Discarded Next" in names["status"], names
-
-closed, names = tree("closed-gm")
-assert names["presenter-status"] == "Stopped • saved checkpoint", names
-assert "Player window closed. Presentation stopped" in names["status"], names
-assert "gm-preview-description" not in names, names
-closed_checkpoint, names = tree("closed-checkpoint")
-assert names["preview-mode"] == "LIVE • checkpoint", names
-assert names["gm-preview-description"] == next_, names
-reset, names = tree("reset-gm")
-assert names["presenter-status"] == "Stopped • saved checkpoint", names
-assert names["preview-mode"] == "LIVE • checkpoint", names
-assert names["gm-preview-name"] == "Blank screen", names
-assert "Presenter reset" in names["status"], names
-
-stopped, names = tree("stopped-gm")
-assert names["presenter-status"] == "Stopped • saved checkpoint", names
-assert "Presentation stopped" in names["status"], names
-assert "gm-preview-name" not in names, names
-_, names = tree("stopped-blank-gm")
-assert names["gm-preview-name"] == "Blank screen", names
-print(f"Native lifecycle and Presenter verified: {out}")
 PY
+
+# Exercise the same development fixture journey with real settled X11 input.
+# The helper preserves exact original milestone assertions on actual semantic trees.
+"$app_dir/scripts/verify-fixture-lifecycle-x11.py" "$binary" "$out"
