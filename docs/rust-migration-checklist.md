@@ -170,7 +170,17 @@ historical receipt detail and earlier references.
   332 headless tests, both format/strict Clippy checks and a locked default-off
   build. The exact combined actual private-X11 source crash, detached B
   provenance, local note Restore/Cancel and separate Save journey passed.
-  The current registry has 125 cases, not a whole-current pass. Earlier frozen
+  The subsequent [loss-aware rich-range HTML export](native-rich-range-html-proof.md)
+  passed 631 native all-feature tests (two ignores), and both actual Copy/Cut
+  journeys on an exact pair. The [workspace checkpoint feedback](native-workspace-heartbeat-guard-proof.md#feedback-for-a-stale-workspace-action)
+  passed 633 native tests (two ignores), 332 headless tests, both strict
+  Clippy/format checks, the native build and real held-heartbeat guard.
+  [Map lifecycle acceptance](native-map-record-lifecycle-proof.md) passed
+  separately and again as a registered case on that newer pair, with exact
+  archive, restore, delete confirmation, session-only history and held output.
+  The unchanged optimized host validated 397 actual successful CLI results
+  against all 142 advertised schemas in a fresh run.
+  The current registry has 126 cases, not a whole-current pass. Earlier frozen
   aggregates remain nonpassing (107 cases: 101 pass; 110 cases: 103 pass;
   [113 cases: 104 pass](native-regression-dispositions.md#separately-frozen-7387368-113-case-registry--in-progress-targeted-dispositions)).
   The latest completed clean optimized stage is frozen product
