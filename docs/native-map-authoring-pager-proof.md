@@ -127,6 +127,10 @@ identity and rehashes the pair before/after. No original campaign is used.
 
 Run the registered synthetic case with an exact executable sibling pair:
 
+The aggregate runner invocation below is historical, matching this proof's
+frozen registry. For current checkouts use the explicit profile and build hash
+pins in [selected native regression batches](development.md#selected-native-regression-batches-linux).
+
 ```sh
 python3 scripts/verify-native-regressions.py --host /path/to/campaign \
   --native /path/to/campaign-native --case map-authoring-pager \

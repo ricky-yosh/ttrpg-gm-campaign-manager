@@ -138,25 +138,101 @@ Frontend builds and browser UI checks do not exercise native file dialogs. For d
 
 ## Selected native regression batches (Linux)
 
-The synthetic regression runner can execute a fixed, explicit selection of
-existing verifiers against the same already-built host/native pair:
+The synthetic regression runner executes a fixed, explicit selection of
+checked-in verifiers against one pinned binary pair per report. Inspect the
+registry first:
 
 ```sh
 python scripts/verify-native-regressions.py --list
-python scripts/verify-native-regressions.py --group authoring \
-  --host target/debug/campaign \
-  --native apps/campaign-native/target/debug/campaign-native \
-  --evidence /tmp/campaign-regression-authoring-new
 python scripts/test-verify-native-regressions.py
+python scripts/test-summarize-native-regressions.py
 ```
 
-Use a new evidence directory and keep both binaries unchanged throughout the
-run. Cases labeled development-fixture require a synthetic development build,
-not the distribution executable. X11 cases require Xvfb, xdotool, xfwm4 and
-system Python with Gio/GLib; the runner allows explicit paths to the X11 tools.
-Each case gets private configuration and evidence directories. The report
-records executable/verifier hashes, checkout identity (not binary build
-provenance), elapsed time, exit status and timeout; failures remain failures.
+The registry distinguishes three build profiles:
+
+- `[mode=release]`: actual user-input X11 journeys against optimized, default-off
+  native software. These do not need developer replay capabilities.
+- `[mode=debug-replay]`: older controlled developer playback/screenshot tests
+  that require the debug Rune replay flags; never ship this executable.
+- `[mode=development-fixture]` or `[mode=development-fixture,replay]`:
+  synthetic fixture-enabled builds. The latter also needs debug replay
+  (lifecycle). Never ship these executables.
+
+Build from one frozen clean checkout and pin the general optimized host plus
+three separate native executables before any journey. One way to make exact
+synthetic sibling pairs is:
+
+```sh
+cargo build -p campaign-cli --bin campaign --locked --release --no-default-features
+cargo build --manifest-path apps/campaign-native/Cargo.toml --bin campaign-native --locked --release --no-default-features
+cargo build --manifest-path apps/campaign-native/Cargo.toml --bin campaign-native --locked --no-default-features
+pairs=$(mktemp -d)
+mkdir "$pairs/release" "$pairs/debug-replay" "$pairs/development-fixture"
+cp apps/campaign-native/target/release/campaign-native "$pairs/release/campaign-native"
+cp apps/campaign-native/target/debug/campaign-native "$pairs/debug-replay/campaign-native"
+cargo build --manifest-path apps/campaign-native/Cargo.toml --bin campaign-native --locked --no-default-features --features development-fixture
+cp apps/campaign-native/target/debug/campaign-native "$pairs/development-fixture/campaign-native"
+git rev-parse HEAD > "$pairs/source-commit.txt"
+for profile in release debug-replay development-fixture; do
+  cp target/release/campaign "$pairs/$profile/campaign"
+  (cd "$pairs/$profile" && sha256sum campaign campaign-native > SHA256SUMS)
+done
+```
+
+Supply hashes from those recorded build pins, not from an unverified binary
+selected later. Select explicit homogeneous cases; an entire group can span
+profiles, and a mixed selection is rejected. For example:
+
+```sh
+run_case() {
+  profile=$1
+  shift
+  pair="$pairs/$profile"
+  /usr/bin/python3 scripts/verify-native-regressions.py \
+    --host "$pair/campaign" --native "$pair/campaign-native" \
+    --native-profile "$profile" \
+    --expected-host-sha256 "$(awk '$2 == "campaign" {print $1}' "$pair/SHA256SUMS")" \
+    --expected-native-sha256 "$(awk '$2 == "campaign-native" {print $1}' "$pair/SHA256SUMS")" \
+    --evidence "$pair/selected-regression" "$@"
+}
+run_case release --case docking --case shell-modes
+run_case debug-replay --case records
+run_case development-fixture --case lifecycle --case workspace
+```
+
+Use a different new evidence path for each successive shard. To combine all
+reports from the same frozen registry, use the strict summary tool with the
+three exact native pins and common host (repeat `--report` for each shard):
+
+```sh
+python scripts/summarize-native-regressions.py --source . \
+  --host "$pairs/release/campaign" \
+  --native "$pairs/release/campaign-native" \
+  --replay-native "$pairs/debug-replay/campaign-native" \
+  --fixture-native "$pairs/development-fixture/campaign-native" \
+  --report "$pairs/release/selected-regression/report.json" \
+  --report "$pairs/debug-replay/selected-regression/report.json" \
+  --report "$pairs/development-fixture/selected-regression/report.json" \
+  --output "$pairs/partial-summary.json"
+```
+
+These are illustrative selected shards, not a complete registry, so the
+summary must report missing cases and not pass. Historical registries and
+reports used only fixture/non-fixture partitioning; preserve those outcomes and
+use the original frozen source with the compatible historical summary mode,
+without `--replay-native`. Never relabel historical debug evidence as optimized.
+
+Use new evidence directories outside the frozen source checkout. The runner
+rejects a dirty checkout before starting, and stops if HEAD, its own script,
+the tracked verifier files or checkout cleanliness changes during a batch.
+Keep binaries unchanged throughout each run. X11 cases require Xvfb, xdotool,
+xfwm4 and system Python with Gio/GLib; the runner allows explicit paths to X11
+tools. Each case gets private configuration and evidence directories. The
+report records executable/verifier hashes, declared profile/capabilities,
+checkout identity, elapsed time, exit status and timeout; failures remain
+failures. A runner hash check proves the passed bytes match caller-supplied
+pins, not how arbitrary supplied binaries were built. Keep build provenance
+alongside reports.
 Some standalone X11 verifiers use separate child sessions and are deliberately
 excluded from the batch runner pending uniform cleanup supervision. Run those
 individually following their documented prerequisites. This batch is not

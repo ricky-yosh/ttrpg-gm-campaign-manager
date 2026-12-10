@@ -201,6 +201,106 @@ class SummaryTests(unittest.TestCase):
                   "developmentFixture": sum(fixture for _, _, fixture in cases)}
         self.assertEqual(counts, {"total": 103, "nonFixture": 100, "developmentFixture": 3})
 
+    def _explicit_cases(self, rows=None):
+        self.rows = rows or [
+            "shell regular verify.py [mode=release]",
+            "atlas replay verify.py [mode=debug-replay]",
+            "shell lifecycle verify.py [mode=development-fixture,replay]",
+            "shell workspace verify.py [mode=development-fixture]",
+        ]
+        self._write_fake_runner()
+        subprocess.run(["git", "-C", str(self.root), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(self.root), "commit", "-qm", "explicit registry"], check=True)
+        _, self.commit, self.verifiers, self.runner, self.cases = summary.source_identity(self.root)
+        self.replay_native = self._binary("debug-replay")
+
+    def _explicit_report(self, name, selected, native):
+        path = self._report(name, selected, native=native)
+        data = json.loads(path.read_text())
+        modes = {case: mode for case, _, mode in self.cases}
+        profile = summary.explicit_profile(modes[selected[0]])
+        data.update(binaryMode=profile,
+                    requiresReplay=any(summary.explicit_replay(modes[case]) for case in selected),
+                    requiresDevelopmentFixture=profile == "development-fixture")
+        for row in data["results"]:
+            mode = modes[row["case"]]
+            row.update(binaryMode=summary.explicit_profile(mode),
+                       requiresReplay=summary.explicit_replay(mode),
+                       requiresDevelopmentFixture=summary.explicit_profile(mode) == "development-fixture")
+        path.write_text(json.dumps(data))
+        return path
+
+    def _explicit_summary(self, reports, replay_native=None):
+        return summary.summarize(self.root, self.host, self.native, self.fixture_native, reports,
+                                 replay_native or self.replay_native)
+
+    def test_explicit_all_modes_are_pinned_and_lifecycle_is_dual_capability(self):
+        self._explicit_cases()
+        reports = [
+            self._explicit_report("release", ["regular"], self.native),
+            self._explicit_report("replay", ["replay"], self.replay_native),
+            self._explicit_report("fixture", ["lifecycle", "workspace"], self.fixture_native),
+        ]
+        result = self._explicit_summary(reports)
+        self.assertEqual(result["schema"], "native-gui-shard-summary-v2")
+        self.assertEqual(result["expected"], {"total": 4, "release": 1, "debugReplay": 1, "developmentFixture": 2})
+        self.assertTrue(result["passed"])
+        self.assertEqual([r["binaryMode"] for r in result["reports"]],
+                         ["release", "debug-replay", "development-fixture"])
+        self.assertEqual([r["requiresReplay"] for r in result["reports"]], [False, True, True])
+
+    def test_explicit_report_rejects_missing_wrong_mode_wrong_binary_and_mixing(self):
+        self._explicit_cases()
+        wrong = self._explicit_report("wrong-binary", ["replay"], self.native)
+        with self.assertRaisesRegex(ValueError, "pinned debug-replay binary"):
+            self._explicit_summary([wrong])
+        mixed = self._explicit_report("mixed", ["regular", "replay"], self.native)
+        with self.assertRaisesRegex(ValueError, "separate reports"):
+            self._explicit_summary([mixed])
+        report = self._explicit_report("replay", ["replay"], self.replay_native)
+        with self.assertRaisesRegex(ValueError, "requires --replay-native"):
+            summary.summarize(self.root, self.host, self.native, self.fixture_native, [report])
+        with self.assertRaisesRegex(ValueError, "must be distinct"):
+            self._explicit_summary([report], replay_native=self.native)
+        with self.assertRaisesRegex(ValueError, "must be distinct"):
+            self._explicit_summary([report], replay_native=self.fixture_native)
+        data = json.loads(report.read_text())
+        del data["binaryMode"]
+        report.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "binaryMode"):
+            self._explicit_summary([report])
+        data["binaryMode"] = "release"
+        report.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "binaryMode"):
+            self._explicit_summary([report])
+
+    def test_explicit_source_changed_report_is_rejected_even_if_results_appear_valid(self):
+        self._explicit_cases()
+        report = self._explicit_report("changed", ["regular"], self.native)
+        data = json.loads(report.read_text())
+        data["sourceChanged"] = True
+        report.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "source changed"):
+            self._explicit_summary([report])
+        del data["sourceChanged"]
+        data["results"][0]["sourceChanged"] = True
+        report.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "source changed"):
+            self._explicit_summary([report])
+
+    def test_explicit_result_dual_capability_and_marker_are_not_optional(self):
+        self._explicit_cases()
+        report = self._explicit_report("fixture", ["lifecycle", "workspace"], self.fixture_native)
+        data = json.loads(report.read_text())
+        data["results"][0]["requiresReplay"] = False
+        report.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "result mode/capabilities"):
+            self._explicit_summary([report])
+        with self.assertRaisesRegex(ValueError, "Unknown or missing explicit mode"):
+            self._explicit_cases(["shell a verify.py [mode=release]", "shell b verify.py [development-fixture]"])
+        with self.assertRaisesRegex(ValueError, "Unknown or missing explicit mode"):
+            self._explicit_cases(["shell a verify.py [mode=unknown]"])
+
     def test_output_guard_accepts_new_safe_path_rejects_existing_and_symlink_alias(self):
         output = self.base / "safe-summary.json"
         written = summary.write_new_output(output, {"ok": True})

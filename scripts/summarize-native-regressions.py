@@ -18,6 +18,21 @@ from typing import Any
 
 
 FIXTURE_MARKER = "[development-fixture]"
+MODE_MARKERS = {
+    "[mode=release]": "release",
+    "[mode=debug-replay]": "debug-replay",
+    "[mode=development-fixture]": "development-fixture",
+    "[mode=development-fixture,replay]": "development-fixture,replay",
+}
+
+
+def explicit_profile(mode: str) -> str:
+    return mode.split(",", 1)[0]
+
+
+def explicit_replay(mode: str) -> bool:
+    return mode == "debug-replay" or mode.endswith(",replay")
+
 
 
 def sha256(path: Path) -> str:
@@ -36,7 +51,7 @@ def is_executable(path: Path) -> Path:
     return resolved
 
 
-def source_identity(root_arg: Path) -> tuple[Path, str, dict[str, str], Path, list[tuple[str, str, bool]]]:
+def source_identity(root_arg: Path) -> tuple[Path, str, dict[str, str], Path, list[tuple[str, str, bool | str]]]:
     root = root_arg.expanduser().resolve(strict=True)
     if not root.is_dir():
         raise ValueError("Frozen source root must be a directory")
@@ -55,14 +70,23 @@ def source_identity(root_arg: Path) -> tuple[Path, str, dict[str, str], Path, li
     if not verifiers:
         raise ValueError("Frozen checkout contains no tracked native verifier files")
     listed = subprocess.check_output([sys.executable, str(runner), "--list"], cwd=root, text=True)
-    cases: list[tuple[str, str, bool]] = []
-    for line in listed.splitlines():
+    cases: list[tuple[str, str, bool | str]] = []
+    lines = listed.splitlines()
+    explicit = any("[mode=" in line for line in lines)
+    for line in lines:
         fields = line.split()
-        if len(fields) < 3:
+        if len(fields) not in (3, 4):
             raise ValueError(f"Malformed runner --list row: {line!r}")
         name, script = fields[1], fields[2]
-        fixture = fields[-1] == FIXTURE_MARKER
-        cases.append((name, script, fixture))
+        if explicit:
+            if len(fields) != 4 or fields[-1] not in MODE_MARKERS:
+                raise ValueError(f"Unknown or missing explicit mode: {line!r}")
+            mode = MODE_MARKERS[fields[-1]]
+        else:
+            if len(fields) == 4 and fields[-1] != FIXTURE_MARKER:
+                raise ValueError(f"Unknown historical mode marker: {line!r}")
+            mode = len(fields) == 4
+        cases.append((name, script, mode))
     names = [name for name, _, _ in cases]
     if not cases or len(names) != len(set(names)):
         raise ValueError("Runner --list is empty or contains duplicate case names")
@@ -117,13 +141,15 @@ def validate_result(row: Any, selected: set[str], expected_scripts: dict[str, st
     expected_pass = exit_code == 0 and not timed_out
     if passed != expected_pass:
         raise ValueError(f"{label}/{case}: passed conflicts with exitCode/timedOut")
+    if row.get("sourceChanged") is True:
+        raise ValueError(f"{label}/{case}: source changed during execution")
     if any(row.get(flag) is True for flag in ("binaryChanged", "verifierChanged")):
         raise ValueError(f"{label}/{case}: binary/verifier changed during execution")
     return case, passed
 
 
 def summarize(root_arg: Path, host_arg: Path, native_arg: Path, fixture_native_arg: Path,
-              report_paths: list[Path]) -> dict[str, Any]:
+              report_paths: list[Path], replay_native_arg: Path | None = None) -> dict[str, Any]:
     if not report_paths:
         raise ValueError("Supply one or more shard --report paths")
     root, commit, verifier_hashes, runner, cases = source_identity(root_arg)
@@ -135,12 +161,28 @@ def summarize(root_arg: Path, host_arg: Path, native_arg: Path, fixture_native_a
     fixture_native_hash = sha256(fixture_native)
     if native_hash == fixture_native_hash:
         raise ValueError("Pinned fixture and non-fixture native binaries must be distinct")
-    expected = {name: fixture for name, _, fixture in cases}
+    explicit = isinstance(cases[0][2], str)
+    replay_hash = sha256(is_executable(replay_native_arg)) if replay_native_arg is not None else None
+    if explicit:
+        if any(mode == "debug-replay" for _, _, mode in cases) and replay_hash is None:
+            raise ValueError("Explicit mode registry requires --replay-native")
+        if replay_hash is not None and replay_hash in (native_hash, fixture_native_hash):
+            raise ValueError("Pinned release, debug replay and development fixture binaries must be distinct")
+    elif replay_hash is not None:
+        raise ValueError("Historical runner has no explicit replay partition")
+    expected = {name: mode for name, _, mode in cases}
     expected_scripts = {name: script for name, script, _ in cases}
     runner_hash = sha256(runner)
     expected_order = [name for name, _, _ in cases]
-    expected_counts = {"nonFixture": sum(not fixture for _, _, fixture in cases),
-                       "developmentFixture": sum(fixture for _, _, fixture in cases)}
+    if explicit:
+        expected_counts = {
+            "release": sum(mode == "release" for _, _, mode in cases),
+            "debugReplay": sum(mode == "debug-replay" for _, _, mode in cases),
+            "developmentFixture": sum(explicit_profile(mode) == "development-fixture" for _, _, mode in cases),
+        }
+    else:
+        expected_counts = {"nonFixture": sum(not fixture for _, _, fixture in cases),
+                           "developmentFixture": sum(fixture for _, _, fixture in cases)}
 
     selected_seen: set[str] = set()
     result_seen: dict[str, bool] = {}
@@ -151,6 +193,8 @@ def summarize(root_arg: Path, host_arg: Path, native_arg: Path, fixture_native_a
         report, report_hash = safe_report(path)
         source_commit = _require(report, "sourceCommit", str, label)
         source_dirty = _require(report, "sourceDirty", bool, label)
+        if report.get("sourceChanged") is True:
+            raise ValueError(f"{label}: source changed during regression execution")
         if source_dirty:
             raise ValueError(f"{label}: runner report was produced from a dirty checkout")
         if source_commit != commit:
@@ -176,18 +220,34 @@ def summarize(root_arg: Path, host_arg: Path, native_arg: Path, fixture_native_a
         if overlap:
             raise ValueError(f"Duplicate cases across reports: {sorted(overlap)}")
         selected_seen.update(selected_list)
-        uses_fixture = any(expected[name] for name in selected_list)
-        mixes_modes = any(expected[name] != uses_fixture for name in selected_list)
-        if mixes_modes:
-            raise ValueError(f"{label}: fixture and non-fixture cases must use separate reports")
+        if explicit:
+            modes = {explicit_profile(expected[name]) for name in selected_list}
+            if len(modes) != 1:
+                raise ValueError(f"{label}: binary modes must use separate reports")
+            mode = next(iter(modes))
+            if _require(report, "binaryMode", str, label) != mode:
+                raise ValueError(f"{label}: binaryMode does not match selected cases")
+            uses_fixture = mode == "development-fixture"
+            uses_replay = any(explicit_replay(expected[name]) for name in selected_list)
+            if _require(report, "requiresReplay", bool, label) != uses_replay:
+                raise ValueError(f"{label}: requiresReplay does not match selected cases")
+            wanted_native_hash = {"release": native_hash, "debug-replay": replay_hash,
+                                  "development-fixture": fixture_native_hash}[mode]
+        else:
+            if "binaryMode" in report or "requiresReplay" in report:
+                raise ValueError(f"{label}: explicit mode metadata cannot be attached to a historical runner")
+            uses_fixture = any(expected[name] for name in selected_list)
+            mixes_modes = any(expected[name] != uses_fixture for name in selected_list)
+            if mixes_modes:
+                raise ValueError(f"{label}: fixture and non-fixture cases must use separate reports")
+            mode = "fixture" if uses_fixture else "non-fixture"
+            wanted_native_hash = fixture_native_hash if uses_fixture else native_hash
         requires_fixture = _require(report, "requiresDevelopmentFixture", bool, label)
         if requires_fixture != uses_fixture:
             raise ValueError(f"{label}: requiresDevelopmentFixture does not match selected case modes")
-        wanted_native_hash = fixture_native_hash if uses_fixture else native_hash
         if report.get("hostSha256") != host_hash:
             raise ValueError(f"{label}: host binary identity does not match pinned host")
         if report.get("nativeSha256") != wanted_native_hash:
-            mode = "fixture" if uses_fixture else "non-fixture"
             raise ValueError(f"{label}: native binary identity does not match pinned {mode} binary")
         results = _require(report, "results", list, label)
         local_results: set[str] = set()
@@ -195,6 +255,13 @@ def summarize(root_arg: Path, host_arg: Path, native_arg: Path, fixture_native_a
         local_passes = 0
         for row in results:
             case, passed = validate_result(row, set(selected_list), expected_scripts, label)
+            if explicit:
+                case_mode = expected[case]
+                if (_require(row, "binaryMode", str, label) != explicit_profile(case_mode) or
+                    _require(row, "requiresReplay", bool, label) != explicit_replay(case_mode) or
+                    _require(row, "requiresDevelopmentFixture", bool, label) !=
+                    (explicit_profile(case_mode) == "development-fixture")):
+                    raise ValueError(f"{label}: result mode/capabilities do not match case {case}")
             if case in local_results:
                 raise ValueError(f"{label}: duplicate result for {case}")
             local_results.add(case)
@@ -212,7 +279,8 @@ def summarize(root_arg: Path, host_arg: Path, native_arg: Path, fixture_native_a
                                  "runnerComplete": complete, "passedResults": local_passes,
                                  "failedResults": len(results) - local_passes,
                                  "failedCases": [case for case in result_order if not result_seen[case]],
-                                 "fixtureShard": uses_fixture})
+                                 "fixtureShard": uses_fixture,
+                                 **({"binaryMode": mode, "requiresReplay": uses_replay} if explicit else {})})
 
     missing_cases = [name for name in expected_order if name not in selected_seen]
     missing_results = [name for name in expected_order if name in selected_seen and name not in result_seen]
@@ -223,7 +291,8 @@ def summarize(root_arg: Path, host_arg: Path, native_arg: Path, fixture_native_a
     all_observed_passed = failed_count == 0
     suite_passed = complete_suite and all_observed_passed and len(result_seen) == len(expected)
     return {
-        "schema": "native-gui-shard-summary-v1",
+        "schema": "native-gui-shard-summary-v2" if explicit else "native-gui-shard-summary-v1",
+        "modePartition": "explicit" if explicit else "historical (replay not separately classified)",
         "sourceCommit": commit,
         "sourceDirty": False,
         "runnerSha256": runner_hash,
@@ -231,6 +300,7 @@ def summarize(root_arg: Path, host_arg: Path, native_arg: Path, fixture_native_a
         "pinnedHostSha256": host_hash,
         "pinnedNativeSha256": native_hash,
         "pinnedFixtureNativeSha256": fixture_native_hash,
+        **({"pinnedReplayNativeSha256": replay_hash} if explicit else {}),
         "expected": {"total": len(expected), **expected_counts},
         "selectedCases": len(selected_seen),
         "observedResults": len(result_seen),
@@ -268,13 +338,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, required=True, help="frozen clean source checkout")
     parser.add_argument("--host", type=Path, required=True, help="pinned general campaign host")
-    parser.add_argument("--native", type=Path, required=True, help="pinned non-fixture campaign-native")
+    parser.add_argument("--native", type=Path, required=True, help="pinned release campaign-native (historical reports: non-fixture)")
+    parser.add_argument("--replay-native", type=Path, help="pinned nonshipping debug replay campaign-native (required for explicit mode registry)")
     parser.add_argument("--fixture-native", type=Path, required=True, help="pinned development-fixture campaign-native")
     parser.add_argument("--report", type=Path, action="append", required=True, help="shard report.json (repeatable)")
     parser.add_argument("--output", type=Path, required=True, help="new summary JSON path outside campaign data")
     args = parser.parse_args()
     try:
-        summary = summarize(args.source, args.host, args.native, args.fixture_native, args.report)
+        summary = summarize(args.source, args.host, args.native, args.fixture_native, args.report, args.replay_native)
         output = write_new_output(args.output, summary)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"native regression summary rejected: {error}", file=sys.stderr)

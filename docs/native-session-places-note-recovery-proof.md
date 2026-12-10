@@ -95,6 +95,10 @@ Evidence `/tmp/native-parity-session-places-note-v3/gui-evidence/`:
 
 Run with an exact executable sibling pair and a fresh synthetic evidence directory:
 
+The aggregate runner invocation below is historical, matching this proof's
+frozen registry. For current checkouts use the explicit profile and build hash
+pins in [selected native regression batches](development.md#selected-native-regression-batches-linux).
+
 ```sh
 python3 scripts/verify-native-regressions.py --host /path/to/campaign \
   --native /path/to/campaign-native --case session-places-note-recovery \

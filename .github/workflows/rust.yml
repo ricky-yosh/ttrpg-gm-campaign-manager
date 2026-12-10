@@ -105,13 +105,17 @@ jobs:
         env:
           CAMPAIGN_HOST: ${{ github.workspace }}/target/debug/campaign
         run: cargo clippy --manifest-path apps/campaign-native/Cargo.toml --all-targets --all-features --locked -- -D warnings
-      - name: Build production native GUI
-        run: cargo build --manifest-path apps/campaign-native/Cargo.toml --bin campaign-native --locked
+      - name: Build optimized default-off host and native GUI
+        run: |
+          cargo build -p campaign-cli --bin campaign --locked --release --no-default-features
+          cargo build --manifest-path apps/campaign-native/Cargo.toml --bin campaign-native --locked --release --no-default-features
       - name: Pin production sibling binaries for actual X11 journeys
         run: |
           mkdir /tmp/campaign-ci-pair
-          cp target/debug/campaign /tmp/campaign-ci-pair/campaign
-          cp apps/campaign-native/target/debug/campaign-native /tmp/campaign-ci-pair/campaign-native
+          cp target/release/campaign /tmp/campaign-ci-pair/campaign
+          cp apps/campaign-native/target/release/campaign-native /tmp/campaign-ci-pair/campaign-native
+          git rev-parse HEAD > /tmp/campaign-ci-pair/source-commit.txt
+          (cd /tmp/campaign-ci-pair && sha256sum campaign campaign-native > SHA256SUMS)
       - name: Actual native lifecycle and Presenter
         run: |
           /usr/bin/python3 apps/campaign-native/scripts/verify-optimized-candidate-x11.py \
@@ -121,6 +125,9 @@ jobs:
           /usr/bin/python3 scripts/verify-native-regressions.py \
             --host /tmp/campaign-ci-pair/campaign \
             --native /tmp/campaign-ci-pair/campaign-native \
+            --native-profile release \
+            --expected-host-sha256 "$(awk '$2 == "campaign" {print $1}' /tmp/campaign-ci-pair/SHA256SUMS)" \
+            --expected-native-sha256 "$(awk '$2 == "campaign-native" {print $1}' /tmp/campaign-ci-pair/SHA256SUMS)" \
             --evidence /tmp/native-ci-workspace --case docking --case shell-modes
       - name: Upload synthetic journey evidence
         if: always()
@@ -130,6 +137,8 @@ jobs:
           path: |
             /tmp/native-ci-lifecycle
             /tmp/native-ci-workspace
+            /tmp/campaign-ci-pair/SHA256SUMS
+            /tmp/campaign-ci-pair/source-commit.txt
           if-no-files-found: ignore
 
   legacy-reference:

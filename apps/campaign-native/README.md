@@ -125,23 +125,31 @@ committed source as an isolated optimized, default-off sibling pair.
 The [Rust CI workflow](../../.github/workflows/rust.yml) lists the Linux
 Rune runtime and private X11 test dependencies (including software Vulkan,
 Xvfb, xdotool, X11 tools, ImageMagick, AT-SPI, and system Python Gio/Pillow).
-To reproduce the focused actual-input acceptance from the repository root
-after the default builds above, make a fresh sibling pair:
+To reproduce the focused actual-input acceptance from the repository root,
+build a fresh optimized, default-off sibling pair from the chosen clean source:
 
 ```sh
+cargo build -p campaign-cli --bin campaign --locked --release --no-default-features
+cargo build --manifest-path apps/campaign-native/Cargo.toml --bin campaign-native --locked --release --no-default-features
 pair=$(mktemp -d)
-cp target/debug/campaign "$pair/campaign"
-cp apps/campaign-native/target/debug/campaign-native "$pair/campaign-native"
+cp target/release/campaign "$pair/campaign"
+cp apps/campaign-native/target/release/campaign-native "$pair/campaign-native"
+git rev-parse HEAD > "$pair/source-commit.txt"
+(cd "$pair" && sha256sum campaign campaign-native > SHA256SUMS)
 /usr/bin/python3 apps/campaign-native/scripts/verify-optimized-candidate-x11.py \
   "$pair/campaign-native" "$pair/lifecycle"
 /usr/bin/python3 scripts/verify-native-regressions.py \
   --host "$pair/campaign" --native "$pair/campaign-native" \
+  --native-profile release \
+  --expected-host-sha256 "$(awk '$2 == "campaign" {print $1}' "$pair/SHA256SUMS")" \
+  --expected-native-sha256 "$(awk '$2 == "campaign-native" {print $1}' "$pair/SHA256SUMS")" \
   --evidence "$pair/workspace" --case docking --case shell-modes
 ```
 
 The sibling verifier uses the exact real host, without development fixtures
 or a proxy. The regression runner pins the binaries and records each actual
-case outcome. The [regression case dispositions](../../docs/native-regression-dispositions.md)
+case outcome. See [profile-separated regression batches](../../docs/development.md#selected-native-regression-batches-linux)
+for the complete synthetic registry and debug/fixture pins. The [regression case dispositions](../../docs/native-regression-dispositions.md)
 keep original failures and targeted follow-ups distinct. Historical
 screenshots and verifier commands remain indexed in the
 [archived guide](../../docs/history/native-readme-through-pr1.md).
