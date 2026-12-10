@@ -445,7 +445,7 @@ enum RecoveryEditorExclusion {
     Item,
     SessionBeatTitle,
     SessionBeatNoteLeaf,
-    SessionWhereLeftOff,
+    SessionNoteLeaf,
     ThreadReminder,
     ThreadNoteLeaf,
     ChildLocation,
@@ -12680,7 +12680,7 @@ impl State {
             || (excluded != Some(RecoveryEditorExclusion::NpcName) && self.npc_name_dirty())
             || (excluded != Some(RecoveryEditorExclusion::SessionBeatTitle)
                 && excluded != Some(RecoveryEditorExclusion::SessionBeatNoteLeaf)
-                && excluded != Some(RecoveryEditorExclusion::SessionWhereLeftOff)
+                && excluded != Some(RecoveryEditorExclusion::SessionNoteLeaf)
                 && self.session_editor.is_dirty())
             || self.scene_editor.is_dirty()
             || (excluded != Some(RecoveryEditorExclusion::ThreadReminder)

@@ -8600,6 +8600,191 @@ fn state_session_note_leaf_recovery_wrong_hash() {
     assert_eq!(wrong_hash.retired_host_texts, retained);
 }
 
+fn session_note_sections_fixture(campaign_id: &str) -> State {
+    use crate::session_editor::NoteSection;
+    use serde_json::json;
+    let mut ui = session_place_fixture();
+    ui.toggle_session_places();
+    ui.model.campaign.as_mut().unwrap().id = campaign_id.into();
+    ui.model.workspace.as_mut().unwrap().campaign_id = campaign_id.into();
+    let mut accepted = ui.model.editor_record.clone().unwrap();
+    accepted.campaign_id = campaign_id.into();
+    for section in NoteSection::ALL {
+        let key = section.record_key();
+        accepted.record[key] = json!([
+            {"type":"p","children":[{"text":format!("Accepted {key}")}]},
+            {"type":"future","children":[{"text":"KEEP OPAQUE"}],"extra":{"raw":[false,0,null]}}
+        ]);
+    }
+    accepted.record["futureOpaque"] = json!({"keep":[false,0,null,"PRIVATE_OPAQUE"]});
+    ui.model.editor_record = Some(accepted);
+    ui.session_editor.clear().unwrap();
+    ui.loaded_editor = None;
+    ui.sync_editors(false).unwrap();
+    ui
+}
+
+fn capture_session_note_section_fields(
+    section: crate::session_editor::NoteSection,
+    text: &str,
+) -> Vec<(String, String)> {
+    let mut source = session_note_sections_fixture("source-A");
+    source.edit_session_mode();
+    source.session_editor.test_set_note_leaf_text(section, text);
+    source
+        .capture_session_note_leaf_recovery()
+        .expect("exact section recovery")
+}
+
+fn detached_session_note_section_fixture(
+    section: crate::session_editor::NoteSection,
+    text: &str,
+) -> State {
+    let fields = capture_session_note_section_fields(section, text);
+    let mut detached = session_note_sections_fixture("detached-B");
+    mark_recovered_text_review(&mut detached, fields);
+    detached.recovered_review_source_campaign_id = Some("source-A".into());
+    detached
+}
+
+#[test]
+fn state_session_note_v2_restores_each_exact_detached_section_as_local_draft_only() {
+    use crate::session_editor::NoteSection;
+    for section in [
+        NoteSection::Prep,
+        NoteSection::Happened,
+        NoteSection::Summary,
+    ] {
+        let mut ui = detached_session_note_section_fixture(section, "Recovered 🐉");
+        let fields = ui.retired_host_texts.clone();
+        let envelope: serde_json::Value = serde_json::from_str(&fields[1].1).unwrap();
+        assert_eq!(envelope["version"], 2);
+        assert_eq!(envelope["campaignId"], "source-A");
+        assert_eq!(envelope["section"], section.record_key());
+        assert!(
+            fields[0]
+                .0
+                .ends_with(&format!("{} note leaf", section.label()))
+        );
+        let accepted = ui.loaded_editor.as_ref().unwrap().record.clone();
+        let offer = ui
+            .session_note_leaf_recovery_offer()
+            .expect("exact detached offer");
+        assert_eq!(offer.section_label(), section.label());
+        let stale = ui.stale_session_note_leaf_offer_for_test().unwrap();
+        ui.restore_session_note_leaf_draft(&stale);
+        assert_eq!(ui.retired_host_texts, fields);
+        assert!(!ui.session_editor.editing());
+        ui.restore_session_note_leaf_draft(&offer);
+        assert!(ui.session_editor.editing() && ui.retired_host_texts.is_empty());
+        let mut expected = accepted.clone();
+        expected[section.record_key()][0]["children"][0]["text"] =
+            serde_json::json!("Recovered 🐉");
+        assert_eq!(
+            ui.session_editor
+                .candidate("detached-B", ui.revision)
+                .unwrap()
+                .session(),
+            &expected
+        );
+        assert_eq!(ui.loaded_editor.as_ref().unwrap().record, accepted);
+        assert!(ui.worker.is_none() && ui.player_window.is_none());
+        assert!(!ui.model.active());
+        // The same restarted local draft is recoverable with its own source ID,
+        // never by reusing the earlier detached review provenance.
+        let next = ui.capture_session_note_leaf_recovery().unwrap();
+        let next_envelope: serde_json::Value = serde_json::from_str(&next[1].1).unwrap();
+        assert_eq!(next_envelope["campaignId"], "detached-B");
+        assert_eq!(next_envelope["section"], section.record_key());
+        ui.session_editor.discard();
+        ui.read_session_mode();
+        assert!(!ui.session_editor.editing());
+        assert_eq!(ui.loaded_editor.as_ref().unwrap().record, accepted);
+    }
+}
+
+#[test]
+fn state_session_note_v2_rejects_wrong_source_without_consuming_review() {
+    use crate::session_editor::NoteSection;
+    let mut ui = detached_session_note_section_fixture(NoteSection::Prep, "Recovered private");
+    let offer = ui.session_note_leaf_recovery_offer().unwrap();
+    let fields = ui.retired_host_texts.clone();
+    ui.recovered_review_source_campaign_id = Some("different-source".into());
+    assert!(ui.session_note_leaf_recovery_offer().is_none());
+    ui.restore_session_note_leaf_draft(&offer);
+    assert_eq!(ui.retired_host_texts, fields);
+    assert!(!ui.session_editor.editing());
+}
+
+#[test]
+fn state_session_note_v2_rejects_wrong_section_without_consuming_review() {
+    use crate::session_editor::NoteSection;
+    let mut wrong = detached_session_note_section_fixture(NoteSection::Prep, "Recovered private");
+    wrong.retired_host_texts[0].0 = wrong.retired_host_texts[0]
+        .0
+        .replace("Preparation note leaf", "What happened note leaf");
+    wrong.retired_host_texts[1].1 = wrong.retired_host_texts[1]
+        .1
+        .replace(r#""section":"prep""#, r#""section":"happened""#);
+    let fields = wrong.retired_host_texts.clone();
+    // Both human and machine labels now agree, but the exact accepted
+    // baseline leaf of the other typed section does not.
+    assert!(wrong.session_note_leaf_recovery_offer().is_none());
+    assert_eq!(wrong.retired_host_texts, fields);
+    assert!(!wrong.session_editor.editing());
+}
+
+#[test]
+fn state_session_note_v2_rejects_wrong_path() {
+    use crate::session_editor::NoteSection;
+    let mut wrong_path =
+        detached_session_note_section_fixture(NoteSection::Happened, "Recovered private");
+    wrong_path.retired_host_texts[1].1 = wrong_path.retired_host_texts[1]
+        .1
+        .replace(r#""root":0"#, r#""root":1"#);
+    assert!(wrong_path.session_note_leaf_recovery_offer().is_none());
+}
+
+#[test]
+fn state_session_note_v2_rejects_wrong_revision() {
+    use crate::session_editor::NoteSection;
+    let mut wrong_revision =
+        detached_session_note_section_fixture(NoteSection::Summary, "Recovered private");
+    wrong_revision.recovered_review_revision = Some(6);
+    assert!(wrong_revision.session_note_leaf_recovery_offer().is_none());
+}
+
+#[test]
+fn state_session_note_v2_rejects_changed_record() {
+    use crate::session_editor::NoteSection;
+    let mut changed_record =
+        detached_session_note_section_fixture(NoteSection::Prep, "Recovered private");
+    changed_record.loaded_editor.as_mut().unwrap().record["futureOpaque"] = serde_json::json!(42);
+    assert!(changed_record.session_note_leaf_recovery_offer().is_none());
+}
+
+#[test]
+fn state_session_note_sections_refuse_mixed_drafts_and_stale_accepted_owner() {
+    use crate::session_editor::NoteSection;
+    let mut mixed = session_note_sections_fixture("campaign");
+    mixed.edit_session_mode();
+    mixed
+        .session_editor
+        .test_set_note_leaf_text(NoteSection::Prep, "Changed prep");
+    mixed
+        .session_editor
+        .test_set_note_leaf_text(NoteSection::Summary, "Changed summary");
+    assert!(mixed.capture_session_note_leaf_recovery().is_none());
+
+    let mut stale = session_note_sections_fixture("campaign");
+    stale.edit_session_mode();
+    stale
+        .session_editor
+        .test_set_note_leaf_text(NoteSection::Happened, "Recovered");
+    stale.loaded_editor.as_mut().unwrap().record["futureOpaque"] = serde_json::json!(42);
+    assert!(stale.capture_session_note_leaf_recovery().is_none());
+}
+
 #[test]
 fn state_session_beat_title_recovery_refuses_live_rune_preedit() {
     let mut ui = session_place_fixture();

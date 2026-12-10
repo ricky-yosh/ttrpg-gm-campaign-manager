@@ -2872,7 +2872,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
             review = review.child(action_button(
                 &kit,
                 "restore-session-note-leaf-draft",
-                "Restore Session Where we left off note",
+                &format!("Restore Session {} note", offer.section_label()),
                 true,
                 move |s| s.restore_session_note_leaf_draft(&offer),
             ));

@@ -5,7 +5,7 @@ use super::*;
 use crate::{
     item_editor::ItemRecovery,
     location_faction::DossierRecovery,
-    session_editor::RecoveryNotePath,
+    session_editor::{NoteSection as SessionNoteSection, RecoveryNotePath},
     thread_editor::{NoteSection as ThreadNoteSection, ThreadNoteLeafInput},
 };
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,7 @@ const SESSION_CAPTURE_LABEL: &str = "Native session Quick Capture draft recovery
 const SESSION_BEAT_TITLE_LABEL: &str = "Native session beat title draft recovery v1";
 const SESSION_BEAT_NOTE_LABEL: &str = "Native Session beat private note leaf draft recovery v1";
 const SESSION_NOTE_LABEL: &str = "Native Session note leaf draft recovery v1";
+const SESSION_NOTE_LABEL_V2: &str = "Native Session note leaf draft recovery v2";
 const SESSION_PLACE_NOTE_LABEL: &str =
     "Native Session Places existing visit note draft recovery v1";
 const THREAD_REMINDER_LABEL: &str = "Native Thread player reminder draft recovery v1";
@@ -267,7 +268,13 @@ impl SessionBeatNoteLeafDraft {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SessionNoteLeafDraft {
     version: u8,
+    // V1 omitted both source and section, and only meant Where we left off.
+    // V2 requires both explicitly; no fallback for a malformed V2 envelope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    campaign_id: Option<String>,
     session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    section: Option<SessionNoteSection>,
     captured_revision: u64,
     baseline_record_sha256: String,
     root: usize,
@@ -277,11 +284,31 @@ struct SessionNoteLeafDraft {
 }
 
 impl SessionNoteLeafDraft {
+    fn exact_section(&self) -> Option<SessionNoteSection> {
+        match (self.version, self.section, self.campaign_id.as_deref()) {
+            (1, None, None) => Some(SessionNoteSection::WhereLeftOff),
+            (2, Some(section), Some(campaign_id))
+                if !campaign_id.is_empty()
+                    && campaign_id.len() <= 1024
+                    && !campaign_id.chars().any(char::is_control) =>
+            {
+                Some(section)
+            }
+            _ => None,
+        }
+    }
+    fn metadata_label(&self) -> &'static str {
+        if self.version == 1 {
+            SESSION_NOTE_LABEL
+        } else {
+            SESSION_NOTE_LABEL_V2
+        }
+    }
     fn valid(&self) -> bool {
         let valid_id = !self.session_id.is_empty()
             && self.session_id.len() <= 128
             && !self.session_id.chars().any(char::is_control);
-        self.version == 1
+        self.exact_section().is_some()
             && valid_id
             && self.captured_revision > 0
             && self.baseline_record_sha256.len() == 64
@@ -303,12 +330,16 @@ impl SessionNoteLeafDraft {
             return None;
         }
         let owner = format!("Session {{ id: {:?} }}", self.session_id);
+        let section = self.exact_section()?;
         bounded_private_fields(vec![
             (
-                format!("{owner}: Where we left off note leaf"),
+                format!("{owner}: {} note leaf", section.label()),
                 self.text.clone(),
             ),
-            (SESSION_NOTE_LABEL.into(), serde_json::to_string(self).ok()?),
+            (
+                self.metadata_label().into(),
+                serde_json::to_string(self).ok()?,
+            ),
         ])
     }
     fn parse_complete(fields: &[(String, String)]) -> Option<Self> {
@@ -316,7 +347,9 @@ impl SessionNoteLeafDraft {
             return None;
         }
         let (label, envelope) = fields.last()?;
-        if label != SESSION_NOTE_LABEL || envelope.len() > MAX_PRIVATE_BYTES {
+        if (label != SESSION_NOTE_LABEL && label != SESSION_NOTE_LABEL_V2)
+            || envelope.len() > MAX_PRIVATE_BYTES
+        {
             return None;
         }
         let parsed: Self = serde_json::from_str(envelope).ok()?;
@@ -710,9 +743,16 @@ pub(crate) struct SessionBeatNoteLeafRecoveryOffer {
 pub(crate) struct SessionNoteLeafRecoveryOffer {
     campaign_id: String,
     session_id: String,
+    source_campaign_id: Option<String>,
+    section: SessionNoteSection,
     revision: u64,
     generation: u64,
     fields_digest: [u8; 32],
+}
+impl SessionNoteLeafRecoveryOffer {
+    pub(crate) fn section_label(&self) -> &'static str {
+        self.section.label()
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SessionPlaceNoteRecoveryOffer {
@@ -1032,7 +1072,7 @@ impl State {
             || campaign.id != self.session_editor.identity()?.0
             || id != self.session_editor.identity()?.1
             || accepted.revision != self.revision
-            || !self.session_editor.matches_beat_note_recovery_owner(
+            || !self.session_editor.matches_note_recovery_owner(
                 &campaign.id,
                 self.revision,
                 id,
@@ -1063,10 +1103,11 @@ impl State {
 
     pub(super) fn capture_session_note_leaf_recovery(&self) -> Option<Vec<(String, String)>> {
         if !self.session_editor.editing()
-            || self
-                .record_editor_dirty_excluding(Some(RecoveryEditorExclusion::SessionWhereLeftOff))
+            || self.record_editor_dirty_excluding(Some(RecoveryEditorExclusion::SessionNoteLeaf))
             || self.model.npc_draft_dirty()
             || self.model.map_label_dirty()
+            || self.stale_description.is_composing()
+            || !self.stale_description.text.is_empty()
             || !self.retired_host_texts.is_empty()
             || self.recovery_draft.is_some()
             || self.editor_conflict.is_some()
@@ -1081,7 +1122,7 @@ impl State {
         {
             return None;
         }
-        let (path, baseline, text) = self.session_editor.single_dirty_where_left_off_leaf()?;
+        let (section, path, baseline, text) = self.session_editor.single_dirty_note_leaf()?;
         let campaign = self.campaign.as_ref()?;
         let accepted = self.loaded_editor.as_ref()?;
         let EditorTarget::Session { id } = &accepted.target else {
@@ -1091,14 +1132,25 @@ impl State {
             || campaign.id != self.session_editor.identity()?.0
             || id != self.session_editor.identity()?.1
             || accepted.revision != self.revision
+            || !self.session_editor.matches_note_recovery_owner(
+                &campaign.id,
+                self.revision,
+                id,
+                &accepted.record,
+            )
             || self.model.focused_editor_target().as_ref() != Some(&accepted.target)
             || campaign.is_archived("session", id)
         {
             return None;
         }
+        // Keep the established v1 Where-left-off capture and receipt format.
+        // New sections use v2 with an explicit source campaign and section.
+        let legacy = section == SessionNoteSection::WhereLeftOff;
         SessionNoteLeafDraft {
-            version: 1,
+            version: if legacy { 1 } else { 2 },
+            campaign_id: (!legacy).then(|| campaign.id.clone()),
             session_id: id.clone(),
+            section: (!legacy).then_some(section),
             captured_revision: self.revision,
             baseline_record_sha256: format!(
                 "{:x}",
@@ -1939,13 +1991,14 @@ impl State {
             return None;
         }
         let recovery = SessionNoteLeafDraft::parse_complete(&self.retired_host_texts)?;
+        let section = recovery.exact_section()?;
         let campaign = self.campaign.as_ref()?;
         let accepted = self.loaded_editor.as_ref()?;
         let target = EditorTarget::Session {
             id: recovery.session_id.clone(),
         };
         let document = crate::rich_notes::RichNoteDocument::from_value(
-            accepted.record["whereLeftOff"].clone(),
+            accepted.record.get(section.record_key())?.clone(),
         )
         .ok()?;
         let path = RecoveryNotePath {
@@ -1967,6 +2020,9 @@ impl State {
             return None;
         }
         if self.recovered_review_revision != Some(recovery.captured_revision)
+            || (recovery.version == 2
+                && self.recovered_review_source_campaign_id.as_deref()
+                    != recovery.campaign_id.as_deref())
             || accepted.campaign_id != campaign.id
             || accepted.revision != self.revision
             || accepted.target != target
@@ -1997,6 +2053,8 @@ impl State {
             SessionNoteLeafRecoveryOffer {
                 campaign_id: campaign.id.clone(),
                 session_id: recovery.session_id.clone(),
+                source_campaign_id: recovery.campaign_id.clone(),
+                section,
                 revision: self.revision,
                 generation: self.editor_generation,
                 fields_digest,
@@ -2152,7 +2210,7 @@ impl State {
             })
     }
     pub(crate) fn is_session_note_leaf_recovery_metadata(label: &str) -> bool {
-        label == SESSION_NOTE_LABEL
+        label == SESSION_NOTE_LABEL || label == SESSION_NOTE_LABEL_V2
     }
     pub(crate) fn restore_session_note_leaf_draft(
         &mut self,
@@ -2176,12 +2234,12 @@ impl State {
             root: recovery.root,
             children: recovery.children,
         };
-        if !self.session_editor.restore_where_left_off_leaf(
+        if !self.session_editor.restore_note_leaf(
             &offer.campaign_id,
             offer.revision,
             &offer.session_id,
             &accepted,
-            (&path, &recovery.baseline, &recovery.text),
+            (offer.section, &path, &recovery.baseline, &recovery.text),
         ) {
             self.read_session_mode();
             self.retired_host_texts = retained;
@@ -2861,7 +2919,9 @@ mod tests {
     fn session_note_leaf_recovery_is_exact_literal_and_rejects_mixed_or_unsafe_fields() {
         let recovery = SessionNoteLeafDraft {
             version: 1,
+            campaign_id: None,
             session_id: "session-7".into(),
+            section: None,
             captured_revision: 42,
             baseline_record_sha256: "ab".repeat(32),
             root: 0,
@@ -2877,6 +2937,15 @@ mod tests {
         assert_eq!(
             fields[0].0,
             "Session { id: \"session-7\" }: Where we left off note leaf"
+        );
+        assert_eq!(
+            fields[1].1,
+            r#"{"version":1,"sessionId":"session-7","capturedRevision":42,"baselineRecordSha256":"abababababababababababababababababababababababababababababababab","root":0,"children":[0],"baseline":"Accepted note","text":"Recovered literal 🐉"}"#
+        );
+        assert_eq!(fields[1].0, SESSION_NOTE_LABEL);
+        assert_eq!(
+            recovery.exact_section(),
+            Some(SessionNoteSection::WhereLeftOff)
         );
         let mut mixed = fields.clone();
         mixed.insert(
@@ -2905,6 +2974,82 @@ mod tests {
             ..recovery
         };
         assert!(changed_baseline.complete_fields().is_none());
+    }
+
+    #[test]
+    fn session_note_leaf_v2_requires_explicit_typed_section_and_source_without_v1_fallback() {
+        for (section, key) in [
+            (SessionNoteSection::WhereLeftOff, "whereLeftOff"),
+            (SessionNoteSection::Prep, "prep"),
+            (SessionNoteSection::Happened, "happened"),
+            (SessionNoteSection::Summary, "summary"),
+        ] {
+            let recovery = SessionNoteLeafDraft {
+                version: 2,
+                campaign_id: Some("source-A".into()),
+                session_id: "session-7".into(),
+                section: Some(section),
+                captured_revision: 42,
+                baseline_record_sha256: "ab".repeat(32),
+                root: 0,
+                children: vec![0],
+                baseline: "Accepted note".into(),
+                text: "Recovered literal 🐉".into(),
+            };
+            let fields = recovery.complete_fields().unwrap();
+            assert_eq!(fields[1].0, SESSION_NOTE_LABEL_V2);
+            assert!(fields[1].1.contains(&format!(r#""section":"{key}""#)));
+            assert_eq!(
+                SessionNoteLeafDraft::parse_complete(&fields),
+                Some(recovery.clone())
+            );
+            for invalid in [
+                SessionNoteLeafDraft {
+                    section: None,
+                    ..recovery.clone()
+                },
+                SessionNoteLeafDraft {
+                    campaign_id: None,
+                    ..recovery.clone()
+                },
+                SessionNoteLeafDraft {
+                    version: 1,
+                    ..recovery.clone()
+                },
+                SessionNoteLeafDraft {
+                    version: 3,
+                    ..recovery.clone()
+                },
+            ] {
+                assert!(invalid.complete_fields().is_none());
+                let mut altered = fields.clone();
+                altered[1].1 = serde_json::to_string(&invalid).unwrap();
+                assert!(SessionNoteLeafDraft::parse_complete(&altered).is_none());
+            }
+            let mut unknown = fields.clone();
+            unknown[1].1 = unknown[1].1.replace(
+                &format!(r#""section":"{key}""#),
+                r#""section":"notASection""#,
+            );
+            assert!(SessionNoteLeafDraft::parse_complete(&unknown).is_none());
+            let mut null_section = fields.clone();
+            null_section[1].1 = null_section[1]
+                .1
+                .replace(&format!(r#""section":"{key}""#), r#""section":null"#);
+            assert!(SessionNoteLeafDraft::parse_complete(&null_section).is_none());
+            let mut duplicate = fields.clone();
+            duplicate[1].1 = duplicate[1].1.replace(
+                &format!(r#""section":"{key}""#),
+                &format!(r#""section":"{key}","section":"{key}""#),
+            );
+            assert!(SessionNoteLeafDraft::parse_complete(&duplicate).is_none());
+            let mut mismatched_label = fields.clone();
+            mismatched_label[1].0 = SESSION_NOTE_LABEL.into();
+            assert!(SessionNoteLeafDraft::parse_complete(&mismatched_label).is_none());
+            let mut mismatched_visible = fields.clone();
+            mismatched_visible[0].0.push('!');
+            assert!(SessionNoteLeafDraft::parse_complete(&mismatched_visible).is_none());
+        }
     }
 
     #[test]

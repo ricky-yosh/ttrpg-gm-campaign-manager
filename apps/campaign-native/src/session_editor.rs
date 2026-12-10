@@ -29,6 +29,39 @@ const NOTE_LABELS: [&str; 4] = [
 ];
 static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1);
 
+/// A closed identity for the four independent Session note documents.
+/// Player summary is a local GM-owned draft, not a Presenter selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum NoteSection {
+    WhereLeftOff,
+    Prep,
+    Happened,
+    Summary,
+}
+impl NoteSection {
+    pub(crate) const ALL: [Self; 4] = [
+        Self::WhereLeftOff,
+        Self::Prep,
+        Self::Happened,
+        Self::Summary,
+    ];
+    fn index(self) -> usize {
+        match self {
+            Self::WhereLeftOff => 0,
+            Self::Prep => 1,
+            Self::Happened => 2,
+            Self::Summary => 3,
+        }
+    }
+    pub(crate) fn record_key(self) -> &'static str {
+        NOTE_KEYS[self.index()]
+    }
+    pub(crate) fn label(self) -> &'static str {
+        NOTE_LABELS[self.index()]
+    }
+}
+
 struct Field {
     original: String,
     edit: TextEdit,
@@ -691,9 +724,9 @@ impl SessionEditor {
     pub(crate) fn test_set_detached_input(&mut self, text: &str) {
         self.stale_input.text = text.to_owned();
     }
-    pub(crate) fn single_dirty_where_left_off_leaf(
+    pub(crate) fn single_dirty_note_leaf(
         &self,
-    ) -> Option<(RecoveryNotePath, String, String)> {
+    ) -> Option<(NoteSection, RecoveryNotePath, String, String)> {
         if !self.editing
             || self.capture_dirty()
             || self.detached_input_dirty()
@@ -707,12 +740,19 @@ impl SessionEditor {
             || draft.number.dirty()
             || draft.date.dirty()
             || draft.previous != draft.original_previous
-            || draft.notes.iter().skip(1).any(RichNotesEditor::is_dirty)
             || draft.beats.as_ref().is_some_and(beats::Editor::is_dirty)
         {
             return None;
         }
-        let (path, baseline, text) = draft.notes[0].single_dirty_literal_leaf()?;
+        let mut dirty = NoteSection::ALL
+            .into_iter()
+            .zip(&draft.notes)
+            .filter(|(_, editor)| editor.is_dirty());
+        let (section, editor) = dirty.next()?;
+        if dirty.next().is_some() {
+            return None;
+        }
+        let (path, baseline, text) = editor.single_dirty_literal_leaf()?;
         let children = path
             .steps
             .into_iter()
@@ -722,6 +762,7 @@ impl SessionEditor {
             })
             .collect::<Option<Vec<_>>>()?;
         Some((
+            section,
             RecoveryNotePath {
                 root: path.root,
                 children,
@@ -732,16 +773,22 @@ impl SessionEditor {
     }
     #[cfg(test)]
     pub(crate) fn test_set_where_left_off_text(&mut self, text: &str) {
-        self.draft.as_mut().expect("session draft").notes[0].test_set_first_leaf_text(text);
+        self.test_set_note_leaf_text(NoteSection::WhereLeftOff, text);
     }
 
-    pub(crate) fn restore_where_left_off_leaf(
+    #[cfg(test)]
+    pub(crate) fn test_set_note_leaf_text(&mut self, section: NoteSection, text: &str) {
+        self.draft.as_mut().expect("session draft").notes[section.index()]
+            .test_set_first_leaf_text(text);
+    }
+
+    pub(crate) fn restore_note_leaf(
         &mut self,
         campaign_id: &str,
         revision: u64,
         session_id: &str,
         accepted: &Value,
-        (path, baseline, text): (&RecoveryNotePath, &str, &str),
+        (section, path, baseline, text): (NoteSection, &RecoveryNotePath, &str, &str),
     ) -> bool {
         if !self.editing
             || self.capture_dirty()
@@ -758,7 +805,7 @@ impl SessionEditor {
             root: path.root,
             steps: path.children.iter().copied().map(PathStep::Child).collect(),
         };
-        draft.notes[0].restore_literal_leaf(&path, baseline, text)
+        draft.notes[section.index()].restore_literal_leaf(&path, baseline, text)
     }
     pub(crate) fn restore_beat_title_draft(
         &mut self,
@@ -792,7 +839,7 @@ impl SessionEditor {
     }
     // Recovery capture must bind to the complete exact mounted accepted
     // Session, not just its ID or an equal leaf on a stale sibling snapshot.
-    pub(crate) fn matches_beat_note_recovery_owner(
+    pub(crate) fn matches_note_recovery_owner(
         &self,
         campaign_id: &str,
         revision: u64,
@@ -1598,7 +1645,8 @@ mod tests {
             .unwrap();
         editor.set_editing(true).unwrap();
         editor.test_set_where_left_off_text("Local recovered 🐉");
-        let (path, baseline, text) = editor.single_dirty_where_left_off_leaf().unwrap();
+        let (section, path, baseline, text) = editor.single_dirty_note_leaf().unwrap();
+        assert_eq!(section, NoteSection::WhereLeftOff);
         assert_eq!(
             (baseline.as_str(), text.as_str()),
             ("Accepted baseline", "Local recovered 🐉")
@@ -1608,12 +1656,12 @@ mod tests {
             .open("campaign-1".into(), 8, accepted.clone())
             .unwrap();
         editor.set_editing(true).unwrap();
-        assert!(editor.restore_where_left_off_leaf(
+        assert!(editor.restore_note_leaf(
             "campaign-1",
             8,
             "session-1",
             &accepted,
-            (&path, &baseline, &text)
+            (section, &path, &baseline, &text)
         ));
         assert_eq!(
             editor.candidate("campaign-1", 8).unwrap().session["whereLeftOff"],
@@ -1623,13 +1671,88 @@ mod tests {
             accepted["whereLeftOff"],
             json!([{"type":"p","children":[{"text":"Accepted baseline"}]}])
         );
-        assert!(!editor.restore_where_left_off_leaf(
+        assert!(!editor.restore_note_leaf(
             "campaign-1",
             9,
             "session-1",
             &accepted,
-            (&path, &baseline, &text)
+            (section, &path, &baseline, &text)
         ));
+    }
+
+    #[test]
+    fn exact_session_note_recovery_each_section_preserves_whole_raw_record() {
+        for section in NoteSection::ALL {
+            let mut accepted = fixture();
+            let key = section.record_key();
+            accepted[key] = json!([
+                {"type":"p","children":[{"text":"Accepted exact literal"}]},
+                {"type":"future","children":[{"text":"KEEP OPAQUE"}],"extra":{"exact":[false,0,null]}}
+            ]);
+            let mut editor = SessionEditor::default();
+            editor
+                .open("campaign-1".into(), 8, accepted.clone())
+                .unwrap();
+            editor.set_editing(true).unwrap();
+            editor.test_set_note_leaf_text(section, "Recovered 🐉");
+            let (captured, path, baseline, text) = editor.single_dirty_note_leaf().unwrap();
+            assert_eq!(captured, section);
+            assert_eq!(baseline, "Accepted exact literal");
+            assert_eq!(text, "Recovered 🐉");
+            editor.discard();
+            editor
+                .open("campaign-1".into(), 8, accepted.clone())
+                .unwrap();
+            editor.set_editing(true).unwrap();
+            let wrong = NoteSection::ALL
+                .into_iter()
+                .find(|other| *other != section)
+                .unwrap();
+            assert!(!editor.restore_note_leaf(
+                "campaign-1",
+                8,
+                "session-1",
+                &accepted,
+                (wrong, &path, &baseline, &text),
+            ));
+            assert!(editor.restore_note_leaf(
+                "campaign-1",
+                8,
+                "session-1",
+                &accepted,
+                (section, &path, &baseline, &text),
+            ));
+            let mut expected = accepted.clone();
+            expected[key][0]["children"][0]["text"] = json!("Recovered 🐉");
+            assert_eq!(editor.candidate("campaign-1", 8).unwrap().session, expected);
+            // Explicit discard retains every accepted field and opaque node.
+            editor.discard();
+            editor
+                .open("campaign-1".into(), 8, accepted.clone())
+                .unwrap();
+            editor.set_editing(true).unwrap();
+            assert_eq!(editor.candidate("campaign-1", 8).unwrap().session, accepted);
+        }
+    }
+
+    #[test]
+    fn exact_session_note_recovery_refuses_two_dirty_sections_or_a_marked_leaf() {
+        let mut accepted = fixture();
+        for key in ["whereLeftOff", "prep"] {
+            accepted[key] = json!([{"type":"p","children":[{"text":"Accepted"}]}]);
+        }
+        let mut editor = SessionEditor::default();
+        editor.open("campaign-1".into(), 8, accepted).unwrap();
+        editor.set_editing(true).unwrap();
+        editor.test_set_note_leaf_text(NoteSection::WhereLeftOff, "Changed one");
+        editor.test_set_note_leaf_text(NoteSection::Prep, "Changed two");
+        assert!(editor.single_dirty_note_leaf().is_none());
+
+        let mut marked = SessionEditor::default();
+        marked.open("campaign-1".into(), 8, fixture()).unwrap();
+        marked.set_editing(true).unwrap();
+        marked.test_set_note_leaf_text(NoteSection::Prep, "Changed marked leaf");
+        assert!(marked.single_dirty_note_leaf().is_none());
     }
 
     #[test]

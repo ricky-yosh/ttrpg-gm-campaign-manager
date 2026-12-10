@@ -23,3 +23,71 @@ This bounded proof does not establish arbitrary Session rich-note recovery, all 
 Independent actual-evidence review recomputed the exact candidate and verifier hashes, confirmed all 41 successful matching-ID pairs, the sole permitted mutation lists, unchanged raw source before/after crash/final, distinct detached campaign identity and exact accepted Session, stopped/blank presentation, and no authoring/Save side effect on local restore. No blocking findings. The source and detached snapshot/checkpoint payloads are private GM recovery data; the Player output remains blank.
 
 The registered exact-sibling selected case separately passed (36.21 seconds) on the same pinned pair, with wrapper report SHA-256 `d0f1e371a7d8cae7abb9b42ba4ef3e7a608723a09f4b0397b9c586f8cb782199`, nested direct report `1ab811a8f9370bdbd382ac91dcf2cce8d507f185fe8e054762caff36cc7e7dd5`, detached wire `5ffe0e3c01574d15956d6f97792c9f4d4be178347fd1d6467da82bdfa7bbbc19`. Evidence `/tmp/native-parity-session-note-recovery-registered/evidence`. This confirms registry invocation with the integrated helper layout and does not substitute for a full registry run.
+
+## Typed recovery for all four Session note sections
+
+The same exact one-literal-leaf rule now covers **Where we left off,
+Preparation, What happened, and Player summary**. The latter is a
+GM-local editing buffer, not a publication action. The established
+Where-left-off v1 envelope remains byte-compatible. New section
+captures use canonical v2 with an explicit closed typed section and
+source campaign identity; missing, ambiguous, unknown or mismatched
+section/source, stale owner/revision, wrong accepted raw hash/path and
+mixed drafts are rejected without consuming the review. A detached
+local restore retains the accepted raw record and can be captured
+again under its own detached-source identity, not the earlier source.
+Opaque and other section data remain untouched. This is intentionally
+not arbitrary structural/rich edit recovery.
+
+Exact candidate host
+`a5e6dc61e44f3137d15c2e8b2532f61586dbbeba3e8d245ce3033dacd6375ea4`,
+default-off debug native
+`0a8d1be6666aac2de63b8847e848e817a9129cf6666836507f90946b0269e58e`.
+Native 19 focused cases, all 651 native tests (zero failures, two
+intentional ignores), formatting, strict all-target/all-feature Clippy
+and locked build pass. The headless workspace passed 332 tests, including
+70 public CLI journeys, formatting and strict Clippy. The initial
+test-only combined five-State
+fixture exhausted the default test stack; split into independent
+cases with unchanged assertions and a separate source-capture helper.
+Independent review approved that test-only correction.
+
+The original registered Where-left-off v1 actual case passed 43.95s.
+The three new independent registered typed v2 journeys passed in
+33.58s (Preparation), 31.33s (What happened) and 35.09s (Player summary).
+Each uses an abrupt synthetic source crash, exact private recovery
+snapshot, actual detached discovery and explicit local Restore, all
+four distinct literal section values and exact accepted record,
+explicit Cancel with empty checkpoint, separate Save, and fresh
+unchanged source and accepted detached raw readback. No publication
+or automatic authoring happens; presentation is stopped/blank, not
+a held-live raster or physical monitor qualification.
+
+Evidence root `/tmp/native-parity-session-note-sections-check`;
+the three typed cases are under `typed-registered-rerun`.
+The earlier attempt at registering untracked new verifiers was rejected
+before execution; the exact staged verifier files then passed all
+three fresh cases.
+
+| Section | Inner report SHA-256 | Source wire SHA-256 | Detached wire SHA-256 |
+| --- | --- | --- | --- |
+| Where we left off | `b1bc1399b2c57be7557c1229fe18ab671f3578e72c302956dd980e421396ee48` | `bb1bf0559f69733a258263b912e60a9e5b3b736d7da7b9704c2133e0742e445a` | `153eb6ea7e95e6c390462965e9206fac7ce1978a8c7e42c72d23ae9675d9fa6a` |
+| Preparation | `2af1d99ad8a359141c5d3ab70f785fe68b48e6b8a7d8f12930f1e4533baaef41` | `522dc342e4bc8049fd193c4b8710dc05d42db4cb589c54f6895c947db2a2263c` | `186b6e588ab097c7630a91c414318b8c8c123a3b84a8a21448a2a9cc8fe55b25` |
+| What happened | `2bfd095cf09ec1de4ba5fbc08a8c2743e4421f56f944e2cb0b90518f450923ec` | `f6e5ad7001f8b30974a49ee9dd8cdf87a77dc60b65c7a20b848ecf4b223045b8` | `6fde7b5a6445b68d2843ce83edc4bfedf43cadfa6e602b955a894954cfa62282` |
+| Player summary | `9b810ec465ad562e9f081bc5921236c33e81629cadf6cf34cd680ea973c33404` | `f647a81482db23bccb266dc6c843eefb39624381b4995b45255ae84fa8aa58ef` | `532bd51768b6451781c43c0149344fa48a3b496c4ccb17a8152153e68d610fe2` |
+
+The new verifier SHA-256
+`5fb9b5b1806637e6429f89b14e48a588a1f582303ec728fc9024495929a1c86a`;
+the earlier v1 verifier is unchanged. The outer registry runs used the
+exact pinned product with pending source changes and do not substitute
+for the future clean frozen whole-current registry.
+
+Independent actual audit confirmed the four candidate hashes, exact source
+and detached versioned receipts and wire IDs, exact unchanged source before
+and after crash/recovery, distinct detached identity, no authoring or
+publication, and the separate empty checkpoint/Save sequence. The actual
+synthetic Session records contain no extra unknown extension keys; opaque
+future-node and unknown-field preservation is separately asserted by the
+passing whole-raw unit test. Private temporary snapshot bytes were removed
+after the run-time verified hash/integrity checks; retained canonical
+envelopes and RPC receipts remain as evidence.
