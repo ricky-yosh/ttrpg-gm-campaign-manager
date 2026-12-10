@@ -165,3 +165,45 @@ This is a focused synthetic Linux/X11 acceptance proof; complete map destructive
 lifecycle, populated artwork replacement when dimensions differ (owner decision),
 physical projector acceptance and representative campaign compatibility remain
 separate. Keep the legacy app and original data until all retirement gates pass.
+
+## Exact combined optimized re-exposure acceptance
+
+The later exact `a568047` optimized selected case completed the first
+staged ghost but failed before Cancel dispatch: its placement controls
+were clipped/unregistered below the pane, and the old one-shot scroll
+accepted transient geometry before a passive 35-second wait. V6
+re-exposed the exact Cancel and completed it with no mutation, then
+stopped before the second destination selection when the retained
+scroll-tail position left no fully visible destination-list row anchor.
+
+V7 admits placement controls and a clipped list only through bounded
+pre-dispatch local wheel/read re-exposure, exact current source tab,
+page/selected ID, accepted workspace state/revision, interior viewport
+geometry, two stable fresh observations and closed passive wire.
+It never replays an uncertain semantic action. All original page,
+exact late duplicate ID, negative Cancel/discard, confirm/readback,
+separate Save and held-output assertions remain.
+
+V7 passed on the exact
+[combined optimized pair](native-a568047-optimized-stage-proof.md).
+Independent actual audit confirms 53 semantic dispatches, 108 unique
+closed successful JSON-RPC pairs, four nine-page lists with exact
+late IDs, first ghost/Cancel with no host mutation, exactly one
+`map.update` ID76 to revision 2 and separate Save ID95 at revision 2,
+and explicit Stop ID105. The re-exposure observations prove one
+local wheel before Cancel, one before the second destination list, and
+zero extra wheels before Confirm, with exact unchanged scope and no
+semantic replay. Four held Player PNGs are byte-identical. The fresh
+raw campaign differs only in its advancing timestamp and the intended
+source map pin's exact late location/destination IDs; unrelated
+pin, coordinates, label and attachments remain unchanged.
+
+Evidence `/tmp/native-parity-map-authoring-pager-v7-optimized-actual/evidence`;
+summary output `9f525e7021ef0546fa8c23fe228684318b4678bffb8d983c23f27900adbb769e`;
+wire `7cc86228a3bdcd1dff2927a512340f3e8b649f063329fe86895efd9be49aec1f`;
+scroll observations `f7993839d2f9c72a7f0e2b8dd83e0174ee7675a21d6488e0506ec5405d27d81d`;
+readback `186cbc349fa08c85fd7cf82757f55e203ff3ad0dffefa0138d4625321ff24315`;
+dispatches `1f2860468f1c223caf3773be0fdcff34b8054fe6a815136e9ca0abd8a93242ff`;
+verifier `f498d99ee84531b132a23fb57dfc23948b1d5410b9b701496a98e625d898eeee`.
+The original optimized selected aggregate remains nonpassing; this
+separate corrected case does not qualify the whole current registry.

@@ -344,7 +344,8 @@ def main():
                 except GLib.Error:return None
             dispatches=[]
             def click(key,expected_name=None):
-                if key.startswith("map-edit-"):
+                placement=key in ("map-edit-confirm-placement","map-edit-cancel-placement")
+                if key.startswith("map-edit-") and not placement:
                     scroll_control_into_view(key)
                 previous=[None,0]
                 def admitted():
@@ -357,9 +358,12 @@ def main():
                     if semantic==previous[0]:previous[1]+=1
                     else:previous[:]=[semantic,1]
                     return row if previous[1]>=2 else None
-                # No retry after dispatch; exact current AT-SPI semantics are
-                # required even for off-scroll rows (not arbitrary coordinates).
-                r=wait(admitted,key+" stable unique enabled exact semantic target",seconds=35)
+                # No retry after dispatch. The two placement controls at the
+                # scroll tail require fresh stable geometry before this sole
+                # semantic dispatch; other controls retain their exact AT-SPI
+                # semantic admission and existing bounded scroll path.
+                r=(admit_placement_control(key,expected_name) if placement else
+                   wait(admitted,key+" stable unique enabled exact semantic target",seconds=35))
                 i=r["actions"].index("click")
                 dispatches.append(dict(key=key,name=r["name"],ref=r["ref"],role=r["role"],actionIndex=i))
                 (OUT/"dispatches.json").write_text(json.dumps(dispatches,indent=2)+"\n")
@@ -661,7 +665,15 @@ def main():
                     scroll_observations.append(dict(target=key,result="already-visible",**initial))
                     save_scroll_observations();return
                 trace=[]
-                for direction in ("up","down"):
+                # Placement rows are at the tail of the same pane. A missing
+                # registration or bottom-clipped rect is not a reason to sweep
+                # toward the top first; prefer the known toward-tail direction.
+                placement=key in ("map-edit-confirm-placement","map-edit-cancel-placement")
+                below=(initial["targetRect"] is None or
+                       initial["targetRect"][1]+initial["targetRect"][3]>
+                       initial["viewport"][1]+initial["viewport"][3])
+                directions=("down","up") if placement and below else ("up","down")
+                for direction in directions:
                     previous=scroll_geometry_signature(key);stalled=0
                     for step in range(80):
                         before=previous
@@ -686,6 +698,142 @@ def main():
                 save_scroll_observations()
                 raise AssertionError(("exact control not visible after bounded geometric scroll",key,
                                       "inspect scroll-observations.json"))
+            def admit_placement_control(key,expected_name):
+                # Staged relinking changes the end-of-pane layout. The scroll
+                # target may be registered during an animation and clipped again
+                # after the next remount (the previous one-shot scroll did exactly
+                # that). Reacquire only before dispatch: same exact source tab,
+                # staged ghost, enabled role/action, two fresh settled geometries
+                # with interior margin, no intervening semantic or host write.
+                expected={"map-edit-confirm-placement":"Confirm placement",
+                          "map-edit-cancel-placement":"Cancel placement"}
+                assert expected_name==expected[key],(key,expected_name)
+                original_dispatch_count=len(dispatches)
+                original_wire=wait(settled_wire,"closed prefix before placement admission")
+                bracket=checkpoints["attachment_discard_end" if key=="map-edit-cancel-placement"
+                                    else "before_confirm"]
+                allowed={"presentation.heartbeat","presentation.status","presentation.live",
+                         "recovery.autoCheckpoint"}
+                margin=4.
+                deadline=time.monotonic()+40
+                max_scrolls=18
+                moves=0
+                previous=None
+                trace=[]
+                def record(result,**extra):
+                    trace.append(dict(result=result,**extra))
+                def persist(result):
+                    scroll_observations.append(dict(target=key,result=result,
+                        scope=dict(campaignId=cid,layoutId=active_layout,paneId=focused_pane,
+                                   sourceTabKey=source_tab_key,mapId=ids["map"]),
+                        initialSemanticDispatchCount=original_dispatch_count,
+                        initialWireCount=len(original_wire),interiorMargin=margin,
+                        scrollCount=moves,steps=trace))
+                    save_scroll_observations()
+                def wire_guard(current):
+                    assert len(dispatches)==original_dispatch_count
+                    assert current[:len(original_wire)]==original_wire
+                    local=current[bracket:]
+                    assert closed_prefix(local) and all(r["method"] in allowed for r in local[::2]),(
+                        "unexpected request during pre-dispatch placement admission",key,
+                        [r["method"] for r in local[::2]])
+                    for r in local[1::2]:
+                        if r["method"]=="presentation.status":
+                            assert r["result"]["status"]=="paused"
+                            assert r["result"]["live"]==live_before and r["result"]["next"]==next_before
+                    workspace=current_workspace()
+                    assert workspace is not None and workspace["campaignId"]==cid
+                    assert workspace["workspaceRevision"]==accepted_workspace["workspaceRevision"]
+                    assert workspace["state"]==accepted_workspace["state"],(
+                        "exact workspace owner changed before placement dispatch",key)
+                try:
+                    while time.monotonic()<deadline:
+                        wire=settled_wire()
+                        if wire is None:
+                            previous=None
+                            record("wire-in-flight")
+                            time.sleep(.12);continue
+                        wire_guard(wire)
+                        try:
+                            rows=light_rows()
+                            tabs=rows.get(source_tab_key,[])
+                            view=rows.get(viewport_key,[])
+                            if len(tabs)!=1 or len(view)!=1:
+                                previous=None
+                                record("exact-source-or-viewport-remount",tabCount=len(tabs),viewportCount=len(view))
+                                time.sleep(.12);continue
+                            tab=node(access,tabs[0][0])
+                            viewport=component_rect(view[0][0])
+                            if not (tab["id"]==source_tab_key and tab["name"]==source["name"]
+                                    and SELECTED in tab["states"]):
+                                raise RuntimeError(("exact selected source-map tab lost before placement dispatch",key,tab))
+                            if int(subprocess.run([xdotool,"getwindowfocus"],env=env,text=True,
+                                    capture_output=True,check=True).stdout.strip(),0)!=int(gm_xid,0):
+                                previous=None
+                                record("gm-focus-not-current")
+                                time.sleep(.12);continue
+                            matches=rows.get(key,[])
+                            ghosts=rows.get("map-edit-ghost",[])
+                            target=node(access,matches[0][0]) if len(matches)==1 else None
+                            ghost=node(access,ghosts[0][0]) if len(ghosts)==1 else None
+                            rect=observed_rect(target["ref"]) if target else None
+                            inside=(rect is not None and fully_inside(rect,viewport)
+                                    and rect[0]>=viewport[0]+margin and rect[1]>=viewport[1]+margin
+                                    and rect[0]+rect[2]<=viewport[0]+viewport[2]-margin
+                                    and rect[1]+rect[3]<=viewport[1]+viewport[3]-margin)
+                            semantic=(target is not None and target["id"]==key and target["name"]==expected_name
+                                      and target["role"]==43 and ENABLED in target["states"]
+                                      and target.get("actions")==["click"])
+                            staged=(ghost is not None and ghost["id"]=="map-edit-ghost"
+                                    and ghost["name"]=="Change pin links · not committed")
+                            witness=dict(viewport=viewport,targetRect=rect,targetMatches=len(matches),
+                                         target=target,ghostMatches=len(ghosts),ghost=ghost,
+                                         interior=inside,semantic=semantic,staged=staged,
+                                         sourceTab=tab,wireCount=len(wire))
+                        except (GLib.Error,IndexError,KeyError,OSError):
+                            previous=None
+                            record("transient-read-remount")
+                            time.sleep(.12);continue
+                        # No scrolling during a busy/in-flight or changed wire
+                        # observation. Two consecutive exact observations must
+                        # describe the same fresh refs, bounds and closed prefix.
+                        after=settled_wire()
+                        if after is None or after!=wire:
+                            previous=None
+                            record("wire-changed-during-observation",**witness)
+                            time.sleep(.12);continue
+                        wire_guard(after)
+                        if inside and semantic and staged:
+                            signature=(tuple(target["ref"]),tuple(ghost["ref"]),tuple(tab["ref"]),
+                                       target["name"],tuple(target["actions"]),tuple(target["states"]),
+                                       rect,viewport,len(wire))
+                            record("ready-observation",**witness)
+                            if signature==previous:
+                                persist("placement-stably-admitted")
+                                return target
+                            previous=signature
+                            time.sleep(.25);continue
+                        previous=None
+                        # The tail controls occasionally disappear while the
+                        # pane settles. Read-only directional scroll can expose
+                        # those controls again, but cannot click or restage.
+                        if not inside and moves<max_scrolls:
+                            direction=("up" if rect is not None and rect[1]<viewport[1]+margin
+                                       else "down")
+                            record("bounded-reexpose-before-dispatch",direction=direction,**witness)
+                            if len(matches)>1 or len(ghosts)>1:
+                                raise AssertionError(("ambiguous placement control or ghost",key,witness))
+                            workspace_scroll_once(direction)
+                            moves+=1
+                            time.sleep(.25)
+                        else:
+                            record("waiting-for-current-enabled-staged-control",**witness)
+                            time.sleep(.12)
+                    raise AssertionError(("placement control never stably admitted before dispatch",key,
+                                          "inspect scroll-observations.json"))
+                except Exception:
+                    persist("placement-not-admitted-no-dispatch")
+                    raise
             def status(page_prefix,page,total):
                 key=page_prefix+"-page-status"
                 scroll_control_into_view(key)
@@ -730,6 +878,151 @@ def main():
                 expected=set(range(first,last))
                 visible=list_geometry(prefix,total,ordered_ids,unavailable_ids)["visible"]
                 return visible & expected
+            def reexpose_list_rows(prefix,page,total,ordered_ids,unavailable_ids=()):
+                # The exact page caption can be fully visible at the lower
+                # viewport edge while every choice lies just below the fold.
+                # Re-expose only the same list via bounded local wheel input;
+                # never replay a page/choice/placement semantic action.
+                first=(page-1)*32
+                expected=set(range(first,min(page*32,total)))
+                key=prefix+"-page-status"
+                caption=f"Page {page} of {(total+31)//32} · {total} choices"
+                original_wire=wait(settled_wire,"closed prefix before exact list re-exposure")
+                original_dispatch_count=len(dispatches)
+                allowed={"presentation.heartbeat","presentation.status","presentation.live",
+                         "recovery.autoCheckpoint"}
+                deadline=time.monotonic()+35
+                moves=0
+                previous=None
+                trace=[]
+                def persist(result):
+                    scroll_observations.append(dict(target=prefix,result=result,page=page,
+                        scope=dict(campaignId=cid,layoutId=active_layout,paneId=focused_pane,
+                                   sourceTabKey=source_tab_key,mapId=ids["map"]),
+                        initialWireCount=len(original_wire),initialSemanticDispatchCount=original_dispatch_count,
+                        scrollCount=moves,steps=trace))
+                    save_scroll_observations()
+                def wire_guard(current):
+                    assert len(dispatches)==original_dispatch_count
+                    assert current[:len(original_wire)]==original_wire
+                    tail=current[len(original_wire):]
+                    assert closed_prefix(tail) and all(x["method"] in allowed for x in tail[::2]),tail
+                    for row in tail[1::2]:
+                        if row["method"]=="presentation.status":
+                            assert row["result"]["status"]=="paused"
+                            assert row["result"]["live"]==live_before and row["result"]["next"]==next_before
+                    current_ws=current_workspace()
+                    assert current_ws and current_ws["campaignId"]==cid
+                    assert current_ws["workspaceRevision"]==accepted_workspace["workspaceRevision"]
+                    assert current_ws["state"]==accepted_workspace["state"]
+                def hit_inside(hit,target):
+                    current=tuple(hit)
+                    for _ in range(40):
+                        if current==tuple(target):return True
+                        parent=props(access,current).get("Parent")
+                        if not isinstance(parent,(tuple,list)) or len(parent)!=2 or not all(parent):return False
+                        current=tuple(parent)
+                    return False
+                try:
+                    while time.monotonic()<deadline:
+                        wire=settled_wire()
+                        if wire is None:
+                            previous=None;time.sleep(.12);continue
+                        wire_guard(wire)
+                        try:
+                            rows=light_rows()
+                            tabs=rows.get(source_tab_key,[]); views=rows.get(viewport_key,[])
+                            statuses=rows.get(key,[])
+                            if len(tabs)!=1 or len(views)!=1 or len(statuses)!=1:
+                                previous=None;time.sleep(.12);continue
+                            tab=node(access,tabs[0][0])
+                            page_row=node(access,statuses[0][0])
+                            assert tab["id"]==source_tab_key and tab["name"]==source["name"] and SELECTED in tab["states"],tab
+                            assert page_row["id"]==key and page_row["name"]==caption,page_row
+                            viewport=component_rect(views[0][0])
+                            geometry=list_geometry(prefix,total,ordered_ids,unavailable_ids)
+                            assert geometry["visible"]<=expected,geometry
+                            if geometry["viewport"]!=viewport or int(subprocess.run(
+                                    [xdotool,"getwindowfocus"],env=env,text=True,capture_output=True,
+                                    check=True).stdout.strip(),0)!=int(gm_xid,0):
+                                previous=None;time.sleep(.12);continue
+                            status_rect=observed_rect(page_row["ref"])
+                            if status_rect is None:
+                                previous=None;time.sleep(.12);continue
+                            visible=sorted(geometry["visible"])
+                            row_refs=[]
+                            for index in visible:
+                                matches=rows.get(item_key(prefix,index,ordered_ids,unavailable_ids),[])
+                                if len(matches)!=1:break
+                                ref=matches[0][0]
+                                rect=observed_rect(ref)
+                                if rect is None or not fully_inside(rect,viewport):break
+                                row_refs.append((index,ref,rect))
+                            if len(row_refs)!=len(visible):
+                                previous=None;time.sleep(.12);continue
+                            witness=dict(viewport=viewport,statusRect=status_rect,pageRef=page_row["ref"],
+                                         visibleRows=row_refs,wireCount=len(wire))
+                            if settled_wire()!=wire:
+                                previous=None;time.sleep(.12);continue
+                            signature=(tuple(tab["ref"]),tuple(page_row["ref"]),tuple(views[0][0]),
+                                       viewport,status_rect,tuple(row_refs),geometry["signature"],len(wire))
+                            if signature!=previous:
+                                previous=signature;time.sleep(.2);continue
+                            if row_refs:
+                                trace.append(dict(result="stable-exact-list-rows",**witness))
+                                persist("exact-list-reexposed")
+                                return
+                            if moves>=12:break
+                            # The page caption precedes choices. If visible at
+                            # the bottom, the only missing rows lie below it.
+                            # Prefer an actual clipped row's direction when
+                            # known; otherwise use the caption's own geometry.
+                            vx,vy,vw,vh=viewport
+                            direction="up" if status_rect[1]+status_rect[3]<vy else "down"
+                            for _index,rect,fully in geometry["rows"]:
+                                if not fully:
+                                    direction="up" if rect[1]<vy else "down"
+                                    break
+                            sx,sy,sw,sh=status_rect
+                            point_options=[]
+                            if fully_inside(status_rect,viewport):
+                                point_options.append((round(sx+sw/2),round(sy+sh/2)))
+                            point_options.append((round(vx+vw-32),round(vy+vh-32)))
+                            point=None
+                            canvases=[ref for ref,_ in rows.get("gm-map-canvas",[])]
+                            for candidate in point_options:
+                                x,y=candidate
+                                if not (vx+8<=x<vx+vw-8 and vy+8<=y<vy+vh-8):continue
+                                canvas_rects=[observed_rect(ref) for ref in canvases]
+                                if any(r is not None and r[0]<=x<r[0]+r[2] and r[1]<=y<r[1]+r[3]
+                                       for r in canvas_rects):continue
+                                current_root=current_gm()
+                                if current_root is None:continue
+                                reply=call(access,current_root,COMPONENT,"GetAccessibleAtPoint",
+                                           GLib.Variant("(iiu)",(x,y,0)))
+                                if not isinstance(reply,tuple) or len(reply)!=1:continue
+                                hit=reply[0]
+                                if (not isinstance(hit,(tuple,list)) or len(hit)!=2 or not all(hit)
+                                        or not hit_inside(hit,views[0][0])
+                                        or any(hit_inside(hit,ref) for ref in canvases)):continue
+                                point=candidate;break
+                            if point is None:
+                                previous=None;time.sleep(.12);continue
+                            if settled_wire()!=wire:
+                                previous=None;time.sleep(.12);continue
+                        except (GLib.Error,IndexError,KeyError,OSError):
+                            previous=None;time.sleep(.12);continue
+                        trace.append(dict(result="wheel-only-before-list-admission",direction=direction,
+                                          point=point,hit=list(hit),**witness))
+                        subprocess.run([xdotool,"mousemove",str(point[0]),str(point[1]),"click",
+                                        "4" if direction=="up" else "5"],env=env,check=True)
+                        moves+=1
+                        previous=None
+                        time.sleep(.25)
+                    raise AssertionError((prefix,page,"exact list could not be re-exposed without semantic dispatch"))
+                except Exception:
+                    persist("exact-list-not-reexposed")
+                    raise
             def scroll_list_view(prefix,direction,total,page,ordered_ids,unavailable_ids=()):
                 # Wheel over the center of an actually fully visible exact
                 # list row, inside the exact pane viewport and outside the
@@ -740,7 +1033,11 @@ def main():
                 last=min(page*32,total)
                 candidates=[(index,rect) for index,rect,fully in geometry["rows"]
                             if fully and first<=index<last]
-                assert candidates,(prefix,page,"no fully visible exact list row for wheel anchor",geometry)
+                if not candidates:
+                    reexpose_list_rows(prefix,page,total,ordered_ids,unavailable_ids)
+                    # Let the caller collect the newly visible rows before
+                    # its original directional loop advances the viewport.
+                    return
                 index,rect=candidates[len(candidates)//2]
                 x,y,w,h=rect
                 point=(round(x+w/2),round(y+h/2))
