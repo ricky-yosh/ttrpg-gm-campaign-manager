@@ -1003,7 +1003,10 @@ pub(crate) fn relationship_view<S: 'static>(
             move |state| dispatch(state, event.clone()),
         )
     };
-    let mut fields = row().gap(6.).scroll_x();
+    let mut fields = row()
+        .key(format!("{prefix}-field-picker"))
+        .gap(6.)
+        .scroll_x();
     for (i, field) in RelationshipField::for_owner(draft.scope.owner.kind)
         .iter()
         .copied()
@@ -1018,25 +1021,32 @@ pub(crate) fn relationship_view<S: 'static>(
         ));
     }
     let mut view=col().key(format!("{prefix}-relationship-editor")).w_full().min_w(0.).gap(8.).padding(10.)
-        .child(text("GM relationship links").font(TextStyle::new(16.,600.)).wrap())
-        .child(label("Edit only this record's owned links. No reciprocal or public links are created. Apply explicitly to accept changes."))
+        .child(text("GM relationship links").key(format!("{prefix}-title")).font(TextStyle::new(16.,600.)).wrap())
+        .child(label("Edit only this record's owned links. No reciprocal or public links are created. Apply explicitly to accept changes.").key(format!("{prefix}-guidance")))
         .child(fields);
     if current != &draft.scope || !index.matches(current) {
-        return view.child(label(
-            "Relationship context changed. Reconcile the owning record draft before editing.",
-        ));
+        return view.child(
+            label(
+                "Relationship context changed. Reconcile the owning record draft before editing.",
+            )
+            .key(format!("{prefix}-stale-context")),
+        );
     }
     if !enabled {
-        view = view.child(label(
-            "Relationship editor is read-only while stale, archived, or busy.",
-        ));
+        view = view.child(
+            label("Relationship editor is read-only while stale, archived, or busy.")
+                .key(format!("{prefix}-read-only-reason")),
+        );
     }
     let field = draft.field();
-    view = view.child(label(format!(
-        "{} · {} linked records",
-        field.field.label(),
-        field.rows.len()
-    )));
+    view = view.child(
+        label(format!(
+            "{} · {} linked records",
+            field.field.label(),
+            field.rows.len()
+        ))
+        .key(format!("{prefix}-linked-count")),
+    );
     let generation = draft.generation;
     let active = draft.active;
     for (i, linked) in field
@@ -1121,9 +1131,9 @@ pub(crate) fn relationship_view<S: 'static>(
         view = view.child(item);
     }
     if field.rows.is_empty() {
-        view = view.child(label("No links in this field."));
+        view = view.child(label("No links in this field.").key(format!("{prefix}-empty-links")));
     }
-    let mut pages = row().gap(5.);
+    let mut pages = row().key(format!("{prefix}-linked-pages")).gap(5.);
     if draft.linked_offset > 0 {
         pages = pages.child(control(
             "linked-prev",
@@ -1142,11 +1152,16 @@ pub(crate) fn relationship_view<S: 'static>(
             Gesture::LinkedPage(draft.linked_offset + PAGE_SIZE),
         ));
     }
-    view = view
-        .child(pages)
-        .child(text("Add an active target").font(TextStyle::new(14., 600.)));
+    view = view.child(pages).child(
+        text("Add an active target")
+            .key(format!("{prefix}-choice-title"))
+            .font(TextStyle::new(14., 600.)),
+    );
     if draft.active == RelationshipField::SessionLinks {
-        let mut kinds = row().gap(5.).scroll_x();
+        let mut kinds = row()
+            .key(format!("{prefix}-target-kinds"))
+            .gap(5.)
+            .scroll_x();
         for kind in draft.active.targets() {
             kinds = kinds.child(control(
                 &format!("kind-{}", kind.wire()),
@@ -1176,14 +1191,20 @@ pub(crate) fn relationship_view<S: 'static>(
             });
         view = view.child(if input_blocked { local.inert() } else { local });
     } else {
-        view = view.child(label(bounded(&draft.query.text)));
+        view =
+            view.child(label(bounded(&draft.query.text)).key(format!("{prefix}-query-read-only")));
     }
     if draft.query.text.len() > MAX_QUERY_BYTES {
-        return view.child(label("Search exceeds the UTF-8 byte limit."));
+        return view.child(
+            label("Search exceeds the UTF-8 byte limit.").key(format!("{prefix}-query-too-long")),
+        );
     }
     let choices = draft.choices(index, &draft.query.text);
     let offset = draft.effective_choice_offset();
-    view = view.child(label(format!("{} eligible active targets", choices.len())));
+    view = view.child(
+        label(format!("{} eligible active targets", choices.len()))
+            .key(format!("{prefix}-choice-count")),
+    );
     for (i, choice) in choices.iter().enumerate().skip(offset).take(PAGE_SIZE) {
         view = view.child(
             row()
@@ -1205,7 +1226,7 @@ pub(crate) fn relationship_view<S: 'static>(
                 )),
         );
     }
-    let mut pages = row().gap(5.);
+    let mut pages = row().key(format!("{prefix}-choice-pages")).gap(5.);
     if offset > 0 {
         pages = pages.child(control(
             "choices-prev",
@@ -1526,6 +1547,110 @@ mod tests {
         runtime.pointer_up(x, y);
         settle(runtime);
     }
+    #[test]
+    fn relationship_root_keys_preserve_identity_when_busy_or_links_empty() {
+        // A passive worker inserts a read-only reason and removing the last
+        // link inserts the empty-field hint before the existing pagers. The
+        // accepted query, focus and all persistent root children must retain
+        // their own semantic identities; generation-keyed rows may remount.
+        fn stable_paths(runtime: &Runtime<Fixture>) -> Vec<String> {
+            let elements = runtime.elements();
+            let root = elements
+                .iter()
+                .find(|element| {
+                    !element.exiting && element.key.as_deref() == Some("rel-relationship-editor")
+                })
+                .unwrap();
+            let children = elements
+                .iter()
+                .filter(|element| {
+                    !element.exiting
+                        && element
+                            .path
+                            .rsplit_once('/')
+                            .is_some_and(|(parent, _)| parent == root.path.as_str())
+                })
+                .collect::<Vec<_>>();
+            assert!(!children.is_empty());
+            assert!(
+                children.iter().all(|child| child.key.is_some()),
+                "relationship root has unkeyed direct children"
+            );
+            [
+                "rel-title",
+                "rel-guidance",
+                "rel-field-picker",
+                "rel-linked-count",
+                "rel-linked-pages",
+                "rel-choice-title",
+                "rel-query",
+                "rel-choice-count",
+                "rel-choice-pages",
+            ]
+            .iter()
+            .map(|key| {
+                let matching = children
+                    .iter()
+                    .filter(|child| child.key.as_deref() == Some(*key))
+                    .collect::<Vec<_>>();
+                assert_eq!(matching.len(), 1, "one persistent root child: {key}");
+                matching[0].path.clone()
+            })
+            .collect()
+        }
+
+        let mut runtime = Runtime::new(fixture(), view, (1500., 1200.), Env::new(true, 1.));
+        settle(&mut runtime);
+        let initial = stable_paths(&runtime);
+        assert!(runtime.find("rel-read-only-reason").is_none());
+        assert!(runtime.find("rel-empty-links").is_none());
+        tap(&mut runtime, "rel-query");
+        runtime.paste("Lantern");
+        settle(&mut runtime);
+        runtime.ime(rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+        settle(&mut runtime);
+        runtime.update(|state, _| state.busy = true);
+        settle(&mut runtime);
+        assert!(runtime.find("rel-read-only-reason").is_some());
+        assert_eq!(stable_paths(&runtime), initial);
+        assert!(
+            runtime
+                .elements()
+                .iter()
+                .any(|element| element.key.as_deref() == Some("rel-query")
+                    && element.focused
+                    && !element.exiting)
+        );
+        assert_eq!(runtime.state.draft.query.text, "Lantern");
+        assert_eq!(
+            runtime.state.draft.query.preedit().map(|(text, _)| text),
+            Some("未確定")
+        );
+        runtime.update(|state, _| {
+            state.busy = false;
+            state.draft.query.cancel_composition();
+        });
+        settle(&mut runtime);
+        assert!(runtime.find("rel-read-only-reason").is_none());
+        assert_eq!(stable_paths(&runtime), initial);
+        tap(&mut runtime, "rel-remove-1");
+        tap(&mut runtime, "rel-remove-0");
+        assert!(runtime.find("rel-empty-links").is_some());
+        assert_eq!(stable_paths(&runtime), initial);
+        assert_eq!(runtime.state.draft.query.text, "Lantern");
+        assert!(runtime.state.draft.field().rows.is_empty());
+        let mut actual = npc();
+        runtime
+            .state
+            .draft
+            .apply_to(&runtime.state.current, &runtime.state.index, &mut actual)
+            .unwrap();
+        let mut expected = npc();
+        expected["presentation"]["relationships"] = json!([]);
+        assert_eq!(actual, expected);
+        assert!(runtime.state.errors.is_empty());
+    }
+
     #[test]
     fn actual_rune_add_label_remove_and_kind_switch_are_local_exact_drafts() {
         let mut runtime = Runtime::new(fixture(), view, (1500., 1200.), Env::new(true, 1.));

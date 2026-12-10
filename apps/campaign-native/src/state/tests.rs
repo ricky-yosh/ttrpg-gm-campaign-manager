@@ -10549,6 +10549,353 @@ fn map_title_owner_fixture() -> State {
 }
 
 #[test]
+fn archived_map_lifecycle_root_identity_never_reuses_active_authoring_tree() {
+    use serde_json::json;
+
+    fn install_lifecycle(ui: &mut State, archived: bool) {
+        let scope = ui.focused_record_scope().expect("exact map focus");
+        ui.model.campaign.as_mut().unwrap().record_lifecycle =
+            serde_json::from_value(json!({"archived":if archived {
+                json!([{"kind":"map","id":"map"}])
+            } else { json!([]) }}))
+            .unwrap();
+        ui.model.lifecycle_panel = Some(
+            LifecyclePanel::new(
+                scope.clone(),
+                LifecycleRecordResponse {
+                    revision: scope.revision,
+                    record: crate::record_lifecycle_view::LifecycleSummary {
+                        target: scope.target.clone(),
+                        name: "PRIVATE garden".into(),
+                        name_truncated: false,
+                        status: if archived {
+                            RecordStatus::Archived
+                        } else {
+                            RecordStatus::Active
+                        },
+                    },
+                },
+            )
+            .unwrap(),
+        );
+        ui.model.read_only_record = if archived {
+            let page = serde_json::from_value::<ConnectionPage>(json!({
+                "revision":scope.revision,
+                "record":{"kind":"map","id":"map","name":"PRIVATE garden",
+                    "nameTruncated":false,"available":true,"archived":true},
+                "offset":0,"limit":20,"total":0,"nextOffset":null,"edges":[]
+            }))
+            .unwrap();
+            Some(ReadOnlyRecord {
+                scope,
+                detail: "Private immutable map summary".into(),
+                references: page.clone(),
+                backlinks: page,
+            })
+        } else {
+            None
+        };
+    }
+
+    fn path(rt: &rune::Runtime<State>, key: &str) -> String {
+        let elements = rt.elements();
+        let matching = elements
+            .iter()
+            .filter(|element| !element.exiting && element.key.as_deref() == Some(key))
+            .collect::<Vec<_>>();
+        assert_eq!(matching.len(), 1, "exact live map lifecycle surface: {key}");
+        matching[0].path.clone()
+    }
+
+    // Isolate the view identity transition at the accepted map owner. The
+    // independent host lifecycle test still owns exact Archive/Restore ACKs.
+    let mut ui = map_title_owner_fixture();
+    ui.show_map_tools = false;
+    let raw = ui.model.active_map.as_ref().unwrap().raw_record.clone();
+    let exact_editor = ui.loaded_editor.clone();
+    install_lifecycle(&mut ui, true);
+    let mut rt = rune::Runtime::new(ui, crate::view, (1600., 1500.), rune::Env::new(true, 1.));
+    settle_inventory(&mut rt);
+    let control = path(&rt, "record-lifecycle");
+    let archived = path(&rt, "pane-2-lifecycle-read-only-3");
+    let history = path(&rt, "pane-2-lifecycle-history-3");
+    assert_ne!(archived, history);
+    assert!(rt.find("record-restore").is_some());
+    assert!(rt.find("gm-map-root").is_none());
+    assert!(rt.find("toggle-map-tools").is_none());
+
+    rt.update(|s, _| install_lifecycle(s, false));
+    settle_inventory(&mut rt);
+    let active = path(&rt, "gm-map-root");
+    assert_ne!(active, archived);
+    assert_ne!(active, history);
+    assert_eq!(path(&rt, "record-lifecycle"), control);
+    assert!(rt.find("pane-2-lifecycle-read-only-3").is_none());
+    assert!(rt.find("pane-2-lifecycle-history-3").is_none());
+    assert!(rt.find("record-archive").is_some());
+    assert!(rt.find("record-restore").is_none());
+    let map_tools = path(&rt, "toggle-map-tools");
+    rt.update(|_, _| {});
+    settle_inventory(&mut rt);
+    assert_eq!(path(&rt, "gm-map-root"), active);
+    assert_eq!(path(&rt, "toggle-map-tools"), map_tools);
+    assert_eq!(rt.state.model.active_map.as_ref().unwrap().raw_record, raw);
+
+    rt.update(|s, _| install_lifecycle(s, true));
+    settle_inventory(&mut rt);
+    assert_eq!(path(&rt, "record-lifecycle"), control);
+    assert_eq!(path(&rt, "pane-2-lifecycle-read-only-3"), archived);
+    assert_eq!(path(&rt, "pane-2-lifecycle-history-3"), history);
+    assert!(rt.find("gm-map-root").is_none());
+    assert!(rt.find("toggle-map-tools").is_none());
+    assert!(rt.find("record-restore").is_some());
+    assert_eq!(rt.state.model.active_map.as_ref().unwrap().raw_record, raw);
+    assert_eq!(rt.state.loaded_editor, exact_editor);
+    assert!(!rt.state.draft_dirty());
+    assert_eq!(rt.state.revision, 3);
+}
+
+#[test]
+fn map_details_root_identity_distinguishes_compound_authoring_and_ordinary_controls() {
+    use compound::{Choice, Event};
+
+    fn path(rt: &rune::Runtime<State>, key: &str) -> String {
+        let elements = rt.elements();
+        let matching = elements
+            .iter()
+            .filter(|element| !element.exiting && element.key.as_deref() == Some(key))
+            .collect::<Vec<_>>();
+        assert_eq!(matching.len(), 1, "exact live map surface: {key}");
+        matching[0].path.clone()
+    }
+
+    let mut ui = map_title_owner_fixture();
+    ui.show_map_tools = false;
+    // The complete workspace view requires accepted lifecycle status before
+    // showing editable record controls. Use the exact focused map scope.
+    let lifecycle_scope = ui.focused_record_scope().expect("exact map focus");
+    ui.model.lifecycle_panel = Some(
+        LifecyclePanel::new(
+            lifecycle_scope.clone(),
+            LifecycleRecordResponse {
+                revision: lifecycle_scope.revision,
+                record: crate::record_lifecycle_view::LifecycleSummary {
+                    target: lifecycle_scope.target.clone(),
+                    name: "PRIVATE garden".into(),
+                    name_truncated: false,
+                    status: RecordStatus::Active,
+                },
+            },
+        )
+        .unwrap(),
+    );
+
+    let raw = ui.model.active_map.as_ref().unwrap().raw_record.clone();
+    let owner = ui.loaded_editor.clone();
+    let mount = ui.model.creature_mount().expect("exact map mount");
+    let scope = compound::Scope {
+        host_generation: ui.generation,
+        package_path: mount.path.clone(),
+        campaign_id: mount.campaign_id.clone(),
+        revision: ui.model.revision,
+        layout_id: mount.layout,
+        tab_id: mount.tab,
+        map_id: mount.map_id.clone().unwrap(),
+        mount_epoch: 1,
+    };
+    let catalog = compound::Catalog::new(
+        scope.clone(),
+        vec![],
+        vec![Choice {
+            id: "map".into(),
+            name: "PRIVATE garden".into(),
+            archived: false,
+        }],
+        HashSet::from(["map".into()]),
+    )
+    .unwrap();
+    let accepted = compound::AcceptedMap::new(scope, raw.clone(), catalog).unwrap();
+    let mut rt = rune::Runtime::new(ui, crate::view, (1600., 1500.), rune::Env::new(true, 1.));
+    settle_inventory(&mut rt);
+    let details = path(&rt, "map-details");
+    let fog = path(&rt, "map-fog-controls");
+    let reveal = path(&rt, "map-reveal-left");
+
+    rt.update(|s, _| {
+        s.model.compound_loaded = Some((mount, accepted));
+        s.sync_compound_draft();
+    });
+    settle_inventory(&mut rt);
+    let compound = path(&rt, "map-compound-panel");
+    assert_ne!(compound, details);
+    assert!(rt.find("map-details").is_none());
+    assert!(rt.find("map-reveal-left").is_none());
+    rt.update(|s, _| {
+        let guard = s.compound_view_data().unwrap().guard();
+        s.compound_event(guard, Event::Cancel);
+    });
+    settle_inventory(&mut rt);
+    assert!(rt.find("map-compound-panel").is_none());
+    assert_eq!(path(&rt, "map-details"), details);
+    assert_eq!(path(&rt, "map-fog-controls"), fog);
+    assert_eq!(path(&rt, "map-reveal-left"), reveal);
+
+    rt.update(|s, _| s.toggle_map_authoring());
+    settle_inventory(&mut rt);
+    assert_eq!(path(&rt, "map-details"), details);
+    let history = path(&rt, "map-history-controls");
+    let authoring = path(&rt, "map-authoring-panel");
+    assert_ne!(history, fog);
+    assert_ne!(authoring, fog);
+    assert_ne!(authoring, history);
+    assert!(rt.find("map-fog-controls").is_none());
+    assert!(rt.find("map-reveal-left").is_none());
+    assert!(rt.find("map-undo").is_some());
+    rt.update(|_, _| {});
+    settle_inventory(&mut rt);
+    assert_eq!(path(&rt, "map-authoring-panel"), authoring);
+    assert_eq!(path(&rt, "map-history-controls"), history);
+
+    rt.update(|s, _| s.toggle_map_authoring());
+    settle_inventory(&mut rt);
+    assert_eq!(path(&rt, "map-details"), details);
+    assert_eq!(path(&rt, "map-fog-controls"), fog);
+    assert_eq!(path(&rt, "map-reveal-left"), reveal);
+    assert!(rt.find("map-authoring-panel").is_none());
+    assert!(rt.find("map-history-controls").is_none());
+    assert_eq!(rt.state.model.active_map.as_ref().unwrap().raw_record, raw);
+    assert_eq!(rt.state.loaded_editor, owner);
+    assert!(!rt.state.draft_dirty());
+    assert_eq!(rt.state.revision, 3);
+}
+
+#[test]
+fn gm_recovery_root_keys_preserve_control_paths_focus_and_exact_owner() {
+    fn path(rt: &rune::Runtime<State>, key: &str) -> Option<String> {
+        let elements = rt.elements();
+        let matches = elements
+            .iter()
+            .filter(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .collect::<Vec<_>>();
+        assert!(matches.len() <= 1, "duplicate live control {key}");
+        matches.first().map(|e| e.path.clone())
+    }
+    fn exact_panel(rt: &rune::Runtime<State>, root: &str, control: &str) -> String {
+        let panel = path(rt, root).expect(root);
+        let gm = path(rt, "gm-window").expect("exact GM root");
+        assert_eq!(panel.rsplit_once('/').unwrap().0, gm.as_str());
+        let child = path(rt, control).expect(control);
+        assert!(
+            child.starts_with(&format!("{panel}/")),
+            "{control} must remain in {root}"
+        );
+        child
+    }
+
+    let mut ui = map_title_owner_fixture();
+    let owner = ui.loaded_editor.clone().unwrap();
+    let active = ui.model.active_path.clone();
+    let revision = ui.model.revision;
+    let workspace = format!("{:?}", ui.model.workspace.as_ref().unwrap());
+    ui.recovery_draft = Some("Private retained description".into());
+    let mut rt = rune::Runtime::new(ui, crate::view, (1500., 2200.), rune::Env::new(true, 1.));
+    settle_inventory(&mut rt);
+    rt.window_focus(true);
+    rt.update(|_, tx| tx.focus_when_shown("dismiss-recovered-description", true));
+    settle_inventory(&mut rt);
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("dismiss-recovered-description")
+    );
+    let description = exact_panel(
+        &rt,
+        "recovered-description-panel",
+        "dismiss-recovered-description",
+    );
+    let shell = path(&rt, "shell-mode-bar").unwrap();
+    let workspace_path = path(&rt, "workspace").unwrap();
+
+    // Reconciliation appears before the recovered description. Later
+    // optional recovery roots also appear; neither may replace that
+    // already-focused control, or change the exact accepted editor.
+    rt.update(|s, _| {
+        s.reconcile_required = Some("Synthetic uncertain acknowledgement".into());
+        s.stale_compound_label
+            .replace_text("Private detached pin label");
+        s.editor_conflict = Some("Synthetic retained atlas owner conflict".into());
+    });
+    settle_inventory(&mut rt);
+    exact_panel(&rt, "host-reconcile-row", "refresh-host");
+    let atlas = exact_panel(&rt, "retained-atlas-review-panel", "discard-retained-atlas");
+    let conflict = exact_panel(&rt, "editor-conflict-row", "discard-record-recovery");
+    assert_eq!(
+        exact_panel(
+            &rt,
+            "recovered-description-panel",
+            "dismiss-recovered-description"
+        ),
+        description
+    );
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("dismiss-recovered-description")
+    );
+    assert_eq!(path(&rt, "shell-mode-bar"), Some(shell.clone()));
+    assert_eq!(path(&rt, "workspace"), Some(workspace_path.clone()));
+    assert!(rt.elements().iter().any(|e| {
+        !e.exiting
+            && e.text
+                .as_deref()
+                .is_some_and(|t| t.contains("Private detached pin label"))
+    }));
+
+    // Remove only the reconcile root. The still-retained panels and their
+    // nested controls keep their identities; no discard callback is sent.
+    rt.update(|s, _| s.reconcile_required = None);
+    settle_inventory(&mut rt);
+    assert!(path(&rt, "refresh-host").is_none());
+    assert_eq!(
+        exact_panel(&rt, "retained-atlas-review-panel", "discard-retained-atlas"),
+        atlas
+    );
+    assert_eq!(
+        exact_panel(&rt, "editor-conflict-row", "discard-record-recovery"),
+        conflict
+    );
+    assert_eq!(
+        exact_panel(
+            &rt,
+            "recovered-description-panel",
+            "dismiss-recovered-description"
+        ),
+        description
+    );
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("dismiss-recovered-description")
+    );
+    assert_eq!(path(&rt, "shell-mode-bar"), Some(shell));
+    assert_eq!(path(&rt, "workspace"), Some(workspace_path));
+    assert_eq!(
+        rt.state.recovery_draft.as_deref(),
+        Some("Private retained description")
+    );
+    assert_eq!(
+        rt.state.stale_compound_label.text,
+        "Private detached pin label"
+    );
+    assert_eq!(rt.state.loaded_editor.as_ref(), Some(&owner));
+    assert_eq!(rt.state.model.editor_record.as_ref(), Some(&owner));
+    assert_eq!(rt.state.model.active_path, active);
+    assert_eq!(rt.state.model.revision, revision);
+    assert_eq!(
+        format!("{:?}", rt.state.model.workspace.as_ref().unwrap()),
+        workspace
+    );
+    assert!(rt.state.worker.is_none());
+}
+
+#[test]
 fn map_title_draft_navigation_and_recovery_are_private_and_explicit() {
     let mut ui = map_title_owner_fixture();
     let accepted = ui.loaded_editor.clone().unwrap();

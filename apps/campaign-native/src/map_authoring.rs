@@ -2037,19 +2037,25 @@ pub(crate) fn edit_view<S: 'static>(
         .w_full()
         .gap(7.)
         .padding(8.)
-        .child(label(if d.dirty() {
-            "Unsaved map authoring draft"
-        } else {
-            "Accepted map authoring"
-        }))
+        .child(
+            label(if d.dirty() {
+                "Unsaved map authoring draft"
+            } else {
+                "Accepted map authoring"
+            })
+            .key(format!("{prefix}-draft-status")),
+        )
         .child(field(
             format!("{prefix}-name"),
             "Map name",
             &d.name,
             move |s| lens(s).bound_name(epoch),
         ))
-        .child(label("Map kind / attached locations"));
-    let mut kinds = row().gap(4.).scroll_x();
+        .child(label("Map kind / attached locations").key(format!("{prefix}-metadata-heading")));
+    let mut kinds = row()
+        .key(format!("{prefix}-kind-actions"))
+        .gap(4.)
+        .scroll_x();
     for kind in MapKind::ALL {
         kinds = kinds.child(button(
             kit,
@@ -2133,7 +2139,10 @@ pub(crate) fn edit_view<S: 'static>(
     let review = review_cursor.window(d.location_ids.len());
     let scope = admission.key(&format!("{prefix}-attach-selected"), epoch, review_cursor);
     if review.total > 0 {
-        pane = pane.child(label(format!("Attached locations · {}", review.total)));
+        pane = pane.child(
+            label(format!("Attached locations · {}", review.total))
+                .key(format!("{prefix}-attached-summary")),
+        );
     }
     let expected = d.identity.clone();
     let admit = admission.clone();
@@ -2211,6 +2220,7 @@ pub(crate) fn edit_view<S: 'static>(
     }
     pane = pane.child(
         row()
+            .key(format!("{prefix}-metadata-actions"))
             .gap(4.)
             .child(button(
                 kit,
@@ -2237,7 +2247,10 @@ pub(crate) fn edit_view<S: 'static>(
                 },
             )),
     );
-    pane = pane.child(label("Pins and party marker · deliberate placement"));
+    pane = pane.child(
+        label("Pins and party marker · deliberate placement")
+            .key(format!("{prefix}-placement-heading")),
+    );
     let pin_cursor = d.choice_cursors[ChoiceSection::Pin.index()];
     let pin_window = pin_cursor.window(d.accepted.pins.len());
     let expected = d.identity.clone();
@@ -2246,32 +2259,36 @@ pub(crate) fn edit_view<S: 'static>(
     let previous = d.selection.clone();
     let new_expected = d.identity.clone();
     let cat = Arc::clone(&catalog);
-    let mut pins = row().gap(4.).scroll_x().child(choice_row(
-        &format!("{scope}-special"),
-        "new-pin",
-        button(
-            kit,
-            format!("{prefix}-new-pin"),
-            "New pin",
-            d.selection.is_none(),
-            chooser_enabled && !d.pin_form_dirty() && d.ghost.is_none(),
-            move |s| {
-                if admit.admits(s)
-                    && browse(s).link_row_current(
-                        &new_expected,
-                        ChoiceSection::Pin,
-                        pin_cursor,
-                        None,
-                        None,
-                        previous.as_deref(),
-                        &cat,
-                    )
-                {
-                    let _ = lens(s).select_pin(None);
-                }
-            },
-        ),
-    ));
+    let mut pins = row()
+        .key(format!("{prefix}-pin-selection-actions"))
+        .gap(4.)
+        .scroll_x()
+        .child(choice_row(
+            &format!("{scope}-special"),
+            "new-pin",
+            button(
+                kit,
+                format!("{prefix}-new-pin"),
+                "New pin",
+                d.selection.is_none(),
+                chooser_enabled && !d.pin_form_dirty() && d.ghost.is_none(),
+                move |s| {
+                    if admit.admits(s)
+                        && browse(s).link_row_current(
+                            &new_expected,
+                            ChoiceSection::Pin,
+                            pin_cursor,
+                            None,
+                            None,
+                            previous.as_deref(),
+                            &cat,
+                        )
+                    {
+                        let _ = lens(s).select_pin(None);
+                    }
+                },
+            ),
+        ));
     let admit = admission.clone();
     if let Some(controls) = page_controls(
         kit,
@@ -2441,7 +2458,8 @@ pub(crate) fn edit_view<S: 'static>(
             );
         }
     }
-    pane = pane.child(label("Optional linked map shortcut"));
+    pane =
+        pane.child(label("Optional linked map shortcut").key(format!("{prefix}-shortcut-heading")));
     let destination_cursor = d.choice_cursors[ChoiceSection::Destination.index()];
     let destination_window = destination_cursor.window(
         catalog
@@ -2565,6 +2583,7 @@ pub(crate) fn edit_view<S: 'static>(
     let ready = !d.metadata_dirty() && d.ghost.is_none();
     pane = pane.child(
         row()
+            .key(format!("{prefix}-placement-actions"))
             .gap(4.)
             .scroll_x()
             .child(button(
@@ -2642,10 +2661,14 @@ pub(crate) fn edit_view<S: 'static>(
             .key(format!("{prefix}-ghost")),
         );
     } else if d.mode != PlacementMode::Select {
-        pane = pane.child(label("Click on the fictional map to stage a ghost."));
+        pane = pane.child(
+            label("Click on the fictional map to stage a ghost.")
+                .key(format!("{prefix}-armed-hint")),
+        );
     }
     pane.child(
         row()
+            .key(format!("{prefix}-placement-confirmation"))
             .gap(5.)
             .child(button(
                 kit,
@@ -3084,6 +3107,122 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         settle(rt);
+    }
+
+    #[test]
+    fn map_authoring_inner_root_keys_retain_groups_across_armed_ghost_and_attachment_changes() {
+        fn path(rt: &rune::Runtime<UiFixture>, key: &str) -> String {
+            let elements = rt.elements();
+            let found = elements
+                .iter()
+                .filter(|element| !element.exiting && element.key.as_deref() == Some(key))
+                .collect::<Vec<_>>();
+            assert_eq!(found.len(), 1, "exact live map authoring control {key}");
+            found[0].path.clone()
+        }
+        fn stable_paths(rt: &rune::Runtime<UiFixture>) -> Vec<String> {
+            [
+                "edit-draft-status",
+                "edit-metadata-heading",
+                "edit-kind-actions",
+                "edit-metadata-actions",
+                "edit-placement-heading",
+                "edit-pin-selection-actions",
+                "edit-pin-label",
+                "edit-shortcut-heading",
+                "edit-placement-actions",
+                "edit-placement-confirmation",
+                "edit-confirm-placement",
+                "edit-cancel-placement",
+            ]
+            .iter()
+            .map(|key| path(rt, key))
+            .collect()
+        }
+        let original = wire();
+        let mut editor = MapEditor::default();
+        editor.open("synthetic", 7, original.clone()).unwrap();
+        let mut rt = rune::Runtime::new(
+            UiFixture {
+                editor,
+                create: MapCreateEditor::default(),
+                catalog: catalog(),
+                creating: false,
+                created: None,
+                updates: vec![],
+            },
+            fixture_view,
+            (1100., 1700.),
+            rune::Env::new(true, 1.),
+        );
+        settle(&mut rt);
+        let stable = stable_paths(&rt);
+        let summary = path(&rt, "edit-attached-summary");
+        assert!(rt.find("edit-armed-hint").is_none());
+        assert!(rt.find("edit-ghost").is_none());
+        assert!(rt.state.updates.is_empty());
+
+        // A conditional attachment caption may disappear without shifting
+        // any of the unrelated metadata or placement action identities.
+        tap(&mut rt, "edit-attach-0");
+        assert_eq!(stable_paths(&rt), stable);
+        assert!(rt.find("edit-attached-summary").is_none());
+        assert!(rt.state.editor.is_dirty() && rt.state.updates.is_empty());
+        assert!(
+            rt.state
+                .editor
+                .draft
+                .as_ref()
+                .unwrap()
+                .location_ids
+                .is_empty()
+        );
+        tap(&mut rt, "edit-discard");
+        assert_eq!(path(&rt, "edit-attached-summary"), summary);
+        assert_eq!(stable_paths(&rt), stable);
+        assert!(!rt.state.editor.is_dirty() && rt.state.updates.is_empty());
+
+        tap(&mut rt, "edit-arm-party");
+        let hint = path(&rt, "edit-armed-hint");
+        assert_eq!(stable_paths(&rt), stable);
+        assert!(rt.find("edit-ghost").is_none());
+        assert!(rt.state.updates.is_empty());
+        tap(&mut rt, "edit-cancel-placement");
+        assert!(rt.find("edit-armed-hint").is_none());
+        assert_eq!(stable_paths(&rt), stable);
+        assert!(rt.state.updates.is_empty());
+
+        tap(&mut rt, "edit-arm-party");
+        assert_eq!(path(&rt, "edit-armed-hint"), hint);
+        tap(&mut rt, "canvas-fixture");
+        let ghost = path(&rt, "edit-ghost");
+        assert_ne!(ghost, hint);
+        assert!(rt.find("edit-armed-hint").is_none());
+        assert_eq!(stable_paths(&rt), stable);
+        assert!(rt.state.editor.ghost().is_some());
+        assert_eq!(rt.state.editor.draft.as_ref().unwrap().raw, original);
+        assert!(rt.state.updates.is_empty());
+        tap(&mut rt, "edit-cancel-placement");
+        assert!(rt.find("edit-ghost").is_none());
+        assert_eq!(stable_paths(&rt), stable);
+        assert!(rt.state.editor.ghost().is_none() && rt.state.updates.is_empty());
+
+        // A second deliberate placement confirms exactly once under the
+        // original accepted map identity; no preceding transition submits.
+        tap(&mut rt, "edit-arm-party");
+        tap(&mut rt, "canvas-fixture");
+        assert_eq!(path(&rt, "edit-ghost"), ghost);
+        assert_eq!(stable_paths(&rt), stable);
+        tap(&mut rt, "edit-confirm-placement");
+        assert_eq!(rt.state.updates.len(), 1);
+        let update = &rt.state.updates[0];
+        assert_eq!(update.identity.campaign_id, "synthetic");
+        assert_eq!(update.identity.map_id, "map-a");
+        assert_eq!(update.identity.expected_revision, 7);
+        assert_eq!(update.before_raw, original);
+        assert_eq!(update.params.map.party, Some(Point::new(0.5, 0.5)));
+        assert_eq!(rt.state.editor.draft.as_ref().unwrap().raw, original);
+        assert_eq!(stable_paths(&rt), stable);
     }
 
     #[test]

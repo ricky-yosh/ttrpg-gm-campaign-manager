@@ -1289,6 +1289,7 @@ fn pane_content(state: &State, kit: &Kit, pane_id: Id, active: Option<&Tab>, foc
             let read_only = !panel.may_edit(&scope);
             let content = if read_only {
                 col()
+                    .key(format!("pane-{pane_id}-lifecycle-read-only-{}", tab.id))
                     .w_full()
                     .padding(12.)
                     .gap(8.)
@@ -1322,7 +1323,10 @@ fn pane_content(state: &State, kit: &Kit, pane_id: Id, active: Option<&Tab>, foc
 
             view = view.child(content);
             if let Some(record) = state.read_only_record.as_ref().filter(|r| r.scope == scope) {
-                view = view.child(crate::record_lifecycle_view::read_only_record_view(record));
+                view = view.child(
+                    crate::record_lifecycle_view::read_only_record_view(record)
+                        .key(format!("pane-{pane_id}-lifecycle-history-{}", tab.id)),
+                );
             }
             return view;
         }

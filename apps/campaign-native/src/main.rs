@@ -2942,17 +2942,23 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         );
     }
     if state.can_reconcile() {
-        layout = layout.child(row().padding(6.).child(action_button(
-            &kit,
-            "refresh-host",
-            "Refresh host state",
-            true,
-            State::reconcile,
-        )));
+        layout = layout.child(
+            row()
+                .key("host-reconcile-row")
+                .padding(6.)
+                .child(action_button(
+                    &kit,
+                    "refresh-host",
+                    "Refresh host state",
+                    true,
+                    State::reconcile,
+                )),
+        );
     }
     if let Some(draft) = &state.recovery_draft {
         layout = layout.child(
             col()
+                .key("recovered-description-panel")
                 .padding(8.)
                 .child(muted(
                     "Recovered local description draft (copy before closing)",
@@ -2980,6 +2986,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         }
         layout = layout.child(
             col()
+                .key("retained-atlas-review-panel")
                 .w_full()
                 .child(panel.max_h(170.).scroll(ScrollSpec::default()))
                 .child(
@@ -3075,6 +3082,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
     if let Some(error) = &state.editor_conflict {
         layout = layout.child(
             row()
+                .key("editor-conflict-row")
                 .padding(8.)
                 .gap(8.)
                 .child(muted(format!("Retained record draft: {error}")).grow(1.))

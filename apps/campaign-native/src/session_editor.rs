@@ -1585,7 +1585,7 @@ pub(crate) fn session_read_view<S: 'static>(
         && editor.capture.text.len() <= MAX_CAPTURE_BYTES
         && editor.capture.preedit().is_none()
         && !d.dirty();
-    let mut panel=col().w_full().min_w(0.).gap(10.).padding(10.)
+    let mut panel=col().key(format!("{prefix}-session-read-panel")).w_full().min_w(0.).gap(10.).padding(10.)
         .child(heading(format!("Game session · {}",read_excerpt(&d.title.original))))
         .child(muted(format!("Session {} · {} · {}",d.number.original,if d.date.original.is_empty(){"No date".into()}else{read_excerpt(&d.date.original)},if d.original_previous{"Previous"}else{"Upcoming/current"})))
         .child(button(kit,format!("{prefix}-edit"),"Edit session",false,mode_change_allowed && !editor.is_dirty() && !editor.capture_dirty(),move|s|{if lens(s).matches(epoch){edit(s);}}))
@@ -1659,6 +1659,7 @@ pub(crate) fn session_view<S: 'static>(
     };
     let epoch = d.epoch;
     let mut panel = col()
+        .key(format!("{prefix}-session-edit-panel"))
         .w_full()
         .min_w(0.)
         .gap(10.)
@@ -2524,6 +2525,150 @@ PRIVATE_CAPTURE_CANARY"}]}));
         rt.pointer_up(x, y);
         settle(rt);
     }
+    #[test]
+    fn session_read_and_edit_root_identity_retains_same_mode_input_and_exact_record() {
+        use rune::{Key, KeyEvent, Mods};
+
+        fn mode_view(s: &Fixture, cx: &mut Cx<Fixture>) -> El {
+            let panel = if s.editor.editing() {
+                view(s, cx)
+            } else {
+                session_read_view(
+                    &s.editor,
+                    &Kit::neutral(true),
+                    "session",
+                    |s: &mut Fixture| &mut s.editor,
+                    |_| {},
+                    |s| s.editor.set_editing(true).unwrap(),
+                    |s| s.editor.discard_capture(),
+                    |_| None,
+                    true,
+                    !s.editor.capture_dirty() && !s.editor.is_dirty(),
+                    |s, epoch, guard, event| {
+                        s.editor.read_beat_event(epoch, guard, event).unwrap();
+                    },
+                )
+            };
+            // The ordinary outer owner stays mounted across the change. The
+            // two incompatible mode roots must have distinct semantic paths.
+            col()
+                .key("session-mode-test-owner")
+                .w_full()
+                .gap(6.)
+                .child(panel)
+        }
+
+        fn live_path(rt: &Runtime<Fixture>, key: &str) -> String {
+            let elements = rt.elements();
+            let found = elements
+                .iter()
+                .filter(|element| !element.exiting && element.key.as_deref() == Some(key))
+                .collect::<Vec<_>>();
+            assert_eq!(found.len(), 1, "exact mounted key {key}");
+            found[0].path.clone()
+        }
+
+        let mut rt = Runtime::new(
+            Fixture { editor: editor() },
+            mode_view,
+            (1200., 2000.),
+            Env::new(true, 1.),
+        );
+        settle(&mut rt);
+        let read_path = live_path(&rt, "session-session-read-panel");
+        assert!(rt.find("session-session-edit-panel").is_none());
+        assert!(rt.find("session-title").is_none());
+        let capture_path = live_path(&rt, "session-capture-text");
+        tap(&mut rt, "session-capture-text");
+        rt.paste("Private literal capture");
+        settle(&mut rt);
+        rt.ime(rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+        settle(&mut rt);
+        rt.update(|_, _| {});
+        settle(&mut rt);
+        assert_eq!(live_path(&rt, "session-session-read-panel"), read_path);
+        assert_eq!(live_path(&rt, "session-capture-text"), capture_path);
+        assert_eq!(rt.presented_focus_key(), Some("session-capture-text"));
+        assert_eq!(
+            rt.state.editor.retained_capture(),
+            "Private literal capture"
+        );
+        assert_eq!(rt.state.editor.retained_capture_preedit(), Some("未確定"));
+        assert!(rt.state.editor.set_editing(true).is_err());
+        rt.update(|s, _| {
+            s.editor.capture.cancel_composition();
+        });
+        settle(&mut rt);
+        tap(&mut rt, "session-capture-discard");
+        assert!(!rt.state.editor.capture_dirty());
+        assert_eq!(rt.state.editor.draft.as_ref().unwrap().original, fixture());
+
+        // The real Read control transitions to the existing guarded edit
+        // mode. No positional root is reused between these different views.
+        tap(&mut rt, "session-edit");
+        let edit_path = live_path(&rt, "session-session-edit-panel");
+        assert_ne!(edit_path, read_path);
+        assert!(rt.find("session-session-read-panel").is_none());
+        assert!(rt.find("session-capture-text").is_none());
+        let title_path = live_path(&rt, "session-title");
+        tap(&mut rt, "session-title");
+        rt.key(KeyEvent {
+            key: Key::End,
+            mods: Mods::default(),
+        });
+        settle(&mut rt);
+        rt.paste(" revised");
+        settle(&mut rt);
+        rt.ime(rune::Ime::Preedit("追加".into(), None, Vec::new()));
+        settle(&mut rt);
+        rt.update(|_, _| {});
+        settle(&mut rt);
+        assert_eq!(live_path(&rt, "session-session-edit-panel"), edit_path);
+        assert_eq!(live_path(&rt, "session-title"), title_path);
+        assert_eq!(rt.presented_focus_key(), Some("session-title"));
+        let title = &rt.state.editor.draft.as_ref().unwrap().title.edit;
+        assert_eq!(title.text, "Market day revised");
+        assert_eq!(title.preedit().map(|(text, _)| text), Some("追加"));
+        assert!(rt.state.editor.candidate("campaign-1", 8).is_err());
+        rt.update(|s, _| {
+            s.editor
+                .draft
+                .as_mut()
+                .unwrap()
+                .title
+                .edit
+                .cancel_composition();
+        });
+        settle(&mut rt);
+        assert_eq!(rt.state.editor.draft.as_ref().unwrap().original, fixture());
+        let mut expected = fixture();
+        expected["title"] = json!("Market day revised");
+        assert_eq!(
+            rt.state
+                .editor
+                .candidate("campaign-1", 8)
+                .unwrap()
+                .session(),
+            &expected
+        );
+        assert!(rt.state.editor.set_editing(false).is_err());
+
+        tap(&mut rt, "session-discard");
+        rt.update(|s, _| s.editor.set_editing(false).unwrap());
+        settle(&mut rt);
+        assert_eq!(live_path(&rt, "session-session-read-panel"), read_path);
+        assert!(rt.find("session-session-edit-panel").is_none());
+        assert_eq!(
+            rt.state
+                .editor
+                .candidate("campaign-1", 8)
+                .unwrap()
+                .session(),
+            &fixture()
+        );
+        assert!(!rt.state.editor.is_dirty() && !rt.state.editor.capture_dirty());
+    }
+
     #[test]
     fn rune_input_produces_lossless_nested_note_and_status_changes() {
         let mut editor = editor();

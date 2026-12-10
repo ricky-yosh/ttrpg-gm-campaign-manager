@@ -3234,22 +3234,31 @@ impl<S: 'static> Renderer<'_, S> {
             Event::SelectBlock(path.clone()),
         ));
         if let Some((info, armed, width)) = selected {
-            controls = controls.child(muted(format!(
-                "Selected {} · sibling {} of {}",
-                info.label,
-                info.index + 1,
-                info.siblings
-            )));
+            controls = controls.child(
+                muted(format!(
+                    "Selected {} · sibling {} of {}",
+                    info.label,
+                    info.index + 1,
+                    info.siblings
+                ))
+                .key(format!("{}-block-selected-{suffix}", self.prefix)),
+            );
             if self.editor.image_work.is_none()
                 && let (Some(control), Some(edit)) = (&info.width, width)
             {
-                controls = controls.child(self.width_controls(path, control, edit));
+                controls = controls.child(
+                    self.width_controls(path, control, edit)
+                        .key(format!("{}-block-width-panel-{suffix}", self.prefix)),
+                );
             } else if matches!(info.label.as_str(), "img" | "column_group" | "columnGroup")
                 && info.width.is_none()
             {
-                controls = controls.child(muted("Width controls unavailable for unsupported sizing values or block shape; original retained."));
+                controls = controls.child(muted("Width controls unavailable for unsupported sizing values or block shape; original retained.")
+                    .key(format!("{}-block-width-unavailable-{suffix}",self.prefix)));
             }
-            let mut move_row = row().gap(3.);
+            let mut move_row = row()
+                .key(format!("{}-block-move-group-{suffix}", self.prefix))
+                .gap(3.);
             if info.index > 0 {
                 move_row = move_row.child(self.button(
                     &format!("move-up-{suffix}"),
@@ -3293,6 +3302,10 @@ impl<S: 'static> Renderer<'_, S> {
             for (label, kind) in kinds {
                 controls = controls.child(
                     row()
+                        .key(format!(
+                            "{}-block-insert-group-{label}-{suffix}",
+                            self.prefix
+                        ))
                         .gap(3.)
                         .child(self.button(
                             &format!("insert-before-{label}-{suffix}"),
@@ -3313,6 +3326,7 @@ impl<S: 'static> Renderer<'_, S> {
             {
                 controls = controls.child(
                     row()
+                        .key(format!("{}-block-image-group-{suffix}", self.prefix))
                         .gap(3.)
                         .child(self.button(
                             &format!("image-before-{suffix}"),
@@ -3339,6 +3353,7 @@ impl<S: 'static> Renderer<'_, S> {
             if info.text_style {
                 controls = controls.child(
                     row()
+                        .key(format!("{}-block-style-group-{suffix}", self.prefix))
                         .gap(3.)
                         .child(self.button(
                             &format!("style-paragraph-{suffix}"),
@@ -3367,7 +3382,8 @@ impl<S: 'static> Renderer<'_, S> {
                     "Remove image block…", true, Event::ArmRemove,
                 )),
                 Removal::ConfirmImage => controls
-                    .child(muted("Remove this exact private image block, including its caption and attributes, from the local draft? Undo restores it."))
+                    .child(muted("Remove this exact private image block, including its caption and attributes, from the local draft? Undo restores it.")
+                        .key(format!("{}-block-image-remove-review-{suffix}",self.prefix)))
                     .child(self.button(
                         &format!("confirm-remove-image-{suffix}"),
                         "Confirm remove image block", true,
@@ -3379,7 +3395,7 @@ impl<S: 'static> Renderer<'_, S> {
                     )),
                 Removal::Unavailable => controls.child(muted(
                     "Removal unavailable; opaque, media, metadata or last sibling retained.",
-                )),
+                ).key(format!("{}-block-remove-unavailable-{suffix}",self.prefix))),
                 Removal::NewSafe => controls.child(self.button(
                     &format!("remove-new-{suffix}"),
                     "Remove new block",
@@ -3397,7 +3413,7 @@ impl<S: 'static> Renderer<'_, S> {
                 Removal::ConfirmAccepted => controls
                     .child(muted(
                         "Delete this exact accepted text block from the local draft?",
-                    ))
+                    ).key(format!("{}-block-remove-review-{suffix}",self.prefix)))
                     .child(self.button(
                         &format!("confirm-remove-{suffix}"),
                         "Confirm remove block",
@@ -5651,6 +5667,108 @@ mod tests {
             .path
             .replace_text("/tmp/private.png");
     }
+    #[test]
+    fn selected_block_root_keys_preserve_controls_when_image_work_hides_width() {
+        // The exact image-work transition used to remove one unkeyed direct
+        // child ahead of the move/insertion rows (10 -> 9). Keys on those
+        // parent rows must preserve the existing nested action identities.
+        fn paths(rt: &Runtime<Fixture>) -> (Vec<String>, bool) {
+            let elements = rt.elements();
+            let root = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("notes-block-controls-0"))
+                .unwrap();
+            let children = elements
+                .iter()
+                .filter(|e| {
+                    !e.exiting
+                        && e.path
+                            .rsplit_once('/')
+                            .is_some_and(|(parent, _)| parent == root.path.as_str())
+                })
+                .collect::<Vec<_>>();
+            assert!(!children.is_empty() && children.iter().all(|e| e.key.is_some()));
+            let persistent = [
+                "notes-block-selected-0",
+                "notes-block-move-group-0",
+                "notes-block-insert-group-paragraph-0",
+                "notes-block-insert-group-heading-0",
+                "notes-block-insert-group-quote-0",
+                "notes-block-insert-group-bullets-0",
+                "notes-block-insert-group-numbered-0",
+                "notes-block-insert-group-columns-0",
+                "notes-block-image-group-0",
+                "notes-image-replace-0",
+                "notes-move-down-0",
+                "notes-insert-before-paragraph-0",
+                "notes-insert-after-quote-0",
+                "notes-image-before-0",
+            ]
+            .iter()
+            .map(|key| {
+                let matches = elements
+                    .iter()
+                    .filter(|e| !e.exiting && e.key.as_deref() == Some(*key))
+                    .collect::<Vec<_>>();
+                assert_eq!(matches.len(), 1, "exact persistent block control {key}");
+                matches[0].path.clone()
+            })
+            .collect();
+            let width = children
+                .iter()
+                .any(|e| e.key.as_deref() == Some("notes-block-width-panel-0"));
+            (persistent, width)
+        }
+
+        let raw = json!([
+            {"type":"img","url":"assets/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.webp",
+                "width":"40%","alt":"Old alt","caption":[{"text":"Private caption"}],
+                "children":[{"text":""}],"opaque":{"keep":true}},
+            {"type":"p","children":[{"text":"Retained private text"}]}
+        ]);
+        let mut editor = RichNotesEditor::new(RichNoteDocument::from_value(raw.clone()).unwrap());
+        editor.bind_images(Some(image_scope_for(&editor)));
+        let mut rt = Runtime::new(Fixture { editor }, view, (1200., 2200.), Env::new(true, 1.));
+        settle(&mut rt);
+        click(&mut rt, "notes-structure-toggle");
+        click(&mut rt, "notes-select-block-0");
+        let (before, width) = paths(&rt);
+        assert!(width);
+        assert!(rt.find("notes-width-input-0").is_some());
+
+        click(&mut rt, "notes-image-replace-0");
+        let (during, width) = paths(&rt);
+        assert_eq!(during, before);
+        assert!(!width && rt.find("notes-width-input-0").is_none());
+        assert!(rt.state.editor.image_work.is_some());
+        assert_eq!(
+            rt.state.editor.candidate().unwrap_err(),
+            NoteError::ImageDraftPending
+        );
+        assert_eq!(rt.state.editor.working.as_value(), &raw);
+        assert_eq!(rt.state.editor.document().as_value(), &raw);
+        // Real literal image path input stays local; nothing is prepared or
+        // applied in this identity regression.
+        click(&mut rt, "notes-image-path");
+        rt.paste("/tmp/private literal image.png");
+        settle(&mut rt);
+        rt.update(|_, _| {});
+        settle(&mut rt);
+        assert_eq!(paths(&rt), (before.clone(), false));
+        assert_eq!(rt.presented_focus_key(), Some("notes-image-path"));
+        assert_eq!(
+            rt.state.editor.image_work.as_ref().unwrap().path.text,
+            "/tmp/private literal image.png"
+        );
+        click(&mut rt, "notes-image-discard");
+        assert!(rt.state.editor.image_work.is_none());
+        assert_eq!(paths(&rt), (before, true));
+        assert!(rt.find("notes-width-input-0").is_some());
+        assert_eq!(rt.state.editor.candidate().unwrap().as_value(), &raw);
+        assert_eq!(rt.state.editor.document().as_value(), &raw);
+        assert!(!rt.state.editor.is_dirty());
+    }
+
     #[test]
     fn note_images_share_exact_single_local_history_and_preserve_metadata() {
         let original = json!([
