@@ -84,7 +84,7 @@ CASES = {
     "recent-gm-tabs": Case("verify-recent-gm-tabs-x11.py", "system-python", group="shell", exact_sibling=True),
     "accessibility": Case("verify-accessibility-x11.py", "system-python", group="shell"),
     "records": Case("verify-record-lifecycle.py", replay=True),
-    "search": Case("verify-search.py", replay=True),
+    "search": Case("verify-search-x11.py", "system-python", timeout=900, exact_sibling=True),
     "search-pagination": Case("verify-search-pagination-x11.py", "system-python", timeout=900),
     "story-directory": Case("verify-story-directory-x11.py", "system-python", timeout=900),
     "dossiers-inventory": Case("verify-dossiers-inventory.py", replay=True),

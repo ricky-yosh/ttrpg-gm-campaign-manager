@@ -69,7 +69,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(runner.CASES["records"].timeout, 600)
 
     def test_explicit_registry_partitions_and_fixture_only_lifecycle(self):
-        replay = set("records search dossiers-inventory item-catalog story-editors rich-structure "
+        replay = set("records dossiers-inventory item-catalog story-editors rich-structure "
                      "note-images npc-reference capture-origin session-beats session-beats-recovery "
                      "beat-images beat-images-recovery relationships faction-membership compound-pin "
                      "compound-pin-recovery map-authoring image-jobs map-fog public-cards presenter-layers "
@@ -81,6 +81,8 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(runner.CASES["workspace"].mode_marker, "[mode=development-fixture]")
         self.assertEqual(runner.CASES["image-jobs"].mode_marker, "[mode=debug-replay]")
         self.assertEqual(runner.CASES["map-display"].mode_marker, "[mode=release]")
+        self.assertEqual(runner.CASES["search"].mode_marker, "[mode=release]")
+        self.assertTrue(runner.CASES["search"].exact_sibling)
 
     def test_mode_rejects_mixed_missing_and_mislabeled_selection(self):
         runner.validate_binary_mode(["map-display"], "release")
