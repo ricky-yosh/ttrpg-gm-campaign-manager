@@ -349,10 +349,10 @@ def main():
             # Match the source's serde_json::to_vec(SessionRecord) digest:
             # preserve the accepted record's serialized field order.
             baseline_sha=hashlib.sha256(json.dumps(session_record,separators=(",",":"),ensure_ascii=False).encode()).hexdigest()
-            def source_envelope(captured_revision):
+            def source_envelope(captured_revision,text=DRAFT_NOTE):
                 return dict(version=1,campaignId=baseline["id"],sessionId=session_id,
                     visitId=visit_id,capturedRevision=captured_revision,
-                    baselineRecordSha256=baseline_sha,baseline=BASELINE_NOTE,text=DRAFT_NOTE)
+                    baselineRecordSha256=baseline_sha,baseline=BASELINE_NOTE,text=text)
             def exact_capture_snapshot():
                 for candidate in state_dir.glob("auto-*.campaign-recovery.json"):
                     try:raw=candidate.read_bytes();data=json.loads(raw)
@@ -384,20 +384,72 @@ def main():
             def source_checkpoint_closed():
                 trace=[json.loads(line) for line in source_wire.read_text().splitlines() if line]
                 if len(trace)%2:return False
-                open_acks=[r for r in trace if r["phase"]=="ack" and r["method"]=="campaign.open" and r["ok"]]
+                pairs=list(zip(trace[::2],trace[1::2]))
+                open_acks=[ack for sent,ack in pairs if sent.get("method")=="campaign.open"
+                           and ack.get("phase")=="ack" and ack.get("method")=="campaign.open" and ack.get("ok")]
                 if len(open_acks)!=1 or open_acks[0]["result"]["revision"]!=source_revision:
                     return False
-                for sent,ack in zip(trace[::2],trace[1::2]):
-                    if exact_request(sent,dict(phase="sent",method="recovery.autoCheckpoint",params=dict(expectedRevision=source_revision,draftFields=source_fields))) and ack.get("id")==sent["id"] and ack.get("phase")=="ack" and ack.get("method")=="recovery.autoCheckpoint" and ack.get("ok"):
-                        result=ack["result"]
-                        return result["campaignId"]==baseline["id"] and result["capturedRevision"]==source_revision and result.get("draftFieldCount")==2 and result.get("draftFieldsSha256")==field_digest(source_fields)
-                return False
+                checkpoint_pairs=[]
+                mutation_methods=[]
+                previous_length=0
+                for sent,ack in pairs:
+                    if sent.get("phase")!="sent" or ack.get("phase")!="ack" or sent.get("id") is None or ack.get("id")!=sent["id"] or sent.get("method")!=ack.get("method"):
+                        return False
+                    if sent["method"] in ("campaign.open","recovery.autoCheckpoint"):
+                        mutation_methods.append(sent["method"])
+                    if sent["method"]!="recovery.autoCheckpoint":
+                        continue
+                    params=sent.get("params",{})
+                    fields=params.get("draftFields")
+                    if params.get("expectedRevision")!=source_revision or not isinstance(fields,list) or len(fields)!=2:
+                        return False
+                    if any(not isinstance(field,list) or len(field)!=2 for field in fields):
+                        return False
+                    local=[value for label,value in fields if label==expected_label]
+                    envelopes=[value for label,value in fields if label==ENVELOPE_LABEL]
+                    if (len(local)!=1 or len(envelopes)!=1 or fields[0][0]!=expected_label
+                            or fields[1][0]!=ENVELOPE_LABEL or not isinstance(local[0],str)
+                            or not local[0] or not DRAFT_NOTE.startswith(local[0])):
+                        return False
+                    length=len(local[0])
+                    if length<=previous_length or len(checkpoint_pairs)>=len(DRAFT_NOTE):
+                        return False
+                    previous_length=length
+                    try:parsed=json.loads(envelopes[0])
+                    except (TypeError,ValueError):return False
+                    canonical_envelope=source_envelope(source_revision,text=local[0])
+                    canonical_fields=[[expected_label,local[0]],
+                        [ENVELOPE_LABEL,json.dumps(canonical_envelope,separators=(",",":"),ensure_ascii=False)]]
+                    if parsed!=canonical_envelope or fields!=canonical_fields:return False
+                    if not ack.get("ok") or ack.get("error") is not None:return False
+                    result=ack.get("result",{})
+                    if (result.get("campaignId")!=baseline["id"]
+                            or result.get("capturedRevision")!=source_revision
+                            or result.get("draftFieldCount")!=2
+                            or result.get("draftFieldsSha256")!=field_digest(fields)):
+                        return False
+                    checkpoint_pairs.append((sent,ack,local[0]))
+                # Source typing may produce bounded, strictly increasing
+                # nonempty prefixes, but the complete exact snapshot must be
+                # the final acknowledged checkpoint before the crash.
+                return (bool(checkpoint_pairs) and checkpoint_pairs[-1][2]==DRAFT_NOTE
+                        and mutation_methods==["campaign.open"]+
+                            ["recovery.autoCheckpoint"]*len(checkpoint_pairs))
             wait(source_checkpoint_closed,"exact source Session Places snapshot acknowledged before crash")
             source_child=report["launches"][-1]["sibling"]["pid"]
             os.kill(source_child,signal.SIGKILL)
             p.kill();p.wait(timeout=10)
             wait(lambda:not window("Campaign Manager"),"abrupt termination")
             wait(lambda:not os.path.exists(f"/proc/{source_child}/exe"),"exact sibling host termination")
+            # Revalidate the now-frozen source wire after termination. The
+            # pre-crash gate may have observed the completed checkpoint just
+            # before another timer tick; this second pass proves no duplicate,
+            # partial, or out-of-order checkpoint followed it before the kill.
+            assert source_checkpoint_closed(),"frozen source wire ends with exact complete acknowledged checkpoint sequence"
+            frozen_source_trace=[json.loads(line) for line in source_wire.read_text().splitlines() if line]
+            frozen_source_checkpoint_count=sum(1 for sent in frozen_source_trace[::2]
+                                               if sent.get("method")=="recovery.autoCheckpoint")
+            assert frozen_source_checkpoint_count>0
             assert readback("source-after-crash",baseline)==source_before
             assert digest(snapshot)==snapshot_digest
 
@@ -534,7 +586,8 @@ def main():
                     assert sent["phase"]=="sent" and ack["phase"]=="ack" and sent["method"]==ack["method"] and sent.get("id") is not None and sent["id"]==ack.get("id") and ack["ok"] and ack.get("error") is None,(sent,ack)
                 assert [r["method"] for r in trace[::2] if r["method"] in mutations]==expected
                 report.setdefault("closedWires",{})[path.name]=dict(pairs=len(ids),mutations=expected,sha256=digest(path))
-            exact_closed_mutations(source_wire,["campaign.open","recovery.autoCheckpoint"])
+            exact_closed_mutations(source_wire,["campaign.open"]+
+                ["recovery.autoCheckpoint"]*frozen_source_checkpoint_count)
             exact_closed_mutations(wire_path,["recovery.restore","recovery.autoCheckpoint",
                 "recovery.autoCheckpoint","recovery.autoCheckpoint","campaign.save"])
             report["passed"] = True

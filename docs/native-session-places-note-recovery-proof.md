@@ -105,3 +105,27 @@ This is one bounded existing private note recovery route, not complete
 specialized draft recovery, power-loss qualification, physical projector
 acceptance or original campaign migration. Keep the reference app and original
 data until the independent release gates pass.
+
+### Registered repeat corrections
+
+The first clean registered repeat on `0e98710` failed ordinary Session Places
+because the verifier used a stale choice reference and entered Review before
+the selected draft was observable. The note recovery repeat also rejected a
+legitimate intermediate automatic checkpoint containing a typed prefix.
+Neither original aggregate failure is reclassified as a pass.
+
+The corrected ordinary verifier reacquires the current form and choice,
+checks the selected draft and enabled Review, then dispatches each action once.
+The corrected recovery verifier permits only strictly increasing nonempty
+literal prefixes during source typing, validates each matching checkpoint
+envelope, and requires the final complete checkpoint before killing the
+process. Both passed fresh exact-pair X11 runs (native `8f61d56a`, host
+`115cff5a`), independently reviewed. Reports:
+
+- ordinary: `04ddc20a4fb81880ad641fc2aa6cf516f6bdbb146c47950998af0f8b68375f9c`
+- recovery: `8d0fc035643cafdd1430e6e1e2cb12c30c3a70e1549b94109bcb9d9e512d6563`
+
+The successful recovery repeat has 13 source and 29 detached uniquely paired
+successful requests; original raw source inspection remains byte-identical.
+These are focused verifier corrections, not a new product binary or a
+complete registered-suite pass.

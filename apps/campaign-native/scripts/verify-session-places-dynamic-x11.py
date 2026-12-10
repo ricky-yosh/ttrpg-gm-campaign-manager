@@ -250,15 +250,111 @@ def main():
             n=len([x for x in sent() if x.get('method')=='session.visit.update']); click('session-places-confirm'); mutation('session.visit.update',n)
             expect_text(CORRECTED,'Source unavailable or relinked; historical location retained.')
             # Correct the exact map source to Map A; accept only after UI shows it resolved to the recorded current location.
-            click('session-places-visit-0-edit'); click('session-places-choice-2'); wait(lambda:ready('session-places-review') is not None,'Map A choice enabled Review')
+            # Admit the newly opened historical visit form before choosing
+            # the corrected source; bind its single choice dispatch to that
+            # exact owner and wait for the resulting reviewed value.
+            visit_form_baseline=rows(True)
+            assert not any(r.get('id')=='session-places-form' or
+                           r.get('id','').startswith('session-places-choice-')
+                           for r in visit_form_baseline),visit_form_baseline
+            prior_visit_form_refs={tuple(r['ref']) for r in visit_form_baseline
+                                   if r.get('id')=='session-places-form' or
+                                   r.get('id','').startswith('session-places-choice-')}
+            map_a_caption=(f'Map A / Dock marker → Current quay · Map [{a["id"]}] / Pin [same pin]')
+            click('session-places-visit-0-edit')
+            def new_visit_edit_form():
+                current=rows(True)
+                forms=[r for r in current if r.get('id')=='session-places-form']
+                choices=[r for r in current if r.get('id')=='session-places-choice-2']
+                reviews=[r for r in current if r.get('id')=='session-places-review']
+                names=[r.get('name','') for r in current]
+                if (len(forms)!=1 or len(choices)!=1 or len(reviews)!=1
+                        or tuple(forms[0]['ref']) in prior_visit_form_refs
+                        or tuple(choices[0]['ref']) in prior_visit_form_refs
+                        or 'Edit historical visit' not in names
+                        or 'Recorded place and exact source preserved (default).' not in names
+                        or choices[0].get('name')!=map_a_caption
+                        or ENABLED not in choices[0].get('states',[])
+                        or ENABLED in reviews[0].get('states',[])):
+                    return None
+                return (tuple(forms[0]['ref']),tuple(choices[0]['ref']))
+            visit_form_owner,visit_choice_ref=wait(new_visit_edit_form,'exact newly admitted historical visit form and Map A choice')
+            def same_visit_edit_owner():
+                admitted=new_visit_edit_form()
+                return admitted is not None and admitted==(visit_form_owner,visit_choice_ref)
+            click('session-places-choice-2',same_visit_edit_owner)
+            map_a_draft=f'Draft: Map [{a["id"]}] / Pin [same pin]'
+            def selected_map_a_visit():
+                current=rows(True)
+                forms=[r for r in current if r.get('id')=='session-places-form']
+                choices=[r for r in current if r.get('id')=='session-places-choice-2']
+                reviews=[r for r in current if r.get('id')=='session-places-review']
+                names=[r.get('name','') for r in current]
+                return (len(forms)==1 and tuple(forms[0]['ref'])==visit_form_owner
+                        and len(choices)==1 and choices[0].get('name')==map_a_caption
+                        and ENABLED in choices[0].get('states',[])
+                        and len(reviews)==1 and ENABLED in reviews[0].get('states',[])
+                        and map_a_draft in names)
+            wait(selected_map_a_visit,'exact selected Map A visit draft and enabled Review')
             map_a_target=f'Edit visit [{first_visit["id"]}]: Map [{a["id"]}] / Pin [same pin]; retain note'
-            click('session-places-review'); wait(lambda:ref('session-places-review-panel') and map_a_target in json.dumps(rows(True)),'review exact Map A correction')
+            click('session-places-review',selected_map_a_visit)
+            wait(lambda:ref('session-places-review-panel') and map_a_target in json.dumps(rows(True)),'review exact Map A correction')
             n=len([x for x in sent() if x.get('method')=='session.visit.update']); click('session-places-confirm'); mutation('session.visit.update',n)
             expect_text('Source still resolves to recorded location.',CORRECTED)
             # Clear then set the planned beat, with separate one-shot reviewed actions.
             click('session-places-beat-0'); click('session-places-clear-beat'); click('session-places-review'); wait(lambda:ref('session-places-review-panel') and 'Clear planned place for beat [beat]' in json.dumps(rows(True)),'review clear beat')
             n=len([x for x in sent() if x.get('method')=='session.beat.setPlace']); click('session-places-confirm'); mutation('session.beat.setPlace',n); expect_text('No planned place')
-            click('session-places-beat-0'); click('session-places-choice-3'); click('session-places-review'); wait(lambda:ref('session-places-review-panel') and f'Map [{b["id"]}] / Pin [same pin] for beat [beat]' in json.dumps(rows(True)),'review exact set beat')
+            # Admit a fresh Beat form before its one-shot choice dispatch.
+            # The cleared-form acceptance must be visible with no owner or
+            # choices mounted; stale Rune callbacks from the prior form are
+            # allowed to be rejected by the product guard.
+            beat_baseline=rows(True)
+            assert not any(r.get('id')=='session-places-form' or
+                           r.get('id','').startswith('session-places-choice-')
+                           for r in beat_baseline),beat_baseline
+            prior_place_refs={tuple(r['ref']) for r in beat_baseline
+                              if r.get('id')=='session-places-form' or
+                              r.get('id','').startswith('session-places-choice-')}
+            beat_choice_caption=(f'Map B / Dock marker → Old quay · Map [{b["id"]}] / Pin [same pin]')
+            click('session-places-beat-0')
+            def new_beat_form():
+                current=rows(True)
+                forms=[r for r in current if r.get('id')=='session-places-form']
+                choices=[r for r in current if r.get('id')=='session-places-choice-3']
+                reviews=[r for r in current if r.get('id')=='session-places-review']
+                names=[r.get('name','') for r in current]
+                if (len(forms)!=1 or len(choices)!=1 or len(reviews)!=1
+                        or tuple(forms[0]['ref']) in prior_place_refs
+                        or tuple(choices[0]['ref']) in prior_place_refs
+                        or 'Plan beat place' not in names
+                        or 'No explicit place chosen.' not in names
+                        or choices[0].get('name')!=beat_choice_caption
+                        or ENABLED not in choices[0].get('states',[])
+                        or ENABLED in reviews[0].get('states',[])):
+                    return None
+                return (tuple(forms[0]['ref']),tuple(choices[0]['ref']))
+            beat_owner,beat_choice_ref=wait(new_beat_form,'exact newly admitted empty beat form and Map B choice')
+            def same_empty_beat_owner():
+                admitted=new_beat_form()
+                return admitted is not None and admitted[0]==beat_owner and admitted[1]==beat_choice_ref
+            click('session-places-choice-3',same_empty_beat_owner)
+            beat_draft=f'Draft: Map [{b["id"]}] / Pin [same pin]'
+            def selected_beat_form():
+                current=rows(True)
+                forms=[r for r in current if r.get('id')=='session-places-form']
+                choices=[r for r in current if r.get('id')=='session-places-choice-3']
+                reviews=[r for r in current if r.get('id')=='session-places-review']
+                names=[r.get('name','') for r in current]
+                return (len(forms)==1 and tuple(forms[0]['ref'])==beat_owner
+                        and len(choices)==1 and choices[0].get('name')==beat_choice_caption
+                        and ENABLED in choices[0].get('states',[])
+                        and len(reviews)==1 and ENABLED in reviews[0].get('states',[])
+                        and beat_draft in names)
+            wait(selected_beat_form,'exact selected Map B beat draft and enabled Review')
+            click('session-places-review',selected_beat_form)
+            wait(lambda:ref('session-places-review-panel') and
+                 f'Map [{b["id"]}] / Pin [same pin] for beat [beat]' in json.dumps(rows(True)),
+                 'review exact set beat')
             n=len([x for x in sent() if x.get('method')=='session.beat.setPlace']); click('session-places-confirm'); mutation('session.beat.setPlace',n); expect_text('Map B','same pin')
             # Recalculate row indices after the acknowledged reorder; never replay an action.
             expect_text(f'Historical visit ID [{created["id"]}]',f'Historical visit ID [{second_visit["id"]}]')
