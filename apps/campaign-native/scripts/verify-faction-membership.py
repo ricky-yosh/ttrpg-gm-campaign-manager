@@ -397,7 +397,11 @@ assert r[-1] is None # reopening merely restores stopped checkpoint
 # Reopen the saved package in a fresh GUI process; explicit Play restores
 # its saved public faction checkpoint. The independent player window never
 # receives canonical membership, historical links, roles or structure.
-e=opening(pkg);tap(e,4.5,"play")
+# --size applies to the captured Player window, not its default 1200x760
+# GM peer. Resize the separate GM to this verifier's 1600x1800 GM geometry
+# before opening; the added sidebar directories otherwise clip npc-0.
+e=[dict(t=.1,type="resize",dw=400,dh=1040,dur=.2,window="gm")]
+e.extend(opening(pkg));tap(e,4.5,"play")
 player,pwire=run("player",work,e,6.7,window="player")
 assert visible(player,"public-name")=="Guild" and visible(player,"public-description")=="Ordinary traders.",player
 assert not any(canary in json.dumps(player)for canary in ("PRIVATE_ROLE","PRIVATE_TREATY","PRIVATE_RETAINED","PRIVATE_FACTION_NOTES"))
