@@ -31,3 +31,22 @@ Both are retained locally as `/tmp/macos-port-gui-proof/debug-pair/{campaign,cam
 All independent reviewer findings were addressed: case-insensitive installed bundle recognition, refusal of symlinked sibling, Core Graphics mirror-set/active check, event-observed rather than zero-transient claim, safe fresh replay evidence destination, actual rendered controls rather than historical coordinates, and correct private test profiles. Fresh-output guard unit checks reject direct or aliased campaign directories, renamed folders containing `campaign.sqlite` (including dangling DB links), and prepopulated output directories. This guard is independent of the previously passing GUI actions; no historical failed result is rewritten.
 
 The original native-parity 133-case registry was fully run on its own exact prior candidate (129 direct pass, four separately corrected retests). The above targeted port evidence is **not** a new run of the entire 133-case registry and is not substituted for the older record. The Linux test/build verification protects the changed boundaries; native physical gates remain in the [acceptance plan](acceptance-plan.md).
+
+## Clean optimized Linux engineering candidate
+
+Exact frozen source `fc52cbe32d76c2d728a55930d25ca36f4c999ccb`, clean detached checkout `/tmp/macos-port-linux-release/source`, separate fresh default-off release build of each workspace through the existing Linux stager. Stage and all build evidence file hashes, modes, exactly two executables and lockfiles independently verified. The release stage contains no debug tool or fixture. All three binary profiles use the same freshly built optimized host:
+
+| Profile | SHA-256 |
+|---|---|
+| Host `campaign` | `30e1b51ec29c30c2bafe5257c99237204f6b9b17bb61b2ee956ab90274ef546b` |
+| Release GUI | `f44accb2cebe22ff21966b71b1437b323ef89c6f9370fd846adb0650aabe936d` |
+| Nonshipping debug replay GUI | `e0e0503bc61bf7a442d588478fd3ae4849620736d074768ed4ba73943fb0a009` |
+| Nonshipping development-fixture GUI | `7bb0dba9f1afed61789ea227be6c11624ec72c903903ec98a1f9d1860d5ad2da` |
+
+The existing debug replay source at integrated `3b3b12e` has byte-identical native `src`, manifest, lockfile and media crate inputs to frozen `fc52cbe`; only tests, docs and verifiers changed. The fresh dev-fixture build from the frozen checkout is separate; its first orchestration invocation rejected an unsupported wrapper argument before Cargo started, then the separate disk-guarded retry compiled successfully. Both nonshipping binaries remain outside the exact stage.
+
+- `/tmp/macos-port-linux-release/manager`: independently verified six-file optimized Linux stage, matching manifest and exact hashes. `/tmp/macos-port-linux-release/build-evidence` records clean release Cargo terminal artifacts, `fresh:false`, opt 3, no features/debug assertions/test and exact source/lock hashes. The existing stage verifier passed packaged synthetic CLI Save/Close/reopen, actual private X11 launch and exact writer lock, `execve` sibling trace, no fixture activation. No native Mach-O or Finder evidence.
+- Exact new optimized host: again **397 actual successful replies / all 142 schemas**. No schema changes.
+- Synthetic compact-load benchmark (11 maps, one shared asset): full→compact Open/inspect response **142,757,374→2,127 bytes**; Open wall wire **640.37→79.09 ms**, warm inspect median **1050.95→0.06 ms**; map list **142,756,134→1,341 bytes**, median **461.72→0.04 ms**. One independently seeded open per mode and three warm samples; not a representative Mac or hardware performance budget. Report `/tmp/macos-port-linux-release/loading-benchmark/report.json`.
+- Portable workspace-boundary tests (3), Linux stager (15), macOS stager (9), fresh replay path guard (3), registry (10) and summary (17) passed.
+- Current registered frozen suite: **138** cases, 108 release, 28 debug-replay, 2 development fixture, retaining all 133 original cases unchanged and adding the five port acceptance journeys. This full registry is in progress on the exact profiles above; no aggregate pass claim until the read-only strict summary has finished. Original per-case evidence will remain immutable, with any corrected retests recorded separately.
