@@ -9307,6 +9307,321 @@ fn model_resize_records_keyboard_scope_and_pointer_or_invalid_handle_clears_it()
     );
 }
 
+// Keep large Model/Outcome receipt temporaries out of the scenario's stack
+// frame and out of Runtime::update's generic closure/transaction copies.
+// Explicit invalidation is Rune's documented mechanism for an external
+// state mutation; the next real frame rebuilds the captured separator scope.
+#[inline(never)]
+fn adopt_split_test_receipt(
+    rt: &mut rune::Runtime<State>,
+    events: &std::sync::mpsc::Receiver<()>,
+    expected_ticket: &crate::host_worker::Ticket,
+    comparison: bool,
+) {
+    events.recv_timeout(Duration::from_secs(5)).unwrap();
+    let Some(Event::Completed(receipt)) = rt.state.worker.as_mut().unwrap().poll().unwrap() else {
+        panic!("expected exact split test worker receipt, comparison={comparison}");
+    };
+    assert_eq!(&receipt.ticket, expected_ticket);
+    let outcome = receipt.result.unwrap();
+    assert_eq!(outcome.model.comparison_result.is_some(), comparison);
+    assert_eq!(outcome.model.workspace.is_none(), comparison);
+    rt.state.adopt(receipt.ticket, outcome);
+    rt.invalidate();
+}
+
+#[test]
+fn rune_split_pointer_held_past_debounce_commits_only_release_and_cancels_stale() {
+    use crate::workspace::{Action, Axis, Node, Side};
+    use rune::{Key, KeyEvent, Mods, Runtime};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("pointer-split.campaign");
+    let mut model = Model::connect();
+    model.seed_fixture(&path).unwrap();
+    model.select(1).unwrap();
+    let workspace = model.workspace.as_ref().unwrap();
+    let tab_id = workspace.focused_tab().unwrap().id;
+    let target_pane_id = workspace.state.working.focused_pane;
+    model
+        .workspace_action(Action::Split {
+            tab_id,
+            target_pane_id,
+            axis: Axis::Horizontal,
+            side: Side::After,
+        })
+        .unwrap();
+    model.refresh_record_controls().unwrap();
+    let initial = model.workspace.as_ref().unwrap().clone();
+    let Node::Split { id: split_id, .. } = &initial.state.working.tree else {
+        panic!("expected real host split");
+    };
+    let split_id = *split_id;
+    let campaign_revision = model.revision;
+    let mut ui = State::new();
+    ui.starting = false;
+    let host = model.host.take().expect("exact synthetic host");
+    ui.model = model;
+    ui.sync_editors(false).unwrap();
+
+    // This is the same actual serial worker operation, executed against the
+    // synthetic host. Count only independently verified authoritative resize
+    // commits. Once a canceled local claim ends, the ordinary private
+    // comparison observer may legitimately fetch the other visible dossier.
+    let count = Arc::new(AtomicUsize::new(0));
+    let comparison_count = Arc::new(AtomicUsize::new(0));
+    let worker_count = Arc::clone(&count);
+    let worker_comparison_count = Arc::clone(&comparison_count);
+    let (wake, events) = std::sync::mpsc::channel();
+    let mut worker = Worker::start(
+        move || Ok(Some(host)),
+        move |host, mut task: Task| {
+            std::mem::swap(host, &mut task.model.host);
+            let before: serde_json::Value = task
+                .model
+                .host()
+                .unwrap()
+                .call("workspace.status", serde_json::json!({}))
+                .unwrap();
+            let had_workspace = task.model.workspace.is_some();
+            (task.operation)(&mut task.model).expect("exact real host operation");
+            let after: serde_json::Value = task
+                .model
+                .host()
+                .unwrap()
+                .call("workspace.status", serde_json::json!({}))
+                .unwrap();
+            if had_workspace {
+                // Only the exact genuine release is allowed to change the
+                // host. Compare the complete raw workspace, not a task count.
+                assert!(task.model.comparison_result.is_none());
+                let before_revision = before["workspaceRevision"].as_u64().unwrap();
+                let after_revision = after["workspaceRevision"].as_u64().unwrap();
+                let accepted = task.model.workspace.as_ref().expect("accepted resize");
+                let actual_ratio = after["state"]["working"]["tree"]["ratio"].as_f64().unwrap();
+                assert_eq!(after_revision, before_revision + 1);
+                assert_eq!(after_revision, accepted.workspace_revision);
+                assert_eq!(
+                    after["state"]["working"]["tree"]["id"],
+                    serde_json::json!(split_id)
+                );
+                assert_ne!(
+                    before["state"]["working"]["tree"]["ratio"],
+                    serde_json::json!(actual_ratio)
+                );
+                assert_eq!(
+                    accepted.state.working.tree.split_ratio(split_id),
+                    Some(actual_ratio)
+                );
+                let mut expected = before;
+                expected["workspaceRevision"] = serde_json::json!(after_revision);
+                expected["state"]["working"]["tree"]["ratio"] = serde_json::json!(actual_ratio);
+                assert_eq!(
+                    after, expected,
+                    "release changed non-resize workspace state"
+                );
+                worker_count.fetch_add(1, Ordering::SeqCst);
+            } else {
+                // poll_comparison deliberately uses Model::empty(); it is not
+                // a second resize and must not be mistaken for one. Prove its
+                // entire independent authoritative before/after readback.
+                assert!(task.model.workspace.is_none());
+                assert!(
+                    task.model.comparison_result.is_some(),
+                    "unexpected passive task"
+                );
+                assert_eq!(after, before, "comparison read mutated workspace");
+                worker_comparison_count.fetch_add(1, Ordering::SeqCst);
+            }
+            std::mem::swap(host, &mut task.model.host);
+            Ok(success_outcome(task.model))
+        },
+        move || {
+            let _ = wake.send(());
+        },
+    )
+    .unwrap();
+    events.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(matches!(worker.poll().unwrap(), Some(Event::Ready)));
+    ui.worker = Some(worker);
+
+    let mut rt = Runtime::new(ui, crate::view, (1500., 1000.), rune::Env::new(true, 1.));
+    settle_inventory(&mut rt);
+    rt.window_focus(true);
+    settle_inventory(&mut rt);
+    let key = format!("split-handle-{split_id}");
+    let press_and_move = |rt: &mut Runtime<State>, phase: &str, dx: f32| {
+        assert!(rt.window_focused(), "{phase}: GM window focus");
+        let current_scope = rt.state.split_pointer_scope(split_id).unwrap_or_else(|| {
+            panic!("{phase}: no current split scope: {}", rt.state.model.status)
+        });
+        assert_eq!(
+            current_scope.workspace_revision, initial.workspace_revision,
+            "{phase}"
+        );
+        assert_eq!(
+            current_scope.mode_generation, rt.state.mode_generation,
+            "{phase}"
+        );
+        assert!(
+            rt.state.worker.as_ref().unwrap().outstanding().is_none(),
+            "{phase}: worker busy"
+        );
+        assert_eq!(
+            rt.elements()
+                .iter()
+                .filter(|e| e.key.as_deref() == Some(key.as_str()) && !e.exiting)
+                .count(),
+            1,
+            "{phase}: exact live separator",
+        );
+        let (x, y) = rt
+            .find(&key)
+            .unwrap_or_else(|| panic!("{phase}: actual mounted separator"));
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.frame(0.0);
+        assert!(
+            rt.state.split_pointer_active(),
+            "{phase}: real pointer Down did not claim current divider; scope={current_scope:?}"
+        );
+        rt.pointer_move(x + dx, y);
+        settle_inventory(rt);
+        assert!(
+            rt.state.split_pointer_active(),
+            "{phase}: actual held divider claim after Move"
+        );
+        assert!(
+            rt.state.model.pending_resize.is_none(),
+            "{phase}: pointer preview escaped into model"
+        );
+        assert_ne!(
+            rt.state.split_render_ratio(split_id, 0.5),
+            0.5,
+            "{phase}: no local preview"
+        );
+        assert_eq!(
+            rt.state.workspace.as_ref().unwrap().workspace_revision,
+            initial.workspace_revision
+        );
+        (x + dx, y)
+    };
+    // Hold well beyond the old 150ms debounce, including multiple quiet
+    // periods between physical moves; the model has no flushable preview.
+    let (x, y) = press_and_move(&mut rt, "Escape", 45.);
+    for clock in [0.25, 0.8, 1.5] {
+        rt.update_if(|state, tx| state.poll(clock, tx));
+        rt.frame(0.25);
+        assert!(rt.state.split_pointer_active());
+        assert!(rt.state.worker.as_ref().unwrap().outstanding().is_none());
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+    }
+    // Escape and subsequent late mouse-up are not a release commit.
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    rt.pointer_up(x, y);
+    settle_inventory(&mut rt);
+    assert!(!rt.state.split_pointer_active());
+    assert_eq!(rt.state.split_render_ratio(split_id, 0.5), 0.5);
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+
+    // System focus-loss cancellation is equally fail-closed.
+    let (x, y) = press_and_move(&mut rt, "blur", 50.);
+    rt.window_focus(false);
+    rt.pointer_up(x, y);
+    settle_inventory(&mut rt);
+    assert!(!rt.state.split_pointer_active());
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    rt.window_focus(true);
+    settle_inventory(&mut rt);
+
+    // An externally superseded mode generation invalidates this exact
+    // claim. Even an actual late release cannot submit against the new scope.
+    let (x, y) = press_and_move(&mut rt, "stale generation", 55.);
+    rt.update(|state, _| state.mode_generation = state.mode_generation.wrapping_add(1));
+    rt.update_if(|state, tx| state.poll(2.0, tx));
+    rt.pointer_up(x, y);
+    settle_inventory(&mut rt);
+    assert!(!rt.state.split_pointer_active());
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    assert_eq!(rt.state.split_render_ratio(split_id, 0.5), 0.5);
+    // The exact stale cancellation poll clears the local claim and admits the
+    // ordinary background Mira dossier read. Wait for that one closed,
+    // read-only receipt before admitting the next actual pointer gesture.
+    let comparison = rt
+        .state
+        .comparison_pending
+        .as_ref()
+        .expect("ordinary visible comparison after cancellation");
+    let comparison_ticket = comparison.ticket.clone();
+    assert_eq!(
+        rt.state.worker.as_ref().unwrap().outstanding(),
+        Some(&comparison_ticket)
+    );
+    adopt_split_test_receipt(&mut rt, &events, &comparison_ticket, true);
+    assert!(rt.state.comparison_pending.is_none());
+    assert!(rt.state.worker.as_ref().unwrap().outstanding().is_none());
+    assert_eq!(comparison_count.load(Ordering::SeqCst), 1);
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        rt.state.workspace.as_ref().unwrap().workspace_revision,
+        initial.workspace_revision
+    );
+    assert_eq!(
+        rt.state
+            .workspace
+            .as_ref()
+            .unwrap()
+            .state
+            .working
+            .tree
+            .split_ratio(split_id),
+        Some(0.5)
+    );
+    settle_inventory(&mut rt);
+
+    // Fresh explicit gesture, then a genuine release. Only this operation
+    // advances the exact authoritative workspace revision once.
+    let (x, y) = press_and_move(&mut rt, "qualified release", 60.);
+    rt.update_if(|state, tx| state.poll(3.0, tx));
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    rt.pointer_move(x + 20., y);
+    settle_inventory(&mut rt);
+    let preview = f64::from(rt.state.split_render_ratio(split_id, 0.5));
+    rt.update_if(|state, tx| state.poll(4.0, tx));
+    assert!(rt.state.split_pointer_active());
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    rt.pointer_up(x + 20., y);
+    settle_inventory(&mut rt);
+    assert!(!rt.state.split_pointer_active());
+    let release_ticket = rt
+        .state
+        .worker
+        .as_ref()
+        .unwrap()
+        .outstanding()
+        .expect("exact release task")
+        .clone();
+    adopt_split_test_receipt(&mut rt, &events, &release_ticket, false);
+    settle_inventory(&mut rt);
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    assert_eq!(comparison_count.load(Ordering::SeqCst), 1);
+    let accepted = rt.state.workspace.as_ref().unwrap();
+    assert_eq!(accepted.workspace_revision, initial.workspace_revision + 1);
+    assert_eq!(
+        accepted.state.working.tree.split_ratio(split_id),
+        Some(preview)
+    );
+    assert_eq!(rt.state.revision, campaign_revision);
+    assert!(rt.state.model.pending_resize.is_none());
+}
+
 #[test]
 fn rune_waiting_split_focus_is_cancelled_by_user_key_and_pointer() {
     use rune::{Cx, El, Env, Key, KeyEvent, Mods, Runtime, col, el};

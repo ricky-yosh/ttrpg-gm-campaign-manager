@@ -519,6 +519,22 @@ class Journey:
             got={r['id'] for r in rows if r['id'].startswith('workspace-pane-') and r['id'].split('-')[-1].isdigit()}
             return rows if got=={f'workspace-pane-{i}' for i in want} else None
         return wait(good,'exact visible panes '+str(want))
+    def drag_contract(self):
+        # Separate read-only capability query on the exact sibling before
+        # any pointer gesture. Do not guess an unknown method is a query.
+        request=dict(jsonrpc='2.0',id='workspace-drag-contract',method='system.describe',params={})
+        child=subprocess.run([str(HOST),'serve'],input=json.dumps(request)+'\n',env=self.env,
+                             capture_output=True,text=True,check=True,timeout=30)
+        replies=[json.loads(line) for line in child.stdout.splitlines() if line.strip()]
+        assert len(replies)==1
+        reply=replies[0]
+        assert reply['jsonrpc']=='2.0' and reply['id']==request['id'] and 'result' in reply and 'error' not in reply
+        queries=set(reply['result']['queries']);mutations=set(reply['result']['mutations'])
+        assert 'workspace.status' in queries and 'workspace.apply' in mutations
+        assert 'presentation.heartbeat' in mutations and not queries&mutations
+        (self.directory/'drag-contract.json').write_text(json.dumps(dict(request=request,reply=reply),indent=2)+'\n')
+        return queries|{'presentation.heartbeat'}
+
     def drag(self,source,dx=None,target=None):
         assert (dx is None)!=(target is None)
         # The original physical horizontal resize is +60 px; the original
@@ -532,17 +548,116 @@ class Journey:
         if dx is not None:end=(start[0]+dx,start[1])
         else:
             x,y,w,h=dest['box'];end=(round(x+w*.90),round(y+h*.5))
-        before=self.count('workspace.apply')
-        self.dispatches.append(dict(kind='physical-drag',source=source,target=target,
-                                    start=start,end=end,sourceBox=src['box']))
+        allowed_during_hold=self.drag_contract()
+        # Re-admit after the isolated contract query, then bind the exact
+        # complete closed native wire prefix and accepted workspace.
+        src_now=self.admission(source,geometry=True)
+        assert src_now['box']==src['box'] and src_now['ref']==src['ref'],(src,src_now)
+        prefix=wait(self.pairs,'exact closed native wire before held gesture')
+        prefix_wire=[r for pair in prefix for r in pair]
+        before=sum(q['method']=='workspace.apply' for q,r in prefix)
+        prior=self.workspace()
+        evidence=dict(kind='physical-drag',source=source,target=target,start=start,end=end,
+                      sourceBox=src['box'],beforeWirePairs=len(prefix),
+                      beforeWorkspaceRevision=prior['workspaceRevision'],checkpoints=[],released=False)
+        self.dispatches.append(evidence)
+        evidence_path=self.directory/'held-gesture.json'
+        def save_evidence():
+            evidence_path.write_text(json.dumps(evidence,indent=2,ensure_ascii=False)+'\n')
+            (self.directory/'dispatches.json').write_text(json.dumps(self.dispatches,indent=2,ensure_ascii=False)+'\n')
+        def assert_held_wire():
+            wire=self.wire()
+            if wire is None:return None
+            assert wire[:len(prefix_wire)]==prefix_wire,'pre-gesture wire changed'
+            tail=wire[len(prefix_wire):]
+            evidence['observedBeforeReleaseWire']=tail
+            save_evidence()
+            unexpected=[r for r in tail if r['phase']=='sent' and r['method'] not in allowed_during_hold]
+            assert not unexpected,('held pointer emitted an authoritative mutation',source,unexpected)
+            assert not any(r['phase']=='ack' and not r['ok'] for r in tail),tail
+            assert self.workspace()==prior,'accepted workspace changed while pointer held'
+            return tail if tail else []
+        def held_preview(fraction):
+            # Real native accessibility bounds are a positive local visual
+            # witness, rather than inferring preview from xdotool delivery.
+            expected_move=round(dx*fraction)
+            def moved():
+                if assert_held_wire() is None:return None
+                row=self.row(source)
+                if not row:return None
+                box=list(rpc(self.access,tuple(row['ref']),'org.a11y.atspi.Component','GetExtents',
+                             GLib.Variant('(u)',(0,)))[0])
+                if abs((box[0]-src['box'][0])-expected_move)>4:return None
+                return dict(box=box,expectedDelta=expected_move)
+            observed=wait(moved,'actual local divider movement while still held',15)
+            evidence['checkpoints'].append(dict(kind='local-preview',fraction=fraction,**observed))
+            save_evidence()
+        save_evidence()
         self.xdo('mousemove',*start);self.xdo('mousedown',1)
         try:
             for f in (.2,.4,.6,.8,1.):
                 self.xdo('mousemove',round(start[0]+(end[0]-start[0])*f),round(start[1]+(end[1]-start[1])*f))
-                time.sleep(.08) # one continuous held pointer gesture, not replay
-            assert self.count('workspace.apply')==before,'drag preview mutated workspace'
-        finally:self.xdo('mouseup',1)
-        return self.next_receipt('workspace.apply',before)
+                if dx is not None and f in (.2,1.):
+                    held_preview(f)
+                    # The first (12px) movement exposed the old product
+                    # bug: debounce 0.15s emitted a resize before button-up.
+                    # Deliberately stay quiet while still physically held
+                    # for much longer, at both initial and final positions.
+                    quiet_start=time.monotonic()
+                    while time.monotonic()-quiet_start<.50:
+                        assert_held_wire()
+                        time.sleep(.05)
+                    held_elapsed=time.monotonic()-quiet_start
+                    assert held_elapsed>=.45
+                    evidence['checkpoints'].append(dict(kind='quiet-held',fraction=f,elapsedSeconds=held_elapsed))
+                    save_evidence()
+                else:
+                    time.sleep(.08)
+                    assert_held_wire()
+            # Require a fully successful closed prefix while still held.
+            # The entire held window is independently classified by the
+            # exact sibling's queries and optional elapsed-only heartbeat.
+            def complete_hold():
+                if assert_held_wire() is None:return None
+                pairs=self.pairs()
+                if not pairs:return None
+                wire=[r for pair in pairs for r in pair]
+                if wire!=self.wire():return None
+                assert wire[:len(prefix_wire)]==prefix_wire
+                assert all(q['method'] in allowed_during_hold and r['ok'] for q,r in pairs[len(prefix):])
+                for q,r in pairs[len(prefix):]:
+                    if q['method']=='presentation.heartbeat':
+                        # Elapsed-only, no publication or revision transition.
+                        params=q['params'];result=r['result']
+                        assert params['campaignId']==prior['campaignId']==result['campaignId']
+                        assert result['presentationRevision']==params['expectedPresentationRevision']
+                        assert set(result)=={'campaignId','checkpointed','elapsedMs','presentationRevision'}
+                assert self.workspace()==prior and self.count('workspace.apply')==before
+                return wire
+            held_wire=wait(complete_hold,'closed no-mutation wire while still physically held',15)
+            evidence['beforeReleaseWire']=held_wire[len(prefix_wire):]
+            evidence['beforeReleaseWirePairs']=len(held_wire)//2
+            evidence['qualifiedRelease']=True
+            save_evidence()
+        finally:
+            # Always relinquish our physical pointer even on a failure; label
+            # that cleanup distinctly from the admitted semantic release.
+            evidence['releaseKind']='qualified' if evidence.get('qualifiedRelease') else 'cleanup-after-failure'
+            save_evidence()
+            self.xdo('mouseup',1)
+            evidence['released']=True
+            save_evidence()
+        sent,ack=self.next_receipt('workspace.apply',before)
+        assert sent['params']['campaignId']==prior['campaignId']
+        assert sent['params']['expectedWorkspaceRevision']==prior['workspaceRevision']
+        assert ack['result']['workspaceRevision']==prior['workspaceRevision']+1
+        if dx is not None:
+            assert sent['params']['action']['kind']=='resize'
+            assert sent['params']['action']['splitId']==int(source.rsplit('-',1)[1])
+        evidence['releaseRequest']=sent
+        evidence['releaseAck']=ack
+        save_evidence()
+        return sent,ack
     def stop_close(self):
         self.presentation('stop','Stop','presentation.stop')
         wait(lambda:not self.window('Player preview'),'Player closes on Stop')
@@ -855,7 +970,7 @@ def main():
     (OUT/'binary-hashes-after.json').write_text(json.dumps(hashes_after,indent=2)+'\n')
     assert hashes_after==hashes_before
     (OUT/'report.json').write_text(json.dumps(dict(result='PASS',source='actual-X11 genuine synthetic development fixture',
-        originalScope=dict(horizontalSplit=True,backForward=True,draftGuard=True,closeReopen=True,
+        originalScope=dict(horizontalSplit=True,slowHeldReleaseOnly=True,backForward=True,draftGuard=True,closeReopen=True,
         verticalSplit=True,namedLayoutDecisions=True,sidebar=True,livePlayerPrivacy=True,
         ordinaryFreshReopen=True,physicalReorder=True),
         horizontal='horizontal',main='main',restore='ordinary-reopen',reorder='reorder',binaryHashes=hashes_after),indent=2)+'\n')

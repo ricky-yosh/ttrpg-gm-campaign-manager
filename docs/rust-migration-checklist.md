@@ -88,7 +88,7 @@ historical receipt detail and earlier references.
 
 | ID | Requirement and source | Current status |
 | --- | --- | --- |
-| E1 | Named GM layouts, movable tabs and resizable splits, persisted panes/selection/scroll/camera/filter, save-as/new/revert and unsaved switch choice. [Workspace](ui-ux.md) | **Partial** — docking, layouts, pane roles, [keyboard split focus retention](native-keyboard-split-retention-proof.md), [heartbeat workspace action guard](native-workspace-heartbeat-guard-proof.md) and many saved positions have actual input evidence; specialized/focused view-position and full multi-level geometry coverage remain. [UX/workspace audit](audit-ux-workspace.md) |
+| E1 | Named GM layouts, movable tabs and resizable splits, persisted panes/selection/scroll/camera/filter, save-as/new/revert and unsaved switch choice. [Workspace](ui-ux.md) | **Partial** — docking, layouts, pane roles, [keyboard split focus retention](native-keyboard-split-retention-proof.md), [release-only held pointer resize](native-split-pointer-release-proof.md), [heartbeat workspace action guard](native-workspace-heartbeat-guard-proof.md) and many saved positions have actual input evidence; specialized/focused view-position and full multi-level geometry coverage remain. [UX/workspace audit](audit-ux-workspace.md) |
 | E2 | Back/Forward by visited destinations per campaign/window/mode; reopen closed tabs, skip invalid records, clear forward branch on new visits, no edit rollback. Recently closed list with platform shortcuts. [Workspace](ui-ux.md#workspace-tabs-and-windows) | **Partial** — semantic navigation, exact pickable GM and Presenter recent tabs, remembered positions and guarded draft navigation are verified in bounded cases; broader specialized and additional-window restoration remain. [Recent GM tabs](native-recent-gm-tabs-proof.md) · [UX/workspace audit](audit-ux-workspace.md) |
 | E3 | Top bar search, layout switcher, sidebar modes and shortcut routing (text editors keep their own shortcuts), record directories and global commands, settings and keyboard help. [UI/UX](ui-ux.md) | **Partial** — search, layout, mode, settings and keyboard slices are verified; compact shell/sidebar integration and broader palette behavior remain. [UX/workspace audit](audit-ux-workspace.md) |
 | E4 | Native rich editor, map canvas and workspace performance/behavior, including representative content. [Rune feasibility](headless-core-plan.md#rune-feasibility-gates) | **Partial** — actual input/rendering proofs cover bounded maps and rich editing; complete editor fidelity and performance budget evidence remain. [UX/workspace audit](audit-ux-workspace.md), [Atlas audit](audit-atlas.md) |
@@ -202,6 +202,11 @@ historical receipt detail and earlier references.
   tests, both strict format/Clippy checks and a locked default-off build.
   The exact registered Where-left-off, Preparation, What happened and
   Player summary local rehydration/Cancel/separate Save journeys passed.
+  The subsequent [release-only pointer split resize](native-split-pointer-release-proof.md)
+  passed 652 native tests (two ignored), 332 headless tests, both strict
+  format/Clippy checks and locked default-off/fixture builds. Two full
+  deliberate slow-held actual workspace journeys passed on identical
+  fixture binaries, and the actual keyboard split regression passed.
   The current registry has 130 cases, not a whole-current pass. Earlier frozen
   aggregates remain nonpassing (107 cases: 101 pass; 110 cases: 103 pass;
   [113 cases: 104 pass](native-regression-dispositions.md#separately-frozen-7387368-113-case-registry--in-progress-targeted-dispositions);

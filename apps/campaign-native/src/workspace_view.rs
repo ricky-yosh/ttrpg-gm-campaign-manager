@@ -16,7 +16,7 @@ use crate::{
 };
 use rune::{El, ScrollSpec, col, el, row, text, tok::type_};
 use rune_kit::{
-    Button, ButtonVariant, Kit, SplitAxis, SplitPane, TabStrip,
+    Button, ButtonVariant, Kit, TabStrip,
     shell::{TabItem, TabOrientation, TabOverflow, TearOutSpec},
 };
 
@@ -2884,42 +2884,225 @@ fn pane(
     }
 }
 
+/// The pinned Rune kit SplitPane exposes change callbacks but not pointer
+/// release; its debounce can checkpoint while a divider remains pressed.
+/// Keep the same pane/handle keys, geometry, separator and keyboard semantics,
+/// with an app-owned explicit pointer lifecycle.
+fn split_view(
+    state: &State,
+    kit: &Kit,
+    split_id: Id,
+    axis: Axis,
+    accepted: f64,
+    first: El,
+    second: El,
+) -> El {
+    let key = format!("workspace-split-{split_id}");
+    let horizontal = axis == Axis::Horizontal;
+    let extent =
+        rune::memo::layout_with(&key, move |rect| if horizontal { rect[2] } else { rect[3] })
+            .unwrap_or(0.0);
+    let available = (extent - 2.0).max(0.0);
+    let (min, max) = state.split_bounds(available);
+    let ratio = state.split_render_ratio(split_id, accepted).clamp(min, max);
+    let scope = state.split_pointer_scope(split_id);
+    let axis_row = || if horizontal { row() } else { col() };
+    let slot = |key: &'static str, weight, child: El| {
+        let slot = el()
+            .key(key)
+            .grow(weight)
+            .min_w(0.0)
+            .min_h(0.0)
+            .child(child.w_full().h_full().min_w(0.0).min_h(0.0));
+        if horizontal {
+            slot.h_full()
+        } else {
+            slot.w_full()
+        }
+    };
+    let spacer = |key: &'static str, weight| {
+        let spacer = el()
+            .key(key)
+            .grow(weight)
+            .min_w(0.0)
+            .min_h(0.0)
+            .a11y_hidden();
+        if horizontal {
+            spacer.h_full()
+        } else {
+            spacer.w_full()
+        }
+    };
+    let divider_color = if state.split_pointer_active_for(split_id) {
+        kit.c.border_focus
+    } else {
+        kit.c.border_muted
+    };
+    let divider = el().key("split-divider").fill(divider_color).a11y_hidden();
+    let divider = if horizontal {
+        divider.w(2.).min_w(2.).h_full()
+    } else {
+        divider.w_full().h(2.).min_h(2.)
+    };
+    let cursor = if horizontal {
+        rune::Cursor::ResizeEw
+    } else {
+        rune::Cursor::ResizeNs
+    };
+    let orientation = if horizontal {
+        rune::Orientation::Vertical
+    } else {
+        rune::Orientation::Horizontal
+    };
+    let current = move |state: &State| state.split_render_ratio(split_id, accepted).clamp(min, max);
+    let adjust = move |state: &mut State, next: f32, tx: &mut rune::Tx| {
+        let next = next.clamp(min, max);
+        if (next - current(state)).abs() > f32::EPSILON {
+            state.preview_split_resize(split_id, next, tx);
+        } else {
+            tx.live_only();
+        }
+    };
+    let mut handle = el()
+        .key(format!("split-handle-{split_id}"))
+        .role("separator")
+        .orientation(orientation)
+        .label("Resize GM workspace panes")
+        .range_value(f64::from(ratio), f64::from(min), f64::from(max))
+        .range_step(0.02)
+        .cursor(cursor)
+        .fill(rune::Color::TRANSPARENT)
+        .transition(rune::Transition::none())
+        .on_drag(move |state: &mut State, drag, tx| {
+            state.pointer_split_resize(scope.as_ref(), axis, available, drag, tx);
+        })
+        .on_step(move |state: &mut State, steps, tx| {
+            let next = current(state) + steps as f32 * 0.02;
+            adjust(state, next, tx);
+        })
+        .on_step_limit(move |state: &mut State, to_max, tx| {
+            adjust(state, if to_max { max } else { min }, tx);
+        })
+        .on_set_value(move |state: &mut State, value, tx| {
+            if value.is_finite() {
+                adjust(state, value as f32, tx);
+            } else {
+                tx.live_only();
+            }
+        });
+    if !state.camera_only_input()
+        && (!state.split_pointer_active() || state.split_pointer_active_for(split_id))
+    {
+        handle = handle
+            .focusable(true)
+            .focus_ring(2., -2., kit.c.border_focus)
+            .on_key(move |state: &mut State, ev, tx| {
+                if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.logo {
+                    return false;
+                }
+                let step = if ev.mods.shift { 0.1 } else { 0.02 };
+                let ratio = current(state);
+                let next = match (axis, &ev.key) {
+                    (Axis::Horizontal, rune::Key::Left | rune::Key::Right) => {
+                        let sign = if tx.key_direction() == rune::Direction::Rtl {
+                            -1.0
+                        } else {
+                            1.0
+                        };
+                        ratio
+                            + sign
+                                * if ev.key == rune::Key::Right {
+                                    step
+                                } else {
+                                    -step
+                                }
+                    }
+                    (Axis::Vertical, rune::Key::Up | rune::Key::Down) => {
+                        ratio
+                            + if ev.key == rune::Key::Down {
+                                step
+                            } else {
+                                -step
+                            }
+                    }
+                    (_, rune::Key::Home) if !ev.mods.shift => min,
+                    (_, rune::Key::End) if !ev.mods.shift => max,
+                    _ => return false,
+                };
+                adjust(state, next, tx);
+                true
+            });
+    } else {
+        handle = handle.focusable(false);
+    }
+    let handle = if horizontal {
+        handle.pin(Some(-2.), Some(0.), Some(-2.), Some(0.))
+    } else {
+        handle.pin(Some(0.), Some(-2.), Some(0.), Some(-2.))
+    };
+    let anchor = el().key("split-handle-anchor").child(handle);
+    let anchor = if horizontal {
+        anchor.w(2.).min_w(2.).h_full()
+    } else {
+        anchor.w_full().h(2.).min_h(2.)
+    };
+    el().key(key)
+        .w_full()
+        .h_full()
+        .min_w(0.)
+        .min_h(0.)
+        .child(
+            axis_row()
+                .key("split-panes")
+                .w_full()
+                .h_full()
+                .min_w(0.)
+                .min_h(0.)
+                .child(slot("split-first", ratio, first))
+                .child(divider)
+                .child(slot("split-second", 1.0 - ratio, second)),
+        )
+        .child(
+            axis_row()
+                .key("split-handle-track")
+                .pin(Some(0.), Some(0.), Some(0.), Some(0.))
+                .child(spacer("split-spacer-first", ratio))
+                .child(anchor)
+                .child(spacer("split-spacer-second", 1.0 - ratio)),
+        )
+}
+
 fn render_node(state: &State, kit: &Kit, node: &Node, focused: Id, panes: &[Id]) -> El {
     match node {
         Node::Pane {
             id,
             tabs,
             active_tab,
-        } => pane(state, kit, *id, tabs, *active_tab, focused, panes),
+        } => {
+            let content = pane(state, kit, *id, tabs, *active_tab, focused, panes);
+            // Keep other panes mounted and visible without allowing pointer or
+            // keyboard actions to escape a held divider capture.
+            if state.split_pointer_active() {
+                content.inert()
+            } else {
+                content
+            }
+        }
         Node::Split {
             id,
             axis,
             ratio,
             first,
             second,
-        } => {
-            let split_id = *id;
-            let axis = match axis {
-                Axis::Horizontal => SplitAxis::Horizontal,
-                Axis::Vertical => SplitAxis::Vertical,
-            };
-            SplitPane::new(
-                axis,
-                state.split_ratio(split_id, *ratio),
-                render_node(state, kit, first, focused, panes),
-                render_node(state, kit, second, focused, panes),
-            )
-            .key(format!("workspace-split-{split_id}"))
-            .handle_key(format!("split-handle-{split_id}"))
-            .min_sizes(90.0, 90.0)
-            .divider_width(2.0)
-            .label("Resize GM workspace panes")
-            .tab_stop(!state.camera_only_input())
-            .on_change_tx(move |state: &mut State, ratio, tx| {
-                state.preview_split_resize(split_id, ratio, tx)
-            })
-            .build(kit)
-        }
+        } => split_view(
+            state,
+            kit,
+            *id,
+            *axis,
+            *ratio,
+            render_node(state, kit, first, focused, panes),
+            render_node(state, kit, second, focused, panes),
+        ),
     }
 }
 

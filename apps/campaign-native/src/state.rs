@@ -217,6 +217,62 @@ struct ResizeFocusScope {
     layout_id: Id,
 }
 
+/// Pointer preview exists only in the UI. It cannot enter a Model snapshot
+/// or be flushed by an unrelated Save/Stop/checkpoint before genuine release.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SplitPointerScope {
+    generation: u64,
+    mode_generation: u64,
+    campaign_id: String,
+    campaign_revision: u64,
+    path: Option<PathBuf>,
+    workspace_revision: u64,
+    layout_id: Id,
+    split_id: Id,
+    accepted: f64,
+}
+
+impl SplitPointerScope {
+    fn matches(&self, model: &Model) -> bool {
+        model.revision == self.campaign_revision
+            && model.active_path == self.path
+            && model.campaign.as_ref().map(|c| c.id.as_str()) == Some(self.campaign_id.as_str())
+            && model.workspace.as_ref().is_some_and(|workspace| {
+                workspace.campaign_id == self.campaign_id
+                    && workspace.workspace_revision == self.workspace_revision
+                    && workspace.state.active_layout == self.layout_id
+                    && workspace.state.working.tree.split_ratio(self.split_id)
+                        == Some(self.accepted)
+            })
+    }
+}
+
+struct SplitPointerDrag {
+    id: u64,
+    scope: SplitPointerScope,
+    available: f32,
+    axis: crate::workspace::Axis,
+    ratio: f32,
+}
+
+fn split_ratio_bounds(available: f32) -> (f32, f32) {
+    // Same 90pt minima as the pre-existing Rune kit SplitPane. Host also
+    // bounds semantic ratios to 0.05..0.95.
+    if !available.is_finite() || available <= 0.0 {
+        return (0.05, 0.95);
+    }
+    if available <= 180.0 {
+        return (0.5, 0.5);
+    }
+    let min = (90.0 / available).max(0.05);
+    (min, (1.0 - min).min(0.95))
+}
+
+fn split_ratio_clamped(ratio: f32, available: f32) -> f32 {
+    let (min, max) = split_ratio_bounds(available);
+    ratio.clamp(min, max)
+}
+
 #[derive(Clone)]
 struct PendingResize {
     split_id: Id,
@@ -8983,6 +9039,7 @@ pub struct State {
     preview_hint_bits: u32,
     mode_generation: u64,
     sidebar_drag: Option<sidebar::DragState>,
+    split_pointer_drag: Option<SplitPointerDrag>,
     pub(crate) show_keyboard_help: bool,
     settings: Option<(u64, palette::Scope, Option<crate::client::CampaignFieldSet>)>,
     settings_epoch: u64,
@@ -9650,6 +9707,7 @@ impl State {
             preview_hint_bits: 1f32.to_bits(),
             mode_generation: 1,
             sidebar_drag: None,
+            split_pointer_drag: None,
             show_keyboard_help: false,
             settings: None,
             settings_epoch: 0,
@@ -20002,6 +20060,7 @@ impl State {
         {
             Ok(_) => {
                 self.sidebar_drag = None;
+                self.split_pointer_drag = None;
                 if checkpoint_scroll && !stopping && !self.reconciling {
                     self.catalog_scrolls.borrow_mut().clear();
                     self.directory_scroll.borrow_mut().clear();
@@ -20132,6 +20191,7 @@ impl State {
     }
     pub(crate) fn dock_allowed(&self) -> bool {
         self.shell_mode == shell::Mode::Gm
+            && self.split_pointer_drag.is_none()
             && !self.blocked()
             && !self.draft_dirty()
             && !self.map_label_dirty()
@@ -20787,7 +20847,8 @@ impl State {
             .map_or(self.sidebar_preference().width as f32, |d| d.width as f32)
     }
     fn sidebar_environment_allowed(&self) -> bool {
-        self.shell_interaction_allowed()
+        self.split_pointer_drag.is_none()
+            && self.shell_interaction_allowed()
             && self.palette.is_none()
             && !self.show_keyboard_help
             && self.settings.is_none()
@@ -20911,6 +20972,7 @@ impl State {
             && self.settings.is_none()
             && self.palette.is_none()
             && self.sidebar_drag.is_none()
+            && self.split_pointer_drag.is_none()
             && self.pending.is_none()
             && self.pending_workspace.is_none()
             && !self.show_recovery
@@ -21002,6 +21064,9 @@ impl State {
         });
     }
     pub(crate) fn request_workspace_action(&mut self, action: WorkspaceAction) {
+        if self.split_pointer_drag.is_some() {
+            return;
+        }
         if !self.workspace_action_controls_enabled() {
             if self.workspace_action_waiting_for_checkpoint() {
                 self.model.status =
@@ -21448,6 +21513,7 @@ impl State {
             && !self.draft_dirty()
             && !self.tab_drag_active()
             && self.dock_gesture.is_none()
+            && self.split_pointer_drag.is_none()
             && !self.show_recovery
             && self.pending.is_none()
             && self.pending_workspace.is_none()
@@ -23267,6 +23333,7 @@ impl State {
         self.deferred_gm_navigation = None;
         self.settings = None;
         self.sidebar_drag = None;
+        self.split_pointer_drag = None;
         self.cancel_docking();
         if let Some(map) = self.model.active_map.as_mut() {
             map.canvas.cancel_pan();
@@ -23583,8 +23650,180 @@ impl State {
             .map(|scope| scope.key.clone())
     }
 
+    pub(crate) fn split_pointer_scope(&self, split_id: Id) -> Option<SplitPointerScope> {
+        if self.shell_mode != shell::Mode::Gm
+            || !self.workspace_action_controls_enabled()
+            || self.camera_only_input()
+            || self.model.pending_resize.is_some()
+            || self.model.pending_camera.is_some()
+            || self.sidebar_drag.is_some()
+            || self.display_pointer.is_some()
+            || self.dock_gesture.is_some()
+            || self.tab_drag_active()
+            || self.show_recovery
+            || self.show_keyboard_help
+            || self.settings.is_some()
+            || self.palette.is_some()
+            || self.scroll_pending()
+            || self
+                .camera_queue
+                .as_ref()
+                .is_some_and(|q| q.remaining(Instant::now()).is_some())
+        {
+            return None;
+        }
+        let campaign = self.campaign.as_ref()?;
+        let workspace = self.workspace.as_ref()?;
+        if campaign.id != workspace.campaign_id {
+            return None;
+        }
+        Some(SplitPointerScope {
+            generation: self.generation,
+            mode_generation: self.mode_generation,
+            campaign_id: campaign.id.clone(),
+            campaign_revision: self.revision,
+            path: self.active_path.clone(),
+            workspace_revision: workspace.workspace_revision,
+            layout_id: workspace.state.active_layout,
+            split_id,
+            accepted: workspace.state.working.tree.split_ratio(split_id)?,
+        })
+    }
+
+    pub(crate) fn split_pointer_active(&self) -> bool {
+        self.split_pointer_drag.is_some()
+    }
+
+    pub(crate) fn split_pointer_active_for(&self, split_id: Id) -> bool {
+        self.split_pointer_drag
+            .as_ref()
+            .is_some_and(|drag| drag.scope.split_id == split_id)
+    }
+
+    pub(crate) fn split_render_ratio(&self, split_id: Id, accepted: f64) -> f32 {
+        self.split_pointer_drag
+            .as_ref()
+            .filter(|drag| {
+                drag.scope.split_id == split_id
+                    && self.split_pointer_scope(split_id).as_ref() == Some(&drag.scope)
+            })
+            .map_or_else(
+                || self.model.split_ratio(split_id, accepted),
+                |drag| drag.ratio,
+            )
+    }
+
+    pub(crate) fn split_bounds(&self, available: f32) -> (f32, f32) {
+        split_ratio_bounds(available)
+    }
+
+    pub(crate) fn pointer_split_resize(
+        &mut self,
+        scope: Option<&SplitPointerScope>,
+        axis: crate::workspace::Axis,
+        available: f32,
+        drag: &mut rune::Drag,
+        tx: &mut Tx,
+    ) {
+        let Some(id) = sidebar::gesture_id(drag) else {
+            tx.live_only();
+            return;
+        };
+        let current = scope.and_then(|scope| self.split_pointer_scope(scope.split_id));
+        if scope.is_none() || current.as_ref() != scope || drag.cancelled() {
+            if self.split_pointer_drag.as_ref().is_some_and(|d| d.id == id) {
+                self.split_pointer_drag = None;
+            } else {
+                tx.live_only();
+            }
+            return;
+        }
+        let scope = scope.expect("current split scope");
+        match drag.phase {
+            rune::Phase::Down
+                if self.split_pointer_drag.is_none()
+                    && available.is_finite()
+                    && available > 0.0 =>
+            {
+                self.split_pointer_drag = Some(SplitPointerDrag {
+                    id,
+                    scope: scope.clone(),
+                    available,
+                    axis,
+                    ratio: split_ratio_clamped(scope.accepted as f32, available),
+                });
+            }
+            rune::Phase::Move | rune::Phase::Up => {
+                if !self
+                    .split_pointer_drag
+                    .as_ref()
+                    .is_some_and(|d| d.id == id && &d.scope == scope && d.axis == axis)
+                {
+                    tx.live_only();
+                    return;
+                }
+                let mut pending = self.split_pointer_drag.take().expect("exact gesture");
+                // The captured pointer's travel is in the original container
+                // points. A resized/remounted container is a new gesture.
+                if !available.is_finite() || (available - pending.available).abs() > 0.5 {
+                    return;
+                }
+                let delta = match axis {
+                    crate::workspace::Axis::Horizontal => {
+                        if drag.direction() == rune::Direction::Rtl {
+                            -drag.dx
+                        } else {
+                            drag.dx
+                        }
+                    }
+                    crate::workspace::Axis::Vertical => drag.dy,
+                };
+                if !delta.is_finite() {
+                    return;
+                }
+                pending.ratio = split_ratio_clamped(
+                    split_ratio_clamped(scope.accepted as f32, pending.available)
+                        + delta / pending.available,
+                    pending.available,
+                );
+                if drag.phase == rune::Phase::Move {
+                    self.split_pointer_drag = Some(pending);
+                    tx.instant();
+                    return;
+                }
+                // Release only. No pending Model preview ever existed; no
+                // timer, flush, Stop, or stale mouse-up can commit one.
+                let ratio = f64::from(pending.ratio);
+                if delta.abs() < f32::EPSILON || (ratio - scope.accepted).abs() < 1e-6 {
+                    return;
+                }
+                let scope = pending.scope;
+                if let Err(error) = self.submit_inner(
+                    Box::new(move |model| {
+                        if !scope.matches(model) {
+                            return Err(
+                                "Split resize scope changed before release submission.".into()
+                            );
+                        }
+                        model.apply_workspace(WorkspaceAction::Resize {
+                            split_id: scope.split_id,
+                            ratio,
+                        })
+                    }),
+                    false,
+                    false,
+                ) {
+                    self.model.status = error;
+                }
+            }
+            _ => tx.live_only(),
+        }
+    }
+
     pub fn preview_split_resize(&mut self, split_id: Id, ratio: f32, tx: &mut Tx) {
-        if self.blocked() {
+        // This path is now only keyboard/assistive adjustment. Keep the
+        // existing debounce and keyboard-only focus lease unchanged.
+        if self.blocked() || self.split_pointer_drag.is_some() {
             return;
         }
         if self
@@ -25878,6 +26117,12 @@ impl State {
             self.sidebar_drag = None;
             changed = true;
         }
+        if self.split_pointer_drag.as_ref().is_some_and(|drag| {
+            self.split_pointer_scope(drag.scope.split_id).as_ref() != Some(&drag.scope)
+        }) {
+            self.split_pointer_drag = None;
+            changed = true;
+        }
         if self.settings.is_some() && !self.settings_valid() {
             // External invalidation must not move focus into replacement state.
             self.settings = None;
@@ -26079,6 +26324,7 @@ impl State {
         // that claim; the release wakes this loop and timers remain due.
         if self.busy()
             || self.sidebar_drag.is_some()
+            || self.split_pointer_drag.is_some()
             || self.display_pointer.is_some()
             || self.dock_gesture.is_some()
             || self.tab_drag_active()
