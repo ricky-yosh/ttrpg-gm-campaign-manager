@@ -1,17 +1,43 @@
 name: Native macOS engineering build
 
-# Linux remains the first release platform. This manually requested job
-# prepares a native Apple Silicon build, not a signed/distributable release.
+# Local-use Apple Silicon engineering evidence, not a signed/distributable
+# release or physical Mac/projector qualification.
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/**'
+      - 'apps/campaign-native/**'
+      - 'scripts/stage-macos-native.py'
+      - 'scripts/test-stage-macos-native.py'
+      - 'scripts/verify-linux-native-stage.py'
+      - 'scripts/verify-campaign-backup-copy.py'
+      - 'scripts/test-verify-campaign-backup-copy.py'
+      - 'scripts/benchmark-headless-map.py'
+      - 'scripts/benchmark-image-snapshot-memory.py'
+      - 'scripts/test-benchmark-platform-memory.py'
+      - '.github/workflows/native-macos.yml'
 
 permissions:
   contents: read
 
+concurrency:
+  group: native-macos-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   macos:
     runs-on: macos-15
-    timeout-minutes: 90
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Provisional engineering target. This is not a tested minimum OS
+      # promise; verify both Mach-O load commands and actual owner hardware.
+      MACOSX_DEPLOYMENT_TARGET: '15.0'
     steps:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@v1
@@ -19,35 +45,96 @@ jobs:
           toolchain: 1.100.1
           components: rustfmt, clippy
           cache: false
-      - name: Confirm native Apple Silicon runner
-        run: test "$(uname -m)" = arm64
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Confirm native Apple Silicon runner and pin build inputs
+        run: |
+          test "$(uname -m)" = arm64
+          test -z "$(git status --porcelain)"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git rev-parse HEAD > "$RUNNER_TEMP/campaign-source.txt"
+          {
+            sw_vers
+            uname -m
+            xcode-select -p
+            xcodebuild -version
+            xcrun --sdk macosx --show-sdk-path
+            xcrun --sdk macosx --show-sdk-version
+            xcrun clang --version
+            rustc -vV
+            rustc --print deployment-target
+            cargo -V
+            python3 -V
+            echo "MACOSX_DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET"
+            shasum -a 256 Cargo.lock apps/campaign-native/Cargo.lock
+          } | tee "$RUNNER_TEMP/campaign-build-inputs.txt"
       - name: Test and lint headless workspace
         run: |
           cargo fmt --all -- --check
+          cargo test --workspace --locked
           cargo test --workspace --all-features --locked
+          cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - name: Verify portable packaging and copied-package tooling
+        run: |
+          python3 scripts/test-stage-macos-native.py
+          python3 scripts/test-verify-campaign-backup-copy.py
+          python3 scripts/test-benchmark-platform-memory.py
       - name: Build optimized default-off host
-        run: cargo build -p campaign-cli --bin campaign --release --locked --no-default-features --message-format=json > "$RUNNER_TEMP/campaign-host-build.jsonl"
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/campaign-headless-release
+        run: |
+          test -z "$(git status --porcelain)"
+          test "$(git rev-parse HEAD)" = "$(cat "$RUNNER_TEMP/campaign-source.txt")"
+          test ! -e "$CARGO_TARGET_DIR"
+          cargo build -p campaign-cli --bin campaign --release --locked --no-default-features --message-format=json > "$RUNNER_TEMP/campaign-host-build.jsonl"
       - name: Test and lint native workspace
         env:
-          CAMPAIGN_HOST: ${{ github.workspace }}/target/release/campaign
+          CAMPAIGN_HOST: ${{ runner.temp }}/campaign-headless-release/release/campaign
         run: |
           cargo fmt --manifest-path apps/campaign-native/Cargo.toml --all -- --check
           cargo test --manifest-path apps/campaign-native/Cargo.toml --locked
           cargo test --manifest-path apps/campaign-native/Cargo.toml --all-features --locked
+          cargo clippy --manifest-path apps/campaign-native/Cargo.toml --all-targets --locked -- -D warnings
           cargo clippy --manifest-path apps/campaign-native/Cargo.toml --all-targets --all-features --locked -- -D warnings
       - name: Build optimized default-off native GUI
-        run: cargo build --manifest-path apps/campaign-native/Cargo.toml --bin campaign-native --release --locked --no-default-features --message-format=json > "$RUNNER_TEMP/campaign-native-build.jsonl"
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/campaign-gui-release
+        run: |
+          test -z "$(git status --porcelain)"
+          test "$(git rev-parse HEAD)" = "$(cat "$RUNNER_TEMP/campaign-source.txt")"
+          test ! -e "$CARGO_TARGET_DIR"
+          cargo build --manifest-path apps/campaign-native/Cargo.toml --bin campaign-native --release --locked --no-default-features --message-format=json > "$RUNNER_TEMP/campaign-native-build.jsonl"
       - name: Stage unsigned app and verify synthetic CLI lifecycle
         run: |
           python3 scripts/stage-macos-native.py \
             --host-log "$RUNNER_TEMP/campaign-host-build.jsonl" \
             --native-log "$RUNNER_TEMP/campaign-native-build.jsonl" \
+            --source-revision "$(cat "$RUNNER_TEMP/campaign-source.txt")" \
+            --expected-deployment-target "$MACOSX_DEPLOYMENT_TARGET" \
             --output "$RUNNER_TEMP/campaign-macos"
+      - name: Verify actual output schemas using staged optimized host
+        run: |
+          export TMPDIR="$(cd "$RUNNER_TEMP" && pwd -P)"
+          python3 -m venv "$RUNNER_TEMP/campaign-schema-venv"
+          "$RUNNER_TEMP/campaign-schema-venv/bin/pip" install jsonschema==4.26.0
+          CAMPAIGN_HOST="$RUNNER_TEMP/campaign-macos/Campaign GM.app/Contents/MacOS/campaign" \
+            "$RUNNER_TEMP/campaign-schema-venv/bin/python" crates/campaign-cli/tests/verify_output_schemas.py \
+            | tee "$RUNNER_TEMP/campaign-schema-results.txt"
+          python3 scripts/stage-macos-native.py --verify-stage "$RUNNER_TEMP/campaign-macos"
       - name: Archive exact modes and artifact hashes
         run: |
+          export COPYFILE_DISABLE=1
           tar -czf "$RUNNER_TEMP/campaign-macos-unsigned.tar.gz" -C "$RUNNER_TEMP" campaign-macos
-          shasum -a 256 "$RUNNER_TEMP/campaign-macos-unsigned.tar.gz" > "$RUNNER_TEMP/campaign-macos-unsigned.tar.gz.sha256"
+          mkdir "$RUNNER_TEMP/campaign-archive-check"
+          tar -xpf "$RUNNER_TEMP/campaign-macos-unsigned.tar.gz" -C "$RUNNER_TEMP/campaign-archive-check"
+          python3 scripts/stage-macos-native.py --verify-stage "$RUNNER_TEMP/campaign-archive-check/campaign-macos"
+          (
+            cd "$RUNNER_TEMP"
+            shasum -a 256 campaign-macos-unsigned.tar.gz > campaign-macos-unsigned.tar.gz.sha256
+            shasum -a 256 -c campaign-macos-unsigned.tar.gz.sha256
+          )
       - uses: actions/upload-artifact@v4
         with:
           name: macos-arm64-unsigned-engineering-stage
@@ -56,4 +143,7 @@ jobs:
             ${{ runner.temp }}/campaign-macos-unsigned.tar.gz.sha256
             ${{ runner.temp }}/campaign-host-build.jsonl
             ${{ runner.temp }}/campaign-native-build.jsonl
+            ${{ runner.temp }}/campaign-source.txt
+            ${{ runner.temp }}/campaign-build-inputs.txt
+            ${{ runner.temp }}/campaign-schema-results.txt
           if-no-files-found: error

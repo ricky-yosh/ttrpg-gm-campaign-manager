@@ -15,7 +15,9 @@ import os
 from pathlib import Path
 import platform
 import plistlib
+import re
 import shutil
+import stat
 import subprocess
 import tempfile
 
@@ -23,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 APP = "Campaign GM.app"
 NATIVE = "campaign-native"
 HOST = "campaign"
+FORMAT = "campaign-native-macos-stage-v2"
 PAYLOAD = (
     f"{APP}/Contents/Info.plist",
     f"{APP}/Contents/MacOS/{HOST}",
@@ -35,6 +38,25 @@ PAYLOAD = (
 def digest(path: Path) -> str:
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def unused_destination(requested: Path) -> Path:
+    """Use the canonical existing parent, never follow a final symlink."""
+    requested = requested.expanduser()
+    if (requested.name in ("", ".", "..")
+            or any(part.lower().endswith(".campaign") for part in requested.absolute().parts)):
+        raise ValueError("Choose an unused directory outside campaign packages")
+    parent = requested.parent.resolve(strict=True)
+    if not parent.is_dir():
+        raise ValueError("Choose an unused directory in an existing folder")
+    if any(directory.suffix.lower() == ".campaign"
+           or os.path.lexists(directory / "campaign.sqlite")
+           for directory in (parent, *parent.parents)):
+        raise ValueError("Resolved parent is inside a campaign package")
+    destination = parent / requested.name
+    if os.path.lexists(destination):
+        raise FileExistsError("Output already exists")
+    return destination
 
 
 def release_artifact(log: Path, expected: str) -> Path:
@@ -54,6 +76,10 @@ def release_artifact(log: Path, expected: str) -> Path:
     if len(binaries) != 1 or binaries[0]["target"]["name"] != expected:
         raise ValueError(f"Expected exactly the {expected} binary artifact")
     artifact = binaries[0]
+    expected_manifest = ROOT / ("crates/campaign-cli/Cargo.toml" if expected == HOST
+                                else "apps/campaign-native/Cargo.toml")
+    if Path(artifact.get("manifest_path", "")).resolve() != expected_manifest.resolve():
+        raise ValueError(f"{expected} was not built from this checkout's manifest")
     profile = artifact["profile"]
     if (artifact.get("fresh") is not False or artifact["features"] or profile["opt_level"] != "3"
             or profile["debug_assertions"] or profile["test"]):
@@ -62,6 +88,76 @@ def release_artifact(log: Path, expected: str) -> Path:
     if path.is_symlink() or not path.is_file() or not os.access(path, os.X_OK):
         raise ValueError(f"{expected} is not a regular executable")
     return path.resolve()
+
+
+def version_tuple(version: str) -> tuple[int, int, int]:
+    if not re.fullmatch(r"[0-9]+\.[0-9]+(?:\.[0-9]+)?", version):
+        raise ValueError(f"Invalid macOS version: {version!r}")
+    components = [int(part) for part in version.split(".")]
+    return tuple(components + [0] * (3 - len(components)))
+
+
+def macho_versions(output: str) -> dict:
+    """Read the one macOS LC_BUILD_VERSION record from a thin executable."""
+    if len(re.findall(r"^\s*cmd\s+LC_BUILD_VERSION\s*$", output, re.M)) != 1:
+        raise ValueError("Expected one LC_BUILD_VERSION load command")
+    platform_names = re.findall(r"^\s*platform\s+(\S+)\s*$", output, re.M)
+    minimums = re.findall(r"^\s*minos\s+(\S+)\s*$", output, re.M)
+    sdks = re.findall(r"^\s*sdk\s+(\S+)\s*$", output, re.M)
+    if ([name.upper() for name in platform_names] != ["MACOS"]
+            or len(minimums) != 1 or len(sdks) != 1):
+        raise ValueError("Expected a single macOS platform/minimum/SDK record")
+    if version_tuple(minimums[0]) > version_tuple(sdks[0]):
+        raise ValueError("Mach-O minimum OS exceeds build SDK")
+    return {"minimumOS": minimums[0], "sdk": sdks[0]}
+
+
+def capture(*command: str, cwd: Path = ROOT) -> str:
+    return subprocess.check_output(command, cwd=cwd, text=True, timeout=30).strip()
+
+
+def inspect_macho(binary: Path, arch: str, requested_target: str | None) -> dict:
+    description = capture("file", "-b", str(binary))
+    architectures = capture("xcrun", "lipo", "-archs", str(binary)).split()
+    if "Mach-O" not in description or "executable" not in description or architectures != [arch]:
+        raise ValueError("Expected one native-architecture Mach-O executable slice")
+    load_commands = capture("xcrun", "vtool", "-show-build", str(binary))
+    versions = macho_versions(load_commands)
+    if (requested_target is not None
+            and version_tuple(versions["minimumOS"]) != version_tuple(requested_target)):
+        raise ValueError(f"{binary.name} load command disagrees with requested deployment target")
+    linked_libraries = capture("xcrun", "otool", "-L", str(binary)).splitlines()[1:]
+    if not linked_libraries:
+        raise ValueError("Expected Mach-O linked library evidence")
+    signature = subprocess.run(
+        ["codesign", "-d", "--verbose=2", str(binary)],
+        capture_output=True, text=True, timeout=30,
+    )
+    return {
+        "architecture": arch,
+        **versions,
+        "sha256": digest(binary),
+        "linkedLibraries": [line.strip() for line in linked_libraries],
+        # Apple Silicon linkers may add an ad-hoc signature. The stage still
+        # has no Developer ID signing/notarization qualification.
+        "signatureInspection": {"exitCode": signature.returncode,
+                                "output": (signature.stdout + signature.stderr).strip()},
+    }
+
+
+def checkout_revision(expected: str | None) -> str:
+    if capture("git", "status", "--porcelain"):
+        raise ValueError("Build from a clean committed checkout")
+    revision = capture("git", "rev-parse", "HEAD")
+    if expected is not None and revision != expected:
+        raise ValueError("Checkout revision does not match the pre-build revision")
+    return revision
+
+
+def file_entry(destination: Path, name: str) -> dict:
+    path = destination / name
+    return {"name": name, "bytes": path.stat().st_size, "sha256": digest(path),
+            "mode": f"{stat.S_IMODE(path.stat().st_mode):04o}"}
 
 
 def stage_files(destination: Path, host: Path, native: Path, metadata: dict) -> None:
@@ -80,27 +176,33 @@ def stage_files(destination: Path, host: Path, native: Path, metadata: dict) -> 
         "CFBundleShortVersionString": "0.1.0",
         "CFBundleVersion": "0.1.0",
         "NSHighResolutionCapable": True,
+        "LSMinimumSystemVersion": metadata["bundleMinimumOS"],
     }))
     shutil.copyfile(ROOT / "LICENSE", destination / "LICENSE")
     (destination / "README.txt").write_text(
         "Local unsigned macOS engineering stage only. Not an installer or redistribution artifact.\n"
         "Both sibling executables must remain inside the app bundle.\n"
         "Use synthetic campaigns or independently verified copies only.\n"
-        "Signing, notarization, deployment target, file association and physical output are unqualified.\n",
+        "The bundle minimum OS is derived from load commands, not a tested support promise.\n"
+        "Signing, notarization, file association and physical output are unqualified.\n",
         encoding="utf-8",
     )
+    for name in PAYLOAD:
+        if not name.startswith(f"{APP}/Contents/MacOS/"):
+            (destination / name).chmod(0o644)
     manifest = {
-        "format": "campaign-native-macos-stage-v1",
+        "format": FORMAT,
         "releaseStatus": "local-unsigned-staging-only",
         "build": metadata,
-        "files": [{"name": name, "bytes": (destination / name).stat().st_size,
-                   "sha256": digest(destination / name)} for name in PAYLOAD],
+        "files": [file_entry(destination, name) for name in PAYLOAD],
     }
     (destination / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     (destination / "SHA256SUMS").write_text("".join(
         f"{digest(destination / name)}  {name}\n"
         for name in (*PAYLOAD, "manifest.json")
     ))
+    for name in ("manifest.json", "SHA256SUMS"):
+        (destination / name).chmod(0o644)
 
 
 def verify_stage(destination: Path) -> None:
@@ -116,20 +218,28 @@ def verify_stage(destination: Path) -> None:
     if any(not (p.is_file() or p.is_dir()) for p in entries):
         raise ValueError("Unexpected stage file type")
     manifest = json.loads((destination / "manifest.json").read_text())
-    assert manifest["format"] == "campaign-native-macos-stage-v1"
+    assert manifest["format"] == FORMAT
     assert manifest["releaseStatus"] == "local-unsigned-staging-only"
-    assert manifest["files"] == [
-        {"name": name, "bytes": (destination / name).stat().st_size,
-         "sha256": digest(destination / name)} for name in PAYLOAD
-    ]
+    assert manifest["files"] == [file_entry(destination, name) for name in PAYLOAD]
     assert (destination / "SHA256SUMS").read_text() == "".join(
         f"{digest(destination / name)}  {name}\n"
         for name in (*PAYLOAD, "manifest.json")
     )
     bundle = destination / APP / "Contents"
-    assert plistlib.loads((bundle / "Info.plist").read_bytes())["CFBundleExecutable"] == NATIVE
-    for name in (HOST, NATIVE):
-        assert (bundle / "MacOS" / name).stat().st_mode & 0o777 == 0o755
+    plist = plistlib.loads((bundle / "Info.plist").read_bytes())
+    assert plist["CFBundleExecutable"] == NATIVE
+    build = manifest["build"]
+    assert plist["LSMinimumSystemVersion"] == build["bundleMinimumOS"]
+    assert set(build["binaries"]) == {HOST, NATIVE}
+    for name, binary in build["binaries"].items():
+        assert binary["sha256"] == digest(bundle / "MacOS" / name)
+        assert binary["architecture"] == build["architecture"]
+        assert version_tuple(binary["minimumOS"]) <= version_tuple(binary["sdk"])
+    assert version_tuple(plist["LSMinimumSystemVersion"]) == max(
+        version_tuple(binary["minimumOS"]) for binary in build["binaries"].values())
+    for name in (*PAYLOAD, "manifest.json", "SHA256SUMS"):
+        expected_mode = 0o755 if name.startswith(f"{APP}/Contents/MacOS/") else 0o644
+        assert stat.S_IMODE((destination / name).stat().st_mode) == expected_mode
 
 
 def smoke_host(host: Path) -> None:
@@ -165,35 +275,57 @@ def smoke_host(host: Path) -> None:
 
 
 def main() -> None:
-    if not __debug__ or platform.system() != "Darwin":
-        raise SystemExit("Stage requires native macOS and enabled Python assertions")
+    if not __debug__:
+        raise SystemExit("Stage requires enabled Python assertions")
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--host-log", required=True, type=Path)
-    parser.add_argument("--native-log", required=True, type=Path)
-    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--host-log", type=Path)
+    parser.add_argument("--native-log", type=Path)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--source-revision", help="Clean HEAD recorded before either build")
+    parser.add_argument("--expected-deployment-target", help="Expected minimum OS in both Mach-O files")
+    parser.add_argument("--verify-stage", type=Path, help="Verify the extracted payload bytes and modes only")
     args = parser.parse_args()
-    target = args.output.absolute()
-    if any(part.lower().endswith(".campaign") for part in target.parts) or target.exists():
-        raise ValueError("Choose an unused directory outside campaign packages")
-    parent = target.parent.resolve(strict=True)
-    if any(part.lower().endswith(".campaign") for part in parent.parts):
-        raise ValueError("Resolved parent is a campaign package")
-    if subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT, text=True):
-        raise ValueError("Build from a clean committed checkout")
+    if args.verify_stage is not None:
+        if any(value is not None for value in (args.host_log, args.native_log, args.output,
+                                               args.source_revision, args.expected_deployment_target)):
+            parser.error("--verify-stage must be used alone")
+        verify_stage(args.verify_stage)
+        print("Stage payload bytes and modes PASS (not Mach-O or GUI execution evidence)")
+        return
+    if not all((args.host_log, args.native_log, args.output)):
+        parser.error("staging requires --host-log, --native-log and --output")
+    if platform.system() != "Darwin":
+        raise SystemExit("Stage requires native macOS")
+    target = unused_destination(args.output)
+    parent = target.parent
+    revision = checkout_revision(args.source_revision)
     host, native = release_artifact(args.host_log, HOST), release_artifact(args.native_log, NATIVE)
+    if host == native or host.samefile(native):
+        raise ValueError("The host and native executable must be separate build artifacts")
     arch = platform.machine()
-    for binary in (host, native):
-        description = subprocess.check_output(["file", "-b", str(binary)], text=True)
-        if "Mach-O" not in description or arch not in description:
-            raise ValueError("Expected native-architecture Mach-O executable")
-        subprocess.run(["otool", "-L", str(binary)], check=True)
+    if arch not in ("arm64", "x86_64"):
+        raise ValueError("Unsupported macOS build architecture")
+    binaries = {name: inspect_macho(binary, arch, args.expected_deployment_target)
+                for name, binary in ((HOST, host), (NATIVE, native))}
+    minimum = max((info["minimumOS"] for info in binaries.values()), key=version_tuple)
     metadata = {
-        "sourceRevision": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
+        "sourceRevision": revision,
+        "preBuildRevisionProvided": args.source_revision is not None,
         "architecture": arch,
         "profile": "release",
         "observedCargoArtifactFeatures": [],
-        "cargo": subprocess.check_output(["cargo", "-V"], text=True).strip(),
-        "rustc": subprocess.check_output(["rustc", "-vV"], text=True).strip(),
+        "cargo": capture("cargo", "-V"),
+        "rustc": capture("rustc", "-vV"),
+        "buildOS": capture("sw_vers"),
+        "xcodeSelectPath": capture("xcode-select", "-p"),
+        "sdkPath": capture("xcrun", "--sdk", "macosx", "--show-sdk-path"),
+        "sdkVersion": capture("xcrun", "--sdk", "macosx", "--show-sdk-version"),
+        "clang": capture("xcrun", "clang", "--version"),
+        "deploymentTargetEnvironment": os.environ.get("MACOSX_DEPLOYMENT_TARGET"),
+        "requestedDeploymentTarget": args.expected_deployment_target,
+        "bundleMinimumOS": minimum,
+        "binaries": binaries,
+        "notarizationQualified": False,
         "lockfileSha256": {"headless": digest(ROOT / "Cargo.lock"),
                            "native": digest(ROOT / "apps/campaign-native/Cargo.lock")},
         "buildLogSha256": {"headless": digest(args.host_log), "native": digest(args.native_log)},
@@ -202,10 +334,16 @@ def main() -> None:
         candidate = Path(temporary) / "manager"
         stage_files(candidate, host, native, metadata)
         verify_stage(candidate)
+        subprocess.run(["plutil", "-lint", str(candidate / APP / "Contents" / "Info.plist")], check=True)
+        for name, info in binaries.items():
+            assert digest(candidate / APP / "Contents" / "MacOS" / name) == info["sha256"]
         smoke_host(candidate / APP / "Contents" / "MacOS" / HOST)
         verify_stage(candidate)
+        checkout_revision(revision)
         # Destination is freshly created exclusively, then the verified payload
         # is installed from the private same-filesystem staging directory.
+        if unused_destination(target) != target:
+            raise ValueError("Stage destination changed before publication")
         target.mkdir()
         for entry in candidate.iterdir():
             entry.rename(target / entry.name)

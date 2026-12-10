@@ -156,7 +156,7 @@ class Client:
 
 def main():
     with tempfile.TemporaryDirectory(prefix="campaign-output-schemas-") as tmp:
-        directory = Path(tmp)
+        directory = Path(tmp).resolve()
         source = str(directory / "source.campaign")
         copy_path = str(directory / "copy.campaign")
         draft_path = str(directory / "draft.campaign-recovery.json")

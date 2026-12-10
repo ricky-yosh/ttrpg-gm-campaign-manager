@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Linux synthetic image-heavy Open comparison for exact headless binaries.
+"""Synthetic image-heavy Open comparison for exact headless binaries.
 
-Captures the host's VmRSS and VmHWM immediately after compact Open, before
-any full read. These are observations, not portable performance assertions.
+Captures Linux VmRSS/VmHWM or macOS current resident KiB immediately after
+compact Open, before any full read. Peak RSS is not available through macOS ps.
+These are observations, not cross-platform performance assertions.
 The seed and all trial packages are new, disposable, and never owner data.
 """
 import argparse
@@ -10,6 +11,8 @@ import hashlib
 import importlib.util
 import json
 import os
+import platform
+import subprocess
 from pathlib import Path
 import shutil
 import statistics
@@ -29,7 +32,18 @@ def manifest(path):
     return {str(f.relative_to(path)): digest_file(f) for f in files if f.is_file()}
 
 
-def status_memory(pid):
+def status_memory(pid, system=None):
+    system = system or platform.system()
+    if system == 'Darwin':
+        # BSD ps rss is resident set size in 1024-byte units. The child
+        # remains open during sampling; do not report a fabricated peak.
+        sample = subprocess.run(['/bin/ps', '-p', str(pid), '-o', 'rss='],
+                                check=True, capture_output=True, text=True,
+                                timeout=5).stdout.strip()
+        assert sample.isdecimal() and int(sample) > 0
+        return {'VmRSSKiB': int(sample)}
+    if system != 'Linux':
+        raise ValueError(f'Unsupported memory reporting on {system}')
     rows = dict(line.split(':', 1) for line in Path(f'/proc/{pid}/status').read_text().splitlines() if ':' in line)
     result = {}
     for field in ('VmRSS', 'VmHWM'):
@@ -42,7 +56,10 @@ def status_memory(pid):
 
 def main():
     assert __debug__, 'assertions required'
-    assert Path('/proc/self/status').is_file(), 'Linux /proc required'
+    system = platform.system()
+    assert system in ('Linux', 'Darwin'), 'Linux or macOS required'
+    if system == 'Linux':
+        assert Path('/proc/self/status').is_file(), 'Linux /proc required'
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('baseline', type=Path)
     p.add_argument('candidate', type=Path)
@@ -130,7 +147,7 @@ def main():
                 with seed.Host(host_path, env) as host:
                     overview, measurement = host.call('campaign.open', path=str(package), expectedRevision=0,
                                                        responseView='overview')
-                    memory = status_memory(host.process.pid)
+                    memory = status_memory(host.process.pid, system)
                     assert overview['revision'] == 1 and not overview['dirty']
                     assert overview['path'] == str(package) and overview['view'] == 'overview'
                     assert overview['campaign']['id'] == campaign_id
@@ -162,14 +179,15 @@ def main():
                 # Keep every trial package and all receipts for independent review.
                 assert hashes[kind] == digest_file(host_path)
         assert manifest(source) == source_manifest and helper_hash == digest_file(helper)
+    fields = ('wireMs', 'VmRSSKiB', 'VmHWMKiB') if system == 'Linux' else ('wireMs', 'VmRSSKiB')
     medians = {kind: {field: statistics.median(row[field] for row in rows if row['binary'] == kind)
-                      for field in ('wireMs', 'VmRSSKiB', 'VmHWMKiB')}
+                      for field in fields}
                for kind in hosts}
     report = {'hostSha256': hashes, 'seedHelperSha256': helper_hash,
               'seedPackageManifest': source_manifest, 'sourceUnchanged': True,
               'overview': expected_overview, 'mapSummary': expected_summaries,
               'rows': rows, 'medians': medians,
-              'scope': 'Linux synthetic compact Open, immediate child /proc VmRSS/VmHWM; no physical budget claim'}
+              'scope': ('Linux synthetic compact Open, immediate child /proc VmRSS/VmHWM' if system == 'Linux' else 'macOS synthetic compact Open, immediate child ps rss; peak unavailable') + '; no physical budget claim'}
     (out / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(medians, indent=2))
 

@@ -24,3 +24,13 @@ Assessment, not measured macOS results, at `dcf54a1`. “Likely” means shared 
 | Puzzle execution, unrelated unfinished features, legacy retirement (E6) | Open product decisions/gaps, not a port workaround | Preserve scope and data; approve explicit deferrals/runtime separately; never ship arbitrary plugin execution implicitly | Not estimated | Owner decisions and independent release/cutover gates |
 
 Every A/B/M/D/E requirement group from the existing [40-ID parity assessment](../native-parity-requirements-status.md) is mapped; the underlying statuses remain unchanged. Map tools and rich editing need physical input tests even when their data models compile unchanged. Public distribution is not required for the first local-use proof, but signing, notices and support commitments must be evaluated before distribution. No native macOS measurements or hardware claims are made here.
+
+## Implementation evidence — rust/macos-port
+
+The rows above remain the baseline research estimates; the status below records actual implementation and verification without claiming native macOS qualification.
+
+| Slice | Evidence / disposition | Remaining macOS acceptance |
+|---|---|---|
+| Portable build and packaging (A6/E5) | Hardened the existing stage (native thin Mach-O and min-version checks, source revision and platform/tool metadata, exact stage bytes/modes, canonical unused non-campaign destination); workflow provisions provisional macOS 15 arm64, locked default/all feature checks and exact optimized schema host, fresh independent targets, archive unpack verification. Seven stager and four backup-verifier portable tests passed, independent review fixed destination aliases/dangling symlinks. | Actual native run, exact Mach-O parsing, Finder launch and signed distribution remain untested. No job dispatched or artifact built. |
+| Benchmark portability (M10/E4) | Darwin `ru_maxrss` normalized from bytes; child current RSS read from BSD ps (no invented HWM); Linux /proc unchanged. Three platform fixtures and three existing compact-loading helper tests passed. | Real native process memory, GUI performance and representative campaign measurements. |
+| Schema verification (A5/A6) | Canonicalize temporary root for Darwin /var aliases. Exact previous optimized Linux host produced 397 actual valid results across all 142 published schemas with current harness (host product source unchanged). | Run on actual staged macOS host. |
