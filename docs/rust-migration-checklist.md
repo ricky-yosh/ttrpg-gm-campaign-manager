@@ -185,19 +185,24 @@ historical receipt detail and earlier references.
   passed 635 native tests (two ignored), 332 headless tests, both strict
   Clippy/format checks and the exact real held-heartbeat journey.
   These are independently verified isolated product slices; on combined
-  source `a568047` both format checks pass, and a new clean optimized
-  stage and complete combined-source acceptance remain separate gates.
+  source `a568047` both format checks pass, and a [new clean optimized
+  stage](native-a568047-optimized-stage-proof.md) completed with packaged
+  synthetic startup and schema qualification. Complete combined-source
+  acceptance remains a separate gate.
   The unchanged optimized host validated 397 actual successful CLI results
   against all 142 advertised schemas in a fresh run.
   The current registry has 127 cases, not a whole-current pass. Earlier frozen
   aggregates remain nonpassing (107 cases: 101 pass; 110 cases: 103 pass;
   [113 cases: 104 pass](native-regression-dispositions.md#separately-frozen-7387368-113-case-registry--in-progress-targeted-dispositions)).
-  The latest completed clean optimized stage is frozen product
-  [81298de, all 29 focused passes](native-81298de-optimized-stage-proof.md).
+  The latest completed clean optimized stage is combined product
+  [a568047](native-a568047-optimized-stage-proof.md), with packaged CLI/GUI
+  startup and 398 actual schema-validated results. The previous immutable
+  product [81298de passed all 29 focused cases](native-81298de-optimized-stage-proof.md).
   A first stage stopped at its disk reserve safeguard; the separate clean retry
   built successfully, validated 400 actual CLI outputs against all 142 schemas,
   and completed focused qualification. The later mixed editor and Traits
-  changes have not yet completed optimized qualification. The [large aggregate
+  changes are included in the newer clean build; full grouped optimized
+  acceptance remains ongoing. The [large aggregate
   transport fix](native-large-aggregate-transport-proof.md) verifies valid
   image-bearing campaigns beyond the former 128 MiB response limit. None
   of these checks establishes all parity or release gates complete.

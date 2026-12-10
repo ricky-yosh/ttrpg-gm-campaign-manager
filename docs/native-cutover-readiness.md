@@ -1,6 +1,6 @@
 # Native Rust migration — cutover readiness
 
-**Cutover remains gated: do not retire the legacy app or treat the native candidate as a qualified public release.** PR #1 contains the Rust native migration and large aggregate transport correction; the separate `rust/native-consolidation` branch improves architecture, documentation and verification without merging. The local `rust/native-parity` follow-up extends parity and performance; it is not merged or released. Original campaigns and the React/Tauri behavioral reference are preserved. The most recent completed clean optimized product stage and its 29 focused passing cases are recorded in the [81298de stage proof](native-81298de-optimized-stage-proof.md); earlier optimized evidence belongs to its own historical pair.
+**Cutover remains gated: do not retire the legacy app or treat the native candidate as a qualified public release.** PR #1 contains the Rust native migration and large aggregate transport correction; the separate `rust/native-consolidation` branch improves architecture, documentation and verification without merging. The local `rust/native-parity` follow-up extends parity and performance; it is not merged or released. Original campaigns and the React/Tauri behavioral reference are preserved. The most recent clean optimized product stage is [a568047](native-a568047-optimized-stage-proof.md), with packaged synthetic startup and schema-consumer checks passed; the preceding [81298de stage proof](native-81298de-optimized-stage-proof.md) has 29 focused passing cases on its historical exact pair.
 
 ## What is verified now
 
@@ -104,7 +104,7 @@ The individually tested final toolbar slice passed 635 native tests
 locked default-off native build, and the real held-heartbeat journey.
 The faction outline passed its own exact-pair registered run. Both
 combined-source format checks pass. These are not a full combined
-candidate verification; a new clean optimized stage is in progress.
+candidate verification; the [new clean optimized stage](native-a568047-optimized-stage-proof.md) passed packaged synthetic startup/sibling checks and 398 CLI results across all 142 advertised schemas. Broader actual acceptance is still in progress.
 
 
 ## Owner decisions and implementation gates
