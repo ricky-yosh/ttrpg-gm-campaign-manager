@@ -178,6 +178,15 @@ historical receipt detail and earlier references.
   [Map lifecycle acceptance](native-map-record-lifecycle-proof.md) passed
   separately and again as a registered case on that newer pair, with exact
   archive, restore, delete confirmation, session-only history and held output.
+  The [canonical faction hierarchy outline](native-faction-hierarchy-outline-proof.md)
+  passed 633 native tests (two ignored), focused root/direct paging and a
+  registered exact-pair synthetic case. The
+  [local layout-name checkpoint correction](native-workspace-heartbeat-guard-proof.md#local-layout-name-input-during-the-exact-checkpoint)
+  passed 635 native tests (two ignored), 332 headless tests, both strict
+  Clippy/format checks and the exact real held-heartbeat journey.
+  These are independently verified isolated product slices; on combined
+  source `a568047` both format checks pass, and a new clean optimized
+  stage and complete combined-source acceptance remain separate gates.
   The unchanged optimized host validated 397 actual successful CLI results
   against all 142 advertised schemas in a fresh run.
   The current registry has 127 cases, not a whole-current pass. Earlier frozen
