@@ -220,7 +220,9 @@ historical receipt detail and earlier references.
   exactly once; the complete v7 narrow/wide, dirty-draft, fallback and fresh-readback journey subsequently passed independent review.
   The subsequent [typed Session metadata recovery](native-session-metadata-recovery-proof.md) passed 673 native tests (two ignored), 332 headless tests, both strict format/Clippy checks and a locked default-off build. The actual independent detached Cancel/Save and corrected Apply/Save paths passed, including exact five-snapshot retention and unchanged source.
   The subsequent [Session Read/Edit checkpoint admission](native-session-mode-guard-proof.md) passed all seven focused checks, 680 native tests (two ignored), 332 headless tests, strict format/Clippy checks, locked default-off build and the full exact v3 actual recovery journey on the corrected product pair.
-  The current registry has 133 cases, not a whole-current pass. Earlier frozen
+  The [complete frozen 22671de registry](native-22671de-final-aggregate-audit.md)
+  observed all 133 cases (126 pass, seven fail), with seven separately
+  passing corrected targeted retests; it is not a whole-current pass. Earlier frozen
   aggregates remain nonpassing (107 cases: 101 pass; 110 cases: 103 pass;
   [113 cases: 104 pass](native-regression-dispositions.md#separately-frozen-7387368-113-case-registry--in-progress-targeted-dispositions);
   [119 original cases: 109 pass](native-regression-dispositions.md#separately-frozen-81298de-119-case-registry--completed-original-run)).
