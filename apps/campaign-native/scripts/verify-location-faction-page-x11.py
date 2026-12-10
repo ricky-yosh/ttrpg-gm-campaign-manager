@@ -294,6 +294,28 @@ def proof():
             def click(key):
                 r=wait(lambda:r if (r:=keyed(key)) and ENABLED in r["states"] else None)
                 do_click(access,r)
+            def click_action_once(key,expected_name):
+                # Wait only on read-only AT-SPI observations until the exact
+                # current element exposes one enabled click action. Reacquire
+                # and compare it immediately before the single DoAction.
+                def actionable():
+                    r=keyed(key)
+                    if (r["id"]!=key or r["name"]!=expected_name or r["role"] not in (BUTTON,37,62) or ENABLED not in r["states"]
+                            or ACTION not in r["interfaces"] or r.get("actions",[]).count("click")!=1):
+                        return None
+                    return r
+                def stable():
+                    first=actionable()
+                    if first is None:return None
+                    second=actionable()
+                    identity=lambda r:(tuple(r["ref"]),r["id"],r["name"],r["role"],tuple(r["actions"]))
+                    if second is None or identity(first)!=identity(second):return None
+                    return second
+                admitted=wait(stable)
+                current=actionable()
+                identity=lambda r:(tuple(r["ref"]),r["id"],r["name"],r["role"],tuple(r["actions"]))
+                assert current is not None and identity(current)==identity(admitted), (key,admitted,current)
+                do_click(access,current)
             def exists(key): return any(r["id"]==key for r in rows())
             def enabled(key): return exists(key) and ENABLED in keyed(key)["states"]
             def color_box(im,name):
@@ -344,7 +366,9 @@ def proof():
             def stage_slot(slot, kind, expected_count, remove=False, cancel=False):
                 method=kind+".update"
                 key="artwork-slot-"+slot
-                local_click(key,lambda:exists("record-artwork-path"),lambda:exists("dossier-public-description") and wire_count(method,sent=True)==expected_count)
+                assert wire_count(method,sent=True)==expected_count
+                click_action_once(key,{"LocationBanner":"Location banner (GM)","LocationImage":"Location image (player-card eligible)","FactionImage":"Faction image (player-card eligible)"}[slot])
+                wait(lambda:exists("record-artwork-path"))
                 if remove:
                     local_click("record-artwork-remove",lambda:enabled("record-artwork-apply"),lambda:wire_count(method,sent=True)==expected_count)
                 else:

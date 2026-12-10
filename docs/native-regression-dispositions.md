@@ -756,3 +756,23 @@ qualification.
   exact Review receipt `6be1a66409aad4ba16670bf65f340a824340f646de5fadd58eb06d79e6584498`.
   The original and intermediate failed results remain separate from this
   passing synthetic X11 retest, not a physical projector qualification.
+- **Location/Faction dossier page (case 82):** original actual verifier
+  observed the exact enabled Location banner button but its snapshot lacked
+  an Action interface, so it stopped before dispatch. V2 waits for a unique
+  exact slot ID/label/role/Action, two matching current observations and
+  final revalidation, checks zero unexpected owner writes, then dispatches
+  once. It removes the prior local retry for artwork-slot openings; existing
+  local retry behavior for other controls is unchanged. An initial candidate
+  was canceled in the queue before GUI after source review caught a timeout
+  argument error; v2 uses the correct numeric wait defaults.
+  Separate exact optimized 7d31314 v2 PASS: independent audit 131 successful
+  ordered method pairs, six deliberate slot openings, exact one each Location
+  and Faction owner update, Undo/Redo and explicit Save, held/Next privacy
+  and byte-identical held Player rasters, full independent in-process raw
+  campaign equality and managed asset bytes (fresh raw not separately
+  serialized). Native log empty; no physical acceptance implied.
+  Evidence `/tmp/native-parity-location-faction-action-admission-v2/evidence`,
+  verifier `cbf5d5e25d2a159cf3b4b53622df1c27b73af712bb37051d5b1ce971e436a90f`,
+  wire `95724955ba774424a55b4df3d0535e79ca514ecf3e4c195b49b5a9436edbca53`,
+  measurements `cd852ce8b5d13c142c3043ca30e03618ba48a46400dea3646f0a206f18c5b9d7`.
+  The frozen original remains nonpassing.
