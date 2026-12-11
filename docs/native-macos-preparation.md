@@ -73,3 +73,24 @@ python scripts/test-stage-macos-native.py
 
 These unit tests use placeholder bytes for stage layout and parser checks;
 they are not Mach-O or macOS execution evidence.
+
+The workflow also prepares `macos-arm64-app-zip`, a GitHub Actions artifact
+containing `Campaign-GM-arm64.zip` and its SHA-256 receipt. The inner ZIP is
+created with native `ditto`, extracted independently and verified against the
+exact stage (including executable permissions) before upload. Download the
+artifact, extract the outer ZIP, check the inner archive hash, then extract
+with Finder or `ditto -x -k`. From the extracted artifact directory:
+
+```sh
+shasum -a 256 -c Campaign-GM-arm64.zip.sha256
+ditto -x -k Campaign-GM-arm64.zip ./Campaign-GM-test
+open "./Campaign-GM-test/campaign-macos/Campaign GM.app"
+```
+
+The resulting `campaign-macos` folder includes
+`Campaign GM.app`, the stage manifest and notices. This is an unsigned local
+engineering artifact, not a notarized public distribution. Use only synthetic
+campaigns or independently verified backups for qualification. Do not disable
+Gatekeeper globally; if macOS blocks an unsigned build, stop and use a trusted
+local build or the normal per-app security approval flow after verifying the
+artifact and source. Preserve both bundled executables together.

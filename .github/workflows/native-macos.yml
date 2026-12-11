@@ -154,6 +154,28 @@ jobs:
             ${{ runner.temp }}/campaign-build-inputs.txt
             ${{ runner.temp }}/campaign-schema-results.txt
           if-no-files-found: error
+      - name: Create verified downloadable Apple Silicon app ZIP
+        run: |
+          # Archive the complete verified stage, including the app, notice,
+          # manifest and hashes. Native ditto preserves executable modes.
+          zip="$RUNNER_TEMP/Campaign-GM-arm64.zip"
+          ditto -c -k --keepParent "$RUNNER_TEMP/campaign-macos" "$zip"
+          mkdir "$RUNNER_TEMP/campaign-zip-check"
+          ditto -x -k "$zip" "$RUNNER_TEMP/campaign-zip-check"
+          python3 scripts/stage-macos-native.py --verify-stage "$RUNNER_TEMP/campaign-zip-check/campaign-macos"
+          cmp "$RUNNER_TEMP/campaign-macos/SHA256SUMS" "$RUNNER_TEMP/campaign-zip-check/campaign-macos/SHA256SUMS"
+          (
+            cd "$RUNNER_TEMP"
+            shasum -a 256 Campaign-GM-arm64.zip > Campaign-GM-arm64.zip.sha256
+            shasum -a 256 -c Campaign-GM-arm64.zip.sha256
+          )
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64-app-zip
+          path: |
+            ${{ runner.temp }}/Campaign-GM-arm64.zip
+            ${{ runner.temp }}/Campaign-GM-arm64.zip.sha256
+          if-no-files-found: error
       - name: Optional native synthetic Rune replays
         timeout-minutes: 40
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_gui_replays }}
