@@ -20,6 +20,12 @@ class CopyVerificationTest(unittest.TestCase):
         (self.source / "campaign.sqlite").write_bytes(b"synthetic test data")
         self.scratch = self.root / "scratch"
         self.scratch.mkdir()
+        # A real executable failure fixture, independent of the platform's
+        # location (or existence) of the `false` utility. Both native CI
+        # targets provide /bin/sh; no owner files are read or written.
+        self.failing_host = self.root / "failing-host"
+        self.failing_host.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        self.failing_host.chmod(0o700)
 
     def tearDown(self):
         self.temp.cleanup()
@@ -34,22 +40,22 @@ class CopyVerificationTest(unittest.TestCase):
 
     def test_scratch_inside_backup_is_rejected(self):
         with self.assertRaises(ValueError):
-            verify.verify_copy(Path("/bin/false"), self.source, self.source)
+            verify.verify_copy(self.failing_host, self.source, self.source)
         self.assertEqual(set(self.source.iterdir()), {self.source / "campaign.sqlite"})
         other = self.root / "other.campaign"
         other.mkdir()
         with self.assertRaises(ValueError):
-            verify.verify_copy(Path("/bin/false"), self.source, other)
+            verify.verify_copy(self.failing_host, self.source, other)
         unknown_package = self.root / "other-directory"
         unknown_package.mkdir()
         (unknown_package / "campaign.sqlite").write_bytes(b"other")
         with self.assertRaises(ValueError):
-            verify.verify_copy(Path("/bin/false"), self.source, unknown_package)
+            verify.verify_copy(self.failing_host, self.source, unknown_package)
 
     def test_host_failure_does_not_touch_backup(self):
         before = verify.tree_hashes(self.source)
         with self.assertRaisesRegex(RuntimeError, "open copied backup"):
-            verify.verify_copy(Path("/bin/false"), self.source, self.scratch)
+            verify.verify_copy(self.failing_host, self.source, self.scratch)
         self.assertEqual(verify.tree_hashes(self.source), before)
         self.assertEqual(list(self.scratch.iterdir()), [])
 
