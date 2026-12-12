@@ -1,0 +1,41 @@
+# How can the GM see an agent edit without leaving their work?
+
+[Architecture](README.md) · **Proposed.** Find Agent Activity in the visible command search at the top of the GM window. An edit never opens a panel, window or tab by itself.
+
+## Open and pin Activity
+
+Click the top search or focus it with the keyboard, type **Agent Activity**, then choose the result or press Enter. Open one panel or focus the existing one. There is no dedicated Activity button. **Pin Activity** keeps the live, filtered list beside the work. New matching entries keep arriving while the GM writes. Pinning never freezes a comparison.
+
+The panel reads [retained Activity](history.md) with human, agent and unfiltered views. Unknown actors remain visible unfiltered. Respect the current filter, scroll position and selected change. Only display authorized, retained details. Recheck on replay and dismiss details on lost access or clear.
+
+## One rule for every target
+
+The agent submits typed operations. Once the [GM cache applies the commit](sync.md#committed-changes), the GUI decides how to present it. With Follow enabled, briefly animate only the affected field or object when fully visible in the active GM view. A move requires both marker footprints in view.
+
+| Mill moves B3 → E5 | GM feedback with Follow enabled |
+| --- | --- |
+| Both positions visible | A faint, noninteractive ghost at B3 and emphasis on the real pin at E5. |
+| Either position clipped or offscreen, or the GM is typing notes | A quiet cue in the command bar. No edge preview, automatic navigation or new window. |
+| Activity already open and pinned during that offscreen move | The same cue. A matching row may also show “Mill · B3 → E5” read-only in reserved space. Skip the detail if it would disturb the editor. |
+
+Leave keyboard focus, search text, selection, caret, scroll, camera and layout unchanged. Never obscure the caret or interrupt input. Keep local text on a dirty field and mark the [conflict](sync.md#protect-the-draft). Ghosts have no hit target, stored identity or effect on encounters. A deletion retires any movement ghost and marks the change “Removed” in Activity.
+
+## Agent Activity and Map replay
+
+The GM can inspect a row and explicitly choose **Show on Map**. Reuse the canonical Map tab or open it once if closed. Apply the same rule to **Show in Scene** where a Scene view exists. Preserve the draft and return position. Never recenter automatically. Replay the retained origin and destination as labeled, temporary overlays at the existing framing. If outside the viewport, show the coordinates as text.
+
+Check view identity, coordinate frame, grid and transform against current geometry. On mismatch or uncertainty use textual before/after only, even if an old image exists. If details expired, report unavailable. Never infer history from current state. A later move leaves only the current pin selectable. Replay never writes, invokes Undo, stages Next or publishes.
+
+If offered, **Pop out** requires an explicit GM request. Inspect one selected change read-only, without following newer edits, creating an editable view or pinning anything to the permanent layout. Escape closes the inspector and restores prior focus. Human-created duplicate views belong to separate advanced layout controls where supported.
+
+## Follow controls
+
+- Automatic versus opt-in Follow and exact timing remain open. Trial a fade about two seconds after the latest update. Hover or keyboard focus holds the cue, then release restarts the interval. With Follow off, keep the filtered list current without automatic command-bar cues, highlights or inline comparisons. Manual inspection remains available. Neither setting opens windows.
+- Coalesce rapid changes to the same field or object from first origin to latest destination. Apply each revision in order and keep individual retained changes in Activity.
+- With reduced motion use static emphasis, explicit Before/After labels and a static command-bar cue. No animated movement or fade. Keep all actions keyboard accessible.
+
+## GM only
+
+Keep search cues, Activity, ghosts, replay and inspectors outside [Presenter](presenter.md), including Next and every player message. Allow detached inspectors only on a confirmed GM display. Refuse placement on player displays and hide on routing uncertainty. A source edit can invalidate Next. Comparison UI never changes Presenter or Live. Pause holds the approved frame subject to Presenter safety stops.
+
+Next → [J2 comparison checks](journeys.md#j2-live-comparisons) · [Physical display checks](display.md)

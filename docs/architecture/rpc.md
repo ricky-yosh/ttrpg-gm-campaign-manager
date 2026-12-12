@@ -8,6 +8,10 @@ Use bounded newline-delimited UTF-8 JSON-RPC 2.0 on the private local socket. A 
 
 JSON-RPC defines correlation and errors. It supplies neither application types nor reliable delivery. Negotiate contract major, minor, campaign ID, epoch and capabilities in `hello`. Reject incompatible majors before access. Add optional result fields within a major, reject unknown command fields and unsupported capabilities. Publish parameter/result/error schemas using [JSON Schema 2020-12](https://github.com/json-schema-org/json-schema-spec/blob/2020-12/schema.json). Validate both ends. Use strings for opaque IDs and canonical decimal strings for counters.
 
+## History discovery
+
+List `history` in authenticated GM CLI help. `campaign describe history.query --json` exposes the [canonical query contract](audit.md#one-method) as a read-only catalog entry with authority, parameter and result schemas, limits and failure outcomes. Never advertise it on the player surface.
+
 ## Example exchange, illustrative only
 
 1. `campaign --help` lists verbs. `campaign describe npc.update --json` returns version, required guards, schema, example, authority, side effects and errors. `campaign npc get n7 --json` against the selected package returns campaign c1, epoch e1 and version 4 at head 20.
@@ -21,4 +25,4 @@ JSON-RPC defines correlation and errors. It supplies neither application types n
 
 A request ID correlates one exchange. The operation key survives retries. Require request IDs for writes, ignore mutation notifications and reject batch envelopes in this profile. Use one domain command for atomic groups. Standard parse, invalid params and unknown method errors stay distinct. Specify application error data with stable kind, current versions and retry guidance (conflict → reconcile, busy → reattach, ambiguous → query receipt, forbidden → stop). Exit zero for success, nonzero with structured error otherwise. Never expose arbitrary SQL or an agent publication verb.
 
-Next → [Observe revision 21](sync.md) · [Commit semantics](save.md)
+Next → [Observe revision 21](sync.md) · [Commit semantics](save.md) · [Read-only history](audit.md)
