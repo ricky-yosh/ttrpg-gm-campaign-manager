@@ -1,7 +1,0 @@
-{
-  "events": [
-    {"t": 0.1, "window": "gm", "type": "tap", "key": "npc-1", "hold": 0.03},
-    {"t": 0.3, "window": "gm", "type": "tap", "key": "workspace-characters", "hold": 0.03},
-    {"t": 0.65, "window": "gm", "type": "drag", "key": "t-tab-3", "to": "t-tab-5", "dur": 0.45}
-  ]
-}
